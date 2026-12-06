@@ -67,11 +67,7 @@ fn parse_df_line(line: &str, columns: &[&str]) -> Option<DfUsage> {
 fn df_usage(runner: &dyn CommandRunner, target: &str, btrfs_shared: bool) -> Option<DfUsage> {
     let (args, columns): (Vec<&str>, Vec<&str>) = if btrfs_shared {
         (
-            vec![
-                "-h",
-                "--output=source,size,used,avail,pcent,target",
-                target,
-            ],
+            vec!["-h", "--output=source,size,used,avail,pcent,target", target],
             vec!["source", "size", "used", "avail", "pcent", "target"],
         )
     } else {
@@ -102,7 +98,9 @@ pub fn mounts_for(runner: &dyn CommandRunner, source: &str) -> Vec<MountPoint> {
         .as_deref()
         == Some("btrfs");
     let shared_df = if btrfs {
-        targets.first().and_then(|target| df_usage(runner, target, true))
+        targets
+            .first()
+            .and_then(|target| df_usage(runner, target, true))
     } else {
         None
     };
@@ -174,9 +172,8 @@ pub fn related_fstab<'a>(
                 || uuid.is_some_and(|uuid| {
                     spec == format!("UUID={uuid}") || spec == format!("/dev/disk/by-uuid/{uuid}")
                 })
-                || mapper.is_some_and(|mapper| {
-                    spec == format!("/dev/mapper/{mapper}") || spec == mapper
-                })
+                || mapper
+                    .is_some_and(|mapper| spec == format!("/dev/mapper/{mapper}") || spec == mapper)
         })
         .collect()
 }
@@ -217,14 +214,18 @@ mod tests {
     #[test]
     fn non_btrfs_gets_per_mount_df() {
         let runner = MockRunner::new();
-        runner.on("findmnt", |args, _| match args.get(2).map(String::as_str).unwrap_or("") {
-            "TARGET" => CommandOutput::ok("/data\n"),
-            "FSTYPE" => CommandOutput::ok("ext4\n"),
-            "SOURCE" => CommandOutput::ok("/dev/mapper/data\n"),
-            "OPTIONS" => CommandOutput::ok("rw\n"),
-            _ => CommandOutput::ok(""),
+        runner.on("findmnt", |args, _| {
+            match args.get(2).map(String::as_str).unwrap_or("") {
+                "TARGET" => CommandOutput::ok("/data\n"),
+                "FSTYPE" => CommandOutput::ok("ext4\n"),
+                "SOURCE" => CommandOutput::ok("/dev/mapper/data\n"),
+                "OPTIONS" => CommandOutput::ok("rw\n"),
+                _ => CommandOutput::ok(""),
+            }
         });
-        runner.on("df", |_, _| CommandOutput::ok("Size Used Avail Use%\n10G 2G 8G 20%\n"));
+        runner.on("df", |_, _| {
+            CommandOutput::ok("Size Used Avail Use%\n10G 2G 8G 20%\n")
+        });
         runner.on("blkid", |_, _| CommandOutput::ok(""));
         let mounts = mounts_for(&runner, "/dev/mapper/data");
         assert_eq!(mounts[0].df.as_ref().unwrap().size, "10G");

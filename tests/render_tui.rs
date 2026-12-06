@@ -246,9 +246,8 @@ fn crypttab_editor_shows_entries_and_dirty_marker() {
     let fs = FakeFs::new();
     let ctx = empty_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
-    let doc = volcrypt::crypttab::CrypttabDocument::parse(
-        "# keep me\nroot\tUUID=abc\tnone\tluks\n",
-    );
+    let doc =
+        volcrypt::crypttab::CrypttabDocument::parse("# keep me\nroot\tUUID=abc\tnone\tluks\n");
     app.screen = Screen::Crypttab {
         doc,
         selected: 0,
@@ -272,7 +271,10 @@ fn format_wizard_shows_plan_and_partitions() {
     let fs = FakeFs::new();
     let ctx = empty_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
-    let options = volcrypt::actions::FormatOptions::defaults("/dev/sda1", volcrypt::actions::LuksVersion::Luks2);
+    let options = volcrypt::actions::FormatOptions::defaults(
+        "/dev/sda1",
+        volcrypt::actions::LuksVersion::Luks2,
+    );
     app.screen = Screen::Format(volcrypt::app::FormatState {
         partitions: vec!["/dev/sda1".into()],
         selected: 0,

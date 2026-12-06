@@ -127,7 +127,9 @@ pub fn cryptsetup_args_for_options(options: &[String]) -> (Vec<String>, Vec<Stri
             _ if opt.starts_with('-') => args.push(opt.to_string()),
             "discard" => args.push("--allow-discards".into()),
             "read-only" | "readonly" => args.push("--readonly".into()),
-            "same-cpu-crypt" | "submit-from-crypt-cpus" | "no-read-workqueue"
+            "same-cpu-crypt"
+            | "submit-from-crypt-cpus"
+            | "no-read-workqueue"
             | "no-write-workqueue" => args.push(format!("--{opt}")),
             _ if opt.starts_with("key-slot=")
                 || opt.starts_with("timeout=")
@@ -177,10 +179,18 @@ fn luks_open_args(
     key_file: Option<&Path>,
     extra_options: &[String],
 ) -> (Vec<String>, Vec<String>) {
-    let mut args = vec!["luksOpen".to_string(), device.to_string(), mapping.to_string()];
+    let mut args = vec![
+        "luksOpen".to_string(),
+        device.to_string(),
+        mapping.to_string(),
+    ];
     let keyfile = key_file
         .map(|path| path.to_string_lossy().into_owned())
-        .or_else(|| entry.filter(|entry| entry.has_keyfile()).map(|entry| entry.keyfile.clone()));
+        .or_else(|| {
+            entry
+                .filter(|entry| entry.has_keyfile())
+                .map(|entry| entry.keyfile.clone())
+        });
     if let Some(keyfile) = keyfile {
         args.push(format!("--key-file={keyfile}"));
     }
@@ -190,22 +200,17 @@ fn luks_open_args(
 }
 
 /// Plan opening a crypttab-managed volume.
-pub fn plan_open(
-    ctx: &Context<'_>,
-    name: &str,
-    key_file: Option<&Path>,
-) -> Result<CommandPlan> {
+pub fn plan_open(ctx: &Context<'_>, name: &str, key_file: Option<&Path>) -> Result<CommandPlan> {
     let entries = ctx.entries();
-    let entry = crypttab::find_by_name(&entries, name)
-        .with_context(|| format!("mapping '{name}' not found in {}", ctx.crypttab_path.display()))?;
+    let entry = crypttab::find_by_name(&entries, name).with_context(|| {
+        format!(
+            "mapping '{name}' not found in {}",
+            ctx.crypttab_path.display()
+        )
+    })?;
     let device = crypttab::resolve_device_spec(ctx.runner, ctx.fs, &entry.device);
-    let (args, warnings) = luks_open_args(
-        Some(entry),
-        &device,
-        &entry.name,
-        key_file,
-        &entry.options,
-    );
+    let (args, warnings) =
+        luks_open_args(Some(entry), &device, &entry.name, key_file, &entry.options);
     let mut plan = CommandPlan::new("cryptsetup", args);
     if !warnings.is_empty() {
         plan.note = Some(warnings.join("\n"));
@@ -224,10 +229,7 @@ pub fn plan_open_with_secret(
     let mut plan = plan_open(ctx, name, key_file)?;
     if key_file.is_none()
         && passphrase.is_some()
-        && !plan
-            .args
-            .iter()
-            .any(|arg| arg.starts_with("--key-file"))
+        && !plan.args.iter().any(|arg| arg.starts_with("--key-file"))
     {
         plan.args.push("--key-file=-".into());
         plan.stdin = passphrase.map(|secret| secret.to_vec());
@@ -386,11 +388,8 @@ pub fn remove_key_plan(device: &str, key_file: &Path, slot: u32) -> CommandPlan 
 }
 
 pub fn wipe_plan(device: &str) -> CommandPlan {
-    CommandPlan::new(
-        "cryptsetup",
-        vec!["luksErase".into(), device.to_string()],
-    )
-    .with_note("DESTRUCTIVE: erases all key slots")
+    CommandPlan::new("cryptsetup", vec!["luksErase".into(), device.to_string()])
+        .with_note("DESTRUCTIVE: erases all key slots")
 }
 
 pub fn confirm_token(expected: &str, typed: &str) -> bool {
@@ -606,10 +605,7 @@ mod tests {
         ]
         .map(str::to_string);
         let (args, warnings) = cryptsetup_args_for_options(&options);
-        assert_eq!(
-            args,
-            ["--allow-discards", "--key-slot=1", "--readonly"]
-        );
+        assert_eq!(args, ["--allow-discards", "--key-slot=1", "--readonly"]);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("bogus"));
     }
@@ -678,7 +674,10 @@ mod tests {
         );
         assert_eq!(steps.len(), 3);
         assert_eq!(steps[0].plan.args[0], "open");
-        assert!(steps[0].plan.args.contains(&"--test-passphrase".to_string()));
+        assert!(steps[0]
+            .plan
+            .args
+            .contains(&"--test-passphrase".to_string()));
         assert_eq!(steps[1].plan.args[0], "luksAddKey");
         assert!(steps[1].plan.args.contains(&"--key-slot".to_string()));
         assert_eq!(steps[2].label, "verify new key");

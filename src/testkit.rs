@@ -68,14 +68,11 @@ impl CommandRunner for MockRunner {
         } else {
             Some(stdin.to_vec())
         };
-        self.calls
-            .lock()
-            .expect("mock calls lock")
-            .push(Call {
-                program: program.to_string(),
-                args: args.clone(),
-                stdin: stdin.clone(),
-            });
+        self.calls.lock().expect("mock calls lock").push(Call {
+            program: program.to_string(),
+            args: args.clone(),
+            stdin: stdin.clone(),
+        });
         let handlers = self.handlers.lock().expect("mock handlers lock");
         match handlers.get(program) {
             Some(handler) => handler(&args, stdin.as_deref()),

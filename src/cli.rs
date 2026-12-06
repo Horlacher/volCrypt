@@ -218,10 +218,7 @@ fn paint(enabled: bool, color: &str, text: &str) -> String {
 }
 
 fn use_color(no_color: bool, json: bool) -> bool {
-    !no_color
-        && !json
-        && std::env::var_os("NO_COLOR").is_none()
-        && std::io::stdout().is_terminal()
+    !no_color && !json && std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal()
 }
 
 pub fn run(cli: Cli) -> Result<()> {
@@ -255,7 +252,10 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 print_device_table(&devices, &ctx.crypttab_path, color);
             }
         }
-        Command::Status { target: Some(target) } | Command::Inspect { target } => {
+        Command::Status {
+            target: Some(target),
+        }
+        | Command::Inspect { target } => {
             let report = gather::inspect_target(ctx, target)?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -293,12 +293,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             key_slot,
         } => {
             let device = actions::resolve_target_device(ctx, device)?;
-            let steps = actions::add_key_steps(
-                &device,
-                existing_key_file,
-                new_key_file,
-                *key_slot,
-            );
+            let steps = actions::add_key_steps(&device, existing_key_file, new_key_file, *key_slot);
             if cli.dry_run {
                 for step in &steps {
                     println!("# {}", step.label);
@@ -439,7 +434,10 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 };
             }
             let plan = actions::format_plan(&options);
-            println!("# {}", plan.note.clone().unwrap_or_else(|| "format plan".into()));
+            println!(
+                "# {}",
+                plan.note.clone().unwrap_or_else(|| "format plan".into())
+            );
             println!("{}", plan.shell_line());
             if *yes && !cli.dry_run {
                 let output = plan.run(ctx.runner);
@@ -489,7 +487,12 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
         Command::Completions { shell } => {
             let mut command = Cli::command();
             let name = command.get_name().to_string();
-            clap_complete::generate(Shell::from(*shell), &mut command, name, &mut std::io::stdout());
+            clap_complete::generate(
+                Shell::from(*shell),
+                &mut command,
+                name,
+                &mut std::io::stdout(),
+            );
         }
     }
     Ok(())
@@ -542,12 +545,8 @@ fn recommend_from_benchmark(
                 memory_kib: 1_048_576,
                 threads: 4,
             });
-            let mut rec = benchmark::recommend_argon2id(
-                &argon,
-                target_seconds,
-                memory_kib,
-                threads,
-            );
+            let mut rec =
+                benchmark::recommend_argon2id(&argon, target_seconds, memory_kib, threads);
             if let benchmark::Recommendation::Argon2id {
                 memory_kib,
                 time_cost: t,
@@ -568,7 +567,10 @@ fn recommend_from_benchmark(
             }
         }
         LuksVersion::Luks1 => {
-            let iters = bench.pbkdf2_sha512.or(bench.pbkdf2_sha256).unwrap_or(100_000);
+            let iters = bench
+                .pbkdf2_sha512
+                .or(bench.pbkdf2_sha256)
+                .unwrap_or(100_000);
             match benchmark::recommend_pbkdf2(iters, target_seconds) {
                 benchmark::Recommendation::Pbkdf2 { iterations, .. } => {
                     FormatPbkdf::Pbkdf2 { iterations }
@@ -589,7 +591,8 @@ fn plan_open_or_manual(
     if crypttab::find_by_name(&entries, name).is_some() {
         let entry = crypttab::find_by_name(&entries, name).unwrap();
         if key_file.is_none() && !entry.has_keyfile() {
-            let passphrase = read_passphrase(passphrase_stdin, &format!("Passphrase for {name}: "))?;
+            let passphrase =
+                read_passphrase(passphrase_stdin, &format!("Passphrase for {name}: "))?;
             return actions::plan_open_with_secret(ctx, name, None, Some(&passphrase));
         }
         return actions::plan_open(ctx, name, key_file);
@@ -620,11 +623,7 @@ fn read_passphrase(stdin_only: bool, prompt: &str) -> Result<Vec<u8>> {
     Ok(buffer)
 }
 
-fn execute_or_preview(
-    runner: &dyn CommandRunner,
-    plan: &CommandPlan,
-    dry_run: bool,
-) -> Result<()> {
+fn execute_or_preview(runner: &dyn CommandRunner, plan: &CommandPlan, dry_run: bool) -> Result<()> {
     if let Some(note) = &plan.note {
         for line in note.lines() {
             eprintln!("{line}");
@@ -658,8 +657,8 @@ fn print_device_table(devices: &[Device], crypttab: &Path, color: bool) {
     );
     println!();
     println!(
-        "{:<43} {:<10} {:<44} {:<11} {:<14} {}",
-        "Device Path", "Status", "Mapping Name", "In crypttab", "LUKS Header", "UID"
+        "{:<43} {:<10} {:<44} {:<11} {:<14} UID",
+        "Device Path", "Status", "Mapping Name", "In crypttab", "LUKS Header"
     );
     println!("{}", "=".repeat(150));
     for device in devices {
@@ -720,7 +719,12 @@ fn field(color: bool, label: &str, value: &str) -> String {
 }
 
 fn section(color: bool, title: &str) -> String {
-    format!("\n  {}{}{}", if color { BOLD } else { "" }, title, if color { RESET } else { "" })
+    format!(
+        "\n  {}{}{}",
+        if color { BOLD } else { "" },
+        title,
+        if color { RESET } else { "" }
+    )
 }
 
 fn print_inspect(report: &InspectReport, color: bool) {
@@ -730,12 +734,23 @@ fn print_inspect(report: &InspectReport, color: bool) {
         "{}{} {}: {}{}",
         if color { BOLD } else { "" },
         if color { "\x1b[0;36m" } else { "" },
-        if device.mapper.is_some() { "Mapping" } else { "Device" },
+        if device.mapper.is_some() {
+            "Mapping"
+        } else {
+            "Device"
+        },
         device.name,
         if color { RESET } else { "" }
     );
     println!("{}", "-".repeat(60));
-    println!("{}", field(color, "Device", device.device_path.as_deref().unwrap_or("(none)")));
+    println!(
+        "{}",
+        field(
+            color,
+            "Device",
+            device.device_path.as_deref().unwrap_or("(none)")
+        )
+    );
     let state = match device.open {
         OpenState::Opened => paint(color, GREEN, "OPENED"),
         OpenState::Closed => paint(color, GREY, "CLOSED"),
@@ -743,7 +758,14 @@ fn print_inspect(report: &InspectReport, color: bool) {
     };
     println!("{}", field(color, "State", &state));
     if let Some(mapper) = &device.mapper {
-        println!("{}", field(color, "Mapper", &paint(color, GREEN, &format!("/dev/mapper/{mapper}"))));
+        println!(
+            "{}",
+            field(
+                color,
+                "Mapper",
+                &paint(color, GREEN, &format!("/dev/mapper/{mapper}"))
+            )
+        );
     }
     let in_crypttab = if device.in_crypttab() {
         paint(color, GREEN, "YES")
@@ -789,7 +811,10 @@ fn print_inspect(report: &InspectReport, color: bool) {
             println!("{}", field(color, "Physical sector", &format!("{sec} B")));
         }
         if backing.read_only {
-            println!("{}", field(color, "Read-only", &paint(color, YELLOW, "yes")));
+            println!(
+                "{}",
+                field(color, "Read-only", &paint(color, YELLOW, "yes"))
+            );
         }
         if let Some(partname) = &backing.partname {
             println!("{}", field(color, "Partition name", partname));
@@ -829,10 +854,25 @@ fn print_inspect(report: &InspectReport, color: bool) {
                 field(
                     color,
                     "Key slots in use",
-                    &format!("{}{}", slots.len(), if ids.is_empty() { String::new() } else { format!(" ({})", ids.join(",")) })
+                    &format!(
+                        "{}{}",
+                        slots.len(),
+                        if ids.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", ids.join(","))
+                        }
+                    )
                 )
             );
-            println!("{}", field(color, "Label", header.label.as_deref().unwrap_or("(no label)")));
+            println!(
+                "{}",
+                field(
+                    color,
+                    "Label",
+                    header.label.as_deref().unwrap_or("(no label)")
+                )
+            );
         }
         crate::model::HeaderProbe::Invalid => {
             println!("{}", field(color, "Header", &paint(color, RED, "INVALID")));
@@ -858,7 +898,11 @@ fn print_inspect(report: &InspectReport, color: bool) {
             field(
                 color,
                 "Mode",
-                if open_mode.read_only { "read-only" } else { "read/write" }
+                if open_mode.read_only {
+                    "read-only"
+                } else {
+                    "read/write"
+                }
             )
         );
     }
@@ -883,7 +927,12 @@ fn print_inspect(report: &InspectReport, color: bool) {
             let df = mount
                 .df
                 .as_ref()
-                .map(|df| format!(" - {} used ({}) of {}, {} free", df.used, df.percent, df.size, df.avail))
+                .map(|df| {
+                    format!(
+                        " - {} used ({}) of {}, {} free",
+                        df.used, df.percent, df.size, df.avail
+                    )
+                })
                 .unwrap_or_default();
             println!(
                 "{}",
@@ -893,7 +942,11 @@ fn print_inspect(report: &InspectReport, color: bool) {
                     &format!(
                         "({}) {}{}",
                         mount.fstype.as_deref().unwrap_or("?"),
-                        mount.label.as_deref().map(|l| format!(" [{l}]")).unwrap_or_default(),
+                        mount
+                            .label
+                            .as_deref()
+                            .map(|l| format!(" [{l}]"))
+                            .unwrap_or_default(),
                         df
                     )
                 )
@@ -930,7 +983,10 @@ fn run_crypttab(ctx: &Context<'_>, command: &CrypttabCommand, cli: &Cli) -> Resu
                 } else {
                     format!("\t{}", entry.options.join(","))
                 };
-                println!("{}\t{}\t{}{}", entry.name, entry.device, entry.keyfile, options);
+                println!(
+                    "{}\t{}\t{}{}",
+                    entry.name, entry.device, entry.keyfile, options
+                );
             }
         }
         CrypttabCommand::Add {
@@ -950,7 +1006,11 @@ fn run_crypttab(ctx: &Context<'_>, command: &CrypttabCommand, cli: &Cli) -> Resu
             } else {
                 let backup = doc.save_with_backup(&ctx.crypttab_path)?;
                 if let Some(backup) = backup {
-                    eprintln!("backed up {} -> {}", ctx.crypttab_path.display(), backup.display());
+                    eprintln!(
+                        "backed up {} -> {}",
+                        ctx.crypttab_path.display(),
+                        backup.display()
+                    );
                 }
                 println!("updated {}", ctx.crypttab_path.display());
             }
@@ -964,7 +1024,11 @@ fn run_crypttab(ctx: &Context<'_>, command: &CrypttabCommand, cli: &Cli) -> Resu
             } else {
                 let backup = doc.save_with_backup(&ctx.crypttab_path)?;
                 if let Some(backup) = backup {
-                    eprintln!("backed up {} -> {}", ctx.crypttab_path.display(), backup.display());
+                    eprintln!(
+                        "backed up {} -> {}",
+                        ctx.crypttab_path.display(),
+                        backup.display()
+                    );
                 }
                 println!("updated {}", ctx.crypttab_path.display());
             }
@@ -999,6 +1063,5 @@ pub fn device_uuid(runner: &dyn CommandRunner, device: &str) -> Option<String> {
 
 /// Create a temporary secret file (exposed for the TUI passphrase dialogs).
 pub fn secret_file(secret: &[u8]) -> Result<SecretFile> {
-    SecretFile::create(secret)
-        .context("materializing a passphrase for cryptsetup")
+    SecretFile::create(secret).context("materializing a passphrase for cryptsetup")
 }

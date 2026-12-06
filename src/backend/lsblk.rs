@@ -140,7 +140,9 @@ mod tests {
                 CommandOutput::ok("")
             }
         });
-        let fs = FakeFs::new().with_block("/dev/sda1").with_block("/dev/sda2");
+        let fs = FakeFs::new()
+            .with_block("/dev/sda1")
+            .with_block("/dev/sda2");
         assert_eq!(
             list_partitions(&runner, &fs),
             ["/dev/sda1", "/dev/sda2", "/dev/nvme0n1p1"]
@@ -204,13 +206,7 @@ mod tests {
     #[test]
     fn filesystem_identity_falls_back_to_blkid() {
         let runner = MockRunner::new();
-        runner.on("lsblk", |args, _| {
-            CommandOutput::ok(if args.get(1).map(String::as_str) == Some("FSTYPE") {
-                ""
-            } else {
-                ""
-            })
-        });
+        runner.on("lsblk", |_, _| CommandOutput::ok(""));
         runner.on("blkid", |args, _| {
             let field = args.get(3).map(String::as_str).unwrap_or("");
             CommandOutput::ok(match field {

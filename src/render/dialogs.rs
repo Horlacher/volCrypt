@@ -16,10 +16,7 @@ pub fn render(frame: &mut Frame, app: &App) {
         Screen::Actions { selected } => render_actions(frame, app, *selected),
         Screen::Form(form) => render_form(frame, app, form),
         Screen::Confirm {
-            title,
-            text,
-            typed,
-            ..
+            title, text, typed, ..
         } => render_confirm(frame, app, title, text, typed),
         Screen::Crypttab {
             doc,
@@ -47,10 +44,7 @@ fn render_actions(frame: &mut Frame, app: &App, selected: usize) {
         .enumerate()
         .map(|(index, item)| {
             ListItem::new(Line::from(vec![
-                Span::styled(
-                    format!(" {}. ", index + 1),
-                    colored(app, Color::DarkGray),
-                ),
+                Span::styled(format!(" {}. ", index + 1), colored(app, Color::DarkGray)),
                 Span::raw(item.label()),
             ]))
         })
@@ -65,7 +59,11 @@ fn render_actions(frame: &mut Frame, app: &App, selected: usize) {
 
 fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
     let height = (form.fields.len() as u16 * 3 + 8).min(frame.area().height);
-    let area = centered_area(frame.area(), 64, (height * 100 / frame.area().height.max(1)).max(30));
+    let area = centered_area(
+        frame.area(),
+        64,
+        (height * 100 / frame.area().height.max(1)).max(30),
+    );
     frame.render_widget(Clear, area);
     let mut lines = Vec::new();
     for (index, field) in form.fields.iter().enumerate() {
@@ -188,10 +186,7 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
         Line::from(format!(" pbkdf: {:?}", state.options.pbkdf)),
         Line::from(format!(" device: {}", state.options.device)),
         Line::from(""),
-        Line::from(Span::styled(
-            " partitions:",
-            colored(app, Color::DarkGray),
-        )),
+        Line::from(Span::styled(" partitions:", colored(app, Color::DarkGray))),
     ];
     for (index, partition) in state.partitions.iter().enumerate().take(12) {
         lines.push(Line::from(format!(

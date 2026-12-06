@@ -181,8 +181,14 @@ fn open_custom_mapper_resolves_container_and_header() {
         block: vec!["/dev/sda2".into()],
         mappers: vec!["cryptroot".into()],
         fields: HashMap::from([
-            (("/dev/sda2".to_string(), "MODEL".to_string()), "Samsung SSD".to_string()),
-            (("/dev/sda2".to_string(), "SIZE".to_string()), "500G".to_string()),
+            (
+                ("/dev/sda2".to_string(), "MODEL".to_string()),
+                "Samsung SSD".to_string(),
+            ),
+            (
+                ("/dev/sda2".to_string(), "SIZE".to_string()),
+                "500G".to_string(),
+            ),
             (
                 ("/dev/mapper/cryptroot".to_string(), "FSTYPE".to_string()),
                 "ext4".to_string(),
@@ -194,9 +200,18 @@ fn open_custom_mapper_resolves_container_and_header() {
         ]),
         mounts: HashMap::from([("/dev/mapper/cryptroot".into(), vec!["/data".into()])]),
         mount_fields: HashMap::from([
-            (("/data".to_string(), "SOURCE".to_string()), "/dev/mapper/cryptroot".to_string()),
-            (("/data".to_string(), "FSTYPE".to_string()), "ext4".to_string()),
-            (("/data".to_string(), "OPTIONS".to_string()), "rw".to_string()),
+            (
+                ("/data".to_string(), "SOURCE".to_string()),
+                "/dev/mapper/cryptroot".to_string(),
+            ),
+            (
+                ("/data".to_string(), "FSTYPE".to_string()),
+                "ext4".to_string(),
+            ),
+            (
+                ("/data".to_string(), "OPTIONS".to_string()),
+                "rw".to_string(),
+            ),
         ]),
         df: "Size Used Avail Use%\n100G 40G 60G 40%\n".into(),
         ..World::default()
@@ -265,12 +280,24 @@ fn btrfs_subvolumes_share_df() {
         mappers: vec!["data".into()],
         mounts: HashMap::from([("/dev/mapper/data".into(), vec!["/".into(), "/home".into()])]),
         mount_fields: HashMap::from([
-            (("/".to_string(), "SOURCE".to_string()), "/dev/mapper/data".to_string()),
+            (
+                ("/".to_string(), "SOURCE".to_string()),
+                "/dev/mapper/data".to_string(),
+            ),
             (("/".to_string(), "FSTYPE".to_string()), "btrfs".to_string()),
             (("/".to_string(), "OPTIONS".to_string()), "rw".to_string()),
-            (("/home".to_string(), "SOURCE".to_string()), "/dev/mapper/data".to_string()),
-            (("/home".to_string(), "FSTYPE".to_string()), "btrfs".to_string()),
-            (("/home".to_string(), "OPTIONS".to_string()), "rw,subvol=home".to_string()),
+            (
+                ("/home".to_string(), "SOURCE".to_string()),
+                "/dev/mapper/data".to_string(),
+            ),
+            (
+                ("/home".to_string(), "FSTYPE".to_string()),
+                "btrfs".to_string(),
+            ),
+            (
+                ("/home".to_string(), "OPTIONS".to_string()),
+                "rw,subvol=home".to_string(),
+            ),
         ]),
         df: "Source Size Used Avail Use% Target\n/dev/mapper/data 100G 40G 60G 40% /\n".into(),
         ..World::default()

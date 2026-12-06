@@ -26,7 +26,11 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = terminal::disable_raw_mode();
-        let _ = execute!(std::io::stdout(), terminal::LeaveAlternateScreen, cursor::Show);
+        let _ = execute!(
+            std::io::stdout(),
+            terminal::LeaveAlternateScreen,
+            cursor::Show
+        );
         original_hook(info);
     }));
 
@@ -208,10 +212,16 @@ pub struct FormatState {
 }
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Screen {
     Main,
-    Inspect { report: InspectReport, scroll: u16 },
-    Actions { selected: usize },
+    Inspect {
+        report: InspectReport,
+        scroll: u16,
+    },
+    Actions {
+        selected: usize,
+    },
     Form(Form),
     Confirm {
         title: String,
@@ -377,7 +387,11 @@ impl<'a> App<'a> {
 
     pub fn action_items(&self) -> Vec<ActionItem> {
         let Some(device) = self.selected_device() else {
-            return vec![ActionItem::EditCrypttab, ActionItem::Format, ActionItem::Settings];
+            return vec![
+                ActionItem::EditCrypttab,
+                ActionItem::Format,
+                ActionItem::Settings,
+            ];
         };
         let mut items = vec![ActionItem::Inspect];
         if device.open != OpenState::Opened {
@@ -556,19 +570,13 @@ impl<'a> App<'a> {
                     screen = self.crypttab_form(None);
                 }
                 KeyCode::Char('e') => {
-                    let name = doc
-                        .entries()
-                        .get(*selected)
-                        .map(|entry| entry.name.clone());
+                    let name = doc.entries().get(*selected).map(|entry| entry.name.clone());
                     if let Some(name) = name {
                         screen = self.crypttab_form(Some(name));
                     }
                 }
                 KeyCode::Char('d') => {
-                    let name = doc
-                        .entries()
-                        .get(*selected)
-                        .map(|entry| entry.name.clone());
+                    let name = doc.entries().get(*selected).map(|entry| entry.name.clone());
                     if let Some(name) = name {
                         doc.remove(&name);
                         *dirty = true;
@@ -966,9 +974,12 @@ impl<'a> App<'a> {
     }
 
     fn crypttab_form(&self, name: Option<String>) -> Screen {
-        let existing = name
-            .as_deref()
-            .and_then(|name| CrypttabDocument::read(&self.ctx.crypttab_path).ok()?.find(name).cloned());
+        let existing = name.as_deref().and_then(|name| {
+            CrypttabDocument::read(&self.ctx.crypttab_path)
+                .ok()?
+                .find(name)
+                .cloned()
+        });
         Screen::Form(Form::new(
             match &existing {
                 Some(entry) => format!("Edit {}", entry.name),
@@ -980,7 +991,10 @@ impl<'a> App<'a> {
             vec![
                 FormField {
                     label: "name".into(),
-                    value: existing.as_ref().map(|e| e.name.clone()).unwrap_or_default(),
+                    value: existing
+                        .as_ref()
+                        .map(|e| e.name.clone())
+                        .unwrap_or_default(),
                     secret: false,
                 },
                 FormField {
@@ -1028,10 +1042,8 @@ impl<'a> App<'a> {
         let partitions = format_partitions(self.ctx.runner, self.ctx.fs);
         let selected = 0;
         let version = LuksVersion::Luks2;
-        let options = FormatOptions::defaults(
-            partitions.first().cloned().unwrap_or_default(),
-            version,
-        );
+        let options =
+            FormatOptions::defaults(partitions.first().cloned().unwrap_or_default(), version);
         Ok(Some(Screen::Format(FormatState {
             partitions,
             selected,
@@ -1050,12 +1062,9 @@ impl<'a> App<'a> {
     ) -> Result<Option<Screen>> {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => return Ok(Some(Screen::Main)),
-            KeyCode::Down | KeyCode::Char('j') => {
-                if !state.partitions.is_empty() {
-                    state.selected =
-                        (state.selected + 1).min(state.partitions.len() - 1);
-                    self.sync_format_device(state);
-                }
+            KeyCode::Down | KeyCode::Char('j') if !state.partitions.is_empty() => {
+                state.selected = (state.selected + 1).min(state.partitions.len() - 1);
+                self.sync_format_device(state);
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 state.selected = state.selected.saturating_sub(1);
@@ -1074,26 +1083,19 @@ impl<'a> App<'a> {
                 if out.success {
                     let bench = benchmark::parse(&out.stdout);
                     let rec = match state.version {
-                        LuksVersion::Luks2 => bench
-                            .argon2id
-                            .as_ref()
-                            .map(|argon| {
-                                benchmark::recommend_argon2id(
-                                    argon,
-                                    self.settings.target_unlock_secs,
-                                    None,
-                                    None,
-                                )
-                            }),
-                        LuksVersion::Luks1 => bench
-                            .pbkdf2_sha512
-                            .or(bench.pbkdf2_sha256)
-                            .map(|iters| {
-                                benchmark::recommend_pbkdf2(
-                                    iters,
-                                    self.settings.target_unlock_secs,
-                                )
-                            }),
+                        LuksVersion::Luks2 => bench.argon2id.as_ref().map(|argon| {
+                            benchmark::recommend_argon2id(
+                                argon,
+                                self.settings.target_unlock_secs,
+                                None,
+                                None,
+                            )
+                        }),
+                        LuksVersion::Luks1 => {
+                            bench.pbkdf2_sha512.or(bench.pbkdf2_sha256).map(|iters| {
+                                benchmark::recommend_pbkdf2(iters, self.settings.target_unlock_secs)
+                            })
+                        }
                     };
                     apply_recommendation(state, rec.clone());
                     state.benchmark = Some(bench);
@@ -1193,21 +1195,13 @@ impl<'a> App<'a> {
             FormPurpose::Unlock { target } => {
                 let key_file = form.value(0).trim();
                 let passphrase = form.value(1).as_bytes().to_vec();
-                let in_crypttab = crate::crypttab::find_by_name(&self.ctx.entries(), &target).is_some();
+                let in_crypttab =
+                    crate::crypttab::find_by_name(&self.ctx.entries(), &target).is_some();
                 let plan = if in_crypttab {
                     if key_file.is_empty() {
-                        actions::plan_open_with_secret(
-                            self.ctx,
-                            &target,
-                            None,
-                            Some(&passphrase),
-                        )?
+                        actions::plan_open_with_secret(self.ctx, &target, None, Some(&passphrase))?
                     } else {
-                        actions::plan_open(
-                            self.ctx,
-                            &target,
-                            Some(std::path::Path::new(key_file)),
-                        )?
+                        actions::plan_open(self.ctx, &target, Some(std::path::Path::new(key_file)))?
                     }
                 } else if key_file.is_empty() {
                     actions::plan_manual_open(self.ctx, &target, None, Some(&passphrase))?
@@ -1285,8 +1279,7 @@ impl<'a> App<'a> {
                 }))
             }
             FormPurpose::CrypttabEntry { original } => {
-                let mut doc = CrypttabDocument::read(&self.ctx.crypttab_path)
-                    .unwrap_or_default();
+                let mut doc = CrypttabDocument::read(&self.ctx.crypttab_path).unwrap_or_default();
                 if let Some(original) = &original {
                     doc.remove(original);
                 }
@@ -1302,17 +1295,15 @@ impl<'a> App<'a> {
                     dirty: true,
                 }))
             }
-            FormPurpose::FormatConfirm { options } => {
-                Ok(Some(Screen::Confirm {
-                    title: "Format device".into(),
-                    text: format!(
-                        "{}\nType 'FORMAT' to confirm.",
-                        actions::format_plan(&options).shell_line()
-                    ),
-                    typed: String::new(),
-                    action: ConfirmAction::Format { options },
-                }))
-            }
+            FormPurpose::FormatConfirm { options } => Ok(Some(Screen::Confirm {
+                title: "Format device".into(),
+                text: format!(
+                    "{}\nType 'FORMAT' to confirm.",
+                    actions::format_plan(&options).shell_line()
+                ),
+                typed: String::new(),
+                action: ConfirmAction::Format { options },
+            })),
         }
     }
 
@@ -1370,7 +1361,11 @@ impl<'a> App<'a> {
                 let output = plan.run(self.ctx.runner);
                 self.refresh();
                 Ok(self.message(
-                    if output.success { "wipe ok" } else { "wipe failed" },
+                    if output.success {
+                        "wipe ok"
+                    } else {
+                        "wipe failed"
+                    },
                     format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
                 ))
             }
@@ -1398,7 +1393,11 @@ impl<'a> App<'a> {
                 let output = plan.run(self.ctx.runner);
                 self.refresh();
                 Ok(self.message(
-                    if output.success { "mount ok" } else { "mount failed" },
+                    if output.success {
+                        "mount ok"
+                    } else {
+                        "mount failed"
+                    },
                     format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
                 ))
             }

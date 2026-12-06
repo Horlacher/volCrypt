@@ -20,9 +20,7 @@ impl CommandRunner for SystemRunner {
 
 fn run_command(program: &str, args: &[&str], stdin: Option<&[u8]>) -> CommandOutput {
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     if stdin.is_some() {
         cmd.stdin(Stdio::piped());
     } else {

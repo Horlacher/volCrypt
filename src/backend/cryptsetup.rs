@@ -203,7 +203,9 @@ fn parse_luks2(text: &str, header: &mut LuksHeader) {
         } else if in_tokens {
             if let Some((key, value)) = trimmed.split_once(':') {
                 if key.trim().parse::<u32>().is_ok() {
-                    header.tokens.push(format!("{}:{}", key.trim(), value.trim()));
+                    header
+                        .tokens
+                        .push(format!("{}:{}", key.trim(), value.trim()));
                 }
             }
         }
@@ -348,7 +350,10 @@ LUKS2 header:
         assert_eq!(header.label.as_deref(), Some("dump-one-label"));
         assert_eq!(header.cipher.as_deref(), Some("aes-xts-plain64"));
         assert_eq!(header.key_size.as_deref(), Some("256 bits"));
-        assert_eq!(header.pbkdf.as_deref(), Some("pbkdf2-sha512, 1000 iterations"));
+        assert_eq!(
+            header.pbkdf.as_deref(),
+            Some("pbkdf2-sha512, 1000 iterations")
+        );
         assert_eq!(header.keyslots.len(), 2);
         assert_eq!(header.keyslots[0].iterations, Some(1234));
     }

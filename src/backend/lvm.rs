@@ -64,7 +64,11 @@ pub fn vgs(runner: &dyn CommandRunner) -> Vec<String> {
 }
 
 /// Detect LUKS<->LVM stacking for an open mapper and its container.
-pub fn detect(runner: &dyn CommandRunner, mapper: Option<&str>, container: Option<&str>) -> LvmInfo {
+pub fn detect(
+    runner: &dyn CommandRunner,
+    mapper: Option<&str>,
+    container: Option<&str>,
+) -> LvmInfo {
     if let Some(mapper) = mapper {
         let pv_rows = pvs(runner);
         let matching: Vec<&PvRow> = pv_rows
@@ -88,8 +92,7 @@ pub fn detect(runner: &dyn CommandRunner, mapper: Option<&str>, container: Optio
 
     if let Some(container) = container {
         for lv in lvs(runner) {
-            if lv.lv_path == container
-                || container == format!("/dev/{}/{}", lv.vg_name, lv.lv_name)
+            if lv.lv_path == container || container == format!("/dev/{}/{}", lv.vg_name, lv.lv_name)
             {
                 return LvmInfo::LvmOnLuks {
                     lv_path: lv.lv_path,
@@ -146,6 +149,9 @@ mod tests {
     #[test]
     fn no_lvm_returns_none() {
         let runner = MockRunner::new();
-        assert_eq!(detect(&runner, Some("data"), Some("/dev/sda1")), LvmInfo::None);
+        assert_eq!(
+            detect(&runner, Some("data"), Some("/dev/sda1")),
+            LvmInfo::None
+        );
     }
 }

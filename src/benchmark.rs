@@ -34,11 +34,9 @@ pub fn parse(text: &str) -> Benchmark {
     let mut bench = Benchmark::default();
     for line in text.lines() {
         if line.contains("PBKDF2-sha256:") {
-            bench.pbkdf2_sha256 = number_after(line, "PBKDF2-sha256:")
-                .and_then(|n| n.parse().ok());
+            bench.pbkdf2_sha256 = number_after(line, "PBKDF2-sha256:").and_then(|n| n.parse().ok());
         } else if line.contains("PBKDF2-sha512:") {
-            bench.pbkdf2_sha512 = number_after(line, "PBKDF2-sha512:")
-                .and_then(|n| n.parse().ok());
+            bench.pbkdf2_sha512 = number_after(line, "PBKDF2-sha512:").and_then(|n| n.parse().ok());
         } else if line.contains("Argon2id:") {
             bench.argon2id = parse_argon2(line);
         } else if line.contains("Argon2i:") {
@@ -133,11 +131,10 @@ pub fn recommend_argon2id(
 /// Choose PBKDF2 iterations for a target unlock time.
 pub fn recommend_pbkdf2(iterations_per_sec: u64, target_secs: f64) -> Recommendation {
     let iterations = ((target_secs * iterations_per_sec as f64).round() as u64).max(1_000);
-    let estimated = if iterations_per_sec > 0 {
-        (iterations / iterations_per_sec).max(1)
-    } else {
-        0
-    };
+    let estimated = iterations
+        .checked_div(iterations_per_sec)
+        .map(|value| value.max(1))
+        .unwrap_or(0);
     let explanation = format!(
         "pbkdf2, {iterations} iterations -> ~{estimated}s on this CPU (target {target_secs}s)"
     );

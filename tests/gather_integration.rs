@@ -41,40 +41,42 @@ impl Fixture {
         let status = self.status.clone();
         let labels = self.labels.clone();
         let runner = MockRunner::new();
-        runner.on("cryptsetup", move |args, _| match args.first().map(String::as_str) {
-            Some("luksDump") => {
-                if let Some(dump) = &dump {
-                    return CommandOutput::ok(dump.clone());
+        runner.on("cryptsetup", move |args, _| {
+            match args.first().map(String::as_str) {
+                Some("luksDump") => {
+                    if let Some(dump) = &dump {
+                        return CommandOutput::ok(dump.clone());
+                    }
+                    let dev = args.get(1).map(String::as_str).unwrap_or("");
+                    if luks.contains_key(dev) {
+                        CommandOutput::ok("")
+                    } else {
+                        CommandOutput::fail(1, "not a LUKS device")
+                    }
                 }
-                let dev = args.get(1).map(String::as_str).unwrap_or("");
-                if luks.contains_key(dev) {
-                    CommandOutput::ok("")
-                } else {
-                    CommandOutput::fail(1, "not a LUKS device")
+                Some("luksUUID") => {
+                    let dev = args.get(1).map(String::as_str).unwrap_or("");
+                    match luks.get(dev) {
+                        Some(uuid) => CommandOutput::ok(format!("{uuid}\n")),
+                        None => CommandOutput::fail(1, "not a LUKS device"),
+                    }
                 }
+                Some("status") => {
+                    let mapper = args.get(1).map(String::as_str).unwrap_or("");
+                    match status.get(mapper) {
+                        Some(dev) => CommandOutput::ok(format!("  device: {dev}\n")),
+                        None => CommandOutput::fail(1, "not open"),
+                    }
+                }
+                Some("config") => {
+                    let dev = args.get(2).map(String::as_str).unwrap_or("");
+                    match labels.get(dev) {
+                        Some(label) => CommandOutput::ok(format!("{label}\n")),
+                        None => CommandOutput::fail(1, ""),
+                    }
+                }
+                _ => CommandOutput::fail(1, "unsupported"),
             }
-            Some("luksUUID") => {
-                let dev = args.get(1).map(String::as_str).unwrap_or("");
-                match luks.get(dev) {
-                    Some(uuid) => CommandOutput::ok(format!("{uuid}\n")),
-                    None => CommandOutput::fail(1, "not a LUKS device"),
-                }
-            }
-            Some("status") => {
-                let mapper = args.get(1).map(String::as_str).unwrap_or("");
-                match status.get(mapper) {
-                    Some(dev) => CommandOutput::ok(format!("  device: {dev}\n")),
-                    None => CommandOutput::fail(1, "not open"),
-                }
-            }
-            Some("config") => {
-                let dev = args.get(2).map(String::as_str).unwrap_or("");
-                match labels.get(dev) {
-                    Some(label) => CommandOutput::ok(format!("{label}\n")),
-                    None => CommandOutput::fail(1, ""),
-                }
-            }
-            _ => CommandOutput::fail(1, "unsupported"),
         });
 
         let open = self.open.clone();
@@ -141,7 +143,12 @@ fn row<'a>(devices: &'a [Device], name: &str) -> &'a Device {
     devices
         .iter()
         .find(|device| device.name == name || device.key == name)
-        .unwrap_or_else(|| panic!("row {name} not found in {:?}", devices.iter().map(|d| &d.name).collect::<Vec<_>>()))
+        .unwrap_or_else(|| {
+            panic!(
+                "row {name} not found in {:?}",
+                devices.iter().map(|d| &d.name).collect::<Vec<_>>()
+            )
+        })
 }
 
 #[test]
@@ -202,7 +209,10 @@ fn scenario_6_online_uuid_is_not_duplicated() {
     fx.parts = vec!["sda1".into()];
     fx.luks = HashMap::from([
         ("/dev/sda1".to_string(), "ABC-123".to_string()),
-        ("/dev/disk/by-uuid/ABC-123".to_string(), "ABC-123".to_string()),
+        (
+            "/dev/disk/by-uuid/ABC-123".to_string(),
+            "ABC-123".to_string(),
+        ),
     ]);
     fx.block = vec!["/dev/sda1".into(), "/dev/disk/by-uuid/ABC-123".into()];
     fx.links
@@ -240,7 +250,10 @@ fn scenario_8_valid_and_invalid_crypttab_rows() {
     fx.block = vec!["/dev/sda1".into(), "/dev/sda2".into()];
     let devices = gather(&mut fx);
     assert_eq!(devices.len(), 2);
-    assert!(matches!(row(&devices, "valid").header, HeaderProbe::Valid(_)));
+    assert!(matches!(
+        row(&devices, "valid").header,
+        HeaderProbe::Valid(_)
+    ));
     assert_eq!(row(&devices, "valid").uid.as_deref(), Some("UUID-V"));
     assert_eq!(row(&devices, "broken").header, HeaderProbe::Invalid);
 }
@@ -253,7 +266,10 @@ fn scenario_9_open_mapping_shows_opened() {
     fx.links
         .insert("/dev/disk/by-uuid/ABC-123".into(), "/dev/sda1".into());
     fx.luks = HashMap::from([
-        ("/dev/disk/by-uuid/ABC-123".to_string(), "ABC-123".to_string()),
+        (
+            "/dev/disk/by-uuid/ABC-123".to_string(),
+            "ABC-123".to_string(),
+        ),
         ("/dev/sda1".to_string(), "ABC-123".to_string()),
     ]);
     fx.block = vec!["/dev/disk/by-uuid/ABC-123".into()];
@@ -271,8 +287,7 @@ fn scenario_11_custom_mapper_regression() {
     fx.luks = HashMap::from([("/dev/sda2".to_string(), "ROOT-UUID-7".to_string())]);
     fx.parts = vec!["sda2".into()];
     fx.open = vec!["cryptroot".into()];
-    fx.status
-        .insert("cryptroot".into(), "/dev/sda2".into());
+    fx.status.insert("cryptroot".into(), "/dev/sda2".into());
     fx.block = vec!["/dev/sda2".into()];
     let devices = gather(&mut fx);
     assert_eq!(devices.len(), 1);
@@ -310,11 +325,15 @@ fn worker_count_does_not_change_results() {
     ];
     let (_dir, crypttab, runner, fs) = fx.build();
     let one = volcrypt::gather::gather_devices_workers(
-        &Context::new(&runner, &fs).with_crypttab(crypttab.clone()).with_workers(1),
+        &Context::new(&runner, &fs)
+            .with_crypttab(crypttab.clone())
+            .with_workers(1),
         1,
     );
     let four = volcrypt::gather::gather_devices_workers(
-        &Context::new(&runner, &fs).with_crypttab(crypttab).with_workers(4),
+        &Context::new(&runner, &fs)
+            .with_crypttab(crypttab)
+            .with_workers(4),
         4,
     );
     assert_eq!(one, four);

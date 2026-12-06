@@ -82,7 +82,8 @@ fn standalone_source_serializes_without_content() {
 }
 
 #[test]
-fn header_probe_variants_serialize_stably() {    assert_eq!(
+fn header_probe_variants_serialize_stably() {
+    assert_eq!(
         serde_json::to_value(HeaderProbe::Invalid).unwrap(),
         serde_json::json!({"state": "invalid"})
     );

@@ -77,7 +77,11 @@ pub fn resolve_device_spec(runner: &dyn CommandRunner, fs: &dyn FsProbe, spec: &
         }
     }
 
-    let link_dir = if kind == "UUID" { "by-uuid" } else { "by-label" };
+    let link_dir = if kind == "UUID" {
+        "by-uuid"
+    } else {
+        "by-label"
+    };
     let link = format!("/dev/disk/{link_dir}/{value}");
     if let Some(resolved) = fs.resolve_link(&link) {
         return resolved;

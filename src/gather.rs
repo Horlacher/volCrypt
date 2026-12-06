@@ -9,8 +9,8 @@ use anyhow::{bail, Result};
 use crate::backend::{cryptsetup, dmsetup, findmnt_df, lsblk, lvm, CommandRunner, FsProbe};
 use crate::crypttab::{self, resolve_device_spec};
 use crate::model::{
-    CrypttabEntry, Device, DeviceSource, FsInfo, HeaderProbe, InspectReport, KeyfileInfo, LuksHeader,
-    LvmInfo, MountPoint, OpenMode, OpenState,
+    CrypttabEntry, Device, DeviceSource, FsInfo, HeaderProbe, InspectReport, KeyfileInfo,
+    LuksHeader, LvmInfo, MountPoint, OpenMode, OpenState,
 };
 
 /// Shared access to the outside world plus the configured crypttab path.
@@ -96,10 +96,10 @@ pub fn build_device_index(
                 index.mapper_to_dev.insert(name.to_string(), device.clone());
                 index.dev_to_mapper.insert(device, name.to_string());
             }
-            "part" => {
-                if fstype == "crypto_LUKS" && !uuid.is_empty() {
-                    index.uuid_to_dev.insert(uuid.to_string(), format!("/dev/{name}"));
-                }
+            "part" if fstype == "crypto_LUKS" && !uuid.is_empty() => {
+                index
+                    .uuid_to_dev
+                    .insert(uuid.to_string(), format!("/dev/{name}"));
             }
             _ => {}
         }
@@ -210,7 +210,6 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
         ))
     });
     for (part, uuid) in probed.into_iter().flatten() {
-
         let mut matched = false;
         for mapped_device in crypttab_entries.values() {
             let mapped_device = match mapped_device.strip_prefix("UUID=") {
@@ -218,8 +217,8 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
                 None => mapped_device.clone(),
             };
             if ctx.fs.is_block_device(&mapped_device) {
-                let mapped_uuid = cryptsetup::luks_uuid(ctx.runner, &mapped_device)
-                    .unwrap_or_default();
+                let mapped_uuid =
+                    cryptsetup::luks_uuid(ctx.runner, &mapped_device).unwrap_or_default();
                 if mapped_uuid == uuid {
                     matched = true;
                     break;
@@ -458,14 +457,17 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         }
     }
 
-    if !in_crypttab && open == OpenState::Opened {
-        if device.as_deref().is_none_or(|d| d.starts_with("/dev/mapper/")) {
-            device = Some(
-                container
-                    .clone()
-                    .unwrap_or_else(|| format!("/dev/mapper/{mapping}")),
-            );
-        }
+    if !in_crypttab
+        && open == OpenState::Opened
+        && device
+            .as_deref()
+            .is_none_or(|d| d.starts_with("/dev/mapper/"))
+    {
+        device = Some(
+            container
+                .clone()
+                .unwrap_or_else(|| format!("/dev/mapper/{mapping}")),
+        );
     }
 
     let probe_dev = container.clone();
@@ -543,10 +545,7 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         },
         container: probe_dev,
         device_path: device.clone(),
-        crypttab: entries
-            .iter()
-            .find(|entry| entry.name == mapping)
-            .cloned(),
+        crypttab: entries.iter().find(|entry| entry.name == mapping).cloned(),
         mapper: (open == OpenState::Opened).then_some(mapping.clone()),
         open,
         header,

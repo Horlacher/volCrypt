@@ -190,9 +190,10 @@ pub struct MountPoint {
 }
 
 /// LUKS/LVM stacking context (display only).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LvmInfo {
+    #[default]
     None,
     /// The open mapper is an LVM PV; these volume groups sit on it.
     LuksOnLvm { vgs: Vec<String> },
@@ -204,12 +205,6 @@ pub enum LvmInfo {
         #[serde(skip_serializing_if = "Option::is_none")]
         lv: Option<String>,
     },
-}
-
-impl Default for LvmInfo {
-    fn default() -> Self {
-        LvmInfo::None
-    }
 }
 
 /// One row of the merged device list (the `luksList` model).

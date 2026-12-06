@@ -74,15 +74,8 @@ pub fn render_main(frame: &mut Frame, app: &App) {
         ],
     )
     .header(
-        Row::new([
-            "Device Path",
-            "Status",
-            "Mapping",
-            "Ctab",
-            "Header",
-            "UID",
-        ])
-        .style(Style::default().add_modifier(Modifier::BOLD)),
+        Row::new(["Device Path", "Status", "Mapping", "Ctab", "Header", "UID"])
+            .style(Style::default().add_modifier(Modifier::BOLD)),
     )
     .block(Block::default().borders(Borders::TOP))
     .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))

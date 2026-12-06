@@ -298,9 +298,8 @@ fn render_keys(
 ) {
     let area = frame.area();
     let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).split(area);
-    let backup_path = crate::actions::default_header_backup_path(
-        device.rsplit('/').next().unwrap_or(device),
-    );
+    let backup_path =
+        crate::actions::default_header_backup_path(device.rsplit('/').next().unwrap_or(device));
     let backup_note = if backup_exists {
         "header backup: present".to_string()
     } else {
@@ -332,12 +331,8 @@ fn render_keys(
                         slot.id.to_string(),
                         slot.kind.clone(),
                         slot.pbkdf.clone().unwrap_or_default(),
-                        slot.iterations
-                            .map(|v| v.to_string())
-                            .unwrap_or_default(),
-                        slot.memory_kib
-                            .map(|v| v.to_string())
-                            .unwrap_or_default(),
+                        slot.iterations.map(|v| v.to_string()).unwrap_or_default(),
+                        slot.memory_kib.map(|v| v.to_string()).unwrap_or_default(),
                         slot.threads.map(|v| v.to_string()).unwrap_or_default(),
                     ])
                 })
@@ -379,7 +374,12 @@ fn render_settings(frame: &mut Frame, app: &App) {
             &app.ctx.crypttab_path.to_string_lossy(),
             None,
         ),
-        field(app, "color", if settings.color { "on" } else { "off" }, None),
+        field(
+            app,
+            "color",
+            if settings.color { "on" } else { "off" },
+            None,
+        ),
         field(app, "df units", &settings.df_units, None),
         field(
             app,
