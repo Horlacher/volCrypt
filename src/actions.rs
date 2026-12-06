@@ -3,7 +3,7 @@
 //! then executed.
 
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _, Result};
@@ -448,7 +448,7 @@ pub fn create_random_keyfile(path: &Path) -> Result<PathBuf> {
 }
 
 pub fn default_header_backup_path(name: &str) -> PathBuf {
-    PathBuf::from("/etc/luks-headers").join(format!("{name}.bak"))
+    PathBuf::from("/var/backups/disk-headers").join(format!("{name}.bak"))
 }
 
 pub fn prepare_header_dir(path: &Path) -> Result<()> {
@@ -460,8 +460,24 @@ pub fn prepare_header_dir(path: &Path) -> Result<()> {
                 .mode(0o700)
                 .create(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
+            // An existing directory is not re-created, so check its mode too.
+            let mut perms = std::fs::metadata(parent)?.permissions();
+            perms.set_mode(0o700);
+            std::fs::set_permissions(parent, perms)
+                .with_context(|| format!("restricting {}", parent.display()))?;
         }
     }
+    Ok(())
+}
+
+/// A header backup contains key material: keep it root-only.
+pub fn restrict_header_backup(path: &Path) -> Result<()> {
+    let mut perms = std::fs::metadata(path)
+        .with_context(|| format!("reading {}", path.display()))?
+        .permissions();
+    perms.set_mode(0o600);
+    std::fs::set_permissions(path, perms)
+        .with_context(|| format!("restricting {}", path.display()))?;
     Ok(())
 }
 

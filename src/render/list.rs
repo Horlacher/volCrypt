@@ -14,7 +14,7 @@ pub fn render_main(frame: &mut Frame, app: &App) {
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(3),
-        Constraint::Length(3),
+        Constraint::Length(4),
     ])
     .split(area);
 
@@ -95,7 +95,7 @@ pub fn render_main(frame: &mut Frame, app: &App) {
             )
         })
         .unwrap_or_else(|| " (no device)".into());
-    let help = " ↑↓ move · Enter actions · i inspect · o unlock · l lock · k keys · p passphrase · h header · e crypttab · f format · / filter · S sort · R reverse · r refresh · q quit";
+    let help = " ↑↓ move · Enter actions · i inspect · o/u unlock · l lock · f format volume\n / filter · S sort · r refresh · F1 help · q quit";
     frame.render_widget(
         Paragraph::new(format!("{selected}\n{help}")).block(Block::default().borders(Borders::TOP)),
         chunks[2],

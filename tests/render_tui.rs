@@ -8,7 +8,7 @@ use ratatui::style::Color;
 use ratatui::Terminal;
 use tempfile::TempDir;
 
-use volcrypt::app::{App, Form, FormField, FormPurpose, Screen};
+use volcrypt::app::{ActionItem, App, Form, FormField, FormPurpose, Screen};
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
 use volcrypt::model::{
@@ -171,6 +171,7 @@ fn inspect_panel_renders_all_sections() {
             fstab: Vec::new(),
         },
         scroll: 0,
+        fstab_selected: 0,
     };
     let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
     terminal
@@ -210,6 +211,7 @@ fn secret_form_fields_are_masked() {
             target: "data".into(),
         },
         error: None,
+        note: None,
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -218,6 +220,11 @@ fn secret_form_fields_are_masked() {
     let text = render_to_text(&terminal);
     assert!(text.contains("•••••••"), "{text}");
     assert!(!text.contains("hunter2"), "{text}");
+    assert!(
+        !text.contains("Tab/↑↓ field"),
+        "single-field form shows field hint:\n{text}"
+    );
+    assert!(text.contains("Enter submit"), "{text}");
 }
 
 #[test]
@@ -237,6 +244,11 @@ fn actions_menu_is_context_sensitive() {
     assert!(text.contains("Inspect"));
     assert!(text.contains("Lock"));
     assert!(!text.contains("Unlock"), "unlock must be hidden when open");
+    assert!(
+        !text.contains("Format new LUKS"),
+        "format is a global action"
+    );
+    assert_eq!(app.action_items().last(), Some(&ActionItem::Wipe));
 }
 
 #[test]
@@ -258,6 +270,9 @@ fn crypttab_editor_shows_entries_and_dirty_marker() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
+    for column in ["Name", "Device", "Key file", "Options"] {
+        assert!(text.contains(column), "missing column {column}:\n{text}");
+    }
     assert!(text.contains("root"));
     assert!(text.contains("UUID=abc"));
     assert!(text.contains("[modified]"));
@@ -311,6 +326,73 @@ fn settings_screen_renders_values() {
     assert!(text.contains("target unlock"));
     assert!(text.contains("probe workers"));
     assert!(text.contains("crypttab"));
+}
+
+#[test]
+fn help_overlay_lists_commands() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Help { scroll: 0 };
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    for needle in [
+        "Commands",
+        "manage keys",
+        "format new volume",
+        "wipe all keys",
+        "F1 / ?",
+        "Esc close",
+    ] {
+        assert!(text.contains(needle), "missing {needle}:\n{text}");
+    }
+}
+
+#[test]
+fn smaller_dialog_does_not_keep_old_dialog_text() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Form(Form {
+        title: "BigDialog".into(),
+        fields: (0..8)
+            .map(|index| FormField {
+                label: format!("field {index}"),
+                value: String::new(),
+                secret: false,
+            })
+            .collect(),
+        focus: 0,
+        purpose: FormPurpose::Unlock {
+            target: "data".into(),
+        },
+        error: None,
+        note: None,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    assert!(render_to_text(&terminal).contains("BigDialog"));
+
+    app.screen = Screen::Message {
+        title: "Small".into(),
+        text: "done".into(),
+        next: None,
+    };
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(!text.contains("BigDialog"), "stale dialog text:\n{text}");
+    assert!(text.contains("done"), "{text}");
 }
 
 #[test]

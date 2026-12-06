@@ -148,8 +148,28 @@ fn header_backup_dir_is_private() {
     assert_eq!(mode, 0o700);
     assert_eq!(
         actions::default_header_backup_path("root"),
-        Path::new("/etc/luks-headers/root.bak")
+        Path::new("/var/backups/disk-headers/root.bak")
     );
+
+    // An existing directory is re-restricted, not trusted.
+    std::fs::set_permissions(
+        output.parent().unwrap(),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    actions::prepare_header_dir(&output).unwrap();
+    let mode = std::fs::metadata(output.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o700);
+
+    // Backup files contain key material and must end up 0600.
+    std::fs::write(&output, b"header").unwrap();
+    actions::restrict_header_backup(&output).unwrap();
+    let mode = std::fs::metadata(&output).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
 }
 
 #[test]

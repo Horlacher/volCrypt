@@ -62,7 +62,7 @@ sudo volcrypt inspect UUID=1234-abcd
 sudo volcrypt add-key /dev/sda1 --existing-key-file old.key --new-key-file new.key
 sudo volcrypt remove-key /dev/sda1 --key-file old.key --key-slot 1 --yes
 
-# header backup (default /etc/luks-headers/<name>.bak, mode 0700)
+# header backup (default /var/backups/disk-headers/<name>.bak, root-only)
 sudo volcrypt backup-header cryptroot
 
 # crypttab editing (backup written next to the file)
@@ -83,7 +83,7 @@ for chroots and tests.
 | `↑`/`↓`, `j`/`k` | move |
 | `Enter` | actions menu |
 | `i` | inspect |
-| `o` / `l` | unlock / lock |
+| `o` or `u` / `l` | unlock / lock |
 | `K` | key slots |
 | `p` | change passphrase |
 | `h` | header backup |
@@ -93,6 +93,7 @@ for chroots and tests.
 | `S` / `R` | cycle sort column / reverse |
 | `r` | re-probe |
 | `,` | settings |
+| `F1` / `?` | all commands |
 | `q` | quit |
 
 ## Safety model
@@ -102,7 +103,7 @@ for chroots and tests.
 - Restoring a header additionally requires `--i-know-this-device` and a
   device-path read-back.
 - Locking refuses while mounts are active; use `--lazy-unmount` or `--force`.
-- Header backups default to `/etc/luks-headers/` (root-only, mode `0700`).
+- Header backups default to `/var/backups/disk-headers/` (directory `0700`, files `0600`).
 - Re-encryption, resizing and SMART disk health are deliberately out of scope.
 
 ## Development

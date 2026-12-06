@@ -4,11 +4,13 @@
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table, TableState, Wrap,
+};
 use ratatui::Frame;
 
 use crate::actions;
-use crate::app::{App, Screen, SortColumn};
+use crate::app::{ActionItem, App, Screen, SortColumn};
 use crate::render::{centered_area, colored};
 
 pub fn render(frame: &mut Frame, app: &App) {
@@ -25,6 +27,7 @@ pub fn render(frame: &mut Frame, app: &App) {
         } => render_crypttab(frame, app, doc, *selected, *dirty),
         Screen::Format(state) => render_format(frame, app, state),
         Screen::Message { title, text, .. } => render_message(frame, app, title, text),
+        Screen::Help { scroll } => render_help(frame, app, *scroll),
         _ => {}
     }
 }
@@ -39,26 +42,43 @@ fn render_actions(frame: &mut Frame, app: &App, selected: usize) {
     let items = app.action_items();
     let area = centered_area(frame.area(), 56, 60);
     frame.render_widget(Clear, area);
+    let block = popup_block("Actions");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).split(inner);
     let entries: Vec<ListItem> = items
         .iter()
         .enumerate()
         .map(|(index, item)| {
+            let style = if matches!(item, ActionItem::Wipe) {
+                colored(app, Color::Red)
+            } else {
+                Style::default()
+            };
             ListItem::new(Line::from(vec![
                 Span::styled(format!(" {}. ", index + 1), colored(app, Color::DarkGray)),
-                Span::raw(item.label()),
+                Span::styled(item.label(), style),
             ]))
         })
         .collect();
     let list = List::new(entries)
-        .block(popup_block("Actions"))
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol("▶");
     let mut state = ratatui::widgets::ListState::default().with_selected(Some(selected));
-    frame.render_stateful_widget(list, area, &mut state);
+    frame.render_stateful_widget(list, chunks[0], &mut state);
+    frame.render_widget(
+        Paragraph::new(" Enter select · Esc back · 1-9 jump").style(colored(app, Color::DarkGray)),
+        chunks[1],
+    );
 }
 
 fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
-    let height = (form.fields.len() as u16 * 3 + 8).min(frame.area().height);
+    let note_lines = form
+        .note
+        .as_deref()
+        .map(|note| note.lines().count() as u16 + 1)
+        .unwrap_or(0);
+    let height = (form.fields.len() as u16 * 3 + note_lines + 8).min(frame.area().height);
     let area = centered_area(
         frame.area(),
         64,
@@ -66,6 +86,15 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
     );
     frame.render_widget(Clear, area);
     let mut lines = Vec::new();
+    if let Some(note) = &form.note {
+        for line in note.lines() {
+            lines.push(Line::from(Span::styled(
+                format!(" {line}"),
+                colored(app, Color::Yellow),
+            )));
+        }
+        lines.push(Line::from(""));
+    }
     for (index, field) in form.fields.iter().enumerate() {
         let focused = index == form.focus;
         let marker = if focused { "▶ " } else { "  " };
@@ -93,8 +122,13 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
             colored(app, Color::Red),
         )));
     }
+    let hint = if form.fields.len() > 1 {
+        " Tab/↑↓ field · Enter submit · Esc cancel"
+    } else {
+        " Enter submit · Esc cancel"
+    };
     lines.push(Line::from(Span::styled(
-        " Tab/↑↓ field · Enter submit · Esc cancel",
+        hint,
         colored(app, Color::DarkGray),
     )));
     frame.render_widget(
@@ -138,35 +172,54 @@ fn render_crypttab(
     dirty: bool,
 ) {
     let area = frame.area();
-    let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).split(area);
-    frame.render_widget(
-        Paragraph::new(format!(
-            " crypttab: {}{}\n a add · e edit · d delete · s save (backup first) · Esc back",
-            app.ctx.crypttab_path.display(),
-            if dirty { "  [modified]" } else { "" }
-        ))
-        .block(Block::default().borders(Borders::BOTTOM)),
-        chunks[0],
-    );
-    let items: Vec<ListItem> = doc
+    let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).split(area);
+    let rows: Vec<Row> = doc
         .entries()
         .iter()
         .map(|entry| {
-            ListItem::new(format!(
-                "{}\t{}\t{}\t{}",
-                entry.name,
-                entry.device,
-                entry.keyfile,
-                entry.options.join(",")
-            ))
+            let keyfile_style = if entry.keyfile.is_empty() || entry.keyfile == "-" {
+                colored(app, Color::DarkGray)
+            } else if app.ctx.fs.path_exists(&entry.keyfile) {
+                colored(app, Color::Green)
+            } else {
+                colored(app, Color::Red)
+            };
+            Row::new(vec![
+                Cell::from(entry.name.clone()),
+                Cell::from(entry.device.clone()),
+                Cell::from(entry.keyfile.clone()).style(keyfile_style),
+                Cell::from(entry.options.join(",")),
+            ])
         })
         .collect();
-    let list = List::new(items)
-        .block(Block::default().borders(Borders::ALL))
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
-        .highlight_symbol("▶ ");
-    let mut state = ratatui::widgets::ListState::default().with_selected(Some(selected));
-    frame.render_stateful_widget(list, chunks[1], &mut state);
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(16),
+            Constraint::Percentage(38),
+            Constraint::Percentage(22),
+            Constraint::Min(12),
+        ],
+    )
+    .header(
+        Row::new(["Name", "Device", "Key file", "Options"])
+            .style(Style::default().add_modifier(Modifier::BOLD)),
+    )
+    .block(Block::default().borders(Borders::ALL))
+    .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+    .highlight_symbol("▶ ");
+    let mut state = TableState::default().with_selected(Some(selected));
+    frame.render_stateful_widget(table, chunks[0], &mut state);
+    frame.render_widget(
+        Paragraph::new(format!(
+            " crypttab: {}{}\n a add · e/Enter edit · d delete · s save (backup first) · Esc back",
+            app.ctx.crypttab_path.display(),
+            if dirty { "  [modified]" } else { "" }
+        ))
+        .style(colored(app, Color::DarkGray))
+        .block(Block::default().borders(Borders::TOP)),
+        chunks[1],
+    );
 }
 
 fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) {
@@ -255,6 +308,81 @@ fn render_message(frame: &mut Frame, app: &App, title: &str, text: &str) {
             .block(popup_block(title))
             .wrap(Wrap { trim: false }),
         area,
+    );
+}
+
+const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Main",
+        &[
+            ("↑↓ / j k", "move"),
+            ("Enter", "actions"),
+            ("i", "inspect"),
+            ("o / u", "unlock"),
+            ("l", "lock"),
+            ("K", "manage keys"),
+            ("p", "change key"),
+            ("h", "backup header"),
+            ("e", "edit crypttab"),
+            ("f", "format new volume"),
+            ("/", "filter"),
+            ("S / R", "sort / reverse"),
+            ("r", "refresh"),
+            (",", "settings"),
+            ("F1 / ?", "this help"),
+            ("q", "quit"),
+        ],
+    ),
+    (
+        "Keys screen",
+        &[
+            ("a", "add key"),
+            ("c", "change key"),
+            ("r", "remove key"),
+            ("h", "backup header"),
+            ("w", "wipe all keys"),
+        ],
+    ),
+    (
+        "Dialogs",
+        &[
+            ("↑↓ / Tab", "field or list item"),
+            ("Enter", "submit / select"),
+            ("Esc", "cancel / back"),
+        ],
+    ),
+];
+
+fn render_help(frame: &mut Frame, app: &App, scroll: u16) {
+    let area = centered_area(frame.area(), 64, 90);
+    frame.render_widget(Clear, area);
+    let block = popup_block("Commands");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).split(inner);
+    let mut lines = Vec::new();
+    for &(title, entries) in HELP_SECTIONS {
+        lines.push(Line::from(Span::styled(
+            format!(" {title}"),
+            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+        )));
+        for &(key, desc) in entries {
+            lines.push(Line::from(vec![
+                Span::styled(format!("   {:<12}", key), colored(app, Color::Yellow)),
+                Span::raw(desc),
+            ]));
+        }
+        lines.push(Line::from(""));
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0)),
+        chunks[0],
+    );
+    frame.render_widget(
+        Paragraph::new(" Esc close · j/k scroll").style(colored(app, Color::DarkGray)),
+        chunks[1],
     );
 }
 

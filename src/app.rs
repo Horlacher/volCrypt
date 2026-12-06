@@ -13,7 +13,7 @@ use crate::benchmark;
 use crate::cli::{format_partitions, mapping_mounts};
 use crate::crypttab::CrypttabDocument;
 use crate::gather::{self, Context};
-use crate::model::{Device, InspectReport, LuksHeader, OpenState};
+use crate::model::{Device, HeaderProbe, InspectReport, LuksHeader, OpenState};
 
 #[derive(Debug, Clone, Default)]
 pub struct AppOptions {
@@ -172,6 +172,7 @@ pub struct Form {
     pub focus: usize,
     pub purpose: FormPurpose,
     pub error: Option<String>,
+    pub note: Option<String>,
 }
 
 impl Form {
@@ -182,7 +183,13 @@ impl Form {
             focus: 0,
             purpose,
             error: None,
+            note: None,
         }
+    }
+
+    fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
     }
 
     fn value(&self, index: usize) -> &str {
@@ -239,6 +246,7 @@ pub enum Screen {
     Inspect {
         report: InspectReport,
         scroll: u16,
+        fstab_selected: usize,
     },
     Actions {
         selected: usize,
@@ -263,6 +271,9 @@ pub enum Screen {
     },
     Format(FormatState),
     Settings,
+    Help {
+        scroll: u16,
+    },
     Message {
         title: String,
         text: String,
@@ -420,12 +431,9 @@ impl<'a> App<'a> {
 
     pub fn action_items(&self) -> Vec<ActionItem> {
         let Some(device) = self.selected_device() else {
-            return vec![
-                ActionItem::EditCrypttab,
-                ActionItem::Format,
-                ActionItem::Settings,
-            ];
+            return vec![ActionItem::EditCrypttab, ActionItem::Settings];
         };
+        let header_valid = matches!(device.header, HeaderProbe::Valid(_));
         let mut items = vec![ActionItem::Inspect];
         if device.open != OpenState::Opened {
             items.push(ActionItem::Unlock);
@@ -433,16 +441,15 @@ impl<'a> App<'a> {
         if device.open == OpenState::Opened {
             items.push(ActionItem::Lock);
         }
-        items.extend([
-            ActionItem::Keys,
-            ActionItem::ChangePassphrase,
-            ActionItem::BackupHeader,
-            ActionItem::RestoreHeader,
-            ActionItem::Wipe,
-            ActionItem::EditCrypttab,
-            ActionItem::Format,
-            ActionItem::Settings,
-        ]);
+        if header_valid {
+            // Key changes live in the keys screen; `p` stays as a shortcut.
+            items.extend([ActionItem::Keys, ActionItem::BackupHeader]);
+        }
+        // Restore and wipe stay available for a damaged header: they are the
+        // recovery path when the header cannot be read.
+        items.extend([ActionItem::RestoreHeader, ActionItem::EditCrypttab]);
+        items.push(ActionItem::Settings);
+        items.push(ActionItem::Wipe);
         items
     }
 
@@ -466,20 +473,29 @@ impl<'a> App<'a> {
                     screen = new_screen;
                 }
             }
-            Screen::Inspect { report, scroll } => match key.code {
+            Screen::Inspect {
+                report,
+                scroll,
+                fstab_selected,
+            } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => screen = Screen::Main,
                 KeyCode::Char('m') => {
-                    if let Some(entry) = report.fstab.first() {
+                    let entry = report
+                        .fstab
+                        .get(*fstab_selected)
+                        .or_else(|| report.fstab.first());
+                    if let Some(entry) = entry {
+                        let target = entry.target.clone();
+                        let spec = entry.spec.clone();
+                        let fstype = entry.fstype.clone();
+                        let options = entry.options.clone();
                         screen = Screen::Confirm {
                             title: "Mount".into(),
                             text: format!(
-                                "mount {} ({} {}, options {})\nType 'mount' to confirm.",
-                                entry.target, entry.spec, entry.fstype, entry.options
+                                "mount {target} ({spec} {fstype}, options {options})\nType 'mount' to confirm."
                             ),
                             typed: String::new(),
-                            action: ConfirmAction::Mount {
-                                target: entry.target.clone(),
-                            },
+                            action: ConfirmAction::Mount { target },
                         };
                     } else {
                         screen = Screen::Message {
@@ -488,6 +504,23 @@ impl<'a> App<'a> {
                             next: Some(Box::new(Screen::Main)),
                         };
                     }
+                }
+                KeyCode::Tab if !report.fstab.is_empty() => {
+                    *fstab_selected = (*fstab_selected + 1) % report.fstab.len();
+                }
+                KeyCode::BackTab if !report.fstab.is_empty() => {
+                    *fstab_selected =
+                        (*fstab_selected + report.fstab.len() - 1) % report.fstab.len();
+                }
+                KeyCode::Char('o') | KeyCode::Char('u')
+                    if report.device.open != OpenState::Opened =>
+                {
+                    let key = report.device.key.clone();
+                    screen = self.unlock_form(key);
+                }
+                KeyCode::Char('l') if report.device.open == OpenState::Opened => {
+                    let key = report.device.key.clone();
+                    screen = self.lock_screen(key);
                 }
                 KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
                 KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
@@ -560,6 +593,9 @@ impl<'a> App<'a> {
                 KeyCode::Char('a') => {
                     screen = self.add_key_form(device.clone());
                 }
+                KeyCode::Char('c') => {
+                    screen = self.change_key_form(device.clone());
+                }
                 KeyCode::Char('r') => {
                     let enabled = header
                         .as_ref()
@@ -615,7 +651,7 @@ impl<'a> App<'a> {
                 KeyCode::Char('a') => {
                     screen = self.crypttab_form(None);
                 }
-                KeyCode::Char('e') => {
+                KeyCode::Char('e') | KeyCode::Enter => {
                     let name = doc.entries().get(*selected).map(|entry| entry.name.clone());
                     if let Some(name) = name {
                         screen = self.crypttab_form(Some(name));
@@ -626,6 +662,12 @@ impl<'a> App<'a> {
                     if let Some(name) = name {
                         doc.remove(&name);
                         *dirty = true;
+                        let len = doc.entries().len();
+                        *selected = if len == 0 {
+                            0
+                        } else {
+                            (*selected).min(len - 1)
+                        };
                     }
                 }
                 KeyCode::Char('s') => {
@@ -710,6 +752,16 @@ impl<'a> App<'a> {
                 }
                 _ => {}
             },
+            Screen::Help { scroll } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::F(1) => {
+                    screen = Screen::Main
+                }
+                KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
+                KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+                KeyCode::PageDown => *scroll = scroll.saturating_add(10),
+                KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
+                _ => {}
+            },
             Screen::Message { next, .. } => {
                 let next = next.take().map(|screen| *screen).unwrap_or(Screen::Main);
                 screen = next;
@@ -759,7 +811,7 @@ impl<'a> App<'a> {
                 return Ok(Some(Screen::Actions { selected: 0 }));
             }
             KeyCode::Char('i') => return self.open_inspect(),
-            KeyCode::Char('o') => {
+            KeyCode::Char('o') | KeyCode::Char('u') => {
                 if let Some(key) = self.selected_key() {
                     return Ok(Some(self.unlock_form(key)));
                 }
@@ -789,6 +841,7 @@ impl<'a> App<'a> {
             KeyCode::Char('e') => return self.crypttab_screen(),
             KeyCode::Char('f') => return self.format_screen(),
             KeyCode::Char(',') => return Ok(Some(Screen::Settings)),
+            KeyCode::F(1) | KeyCode::Char('?') => return Ok(Some(Screen::Help { scroll: 0 })),
             _ => {}
         }
         Ok(None)
@@ -799,7 +852,11 @@ impl<'a> App<'a> {
             return Ok(None);
         };
         match gather::inspect_target(&self.context(), &device.key) {
-            Ok(report) => Ok(Some(Screen::Inspect { report, scroll: 0 })),
+            Ok(report) => Ok(Some(Screen::Inspect {
+                report,
+                scroll: 0,
+                fstab_selected: 0,
+            })),
             Err(err) => Ok(Some(self.message("inspect failed", err.to_string()))),
         }
     }
@@ -813,21 +870,26 @@ impl<'a> App<'a> {
     }
 
     fn activate(&mut self, item: ActionItem) -> Result<Option<Screen>> {
-        let Some(key) = self.selected_key() else {
-            return Ok(None);
-        };
         Ok(match item {
-            ActionItem::Inspect => self.open_inspect()?,
-            ActionItem::Unlock => Some(self.unlock_form(key)),
-            ActionItem::Lock => Some(self.lock_screen(key)),
-            ActionItem::Keys => Some(self.keys_screen(key)),
-            ActionItem::ChangePassphrase => Some(self.change_key_form(key)),
-            ActionItem::BackupHeader => Some(self.header_backup_form(key)),
-            ActionItem::RestoreHeader => Some(self.header_restore_form(key)),
-            ActionItem::Wipe => Some(self.wipe_form(key)),
-            ActionItem::EditCrypttab => self.crypttab_screen()?,
+            ActionItem::EditCrypttab => self.edit_crypttab()?,
             ActionItem::Format => self.format_screen()?,
             ActionItem::Settings => Some(Screen::Settings),
+            _ => {
+                let Some(key) = self.selected_key() else {
+                    return Ok(None);
+                };
+                match item {
+                    ActionItem::Inspect => self.open_inspect()?,
+                    ActionItem::Unlock => Some(self.unlock_form(key)),
+                    ActionItem::Lock => Some(self.lock_screen(key)),
+                    ActionItem::Keys => Some(self.keys_screen(key)),
+                    ActionItem::ChangePassphrase => Some(self.change_key_form(key)),
+                    ActionItem::BackupHeader => Some(self.header_backup_form(key)),
+                    ActionItem::RestoreHeader => Some(self.header_restore_form(key)),
+                    ActionItem::Wipe => Some(self.wipe_form(key)),
+                    _ => None,
+                }
+            }
         })
     }
 
@@ -954,25 +1016,42 @@ impl<'a> App<'a> {
                 device: device.clone(),
                 slot,
             },
-            vec![FormField {
-                label: "key file for an existing slot".into(),
-                value: String::new(),
-                secret: false,
-            }],
+            vec![
+                FormField {
+                    label: "key file (empty = passphrase)".into(),
+                    value: String::new(),
+                    secret: false,
+                },
+                FormField {
+                    label: "passphrase".into(),
+                    value: String::new(),
+                    secret: true,
+                },
+            ],
         ))
     }
 
     fn change_key_form(&self, device: String) -> Screen {
         Screen::Form(Form::new(
-            format!("Change passphrase for {device}"),
+            format!("Change key for {device}"),
             FormPurpose::ChangeKey {
                 device: device.clone(),
             },
             vec![
                 FormField {
+                    label: "current key file (empty = passphrase)".into(),
+                    value: String::new(),
+                    secret: false,
+                },
+                FormField {
                     label: "current passphrase".into(),
                     value: String::new(),
                     secret: true,
+                },
+                FormField {
+                    label: "new key file (empty = passphrase)".into(),
+                    value: String::new(),
+                    secret: false,
                 },
                 FormField {
                     label: "new passphrase".into(),
@@ -1032,17 +1111,24 @@ impl<'a> App<'a> {
     }
 
     fn wipe_form(&self, device: String) -> Screen {
-        Screen::Form(Form::new(
-            format!("Wipe all keys of {device}"),
-            FormPurpose::Wipe {
-                device: device.clone(),
-            },
-            vec![FormField {
-                label: "type the device path to confirm".into(),
-                value: String::new(),
-                secret: false,
-            }],
-        ))
+        Screen::Form(
+            Form::new(
+                format!("Wipe all keys of {device}"),
+                FormPurpose::Wipe {
+                    device: device.clone(),
+                },
+                vec![FormField {
+                    label: "type the device path to confirm".into(),
+                    value: String::new(),
+                    secret: false,
+                }],
+            )
+            .with_note(
+                "This erases every key slot: all passphrases and key files stop working. \
+                 The encrypted data stays on disk but becomes unreadable unless you have a \
+                 header backup. Back up the header first (h on the keys screen).",
+            ),
+        )
     }
 
     fn crypttab_form(&self, name: Option<String>) -> Screen {
@@ -1095,6 +1181,50 @@ impl<'a> App<'a> {
                 },
             ],
         ))
+    }
+
+    /// Edit the crypttab entry of the selected volume, or create one prefilled
+    /// from the volume when it is not in crypttab yet.
+    fn crypttab_form_for_device(&self, device: &Device) -> Screen {
+        if let Some(entry) = &device.crypttab {
+            return self.crypttab_form(Some(entry.name.clone()));
+        }
+        Screen::Form(Form::new(
+            format!("Add crypttab entry for {}", device.name),
+            FormPurpose::CrypttabEntry { original: None },
+            vec![
+                FormField {
+                    label: "name".into(),
+                    value: device.name.clone(),
+                    secret: false,
+                },
+                FormField {
+                    label: "device".into(),
+                    value: device
+                        .device_path
+                        .clone()
+                        .unwrap_or_else(|| device.key.clone()),
+                    secret: false,
+                },
+                FormField {
+                    label: "key file".into(),
+                    value: "-".into(),
+                    secret: false,
+                },
+                FormField {
+                    label: "options".into(),
+                    value: "luks".into(),
+                    secret: false,
+                },
+            ],
+        ))
+    }
+
+    fn edit_crypttab(&self) -> Result<Option<Screen>> {
+        match self.selected_device() {
+            Some(device) => Ok(Some(self.crypttab_form_for_device(device))),
+            None => self.crypttab_screen(),
+        }
     }
 
     fn crypttab_screen(&self) -> Result<Option<Screen>> {
@@ -1389,39 +1519,81 @@ impl<'a> App<'a> {
                 Ok(Some(screen))
             }
             FormPurpose::RemoveKey { device, slot } => {
-                let key = PathBuf::from(form.value(0));
-                let plan = actions::remove_key_plan(&device, &key, slot);
-                let output = plan.run(self.ctx.runner);
-                self.after_command("remove key", &plan.shell_line(), &output)
-            }
-            FormPurpose::ChangeKey { device } => {
-                let current = form.value(0);
-                let new = form.value(1);
-                let repeat = form.value(2);
-                if let Err(error) = validate_new_passphrase(new, repeat) {
+                let key_file = form.value(0).trim();
+                let passphrase = form.value(1);
+                let mut secrets = Vec::new();
+                let key = if !key_file.is_empty() {
+                    PathBuf::from(key_file)
+                } else if passphrase.is_empty() {
                     return Ok(Some(Screen::Form(Form {
-                        error: Some(error.into()),
+                        error: Some("provide a key file or passphrase for the slot".into()),
                         ..form
                     })));
-                }
-                let slot = form.value(3).trim().parse().ok();
-                let current_secret = std::sync::Arc::new(SecretFile::create(current.as_bytes())?);
-                let new_secret = std::sync::Arc::new(SecretFile::create(new.as_bytes())?);
-                let plan = actions::change_key_plan(
-                    &device,
-                    current_secret.path(),
-                    new_secret.path(),
-                    slot,
-                );
+                } else {
+                    let secret = std::sync::Arc::new(SecretFile::create(passphrase.as_bytes())?);
+                    let path = secret.path().to_path_buf();
+                    secrets.push(secret);
+                    path
+                };
+                let plan = actions::remove_key_plan(&device, &key, slot);
                 Ok(Some(Screen::Confirm {
-                    title: "Change passphrase".into(),
+                    title: format!("Remove key slot {slot}"),
+                    text: format!("{}\nType 'remove' to confirm.", plan.shell_line()),
+                    typed: String::new(),
+                    action: ConfirmAction::RunPlan {
+                        title: "remove key".into(),
+                        plan,
+                        token: "remove".into(),
+                        secrets,
+                    },
+                }))
+            }
+            FormPurpose::ChangeKey { device } => {
+                let current_file = form.value(0).trim();
+                let current_pass = form.value(1);
+                let new_file = form.value(2).trim();
+                let new_pass = form.value(3);
+                let repeat = form.value(4);
+                let slot = form.value(5).trim().parse().ok();
+
+                let mut secrets = Vec::new();
+                let current_key = if !current_file.is_empty() {
+                    PathBuf::from(current_file)
+                } else if current_pass.is_empty() {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some("provide the current key file or passphrase".into()),
+                        ..form
+                    })));
+                } else {
+                    let secret = std::sync::Arc::new(SecretFile::create(current_pass.as_bytes())?);
+                    let path = secret.path().to_path_buf();
+                    secrets.push(secret);
+                    path
+                };
+                let new_key = if !new_file.is_empty() {
+                    PathBuf::from(new_file)
+                } else {
+                    if let Err(error) = validate_new_passphrase(new_pass, repeat) {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some(error.into()),
+                            ..form
+                        })));
+                    }
+                    let secret = std::sync::Arc::new(SecretFile::create(new_pass.as_bytes())?);
+                    let path = secret.path().to_path_buf();
+                    secrets.push(secret);
+                    path
+                };
+                let plan = actions::change_key_plan(&device, &current_key, &new_key, slot);
+                Ok(Some(Screen::Confirm {
+                    title: "Change key".into(),
                     text: format!("{}\nType 'change' to confirm.", plan.shell_line()),
                     typed: String::new(),
                     action: ConfirmAction::RunPlan {
                         title: "change key".into(),
                         plan,
                         token: "change".into(),
-                        secrets: vec![current_secret, new_secret],
+                        secrets,
                     },
                 }))
             }
@@ -1430,6 +1602,11 @@ impl<'a> App<'a> {
                 actions::prepare_header_dir(&output)?;
                 let plan = actions::header_backup_plan(&device, &output);
                 let result = plan.run(self.ctx.runner);
+                if result.success {
+                    if let Err(err) = actions::restrict_header_backup(&output) {
+                        return Ok(Some(self.message("backup permissions", err.to_string())));
+                    }
+                }
                 self.after_command("backup header", &plan.shell_line(), &result)
             }
             FormPurpose::HeaderRestore { device } => {
@@ -1460,7 +1637,9 @@ impl<'a> App<'a> {
                 Ok(Some(Screen::Confirm {
                     title: "Wipe keys".into(),
                     text: format!(
-                        "This erases ALL key slots on {device}.\nType 'WIPE' to confirm."
+                        "This erases ALL key slots on {device}.\n\
+                         The data stays but becomes unreadable without a header backup.\n\
+                         Type 'WIPE' to confirm."
                     ),
                     typed: String::new(),
                     action: ConfirmAction::Wipe { device },

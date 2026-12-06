@@ -30,7 +30,11 @@ fn section(app: &App, title: &str) -> Line<'static> {
 
 pub fn render(frame: &mut Frame, app: &App) {
     match &app.screen {
-        Screen::Inspect { report, scroll } => render_inspect(frame, app, report, *scroll),
+        Screen::Inspect {
+            report,
+            scroll,
+            fstab_selected,
+        } => render_inspect(frame, app, report, *scroll, *fstab_selected),
         Screen::Keys {
             device,
             header,
@@ -49,7 +53,13 @@ pub fn render(frame: &mut Frame, app: &App) {
     }
 }
 
-fn render_inspect(frame: &mut Frame, app: &App, report: &crate::model::InspectReport, scroll: u16) {
+fn render_inspect(
+    frame: &mut Frame,
+    app: &App,
+    report: &crate::model::InspectReport,
+    scroll: u16,
+    fstab_selected: usize,
+) {
     let device = &report.device;
     let mut lines = vec![
         Line::from(Span::styled(
@@ -241,51 +251,105 @@ fn render_inspect(frame: &mut Frame, app: &App, report: &crate::model::InspectRe
     if !device.mounts.is_empty() {
         lines.push(section(app, "Mounts"));
         for mount in &device.mounts {
-            let df = mount
-                .df
-                .as_ref()
-                .map(|df| {
+            let (usage, style) = match &mount.df {
+                Some(df) => (
                     format!(
-                        " - {} used ({}) of {}, {} free",
+                        "{} used ({}) of {}, {} free",
                         df.used, df.percent, df.size, df.avail
-                    )
-                })
-                .unwrap_or_default();
-            lines.push(field(
-                app,
-                &mount.target,
-                &format!(
-                    "({}) {}{}",
-                    mount.fstype.as_deref().unwrap_or("?"),
-                    mount
-                        .label
-                        .as_deref()
-                        .map(|label| format!(" [{label}]"))
-                        .unwrap_or_default(),
-                    df
+                    ),
+                    usage_color(app, &df.percent),
                 ),
-                None,
-            ));
+                None => (String::new(), Style::default()),
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("    {:<20} : ", mount.target),
+                    colored(app, Color::DarkGray),
+                ),
+                Span::styled(
+                    format!(
+                        "{:<8} {}{}",
+                        mount.fstype.as_deref().unwrap_or("?"),
+                        mount
+                            .label
+                            .as_deref()
+                            .map(|label| format!("[{label}] "))
+                            .unwrap_or_default(),
+                        usage
+                    ),
+                    style,
+                ),
+            ]));
         }
     }
 
     if !report.fstab.is_empty() {
         lines.push(section(app, "fstab"));
-        for entry in &report.fstab {
-            lines.push(field(
-                app,
-                &entry.target,
-                &format!("{} {} {}", entry.spec, entry.fstype, entry.options),
-                None,
-            ));
+        for (index, entry) in report.fstab.iter().enumerate() {
+            let mounted = device
+                .mounts
+                .iter()
+                .any(|mount| mount.target == entry.target);
+            let selected = index == fstab_selected;
+            let marker = if selected { "▶" } else { " " };
+            let color = if selected {
+                Color::Cyan
+            } else if mounted {
+                Color::Green
+            } else {
+                Color::DarkGray
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  {marker} {:<18} : ", entry.target),
+                    colored(app, Color::DarkGray),
+                ),
+                Span::styled(
+                    format!("{} {} {}", entry.spec, entry.fstype, entry.options),
+                    colored(app, color),
+                ),
+            ]));
         }
     }
 
+    let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).split(frame.area());
     let paragraph = Paragraph::new(lines)
         .block(Block::default().title(" Inspect ").borders(Borders::ALL))
         .wrap(Wrap { trim: false })
         .scroll((scroll, 0));
-    frame.render_widget(paragraph, frame.area());
+    frame.render_widget(paragraph, chunks[0]);
+
+    let state_hint = match device.open {
+        OpenState::Opened => "l lock",
+        _ => "o/u unlock",
+    };
+    let mount_hint = if report.fstab.is_empty() {
+        ""
+    } else if report.fstab.len() > 1 {
+        " · Tab fstab · m mount"
+    } else {
+        " · m mount"
+    };
+    frame.render_widget(
+        Paragraph::new(format!(
+            " Esc back · j/k scroll · PgUp/PgDn · {state_hint}{mount_hint}"
+        ))
+        .style(colored(app, Color::DarkGray))
+        .block(Block::default().borders(Borders::TOP)),
+        chunks[1],
+    );
+}
+
+fn usage_color(app: &App, percent: &str) -> Style {
+    let value: u8 = percent.trim_end_matches('%').parse().unwrap_or(0);
+    let color = if value >= 90 {
+        Color::Red
+    } else if value >= 80 {
+        Color::Yellow
+    } else {
+        Color::Green
+    };
+    colored(app, color)
 }
 
 fn render_keys(
@@ -297,7 +361,12 @@ fn render_keys(
     backup_exists: bool,
 ) {
     let area = frame.area();
-    let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).split(area);
+    let chunks = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Min(3),
+        Constraint::Length(2),
+    ])
+    .split(area);
     let backup_path =
         crate::actions::default_header_backup_path(device.rsplit('/').next().unwrap_or(device));
     let backup_note = if backup_exists {
@@ -309,16 +378,13 @@ fn render_keys(
         )
     };
     frame.render_widget(
-        Paragraph::new(format!(
-            " Key slots: {device}\n {}\n a add key · r remove slot · w wipe all keys · Esc back",
-            backup_note
-        ))
-        .style(if backup_exists {
-            colored(app, Color::DarkGray)
-        } else {
-            colored(app, Color::Yellow)
-        })
-        .block(Block::default().borders(Borders::BOTTOM)),
+        Paragraph::new(format!(" Key slots: {device}\n {backup_note}"))
+            .style(if backup_exists {
+                colored(app, Color::DarkGray)
+            } else {
+                colored(app, Color::Yellow)
+            })
+            .block(Block::default().borders(Borders::BOTTOM)),
         chunks[0],
     );
     let rows: Vec<Row> = header
@@ -358,6 +424,12 @@ fn render_keys(
     .highlight_symbol("▶ ");
     let mut state = TableState::default().with_selected(Some(selected));
     frame.render_stateful_widget(table, chunks[1], &mut state);
+    frame.render_widget(
+        Paragraph::new(" a add · c change · r remove · h backup header · w wipe all · Esc back")
+            .style(colored(app, Color::DarkGray))
+            .block(Block::default().borders(Borders::TOP)),
+        chunks[2],
+    );
 }
 
 fn render_settings(frame: &mut Frame, app: &App) {
@@ -393,7 +465,7 @@ fn render_settings(frame: &mut Frame, app: &App) {
             " ←/→ target unlock · p crypttab path · c color · d df units · w workers · Esc back",
         ),
         Line::from(""),
-        Line::from(" In inspect: m mounts a matching fstab entry"),
+        Line::from(" In inspect: Tab selects an fstab entry, m mounts it"),
     ];
     frame.render_widget(
         Paragraph::new(lines).block(Block::default().borders(Borders::ALL)),
