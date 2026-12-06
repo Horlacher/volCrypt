@@ -304,7 +304,7 @@ fn render_keys(
         "header backup: present".to_string()
     } else {
         format!(
-            "WARNING: no header backup at {} - back it up first",
+            "WARNING: no header backup at {} - press h to back it up",
             backup_path.display()
         )
     };
@@ -368,12 +368,7 @@ fn render_settings(frame: &mut Frame, app: &App) {
             colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
-        field(
-            app,
-            "crypttab",
-            &app.ctx.crypttab_path.to_string_lossy(),
-            None,
-        ),
+        field(app, "crypttab", &app.crypttab_path.to_string_lossy(), None),
         field(
             app,
             "color",
@@ -394,7 +389,9 @@ fn render_settings(frame: &mut Frame, app: &App) {
             None,
         ),
         Line::from(""),
-        Line::from(" ←/→ target unlock · c color · d df units · w workers · Esc back"),
+        Line::from(
+            " ←/→ target unlock · p crypttab path · c color · d df units · w workers · Esc back",
+        ),
         Line::from(""),
         Line::from(" In inspect: m mounts a matching fstab entry"),
     ];

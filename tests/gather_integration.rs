@@ -338,3 +338,28 @@ fn worker_count_does_not_change_results() {
     );
     assert_eq!(one, four);
 }
+
+#[test]
+fn scenario_10_subprocess_offline_uuid() {
+    use std::process::Command;
+    let dir = TempDir::new().unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, "diskcrypt\tUUID=zzz-999\t-\t-\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args(["--crypttab", crypttab.to_str().unwrap(), "--json", "list"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let devices: Vec<Device> = serde_json::from_slice(&out.stdout).unwrap();
+    let device = devices
+        .iter()
+        .find(|device| device.name == "diskcrypt")
+        .expect("diskcrypt row");
+    assert_eq!(device.open, OpenState::Offline);
+    assert_eq!(device.uid.as_deref(), Some("zzz-999"));
+    assert!(device.device_path.is_none());
+}

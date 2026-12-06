@@ -1,7 +1,6 @@
 //! Scriptable, non-interactive command surface.
 
-use std::io::{IsTerminal, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _, Result};
@@ -83,6 +82,9 @@ pub enum Command {
         key_slot: u32,
         #[arg(long)]
         yes: bool,
+        /// Allow removing the last usable key slot.
+        #[arg(long)]
+        force: bool,
     },
     /// Erase all key slots (destructive).
     Wipe {
@@ -269,7 +271,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             passphrase_stdin,
         } => {
             let plan = plan_open_or_manual(ctx, name, key_file.as_deref(), *passphrase_stdin)?;
-            execute_or_preview(ctx.runner, &plan, cli.dry_run)?;
+            execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::Close {
             name,
@@ -277,14 +279,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             lazy_unmount,
         } => {
             let (steps, _mounts) = actions::plan_close(ctx, name, *force, *lazy_unmount)?;
-            if cli.dry_run {
-                for step in &steps {
-                    println!("# {}", step.label);
-                    println!("{}", step.plan.shell_line());
-                }
-            } else {
-                actions::run_steps(ctx.runner, &steps)?;
-            }
+            execute_steps_or_preview(ctx.runner, &steps, cli.dry_run, cli.json)?;
         }
         Command::AddKey {
             device,
@@ -294,13 +289,8 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
         } => {
             let device = actions::resolve_target_device(ctx, device)?;
             let steps = actions::add_key_steps(&device, existing_key_file, new_key_file, *key_slot);
-            if cli.dry_run {
-                for step in &steps {
-                    println!("# {}", step.label);
-                    println!("{}", step.plan.shell_line());
-                }
-            } else {
-                actions::run_steps(ctx.runner, &steps)?;
+            execute_steps_or_preview(ctx.runner, &steps, cli.dry_run, cli.json)?;
+            if !cli.dry_run && !cli.json {
                 println!("key added to {device}");
             }
         }
@@ -309,13 +299,17 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             key_file,
             key_slot,
             yes,
+            force,
         } => {
             if !*yes && !cli.dry_run {
                 bail!("refusing to remove a key without --yes");
             }
             let device = actions::resolve_target_device(ctx, device)?;
+            if !force && actions::enabled_slot_count(ctx.runner, &device) == Some(1) {
+                bail!("refusing to remove the last usable key slot; use --force");
+            }
             let plan = actions::remove_key_plan(&device, key_file, *key_slot);
-            execute_or_preview(ctx.runner, &plan, cli.dry_run)?;
+            execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::Wipe { device, confirm } => {
             let device = actions::resolve_target_device(ctx, device)?;
@@ -323,7 +317,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 bail!("confirmation '{confirm}' does not match the device path '{device}'");
             }
             let plan = actions::wipe_plan(&device);
-            execute_or_preview(ctx.runner, &plan, cli.dry_run)?;
+            execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::ChangeKey {
             device,
@@ -333,7 +327,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
         } => {
             let device = actions::resolve_target_device(ctx, device)?;
             let plan = actions::change_key_plan(&device, key_file, new_key_file, *key_slot);
-            execute_or_preview(ctx.runner, &plan, cli.dry_run)?;
+            execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::BackupHeader { device, output } => {
             let original = device.clone();
@@ -353,7 +347,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             if !cli.dry_run {
                 actions::prepare_header_dir(&output)?;
             }
-            execute_or_preview(ctx.runner, &plan, cli.dry_run)?;
+            execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::RestoreHeader {
             device,
@@ -377,7 +371,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 }
             }
             let plan = actions::header_restore_plan(&device, input);
-            execute_or_preview(ctx.runner, &plan, cli.dry_run)?;
+            execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::Crypttab { command } => run_crypttab(ctx, command, cli)?,
         Command::Format {
@@ -410,7 +404,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             }
             options.key_file = key_file.clone();
             if let Some(path) = create_keyfile {
-                options.key_file = Some(create_random_keyfile(path)?);
+                options.key_file = Some(actions::create_random_keyfile(path)?);
             }
             if *run_benchmark {
                 let bench = run_benchmark_raw(ctx.runner)?;
@@ -434,14 +428,12 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 };
             }
             let plan = actions::format_plan(&options);
-            println!(
-                "# {}",
-                plan.note.clone().unwrap_or_else(|| "format plan".into())
-            );
-            println!("{}", plan.shell_line());
-            if *yes && !cli.dry_run {
-                let output = plan.run(ctx.runner);
-                print_output(&output)?;
+            let execute = *yes && !cli.dry_run;
+            if !cli.json {
+                println!("# format plan");
+            }
+            execute_or_preview(ctx.runner, &plan, !execute, cli.json)?;
+            if execute {
                 if let Some(name) = write_crypttab {
                     let mut doc = if ctx.crypttab_path.exists() {
                         CrypttabDocument::read(&ctx.crypttab_path)?
@@ -459,29 +451,56 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                         options: vec!["luks".into()],
                     });
                     let backup = doc.save_with_backup(&ctx.crypttab_path)?;
-                    if let Some(backup) = backup {
-                        eprintln!(
-                            "backed up {} -> {}",
-                            ctx.crypttab_path.display(),
-                            backup.display()
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "crypttab_entry": name,
+                                "crypttab_path": ctx.crypttab_path,
+                                "backup": backup,
+                            }))?
                         );
+                    } else {
+                        if let Some(backup) = backup {
+                            eprintln!(
+                                "backed up {} -> {}",
+                                ctx.crypttab_path.display(),
+                                backup.display()
+                            );
+                        }
+                        println!("wrote crypttab entry '{name}'");
                     }
-                    println!("wrote crypttab entry '{name}'");
                 }
-            } else {
+            } else if !cli.json {
                 println!("(not executed; pass --yes to run)");
             }
         }
         Command::Benchmark => {
             let bench = run_benchmark_raw(ctx.runner)?;
-            println!("{}", serde_json::to_string_pretty(&bench)?);
-            if let Some(argon) = &bench.argon2id {
-                let rec = benchmark::recommend_argon2id(argon, 6.0, None, None);
-                println!("# argon2id recommendation: {}", recommendation_text(&rec));
-            }
-            if let Some(iters) = bench.pbkdf2_sha512 {
-                let rec = benchmark::recommend_pbkdf2(iters, 6.0);
-                println!("# pbkdf2 recommendation: {}", recommendation_text(&rec));
+            let argon = bench
+                .argon2id
+                .as_ref()
+                .map(|argon| benchmark::recommend_argon2id(argon, 6.0, None, None));
+            let pbkdf2 = bench
+                .pbkdf2_sha512
+                .map(|iters| benchmark::recommend_pbkdf2(iters, 6.0));
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "benchmark": bench,
+                        "argon2id": argon,
+                        "pbkdf2": pbkdf2,
+                    }))?
+                );
+            } else {
+                println!("{}", serde_json::to_string_pretty(&bench)?);
+                if let Some(rec) = &argon {
+                    println!("# argon2id recommendation: {}", recommendation_text(rec));
+                }
+                if let Some(rec) = &pbkdf2 {
+                    println!("# pbkdf2 recommendation: {}", recommendation_text(rec));
+                }
             }
         }
         Command::Completions { shell } => {
@@ -503,23 +522,6 @@ fn recommendation_text(rec: &benchmark::Recommendation) -> String {
         benchmark::Recommendation::Argon2id { explanation, .. }
         | benchmark::Recommendation::Pbkdf2 { explanation, .. } => explanation.clone(),
     }
-}
-
-fn create_random_keyfile(path: &Path) -> Result<PathBuf> {
-    let mut random = [0u8; 64];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(&random)?;
-    Ok(path.to_path_buf())
 }
 
 fn run_benchmark_raw(runner: &dyn CommandRunner) -> Result<benchmark::Benchmark> {
@@ -623,18 +625,119 @@ fn read_passphrase(stdin_only: bool, prompt: &str) -> Result<Vec<u8>> {
     Ok(buffer)
 }
 
-fn execute_or_preview(runner: &dyn CommandRunner, plan: &CommandPlan, dry_run: bool) -> Result<()> {
+fn plan_value(
+    plan: &CommandPlan,
+    dry_run: bool,
+    output: Option<&crate::backend::CommandOutput>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "program": plan.program,
+        "args": plan.args,
+        "command": plan.shell_line(),
+        "note": plan.note,
+        "dry_run": dry_run,
+        "executed": output.is_some(),
+        "success": output.map(|output| output.success),
+        "stdout": output.map(|output| output.stdout.trim()),
+        "stderr": output.map(|output| output.stderr.trim()),
+    })
+}
+
+fn execute_or_preview(
+    runner: &dyn CommandRunner,
+    plan: &CommandPlan,
+    dry_run: bool,
+    json: bool,
+) -> Result<()> {
     if let Some(note) = &plan.note {
-        for line in note.lines() {
-            eprintln!("{line}");
+        if !json {
+            for line in note.lines() {
+                eprintln!("{line}");
+            }
         }
     }
-    println!("{}", plan.shell_line());
     if dry_run {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&plan_value(plan, true, None))?
+            );
+        } else {
+            println!("{}", plan.shell_line());
+        }
         return Ok(());
     }
     let output = plan.run(runner);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&plan_value(plan, false, Some(&output)))?
+        );
+        if !output.success {
+            bail!("command failed with status {:?}", output.code);
+        }
+        return Ok(());
+    }
+    println!("{}", plan.shell_line());
     print_output(&output)
+}
+
+fn steps_value(
+    steps: &[actions::PlanStep],
+    dry_run: bool,
+    results: Option<&[(String, crate::backend::CommandOutput)]>,
+) -> serde_json::Value {
+    let steps: Vec<serde_json::Value> = steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            let output = results
+                .and_then(|results| results.get(index))
+                .map(|(_, output)| output);
+            serde_json::json!({
+                "label": step.label,
+                "program": step.plan.program,
+                "args": step.plan.args,
+                "command": step.plan.shell_line(),
+                "dry_run": dry_run,
+                "executed": output.is_some(),
+                "success": output.map(|output| output.success),
+                "stdout": output.map(|output| output.stdout.trim()),
+                "stderr": output.map(|output| output.stderr.trim()),
+            })
+        })
+        .collect();
+    serde_json::json!({ "steps": steps })
+}
+
+fn execute_steps_or_preview(
+    runner: &dyn CommandRunner,
+    steps: &[actions::PlanStep],
+    dry_run: bool,
+    json: bool,
+) -> Result<()> {
+    if dry_run {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&steps_value(steps, true, None))?
+            );
+        } else {
+            for step in steps {
+                println!("# {}", step.label);
+                println!("{}", step.plan.shell_line());
+            }
+        }
+        return Ok(());
+    }
+    let results = actions::run_steps(runner, steps)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&steps_value(steps, false, Some(&results)))?
+        );
+    }
+    Ok(())
 }
 
 fn print_output(output: &crate::backend::CommandOutput) -> Result<()> {
@@ -977,16 +1080,20 @@ fn run_crypttab(ctx: &Context<'_>, command: &CrypttabCommand, cli: &Cli) -> Resu
     };
     match command {
         CrypttabCommand::List => {
-            for entry in doc.entries() {
-                let options = if entry.options.is_empty() {
-                    String::new()
-                } else {
-                    format!("\t{}", entry.options.join(","))
-                };
-                println!(
-                    "{}\t{}\t{}{}",
-                    entry.name, entry.device, entry.keyfile, options
-                );
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&doc.entries())?);
+            } else {
+                for entry in doc.entries() {
+                    let options = if entry.options.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\t{}", entry.options.join(","))
+                    };
+                    println!(
+                        "{}\t{}\t{}{}",
+                        entry.name, entry.device, entry.keyfile, options
+                    );
+                }
             }
         }
         CrypttabCommand::Add {
@@ -1001,38 +1108,46 @@ fn run_crypttab(ctx: &Context<'_>, command: &CrypttabCommand, cli: &Cli) -> Resu
                 keyfile: keyfile.clone(),
                 options: crypttab::parse_options(options),
             });
-            if cli.dry_run {
-                print!("{}", doc.serialize());
-            } else {
-                let backup = doc.save_with_backup(&ctx.crypttab_path)?;
-                if let Some(backup) = backup {
-                    eprintln!(
-                        "backed up {} -> {}",
-                        ctx.crypttab_path.display(),
-                        backup.display()
-                    );
-                }
-                println!("updated {}", ctx.crypttab_path.display());
-            }
+            save_crypttab(ctx, &doc, cli)?;
         }
         CrypttabCommand::Remove { name } => {
             if !doc.remove(name) {
                 bail!("no entry named '{name}'");
             }
-            if cli.dry_run {
-                print!("{}", doc.serialize());
-            } else {
-                let backup = doc.save_with_backup(&ctx.crypttab_path)?;
-                if let Some(backup) = backup {
-                    eprintln!(
-                        "backed up {} -> {}",
-                        ctx.crypttab_path.display(),
-                        backup.display()
-                    );
-                }
-                println!("updated {}", ctx.crypttab_path.display());
-            }
+            save_crypttab(ctx, &doc, cli)?;
         }
+    }
+    Ok(())
+}
+
+fn save_crypttab(ctx: &Context<'_>, doc: &CrypttabDocument, cli: &Cli) -> Result<()> {
+    if cli.dry_run {
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&doc.entries())?);
+        } else {
+            print!("{}", doc.serialize());
+        }
+        return Ok(());
+    }
+    let backup = doc.save_with_backup(&ctx.crypttab_path)?;
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "crypttab_path": ctx.crypttab_path,
+                "backup": backup,
+                "entries": doc.entries(),
+            }))?
+        );
+    } else {
+        if let Some(backup) = backup {
+            eprintln!(
+                "backed up {} -> {}",
+                ctx.crypttab_path.display(),
+                backup.display()
+            );
+        }
+        println!("updated {}", ctx.crypttab_path.display());
     }
     Ok(())
 }

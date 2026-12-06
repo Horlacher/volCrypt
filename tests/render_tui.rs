@@ -282,6 +282,7 @@ fn format_wizard_shows_plan_and_partitions() {
         options,
         recommendation: None,
         benchmark: None,
+        warning: None,
         error: None,
     });
     let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();

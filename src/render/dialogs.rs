@@ -205,6 +205,12 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
             colored(app, Color::Green),
         )));
     }
+    if let Some(warning) = &state.warning {
+        lines.push(Line::from(Span::styled(
+            format!(" warning: {warning}"),
+            colored(app, Color::Yellow),
+        )));
+    }
     if let Some(error) = &state.error {
         lines.push(Line::from(Span::styled(
             format!(" error: {error}"),
@@ -213,7 +219,7 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        " ↑↓ partition · 1 LUKS1 · 2 LUKS2 · b benchmark · Enter confirm · Esc cancel",
+        " ↑↓ partition · 1 LUKS1 · 2 LUKS2 · b benchmark · K keyfile · m memory · t time · i iterations · Enter confirm · Esc cancel",
         colored(app, Color::DarkGray),
     )));
     frame.render_widget(

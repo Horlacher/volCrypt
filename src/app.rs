@@ -160,6 +160,8 @@ pub enum FormPurpose {
     HeaderRestore { device: String },
     Wipe { device: String },
     CrypttabEntry { original: Option<String> },
+    SettingsCrypttab,
+    FormatKeyfile { state: Box<FormatState> },
     FormatConfirm { options: FormatOptions },
 }
 
@@ -193,11 +195,29 @@ impl Form {
 
 #[derive(Debug, Clone)]
 pub enum ConfirmAction {
-    ForceClose { mapping: String, force: bool },
-    Wipe { device: String },
-    RestoreHeader { device: String, input: PathBuf },
-    Mount { target: String },
-    Format { options: FormatOptions },
+    ForceClose {
+        mapping: String,
+        force: bool,
+    },
+    RunPlan {
+        title: String,
+        plan: crate::actions::CommandPlan,
+        token: String,
+        secrets: Vec<std::sync::Arc<SecretFile>>,
+    },
+    Wipe {
+        device: String,
+    },
+    RestoreHeader {
+        device: String,
+        input: PathBuf,
+    },
+    Mount {
+        target: String,
+    },
+    Format {
+        options: FormatOptions,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -208,6 +228,7 @@ pub struct FormatState {
     pub options: FormatOptions,
     pub recommendation: Option<benchmark::Recommendation>,
     pub benchmark: Option<benchmark::Benchmark>,
+    pub warning: Option<String>,
     pub error: Option<String>,
 }
 
@@ -293,6 +314,7 @@ pub struct App<'a> {
     pub screen: Screen,
     pub status: String,
     pub settings: Settings,
+    pub crypttab_path: PathBuf,
 }
 
 impl<'a> App<'a> {
@@ -307,6 +329,7 @@ impl<'a> App<'a> {
             sort_desc: false,
             screen: Screen::Main,
             status: String::new(),
+            crypttab_path: ctx.crypttab_path.clone(),
             settings: Settings {
                 color: std::env::var_os("NO_COLOR").is_none(),
                 ..Settings::default()
@@ -314,8 +337,18 @@ impl<'a> App<'a> {
         }
     }
 
+    fn context(&self) -> Context<'_> {
+        Context {
+            runner: self.ctx.runner,
+            fs: self.ctx.fs,
+            crypttab_path: self.crypttab_path.clone(),
+            fstab_path: self.ctx.fstab_path.clone(),
+            workers: self.settings.worker_count,
+        }
+    }
+
     pub fn refresh(&mut self) {
-        self.devices = gather::gather_devices_workers(self.ctx, self.settings.worker_count);
+        self.devices = gather::gather_devices_workers(&self.context(), self.settings.worker_count);
         self.clamp_selection();
     }
 
@@ -528,13 +561,26 @@ impl<'a> App<'a> {
                     screen = self.add_key_form(device.clone());
                 }
                 KeyCode::Char('r') => {
+                    let enabled = header
+                        .as_ref()
+                        .map(|header| header.enabled_slots().len())
+                        .unwrap_or(0);
                     let slot = header
                         .as_ref()
                         .and_then(|h| h.keyslots.get(*selected))
                         .map(|slot| slot.id);
-                    if let Some(slot) = slot {
+                    if enabled <= 1 {
+                        screen = Screen::Message {
+                            title: "refusing to remove the last key".into(),
+                            text: "This is the only usable key slot. Add another key first.".into(),
+                            next: Some(Box::new(Screen::Main)),
+                        };
+                    } else if let Some(slot) = slot {
                         screen = self.remove_key_form(device.clone(), slot);
                     }
+                }
+                KeyCode::Char('h') => {
+                    screen = self.header_backup_form(device.clone());
                 }
                 KeyCode::Char('w') => {
                     screen = self.wipe_form(device.clone());
@@ -584,16 +630,16 @@ impl<'a> App<'a> {
                 }
                 KeyCode::Char('s') => {
                     let warnings = crypttab_warnings(self.ctx, doc);
-                    match doc.save_with_backup(&self.ctx.crypttab_path) {
+                    match doc.save_with_backup(&self.crypttab_path) {
                         Ok(backup) => {
                             *dirty = false;
                             let mut text = match backup {
                                 Some(path) => format!(
                                     "Saved {}. Backup: {}",
-                                    self.ctx.crypttab_path.display(),
+                                    self.crypttab_path.display(),
                                     path.display()
                                 ),
-                                None => format!("Saved {}", self.ctx.crypttab_path.display()),
+                                None => format!("Saved {}", self.crypttab_path.display()),
                             };
                             if !warnings.is_empty() {
                                 text.push_str("\nWarnings:\n");
@@ -634,6 +680,17 @@ impl<'a> App<'a> {
                 }
                 KeyCode::Right | KeyCode::Char('+') => {
                     self.settings.target_unlock_secs += 1.0;
+                }
+                KeyCode::Char('p') => {
+                    screen = Screen::Form(Form::new(
+                        "crypttab path",
+                        FormPurpose::SettingsCrypttab,
+                        vec![FormField {
+                            label: "path".into(),
+                            value: self.crypttab_path.to_string_lossy().into_owned(),
+                            secret: false,
+                        }],
+                    ));
                 }
                 KeyCode::Char('c') => self.settings.color = !self.settings.color,
                 KeyCode::Char('w') => {
@@ -741,7 +798,7 @@ impl<'a> App<'a> {
         let Some(device) = self.selected_device() else {
             return Ok(None);
         };
-        match gather::inspect_target(self.ctx, &device.key) {
+        match gather::inspect_target(&self.context(), &device.key) {
             Ok(report) => Ok(Some(Screen::Inspect { report, scroll: 0 })),
             Err(err) => Ok(Some(self.message("inspect failed", err.to_string()))),
         }
@@ -800,7 +857,7 @@ impl<'a> App<'a> {
         let force = !mounts.is_empty();
         let text = if force {
             format!(
-                "Active mounts: {}\nType 'force' to close anyway (or unmount first).",
+                "Active mounts: {}\nType 'lazy' to lazy-unmount first, or 'force' to close anyway.",
                 mounts.join(", ")
             )
         } else {
@@ -840,7 +897,7 @@ impl<'a> App<'a> {
     }
 
     fn keys_screen(&self, device: String) -> Screen {
-        let header = match gather::inspect_target(self.ctx, &device) {
+        let header = match gather::inspect_target(&self.context(), &device) {
             Ok(report) => report.device.header.header().cloned(),
             Err(err) => return self.message("key probe failed", err.to_string()),
         };
@@ -867,9 +924,19 @@ impl<'a> App<'a> {
                     secret: false,
                 },
                 FormField {
-                    label: "new key file".into(),
+                    label: "new key file (empty = passphrase)".into(),
                     value: String::new(),
                     secret: false,
+                },
+                FormField {
+                    label: "new passphrase".into(),
+                    value: String::new(),
+                    secret: true,
+                },
+                FormField {
+                    label: "repeat new passphrase".into(),
+                    value: String::new(),
+                    secret: true,
                 },
                 FormField {
                     label: "slot (empty = next)".into(),
@@ -903,14 +970,19 @@ impl<'a> App<'a> {
             },
             vec![
                 FormField {
-                    label: "current key file".into(),
+                    label: "current passphrase".into(),
                     value: String::new(),
-                    secret: false,
+                    secret: true,
                 },
                 FormField {
-                    label: "new key file".into(),
+                    label: "new passphrase".into(),
                     value: String::new(),
-                    secret: false,
+                    secret: true,
+                },
+                FormField {
+                    label: "repeat new passphrase".into(),
+                    value: String::new(),
+                    secret: true,
                 },
                 FormField {
                     label: "slot (empty = auto)".into(),
@@ -975,7 +1047,7 @@ impl<'a> App<'a> {
 
     fn crypttab_form(&self, name: Option<String>) -> Screen {
         let existing = name.as_deref().and_then(|name| {
-            CrypttabDocument::read(&self.ctx.crypttab_path)
+            CrypttabDocument::read(&self.crypttab_path)
                 .ok()?
                 .find(name)
                 .cloned()
@@ -1026,8 +1098,8 @@ impl<'a> App<'a> {
     }
 
     fn crypttab_screen(&self) -> Result<Option<Screen>> {
-        let doc = if self.ctx.crypttab_path.exists() {
-            CrypttabDocument::read(&self.ctx.crypttab_path)?
+        let doc = if self.crypttab_path.exists() {
+            CrypttabDocument::read(&self.crypttab_path)?
         } else {
             CrypttabDocument::default()
         };
@@ -1044,6 +1116,14 @@ impl<'a> App<'a> {
         let version = LuksVersion::Luks2;
         let options =
             FormatOptions::defaults(partitions.first().cloned().unwrap_or_default(), version);
+        let warning = partitions.first().and_then(|device| {
+            crate::backend::lsblk::fs_identity(self.ctx.runner, device).map(|fs| {
+                format!(
+                    "{device} looks used ({}) - formatting destroys it",
+                    fs.fstype
+                )
+            })
+        });
         Ok(Some(Screen::Format(FormatState {
             partitions,
             selected,
@@ -1051,6 +1131,7 @@ impl<'a> App<'a> {
             options,
             recommendation: None,
             benchmark: None,
+            warning,
             error: None,
         })))
     }
@@ -1077,6 +1158,44 @@ impl<'a> App<'a> {
             KeyCode::Char('2') => {
                 state.version = LuksVersion::Luks2;
                 self.sync_format_options(state);
+            }
+            KeyCode::Char('K') => {
+                let name = state.options.device.rsplit('/').next().unwrap_or("luks");
+                return Ok(Some(Screen::Form(Form::new(
+                    "Create keyfile",
+                    FormPurpose::FormatKeyfile {
+                        state: Box::new(state.clone()),
+                    },
+                    vec![FormField {
+                        label: "keyfile path".into(),
+                        value: format!("/etc/luks-keys/{name}.key"),
+                        secret: false,
+                    }],
+                ))));
+            }
+            KeyCode::Char('m') => {
+                if let FormatPbkdf::Argon2id { memory_kib, .. } = &mut state.options.pbkdf {
+                    *memory_kib = match *memory_kib {
+                        262_144 => 524_288,
+                        524_288 => 1_048_576,
+                        1_048_576 => 2_097_152,
+                        _ => 262_144,
+                    };
+                }
+            }
+            KeyCode::Char('t') => {
+                if let FormatPbkdf::Argon2id { time_cost, .. } = &mut state.options.pbkdf {
+                    *time_cost = if *time_cost >= 8 { 1 } else { *time_cost + 1 };
+                }
+            }
+            KeyCode::Char('i') => {
+                if let FormatPbkdf::Pbkdf2 { iterations } = &mut state.options.pbkdf {
+                    *iterations = if *iterations >= 1_000_000 {
+                        50_000
+                    } else {
+                        *iterations * 2
+                    };
+                }
             }
             KeyCode::Char('b') => {
                 let out = self.ctx.runner.run("cryptsetup", &["benchmark"]);
@@ -1130,6 +1249,12 @@ impl<'a> App<'a> {
     fn sync_format_device(&self, state: &mut FormatState) {
         if let Some(device) = state.partitions.get(state.selected) {
             state.options.device = device.clone();
+            state.warning = crate::backend::lsblk::fs_identity(self.ctx.runner, device).map(|fs| {
+                format!(
+                    "{device} looks used ({}) - formatting destroys it",
+                    fs.fstype
+                )
+            });
         }
     }
 
@@ -1213,15 +1338,55 @@ impl<'a> App<'a> {
                         None,
                     )?
                 };
-                let output = plan.run(self.ctx.runner);
-                self.after_command("unlock", &plan.shell_line(), &output)
+                Ok(Some(Screen::Confirm {
+                    title: "Unlock".into(),
+                    text: format!("{}\nType 'open' to confirm.", plan.shell_line()),
+                    typed: String::new(),
+                    action: ConfirmAction::RunPlan {
+                        title: "unlock".into(),
+                        plan,
+                        token: "open".into(),
+                        secrets: Vec::new(),
+                    },
+                }))
             }
             FormPurpose::AddKey { device } => {
                 let existing = PathBuf::from(form.value(0));
-                let new = PathBuf::from(form.value(1));
-                let slot = form.value(2).trim().parse().ok();
-                let steps = actions::add_key_steps(&device, &existing, &new, slot);
-                Ok(Some(self.run_steps_screen("add key", &steps)))
+                if existing.as_os_str().is_empty() {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some("existing key file is required".into()),
+                        ..form
+                    })));
+                }
+                let new_file = form.value(1);
+                let passphrase = form.value(2);
+                let repeat = form.value(3);
+                let slot = form.value(4).trim().parse().ok();
+                let mut new_secret = None;
+                let new_key = if !new_file.is_empty() {
+                    PathBuf::from(new_file)
+                } else {
+                    if passphrase.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("provide a new key file or passphrase".into()),
+                            ..form
+                        })));
+                    }
+                    if let Err(error) = validate_new_passphrase(passphrase, repeat) {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some(error.into()),
+                            ..form
+                        })));
+                    }
+                    let secret = SecretFile::create(passphrase.as_bytes())?;
+                    let path = secret.path().to_path_buf();
+                    new_secret = Some(secret);
+                    path
+                };
+                let steps = actions::add_key_steps(&device, &existing, &new_key, slot);
+                let screen = self.run_steps_screen("add key", &steps);
+                drop(new_secret);
+                Ok(Some(screen))
             }
             FormPurpose::RemoveKey { device, slot } => {
                 let key = PathBuf::from(form.value(0));
@@ -1230,12 +1395,35 @@ impl<'a> App<'a> {
                 self.after_command("remove key", &plan.shell_line(), &output)
             }
             FormPurpose::ChangeKey { device } => {
-                let old = PathBuf::from(form.value(0));
-                let new = PathBuf::from(form.value(1));
-                let slot = form.value(2).trim().parse().ok();
-                let plan = actions::change_key_plan(&device, &old, &new, slot);
-                let output = plan.run(self.ctx.runner);
-                self.after_command("change key", &plan.shell_line(), &output)
+                let current = form.value(0);
+                let new = form.value(1);
+                let repeat = form.value(2);
+                if let Err(error) = validate_new_passphrase(new, repeat) {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some(error.into()),
+                        ..form
+                    })));
+                }
+                let slot = form.value(3).trim().parse().ok();
+                let current_secret = std::sync::Arc::new(SecretFile::create(current.as_bytes())?);
+                let new_secret = std::sync::Arc::new(SecretFile::create(new.as_bytes())?);
+                let plan = actions::change_key_plan(
+                    &device,
+                    current_secret.path(),
+                    new_secret.path(),
+                    slot,
+                );
+                Ok(Some(Screen::Confirm {
+                    title: "Change passphrase".into(),
+                    text: format!("{}\nType 'change' to confirm.", plan.shell_line()),
+                    typed: String::new(),
+                    action: ConfirmAction::RunPlan {
+                        title: "change key".into(),
+                        plan,
+                        token: "change".into(),
+                        secrets: vec![current_secret, new_secret],
+                    },
+                }))
             }
             FormPurpose::HeaderBackup { device } => {
                 let output = PathBuf::from(form.value(0));
@@ -1279,7 +1467,7 @@ impl<'a> App<'a> {
                 }))
             }
             FormPurpose::CrypttabEntry { original } => {
-                let mut doc = CrypttabDocument::read(&self.ctx.crypttab_path).unwrap_or_default();
+                let mut doc = CrypttabDocument::read(&self.crypttab_path).unwrap_or_default();
                 if let Some(original) = &original {
                     doc.remove(original);
                 }
@@ -1294,6 +1482,32 @@ impl<'a> App<'a> {
                     selected: 0,
                     dirty: true,
                 }))
+            }
+            FormPurpose::SettingsCrypttab => {
+                let path = form.value(0).trim();
+                if path.is_empty() {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some("crypttab path must not be empty".into()),
+                        ..form
+                    })));
+                }
+                self.crypttab_path = PathBuf::from(path);
+                self.refresh();
+                Ok(Some(Screen::Settings))
+            }
+            FormPurpose::FormatKeyfile { state } => {
+                let path = PathBuf::from(form.value(0));
+                match actions::create_random_keyfile(&path) {
+                    Ok(path) => {
+                        let mut state = *state;
+                        state.options.key_file = Some(path);
+                        Ok(Some(Screen::Format(state)))
+                    }
+                    Err(err) => Ok(Some(Screen::Form(Form {
+                        error: Some(err.to_string()),
+                        ..form
+                    }))),
+                }
             }
             FormPurpose::FormatConfirm { options } => Ok(Some(Screen::Confirm {
                 title: "Format device".into(),
@@ -1340,15 +1554,29 @@ impl<'a> App<'a> {
                         next: Some(Box::new(Screen::Main)),
                     });
                 }
-                let expected = if force { "force" } else { "close" };
-                if typed.trim() != expected {
+                let typed = typed.trim();
+                let (force_close, lazy) = if force {
+                    match typed {
+                        "force" => (true, false),
+                        "lazy" => (false, true),
+                        _ => {
+                            return Ok(Screen::Message {
+                                title: "not closed".into(),
+                                text: "type 'force' or 'lazy'".into(),
+                                next: Some(Box::new(Screen::Main)),
+                            });
+                        }
+                    }
+                } else if typed == "close" {
+                    (false, false)
+                } else {
                     return Ok(Screen::Message {
                         title: "not closed".into(),
                         text: "confirmation text did not match".into(),
                         next: Some(Box::new(Screen::Main)),
                     });
-                }
-                match actions::plan_close(self.ctx, &mapping, force, false) {
+                };
+                match actions::plan_close(self.ctx, &mapping, force_close, lazy) {
                     Ok((steps, _)) => Ok(self.run_steps_screen("close", &steps)),
                     Err(err) => Ok(self.message("lock failed", err.to_string())),
                 }
@@ -1385,6 +1613,30 @@ impl<'a> App<'a> {
                     format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
                 ))
             }
+            ConfirmAction::RunPlan {
+                title,
+                plan,
+                token,
+                secrets,
+            } => {
+                let _secrets = secrets;
+                if typed.trim() != token {
+                    return Ok(self.message(
+                        format!("{title} cancelled"),
+                        "confirmation text did not match",
+                    ));
+                }
+                let output = plan.run(self.ctx.runner);
+                self.refresh();
+                Ok(self.message(
+                    if output.success {
+                        format!("{title} ok")
+                    } else {
+                        format!("{title} failed")
+                    },
+                    format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
+                ))
+            }
             ConfirmAction::Mount { target } => {
                 if typed.trim() != "mount" {
                     return Ok(self.message("not mounted", "confirmation text did not match"));
@@ -1408,14 +1660,48 @@ impl<'a> App<'a> {
                 let plan = actions::format_plan(&options);
                 let output = plan.run(self.ctx.runner);
                 self.refresh();
-                Ok(self.message(
-                    if output.success {
-                        "format ok"
-                    } else {
-                        "format failed"
-                    },
-                    format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
-                ))
+                if !output.success {
+                    return Ok(self.message(
+                        "format failed",
+                        format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
+                    ));
+                }
+                let name = options
+                    .device
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("luks")
+                    .to_string();
+                Ok(Screen::Form(Form::new(
+                    "Write crypttab entry?",
+                    FormPurpose::CrypttabEntry { original: None },
+                    vec![
+                        FormField {
+                            label: "name".into(),
+                            value: name,
+                            secret: false,
+                        },
+                        FormField {
+                            label: "device".into(),
+                            value: options.device.clone(),
+                            secret: false,
+                        },
+                        FormField {
+                            label: "key file".into(),
+                            value: options
+                                .key_file
+                                .as_ref()
+                                .map(|path| path.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "-".into()),
+                            secret: false,
+                        },
+                        FormField {
+                            label: "options".into(),
+                            value: "luks".into(),
+                            secret: false,
+                        },
+                    ],
+                )))
             }
         }
     }
@@ -1466,10 +1752,39 @@ fn apply_recommendation(
     }
 }
 
+/// Client-side validation shared by passphrase change/add-key forms.
+pub fn validate_new_passphrase(new: &str, repeat: &str) -> Result<(), &'static str> {
+    if new.is_empty() {
+        return Err("new passphrase must not be empty");
+    }
+    if new != repeat {
+        return Err("new passphrase and repeat do not match");
+    }
+    Ok(())
+}
+
 /// Create a secret file from TUI input (re-exported for tests).
 pub fn secret_from_input(input: &str) -> Result<SecretFile> {
     if input.is_empty() {
         bail!("secret must not be empty");
     }
     SecretFile::create(input.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_passphrase_must_match_and_be_non_empty() {
+        assert!(validate_new_passphrase("secret", "secret").is_ok());
+        assert_eq!(
+            validate_new_passphrase("", ""),
+            Err("new passphrase must not be empty")
+        );
+        assert_eq!(
+            validate_new_passphrase("secret", "other"),
+            Err("new passphrase and repeat do not match")
+        );
+    }
 }

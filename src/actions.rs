@@ -374,6 +374,16 @@ pub fn add_key_steps(
     ]
 }
 
+/// Best-effort count of enabled key slots (None when the header is unreadable).
+pub fn enabled_slot_count(runner: &dyn CommandRunner, device: &str) -> Option<usize> {
+    let out = crate::backend::cryptsetup::luks_dump(runner, device);
+    if !out.success {
+        return None;
+    }
+    crate::backend::cryptsetup::parse_luks_dump(&out.stdout)
+        .map(|header| header.enabled_slots().len())
+}
+
 pub fn remove_key_plan(device: &str, key_file: &Path, slot: u32) -> CommandPlan {
     CommandPlan::new(
         "cryptsetup",
@@ -414,6 +424,27 @@ pub fn change_key_plan(
         args.push(slot.to_string());
     }
     CommandPlan::new("cryptsetup", args)
+}
+
+/// Create a random 64-byte keyfile with mode 0600.
+pub fn create_random_keyfile(path: &Path) -> Result<PathBuf> {
+    let mut random = [0u8; 64];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut random))
+        .with_context(|| "reading /dev/urandom")?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("creating keyfile {}", path.display()))?;
+    file.write_all(&random)?;
+    Ok(path.to_path_buf())
 }
 
 pub fn default_header_backup_path(name: &str) -> PathBuf {

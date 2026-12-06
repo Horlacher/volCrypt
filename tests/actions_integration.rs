@@ -5,8 +5,8 @@ use std::path::Path;
 
 use tempfile::TempDir;
 use volcrypt::actions::{
-    self, confirm_token, plan_close, plan_manual_open, plan_open, plan_open_with_secret,
-    resolve_target_device,
+    self, change_key_plan, confirm_token, enabled_slot_count, plan_close, plan_manual_open,
+    plan_open, plan_open_with_secret, remove_key_plan, resolve_target_device,
 };
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
@@ -167,4 +167,45 @@ fn mount_plan_uses_fstab_target() {
     let plan = actions::mount_plan("/data");
     assert_eq!(plan.program, "mount");
     assert_eq!(plan.args, ["/data"]);
+}
+
+#[test]
+fn counts_enabled_slots_for_last_slot_guard() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            CommandOutput::ok("Version: 2\nUUID: u\nKeyslots:\n  0: luks2\n  1: luks2\n")
+        } else {
+            CommandOutput::fail(1, "")
+        }
+    });
+    assert_eq!(enabled_slot_count(&runner, "/dev/sda1"), Some(2));
+
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| {
+        CommandOutput::ok("Version: 1\nUUID: u\nKey Slot 0: ENABLED\n")
+    });
+    assert_eq!(enabled_slot_count(&runner, "/dev/sda1"), Some(1));
+
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::fail(1, "not luks"));
+    assert_eq!(enabled_slot_count(&runner, "/dev/sda1"), None);
+}
+
+#[test]
+fn key_plans_include_slot_and_key_files() {
+    let remove = remove_key_plan("/dev/sda1", Path::new("/keys/old"), 3);
+    assert_eq!(remove.args[0], "luksRemoveKey");
+    assert!(remove.args.contains(&"--key-slot".to_string()));
+    assert!(remove.args.contains(&"3".to_string()));
+
+    let change = change_key_plan(
+        "/dev/sda1",
+        Path::new("/keys/old"),
+        Path::new("/keys/new"),
+        Some(1),
+    );
+    assert_eq!(change.args[0], "luksChangeKey");
+    assert!(change.args.contains(&"/keys/new".to_string()));
+    assert!(change.args.contains(&"--key-file".to_string()));
 }
