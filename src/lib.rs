@@ -1,0 +1,12 @@
+//! volcrypt: crypttab-aware volume management, TUI and scriptable CLI.
+
+pub mod actions;
+pub mod app;
+pub mod backend;
+pub mod benchmark;
+pub mod cli;
+pub mod crypttab;
+pub mod gather;
+pub mod model;
+pub mod render;
+pub mod testkit;

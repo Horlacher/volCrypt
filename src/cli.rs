@@ -1,0 +1,1004 @@
+//! Scriptable, non-interactive command surface.
+
+use std::io::{IsTerminal, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context as _, Result};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::Shell;
+
+use crate::actions::{self, CommandPlan, FormatOptions, FormatPbkdf, LuksVersion, SecretFile};
+use crate::backend::{cryptsetup, findmnt_df, lsblk, CommandRunner, FsProbe};
+use crate::benchmark;
+use crate::crypttab::{self, CrypttabDocument};
+use crate::gather::{self, default_crypttab_path, Context};
+use crate::model::{Device, InspectReport, OpenState};
+use crate::testkit::RealFs;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "volcrypt",
+    version,
+    about = "Manage crypttab volumes (TUI by default, scriptable subcommands)"
+)]
+pub struct Cli {
+    /// Alternate crypttab file (also honors $CRYPTTAB).
+    #[arg(long, global = true, value_name = "PATH", env = "CRYPTTAB")]
+    pub crypttab: Option<PathBuf>,
+    /// Emit JSON (no color).
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Disable color.
+    #[arg(long, global = true)]
+    pub no_color: bool,
+    /// Preview mutating commands instead of executing them.
+    #[arg(long, global = true)]
+    pub dry_run: bool,
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// List merged crypttab + disk-scan devices.
+    List,
+    /// Show one volume (or all when no target is given).
+    Status { target: Option<String> },
+    /// Detailed panel for one volume.
+    Inspect { target: String },
+    /// Unlock a crypttab mapping (or a device spec without an entry).
+    Open {
+        name: String,
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        /// Read the passphrase from stdin instead of prompting.
+        #[arg(long)]
+        passphrase_stdin: bool,
+    },
+    /// Lock an open mapping.
+    Close {
+        name: String,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        lazy_unmount: bool,
+    },
+    /// Verify-then-add a new key slot.
+    AddKey {
+        device: String,
+        #[arg(long)]
+        existing_key_file: PathBuf,
+        #[arg(long)]
+        new_key_file: PathBuf,
+        #[arg(long)]
+        key_slot: Option<u32>,
+    },
+    /// Remove a key slot (destructive).
+    RemoveKey {
+        device: String,
+        #[arg(long)]
+        key_file: PathBuf,
+        #[arg(long)]
+        key_slot: u32,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Erase all key slots (destructive).
+    Wipe {
+        device: String,
+        /// Type the mapping/device name to confirm.
+        #[arg(long)]
+        confirm: String,
+    },
+    /// Change a passphrase/key.
+    ChangeKey {
+        device: String,
+        #[arg(long)]
+        key_file: PathBuf,
+        #[arg(long)]
+        new_key_file: PathBuf,
+        #[arg(long)]
+        key_slot: Option<u32>,
+    },
+    /// Back up a LUKS header.
+    BackupHeader {
+        device: String,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Restore a LUKS header (destructive).
+    RestoreHeader {
+        device: String,
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long = "i-know-this-device")]
+        i_know_this_device: bool,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Inspect or edit crypttab entries.
+    Crypttab {
+        #[command(subcommand)]
+        command: CrypttabCommand,
+    },
+    /// Format a device as LUKS.
+    Format {
+        device: String,
+        #[arg(long)]
+        luks1: bool,
+        #[arg(long)]
+        cipher: Option<String>,
+        #[arg(long)]
+        key_size: Option<u32>,
+        /// Run `cryptsetup benchmark` and recommend PBKDF parameters.
+        #[arg(long)]
+        benchmark: bool,
+        #[arg(long, default_value_t = 6.0)]
+        target_seconds: f64,
+        #[arg(long)]
+        memory_kib: Option<u64>,
+        #[arg(long)]
+        time_cost: Option<u32>,
+        #[arg(long)]
+        threads: Option<u32>,
+        #[arg(long)]
+        iterations: Option<u64>,
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        /// Create a random 0600 keyfile at this path and use it.
+        #[arg(long)]
+        create_keyfile: Option<PathBuf>,
+        /// After a successful format, add/replace this crypttab entry name.
+        #[arg(long)]
+        write_crypttab: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Run `cryptsetup benchmark` and show the recommendation.
+    Benchmark,
+    /// Generate shell completions.
+    Completions {
+        #[arg(value_enum)]
+        shell: CompletionShell,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CompletionShell {
+    Bash,
+    Zsh,
+    Fish,
+    Elvish,
+    Powershell,
+}
+
+impl From<CompletionShell> for Shell {
+    fn from(shell: CompletionShell) -> Self {
+        match shell {
+            CompletionShell::Bash => Shell::Bash,
+            CompletionShell::Zsh => Shell::Zsh,
+            CompletionShell::Fish => Shell::Fish,
+            CompletionShell::Elvish => Shell::Elvish,
+            CompletionShell::Powershell => Shell::PowerShell,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CrypttabCommand {
+    /// List parsed entries.
+    List,
+    /// Add or replace an entry.
+    Add {
+        name: String,
+        device: String,
+        #[arg(default_value = "-")]
+        keyfile: String,
+        #[arg(default_value = "")]
+        options: String,
+    },
+    /// Remove an entry.
+    Remove { name: String },
+}
+
+const GREEN: &str = "\x1b[0;32m";
+const RED: &str = "\x1b[0;31m";
+const YELLOW: &str = "\x1b[0;33m";
+const GREY: &str = "\x1b[0;90m";
+const BOLD: &str = "\x1b[1m";
+const RESET: &str = "\x1b[0m";
+
+fn paint(enabled: bool, color: &str, text: &str) -> String {
+    if enabled {
+        format!("{color}{text}{RESET}")
+    } else {
+        text.to_string()
+    }
+}
+
+fn use_color(no_color: bool, json: bool) -> bool {
+    !no_color
+        && !json
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::io::stdout().is_terminal()
+}
+
+pub fn run(cli: Cli) -> Result<()> {
+    let runner = crate::backend::SystemRunner;
+    let fs = RealFs;
+    let crypttab_path = cli.crypttab.clone().unwrap_or_else(default_crypttab_path);
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab_path);
+
+    match &cli.command {
+        None => crate::app::run(&ctx, crate::app::AppOptions::default()),
+        Some(command) => run_command(&ctx, command, &cli),
+    }
+}
+
+fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
+    let color = use_color(cli.no_color, cli.json);
+    match command {
+        Command::List => {
+            let devices = gather::gather_devices(ctx);
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&devices)?);
+            } else {
+                print_device_table(&devices, &ctx.crypttab_path, color);
+            }
+        }
+        Command::Status { target: None } => {
+            let devices = gather::gather_devices(ctx);
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&devices)?);
+            } else {
+                print_device_table(&devices, &ctx.crypttab_path, color);
+            }
+        }
+        Command::Status { target: Some(target) } | Command::Inspect { target } => {
+            let report = gather::inspect_target(ctx, target)?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print_inspect(&report, color);
+            }
+        }
+        Command::Open {
+            name,
+            key_file,
+            passphrase_stdin,
+        } => {
+            let plan = plan_open_or_manual(ctx, name, key_file.as_deref(), *passphrase_stdin)?;
+            execute_or_preview(ctx.runner, &plan, cli.dry_run)?;
+        }
+        Command::Close {
+            name,
+            force,
+            lazy_unmount,
+        } => {
+            let (steps, _mounts) = actions::plan_close(ctx, name, *force, *lazy_unmount)?;
+            if cli.dry_run {
+                for step in &steps {
+                    println!("# {}", step.label);
+                    println!("{}", step.plan.shell_line());
+                }
+            } else {
+                actions::run_steps(ctx.runner, &steps)?;
+            }
+        }
+        Command::AddKey {
+            device,
+            existing_key_file,
+            new_key_file,
+            key_slot,
+        } => {
+            let device = actions::resolve_target_device(ctx, device)?;
+            let steps = actions::add_key_steps(
+                &device,
+                existing_key_file,
+                new_key_file,
+                *key_slot,
+            );
+            if cli.dry_run {
+                for step in &steps {
+                    println!("# {}", step.label);
+                    println!("{}", step.plan.shell_line());
+                }
+            } else {
+                actions::run_steps(ctx.runner, &steps)?;
+                println!("key added to {device}");
+            }
+        }
+        Command::RemoveKey {
+            device,
+            key_file,
+            key_slot,
+            yes,
+        } => {
+            if !*yes && !cli.dry_run {
+                bail!("refusing to remove a key without --yes");
+            }
+            let device = actions::resolve_target_device(ctx, device)?;
+            let plan = actions::remove_key_plan(&device, key_file, *key_slot);
+            execute_or_preview(ctx.runner, &plan, cli.dry_run)?;
+        }
+        Command::Wipe { device, confirm } => {
+            let device = actions::resolve_target_device(ctx, device)?;
+            if !actions::confirm_token(confirm, &device) {
+                bail!("confirmation '{confirm}' does not match the device path '{device}'");
+            }
+            let plan = actions::wipe_plan(&device);
+            execute_or_preview(ctx.runner, &plan, cli.dry_run)?;
+        }
+        Command::ChangeKey {
+            device,
+            key_file,
+            new_key_file,
+            key_slot,
+        } => {
+            let device = actions::resolve_target_device(ctx, device)?;
+            let plan = actions::change_key_plan(&device, key_file, new_key_file, *key_slot);
+            execute_or_preview(ctx.runner, &plan, cli.dry_run)?;
+        }
+        Command::BackupHeader { device, output } => {
+            let original = device.clone();
+            let device = actions::resolve_target_device(ctx, device)?;
+            let name = if original.contains('/')
+                || original.starts_with("UUID=")
+                || original.starts_with("LABEL=")
+            {
+                device.rsplit('/').next().unwrap_or(&device).to_string()
+            } else {
+                original
+            };
+            let output = output
+                .clone()
+                .unwrap_or_else(|| actions::default_header_backup_path(&name));
+            let plan = actions::header_backup_plan(&device, &output);
+            if !cli.dry_run {
+                actions::prepare_header_dir(&output)?;
+            }
+            execute_or_preview(ctx.runner, &plan, cli.dry_run)?;
+        }
+        Command::RestoreHeader {
+            device,
+            input,
+            i_know_this_device,
+            yes,
+        } => {
+            if !*i_know_this_device {
+                bail!("restoring a header requires --i-know-this-device");
+            }
+            let device = actions::resolve_target_device(ctx, device)?;
+            if !*yes {
+                if !std::io::stdin().is_terminal() {
+                    bail!("refusing to restore without --yes on a non-interactive stdin");
+                }
+                let typed = rpassword::prompt_password(format!(
+                    "Type the device path to confirm restore into {device}: "
+                ))?;
+                if typed.trim() != device {
+                    bail!("device path read-back did not match");
+                }
+            }
+            let plan = actions::header_restore_plan(&device, input);
+            execute_or_preview(ctx.runner, &plan, cli.dry_run)?;
+        }
+        Command::Crypttab { command } => run_crypttab(ctx, command, cli)?,
+        Command::Format {
+            device,
+            luks1,
+            cipher,
+            key_size,
+            benchmark: run_benchmark,
+            target_seconds,
+            memory_kib,
+            time_cost,
+            threads,
+            iterations,
+            key_file,
+            create_keyfile,
+            write_crypttab,
+            yes,
+        } => {
+            let version = if *luks1 {
+                LuksVersion::Luks1
+            } else {
+                LuksVersion::Luks2
+            };
+            let mut options = FormatOptions::defaults(device.clone(), version);
+            if let Some(cipher) = cipher {
+                options.cipher = cipher.clone();
+            }
+            if let Some(key_size) = key_size {
+                options.key_size = *key_size;
+            }
+            options.key_file = key_file.clone();
+            if let Some(path) = create_keyfile {
+                options.key_file = Some(create_random_keyfile(path)?);
+            }
+            if *run_benchmark {
+                let bench = run_benchmark_raw(ctx.runner)?;
+                options.pbkdf = recommend_from_benchmark(
+                    &bench,
+                    version,
+                    *target_seconds,
+                    *memory_kib,
+                    *time_cost,
+                    *threads,
+                );
+            } else if let Some(iterations) = iterations {
+                options.pbkdf = FormatPbkdf::Pbkdf2 {
+                    iterations: *iterations,
+                };
+            } else if memory_kib.is_some() || time_cost.is_some() || threads.is_some() {
+                options.pbkdf = FormatPbkdf::Argon2id {
+                    memory_kib: memory_kib.unwrap_or(1_048_576),
+                    time_cost: time_cost.unwrap_or(4),
+                    threads: threads.unwrap_or(4),
+                };
+            }
+            let plan = actions::format_plan(&options);
+            println!("# {}", plan.note.clone().unwrap_or_else(|| "format plan".into()));
+            println!("{}", plan.shell_line());
+            if *yes && !cli.dry_run {
+                let output = plan.run(ctx.runner);
+                print_output(&output)?;
+                if let Some(name) = write_crypttab {
+                    let mut doc = if ctx.crypttab_path.exists() {
+                        CrypttabDocument::read(&ctx.crypttab_path)?
+                    } else {
+                        CrypttabDocument::default()
+                    };
+                    doc.upsert(crate::model::CrypttabEntry {
+                        name: name.clone(),
+                        device: options.device.clone(),
+                        keyfile: options
+                            .key_file
+                            .as_ref()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "-".into()),
+                        options: vec!["luks".into()],
+                    });
+                    let backup = doc.save_with_backup(&ctx.crypttab_path)?;
+                    if let Some(backup) = backup {
+                        eprintln!(
+                            "backed up {} -> {}",
+                            ctx.crypttab_path.display(),
+                            backup.display()
+                        );
+                    }
+                    println!("wrote crypttab entry '{name}'");
+                }
+            } else {
+                println!("(not executed; pass --yes to run)");
+            }
+        }
+        Command::Benchmark => {
+            let bench = run_benchmark_raw(ctx.runner)?;
+            println!("{}", serde_json::to_string_pretty(&bench)?);
+            if let Some(argon) = &bench.argon2id {
+                let rec = benchmark::recommend_argon2id(argon, 6.0, None, None);
+                println!("# argon2id recommendation: {}", recommendation_text(&rec));
+            }
+            if let Some(iters) = bench.pbkdf2_sha512 {
+                let rec = benchmark::recommend_pbkdf2(iters, 6.0);
+                println!("# pbkdf2 recommendation: {}", recommendation_text(&rec));
+            }
+        }
+        Command::Completions { shell } => {
+            let mut command = Cli::command();
+            let name = command.get_name().to_string();
+            clap_complete::generate(Shell::from(*shell), &mut command, name, &mut std::io::stdout());
+        }
+    }
+    Ok(())
+}
+
+fn recommendation_text(rec: &benchmark::Recommendation) -> String {
+    match rec {
+        benchmark::Recommendation::Argon2id { explanation, .. }
+        | benchmark::Recommendation::Pbkdf2 { explanation, .. } => explanation.clone(),
+    }
+}
+
+fn create_random_keyfile(path: &Path) -> Result<PathBuf> {
+    let mut random = [0u8; 64];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(&random)?;
+    Ok(path.to_path_buf())
+}
+
+fn run_benchmark_raw(runner: &dyn CommandRunner) -> Result<benchmark::Benchmark> {
+    let out = runner.run("cryptsetup", &["benchmark"]);
+    if !out.success {
+        bail!("cryptsetup benchmark failed: {}", out.stderr.trim());
+    }
+    Ok(benchmark::parse(&out.stdout))
+}
+
+fn recommend_from_benchmark(
+    bench: &benchmark::Benchmark,
+    version: LuksVersion,
+    target_seconds: f64,
+    memory_kib: Option<u64>,
+    time_cost: Option<u32>,
+    threads: Option<u32>,
+) -> FormatPbkdf {
+    match version {
+        LuksVersion::Luks2 => {
+            let argon = bench.argon2id.clone().unwrap_or(benchmark::Argon2Speed {
+                iterations_per_sec: 3.0,
+                memory_kib: 1_048_576,
+                threads: 4,
+            });
+            let mut rec = benchmark::recommend_argon2id(
+                &argon,
+                target_seconds,
+                memory_kib,
+                threads,
+            );
+            if let benchmark::Recommendation::Argon2id {
+                memory_kib,
+                time_cost: t,
+                threads,
+                ..
+            } = &mut rec
+            {
+                if let Some(time_cost) = time_cost {
+                    *t = time_cost;
+                }
+                FormatPbkdf::Argon2id {
+                    memory_kib: *memory_kib,
+                    time_cost: *t,
+                    threads: *threads,
+                }
+            } else {
+                unreachable!()
+            }
+        }
+        LuksVersion::Luks1 => {
+            let iters = bench.pbkdf2_sha512.or(bench.pbkdf2_sha256).unwrap_or(100_000);
+            match benchmark::recommend_pbkdf2(iters, target_seconds) {
+                benchmark::Recommendation::Pbkdf2 { iterations, .. } => {
+                    FormatPbkdf::Pbkdf2 { iterations }
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+fn plan_open_or_manual(
+    ctx: &Context<'_>,
+    name: &str,
+    key_file: Option<&Path>,
+    passphrase_stdin: bool,
+) -> Result<CommandPlan> {
+    let entries = ctx.entries();
+    if crypttab::find_by_name(&entries, name).is_some() {
+        let entry = crypttab::find_by_name(&entries, name).unwrap();
+        if key_file.is_none() && !entry.has_keyfile() {
+            let passphrase = read_passphrase(passphrase_stdin, &format!("Passphrase for {name}: "))?;
+            return actions::plan_open_with_secret(ctx, name, None, Some(&passphrase));
+        }
+        return actions::plan_open(ctx, name, key_file);
+    }
+    let passphrase = if key_file.is_none() {
+        Some(read_passphrase(
+            passphrase_stdin,
+            &format!("Passphrase for {name}: "),
+        )?)
+    } else {
+        None
+    };
+    actions::plan_manual_open(ctx, name, key_file, passphrase.as_deref())
+}
+
+fn read_passphrase(stdin_only: bool, prompt: &str) -> Result<Vec<u8>> {
+    if !stdin_only && std::io::stdin().is_terminal() {
+        return Ok(rpassword::prompt_password(prompt)?.into_bytes());
+    }
+    let mut buffer = Vec::new();
+    std::io::stdin().read_to_end(&mut buffer)?;
+    while matches!(buffer.last(), Some(b'\n' | b'\r')) {
+        buffer.pop();
+    }
+    if buffer.is_empty() {
+        bail!("no passphrase provided");
+    }
+    Ok(buffer)
+}
+
+fn execute_or_preview(
+    runner: &dyn CommandRunner,
+    plan: &CommandPlan,
+    dry_run: bool,
+) -> Result<()> {
+    if let Some(note) = &plan.note {
+        for line in note.lines() {
+            eprintln!("{line}");
+        }
+    }
+    println!("{}", plan.shell_line());
+    if dry_run {
+        return Ok(());
+    }
+    let output = plan.run(runner);
+    print_output(&output)
+}
+
+fn print_output(output: &crate::backend::CommandOutput) -> Result<()> {
+    if !output.stdout.trim().is_empty() {
+        print!("{}", output.stdout);
+    }
+    if !output.stderr.trim().is_empty() {
+        eprint!("{}", output.stderr);
+    }
+    if !output.success {
+        bail!("command failed with status {:?}", output.code);
+    }
+    Ok(())
+}
+
+fn print_device_table(devices: &[Device], crypttab: &Path, color: bool) {
+    println!(
+        "=== All LUKS Devices (merged from disks and {}) ===",
+        crypttab.display()
+    );
+    println!();
+    println!(
+        "{:<43} {:<10} {:<44} {:<11} {:<14} {}",
+        "Device Path", "Status", "Mapping Name", "In crypttab", "LUKS Header", "UID"
+    );
+    println!("{}", "=".repeat(150));
+    for device in devices {
+        let device_path = device.device_path.as_deref().unwrap_or("-");
+        let status = device.open.label();
+        let header = device.header.label();
+        let in_crypttab = if device.in_crypttab() { "YES" } else { "NO" };
+        let status_cell = match device.open {
+            OpenState::Opened => paint(color, GREEN, &format!("{status:<10}")),
+            OpenState::Offline => paint(color, RED, &format!("{status:<10}")),
+            OpenState::Closed => format!("{status:<10}"),
+        };
+        let header_cell = match device.header.label() {
+            "VALID" => paint(color, GREEN, &format!("{header:<14}")),
+            "INVALID" => paint(color, RED, &format!("{header:<14}")),
+            _ => paint(color, YELLOW, &format!("{header:<14}")),
+        };
+        let ct_cell = if device.in_crypttab() {
+            paint(color, GREEN, &format!("{in_crypttab:<11}"))
+        } else {
+            paint(color, GREY, &format!("{in_crypttab:<11}"))
+        };
+        let dev_cell = if device_path == "-" {
+            paint(color, GREY, &format!("{device_path:<43}"))
+        } else {
+            format!("{device_path:<43}")
+        };
+        let name_cell = if device.name == "-" {
+            paint(color, GREY, &format!("{:<44}", device.name))
+        } else {
+            format!("{:<44}", device.name)
+        };
+        println!(
+            "{} {} {} {} {} {}",
+            dev_cell,
+            status_cell,
+            name_cell,
+            ct_cell,
+            header_cell,
+            device.uid.as_deref().unwrap_or("")
+        );
+    }
+    println!();
+    println!("Legend:");
+    println!("  Status:      OPENED (green) / OFFLINE (red) / CLOSED");
+    println!("  In crypttab: YES (green) / NO (grey)");
+    println!("  LUKS Header: VALID (green) / INVALID (red) / N/A (yellow)");
+}
+
+fn field(color: bool, label: &str, value: &str) -> String {
+    format!(
+        "    {}{:<20}{} : {}",
+        if color { GREY } else { "" },
+        label,
+        if color { RESET } else { "" },
+        value
+    )
+}
+
+fn section(color: bool, title: &str) -> String {
+    format!("\n  {}{}{}", if color { BOLD } else { "" }, title, if color { RESET } else { "" })
+}
+
+fn print_inspect(report: &InspectReport, color: bool) {
+    let device = &report.device;
+    println!();
+    println!(
+        "{}{} {}: {}{}",
+        if color { BOLD } else { "" },
+        if color { "\x1b[0;36m" } else { "" },
+        if device.mapper.is_some() { "Mapping" } else { "Device" },
+        device.name,
+        if color { RESET } else { "" }
+    );
+    println!("{}", "-".repeat(60));
+    println!("{}", field(color, "Device", device.device_path.as_deref().unwrap_or("(none)")));
+    let state = match device.open {
+        OpenState::Opened => paint(color, GREEN, "OPENED"),
+        OpenState::Closed => paint(color, GREY, "CLOSED"),
+        OpenState::Offline => paint(color, RED, "OFFLINE"),
+    };
+    println!("{}", field(color, "State", &state));
+    if let Some(mapper) = &device.mapper {
+        println!("{}", field(color, "Mapper", &paint(color, GREEN, &format!("/dev/mapper/{mapper}"))));
+    }
+    let in_crypttab = if device.in_crypttab() {
+        paint(color, GREEN, "YES")
+    } else {
+        paint(color, GREY, "NO")
+    };
+    println!("{}", field(color, "In crypttab", &in_crypttab));
+    if let Some(entry) = &device.crypttab {
+        println!("{}", field(color, "Options", &entry.options.join(",")));
+    }
+    if let Some(keyfile) = &report.keyfile {
+        let text = if keyfile.exists {
+            if keyfile.insecure {
+                paint(
+                    color,
+                    YELLOW,
+                    &format!(
+                        "{} - group/other bits set; should be 0600 or 0400",
+                        keyfile.perms.as_deref().unwrap_or("?")
+                    ),
+                )
+            } else {
+                paint(color, GREEN, &keyfile.path)
+            }
+        } else {
+            paint(color, RED, &format!("{} (missing)", keyfile.path))
+        };
+        println!("{}", field(color, "Keyfile", &text));
+    }
+
+    if let Some(backing) = &device.backing {
+        println!("{}", section(color, "Backing device"));
+        if let Some(model) = &backing.model {
+            println!("{}", field(color, "Model", model));
+        }
+        if let Some(size) = &backing.size {
+            println!("{}", field(color, "Size", size));
+        }
+        if let Some(sec) = backing.logical_sector {
+            println!("{}", field(color, "Logical sector", &format!("{sec} B")));
+        }
+        if let Some(sec) = backing.physical_sector {
+            println!("{}", field(color, "Physical sector", &format!("{sec} B")));
+        }
+        if backing.read_only {
+            println!("{}", field(color, "Read-only", &paint(color, YELLOW, "yes")));
+        }
+        if let Some(partname) = &backing.partname {
+            println!("{}", field(color, "Partition name", partname));
+        }
+        if let Some(parent) = &backing.pkname {
+            println!("{}", field(color, "Parent device", parent));
+        }
+        if let Some(serial) = &backing.serial {
+            println!("{}", field(color, "Serial", serial));
+        }
+        if let Some(wwn) = &backing.wwn {
+            println!("{}", field(color, "WWN", wwn));
+        }
+    }
+
+    println!("{}", section(color, "LUKS header"));
+    match &device.header {
+        crate::model::HeaderProbe::Valid(header) => {
+            println!("{}", field(color, "Header", &paint(color, GREEN, "VALID")));
+            println!("{}", field(color, "Version", &header.version.to_string()));
+            if let Some(cipher) = &header.cipher {
+                println!("{}", field(color, "Cipher", cipher));
+            }
+            if let Some(key_size) = &header.key_size {
+                println!("{}", field(color, "Key size", key_size));
+            }
+            if !header.uuid.is_empty() {
+                println!("{}", field(color, "LUKS UUID", &header.uuid));
+            }
+            if let Some(pbkdf) = &header.pbkdf {
+                println!("{}", field(color, "PBKDF", pbkdf));
+            }
+            let slots = header.enabled_slots();
+            let ids: Vec<String> = slots.iter().map(|slot| slot.id.to_string()).collect();
+            println!(
+                "{}",
+                field(
+                    color,
+                    "Key slots in use",
+                    &format!("{}{}", slots.len(), if ids.is_empty() { String::new() } else { format!(" ({})", ids.join(",")) })
+                )
+            );
+            println!("{}", field(color, "Label", header.label.as_deref().unwrap_or("(no label)")));
+        }
+        crate::model::HeaderProbe::Invalid => {
+            println!("{}", field(color, "Header", &paint(color, RED, "INVALID")));
+        }
+        crate::model::HeaderProbe::Na => {
+            println!("{}", field(color, "Header", &paint(color, YELLOW, "N/A")));
+        }
+    }
+
+    if let Some(open_mode) = &report.open_mode {
+        println!("{}", section(color, "Open mode"));
+        if let Some(cipher) = &open_mode.cipher {
+            println!("{}", field(color, "Cipher", cipher));
+        }
+        if let Some(key_size) = &open_mode.key_size {
+            println!("{}", field(color, "Key size", key_size));
+        }
+        if let Some(type_) = &open_mode.r#type {
+            println!("{}", field(color, "Type", type_));
+        }
+        println!(
+            "{}",
+            field(
+                color,
+                "Mode",
+                if open_mode.read_only { "read-only" } else { "read/write" }
+            )
+        );
+    }
+
+    println!("{}", section(color, "Filesystem"));
+    match &device.fs {
+        Some(fs) => {
+            println!("{}", field(color, "Type", &fs.fstype));
+            if let Some(uuid) = &fs.uuid {
+                println!("{}", field(color, "FS UUID", uuid));
+            }
+            if let Some(label) = &fs.label {
+                println!("{}", field(color, "FS Label", label));
+            }
+        }
+        None => println!("{}", field(color, "Type", "N/A")),
+    }
+
+    if !device.mounts.is_empty() {
+        println!("{}", section(color, "Mounts"));
+        for mount in &device.mounts {
+            let df = mount
+                .df
+                .as_ref()
+                .map(|df| format!(" - {} used ({}) of {}, {} free", df.used, df.percent, df.size, df.avail))
+                .unwrap_or_default();
+            println!(
+                "{}",
+                field(
+                    color,
+                    &mount.target,
+                    &format!(
+                        "({}) {}{}",
+                        mount.fstype.as_deref().unwrap_or("?"),
+                        mount.label.as_deref().map(|l| format!(" [{l}]")).unwrap_or_default(),
+                        df
+                    )
+                )
+            );
+        }
+    }
+
+    if !report.fstab.is_empty() {
+        println!("{}", section(color, "fstab"));
+        for entry in &report.fstab {
+            println!(
+                "{}",
+                field(
+                    color,
+                    &entry.target,
+                    &format!("{} {} {}", entry.spec, entry.fstype, entry.options)
+                )
+            );
+        }
+    }
+}
+
+fn run_crypttab(ctx: &Context<'_>, command: &CrypttabCommand, cli: &Cli) -> Result<()> {
+    let mut doc = if ctx.crypttab_path.exists() {
+        CrypttabDocument::read(&ctx.crypttab_path)?
+    } else {
+        CrypttabDocument::default()
+    };
+    match command {
+        CrypttabCommand::List => {
+            for entry in doc.entries() {
+                let options = if entry.options.is_empty() {
+                    String::new()
+                } else {
+                    format!("\t{}", entry.options.join(","))
+                };
+                println!("{}\t{}\t{}{}", entry.name, entry.device, entry.keyfile, options);
+            }
+        }
+        CrypttabCommand::Add {
+            name,
+            device,
+            keyfile,
+            options,
+        } => {
+            doc.upsert(crate::model::CrypttabEntry {
+                name: name.clone(),
+                device: device.clone(),
+                keyfile: keyfile.clone(),
+                options: crypttab::parse_options(options),
+            });
+            if cli.dry_run {
+                print!("{}", doc.serialize());
+            } else {
+                let backup = doc.save_with_backup(&ctx.crypttab_path)?;
+                if let Some(backup) = backup {
+                    eprintln!("backed up {} -> {}", ctx.crypttab_path.display(), backup.display());
+                }
+                println!("updated {}", ctx.crypttab_path.display());
+            }
+        }
+        CrypttabCommand::Remove { name } => {
+            if !doc.remove(name) {
+                bail!("no entry named '{name}'");
+            }
+            if cli.dry_run {
+                print!("{}", doc.serialize());
+            } else {
+                let backup = doc.save_with_backup(&ctx.crypttab_path)?;
+                if let Some(backup) = backup {
+                    eprintln!("backed up {} -> {}", ctx.crypttab_path.display(), backup.display());
+                }
+                println!("updated {}", ctx.crypttab_path.display());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Small helper shared with the TUI: open-state color name.
+pub fn state_color(state: OpenState) -> &'static str {
+    match state {
+        OpenState::Opened => "green",
+        OpenState::Closed => "grey",
+        OpenState::Offline => "red",
+    }
+}
+
+/// Partitions for the format wizard (exposed for the TUI).
+pub fn format_partitions(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Vec<String> {
+    lsblk::list_partitions(runner, fs)
+}
+
+/// Open mounts for a mapping (exposed for the TUI lock dialog).
+pub fn mapping_mounts(runner: &dyn CommandRunner, mapping: &str) -> Vec<String> {
+    findmnt_df::mount_targets(runner, &format!("/dev/mapper/{mapping}"))
+}
+
+/// Read the LUKS UUID of a device (exposed for the TUI).
+pub fn device_uuid(runner: &dyn CommandRunner, device: &str) -> Option<String> {
+    cryptsetup::luks_uuid(runner, device)
+}
+
+/// Create a temporary secret file (exposed for the TUI passphrase dialogs).
+pub fn secret_file(secret: &[u8]) -> Result<SecretFile> {
+    SecretFile::create(secret)
+        .context("materializing a passphrase for cryptsetup")
+}

@@ -1,0 +1,4 @@
+# /etc/crypttab sample for parser tests
+cryptroot	UUID=root-uuid	none	luks
+data	/dev/disk/by-uuid/data-uuid	/etc/keys/data.key	luks,discard,key-slot=1
+swap	/dev/sda3	-	luks,swap

@@ -1,0 +1,10 @@
+/dev/mapper/cryptroot:
+  type:    LUKS2
+  cipher:  aes-xts-plain64
+  keysize: 512 bits
+  key location: keyring
+  device:  /dev/sda2
+  sector size:  512
+  offset:  32768 sectors
+  size:    1953125 sectors
+  mode:    read/write

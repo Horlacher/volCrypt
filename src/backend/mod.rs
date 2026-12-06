@@ -1,0 +1,98 @@
+//! Backend abstraction: every external command and filesystem probe goes
+//! through a trait so tests can inject scripted outputs instead of touching
+//! real devices.
+
+pub mod cryptsetup;
+pub mod dmsetup;
+pub mod findmnt_df;
+pub mod lsblk;
+pub mod lvm;
+pub mod system;
+
+pub use system::SystemRunner;
+
+use std::fmt;
+
+/// Captured result of one external command.
+#[derive(Debug, Clone, Default)]
+pub struct CommandOutput {
+    pub success: bool,
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl CommandOutput {
+    pub fn ok(stdout: impl Into<String>) -> Self {
+        Self {
+            success: true,
+            code: Some(0),
+            stdout: stdout.into(),
+            stderr: String::new(),
+        }
+    }
+
+    pub fn fail(code: i32, stderr: impl Into<String>) -> Self {
+        Self {
+            success: false,
+            code: Some(code),
+            stdout: String::new(),
+            stderr: stderr.into(),
+        }
+    }
+
+    /// The program could not be spawned (missing binary).
+    pub fn not_found(program: &str) -> Self {
+        Self {
+            success: false,
+            code: None,
+            stdout: String::new(),
+            stderr: format!("{program}: command not found"),
+        }
+    }
+
+    pub fn available(&self) -> bool {
+        self.code.is_some()
+    }
+}
+
+/// One recorded invocation (used by the mock backend and audit logs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub program: String,
+    pub args: Vec<String>,
+    pub stdin: Option<Vec<u8>>,
+}
+
+impl fmt::Display for Call {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.program)?;
+        for arg in &self.args {
+            write!(f, " {arg}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Runs external programs. Implementations must be blocking.
+pub trait CommandRunner: Send + Sync {
+    fn run(&self, program: &str, args: &[&str]) -> CommandOutput;
+
+    fn run_with_stdin(&self, program: &str, args: &[&str], stdin: &[u8]) -> CommandOutput {
+        let _ = stdin;
+        self.run(program, args)
+    }
+}
+
+/// Filesystem/device presence checks (the `path_exists()`/`is_block_device()`
+/// shims from the bash suite).
+pub trait FsProbe: Send + Sync {
+    fn is_block_device(&self, path: &str) -> bool;
+    fn is_regular_file(&self, path: &str) -> bool;
+    fn path_exists(&self, path: &str) -> bool;
+    fn is_mapper_present(&self, name: &str) -> bool;
+    /// Resolve a symlink; `None` when it cannot be resolved.
+    fn resolve_link(&self, path: &str) -> Option<String>;
+    /// Entries of a directory (used for the `/dev` fallback scan).
+    fn read_dir(&self, path: &str) -> Vec<String>;
+}

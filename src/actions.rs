@@ -1,0 +1,692 @@
+//! Action planning: every mutating operation is built as an explicit
+//! [`CommandPlan`] first, so it can be previewed (`--dry-run`), tested, and only
+//! then executed.
+
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context as _, Result};
+
+use crate::backend::{findmnt_df, CommandOutput, CommandRunner};
+use crate::crypttab;
+use crate::gather::Context;
+use crate::model::CrypttabEntry;
+
+/// One fully-resolved external command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandPlan {
+    pub program: String,
+    pub args: Vec<String>,
+    pub stdin: Option<Vec<u8>>,
+    pub note: Option<String>,
+}
+
+impl CommandPlan {
+    pub fn new(program: impl Into<String>, args: Vec<String>) -> Self {
+        Self {
+            program: program.into(),
+            args,
+            stdin: None,
+            note: None,
+        }
+    }
+
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    pub fn with_stdin(mut self, stdin: Vec<u8>) -> Self {
+        self.stdin = Some(stdin);
+        self
+    }
+
+    /// Human-readable command line (shell-quoted where needed).
+    pub fn shell_line(&self) -> String {
+        let mut out = self.program.clone();
+        for arg in &self.args {
+            out.push(' ');
+            if arg.is_empty() || arg.chars().any(|c| c.is_whitespace() || "'\"$".contains(c)) {
+                out.push('\'');
+                out.push_str(&arg.replace('\'', "'\\''"));
+                out.push('\'');
+            } else {
+                out.push_str(arg);
+            }
+        }
+        out
+    }
+
+    pub fn run(&self, runner: &dyn CommandRunner) -> CommandOutput {
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        match &self.stdin {
+            Some(stdin) => runner.run_with_stdin(&self.program, &args, stdin),
+            None => runner.run(&self.program, &args),
+        }
+    }
+}
+
+/// A named step in a workflow (e.g. verify -> add -> verify).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanStep {
+    pub label: String,
+    pub plan: CommandPlan,
+}
+
+/// Temporary 0600 file holding a passphrase, removed on drop.
+#[derive(Debug)]
+pub struct SecretFile {
+    path: PathBuf,
+}
+
+impl SecretFile {
+    pub fn create(secret: &[u8]) -> Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!(
+            "volcrypt-secret-{}-{nanos}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .with_context(|| format!("creating secret file {}", path.display()))?;
+        file.write_all(secret)?;
+        file.flush()?;
+        Ok(Self { path })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for SecretFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Translate crypttab options into cryptsetup arguments (mirrors `luksOpen`).
+pub fn cryptsetup_args_for_options(options: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut args = Vec::new();
+    let mut warnings = Vec::new();
+    for option in options {
+        let opt = option.as_str();
+        match opt {
+            "" | "-" => {}
+            _ if opt.starts_with('-') => args.push(opt.to_string()),
+            "discard" => args.push("--allow-discards".into()),
+            "read-only" | "readonly" => args.push("--readonly".into()),
+            "same-cpu-crypt" | "submit-from-crypt-cpus" | "no-read-workqueue"
+            | "no-write-workqueue" => args.push(format!("--{opt}")),
+            _ if opt.starts_with("key-slot=")
+                || opt.starts_with("timeout=")
+                || opt.starts_with("tries=")
+                || opt.starts_with("header=")
+                || opt.starts_with("keyfile-size=")
+                || opt.starts_with("keyfile-offset=")
+                || opt.starts_with("sector-size=") =>
+            {
+                args.push(format!("--{opt}"));
+            }
+            "plain" | "swap" | "bitlk" => warnings.push(format!(
+                "only LUKS devices are supported; ignoring mode option: {opt}"
+            )),
+            _ if opt.starts_with("tcrypt")
+                || opt.starts_with("veracrypt")
+                || opt.starts_with("tmp=") =>
+            {
+                warnings.push(format!(
+                    "only LUKS devices are supported; ignoring mode option: {opt}"
+                ));
+            }
+            "luks" | "noauto" | "nofail" | "noearly" | "late" | "_netdev" | "verify"
+            | "keyfile-erase" => {}
+            _ if opt.starts_with("x-")
+                || opt.starts_with("password-cache=")
+                || opt.starts_with("password-cache-ttl=")
+                || opt.starts_with("password-echo=")
+                || opt.starts_with("headless=")
+                || opt.starts_with("token-timeout=")
+                || opt.starts_with("keyfile-timeout=")
+                || opt.starts_with("tpm2-")
+                || opt.starts_with("fido2-")
+                || opt.starts_with("pkcs11-")
+                || opt.starts_with("link-volume-key=")
+                || opt.starts_with("fixate-volume-key=") => {}
+            _ => warnings.push(format!("ignoring unsupported crypttab option: {opt}")),
+        }
+    }
+    (args, warnings)
+}
+
+fn luks_open_args(
+    entry: Option<&CrypttabEntry>,
+    device: &str,
+    mapping: &str,
+    key_file: Option<&Path>,
+    extra_options: &[String],
+) -> (Vec<String>, Vec<String>) {
+    let mut args = vec!["luksOpen".to_string(), device.to_string(), mapping.to_string()];
+    let keyfile = key_file
+        .map(|path| path.to_string_lossy().into_owned())
+        .or_else(|| entry.filter(|entry| entry.has_keyfile()).map(|entry| entry.keyfile.clone()));
+    if let Some(keyfile) = keyfile {
+        args.push(format!("--key-file={keyfile}"));
+    }
+    let (mut option_args, warnings) = cryptsetup_args_for_options(extra_options);
+    args.append(&mut option_args);
+    (args, warnings)
+}
+
+/// Plan opening a crypttab-managed volume.
+pub fn plan_open(
+    ctx: &Context<'_>,
+    name: &str,
+    key_file: Option<&Path>,
+) -> Result<CommandPlan> {
+    let entries = ctx.entries();
+    let entry = crypttab::find_by_name(&entries, name)
+        .with_context(|| format!("mapping '{name}' not found in {}", ctx.crypttab_path.display()))?;
+    let device = crypttab::resolve_device_spec(ctx.runner, ctx.fs, &entry.device);
+    let (args, warnings) = luks_open_args(
+        Some(entry),
+        &device,
+        &entry.name,
+        key_file,
+        &entry.options,
+    );
+    let mut plan = CommandPlan::new("cryptsetup", args);
+    if !warnings.is_empty() {
+        plan.note = Some(warnings.join("\n"));
+    }
+    Ok(plan)
+}
+
+/// Plan opening a crypttab-managed volume, optionally feeding a passphrase on
+/// stdin (`--key-file=-`) when crypttab has no key file.
+pub fn plan_open_with_secret(
+    ctx: &Context<'_>,
+    name: &str,
+    key_file: Option<&Path>,
+    passphrase: Option<&[u8]>,
+) -> Result<CommandPlan> {
+    let mut plan = plan_open(ctx, name, key_file)?;
+    if key_file.is_none()
+        && passphrase.is_some()
+        && !plan
+            .args
+            .iter()
+            .any(|arg| arg.starts_with("--key-file"))
+    {
+        plan.args.push("--key-file=-".into());
+        plan.stdin = passphrase.map(|secret| secret.to_vec());
+    }
+    Ok(plan)
+}
+
+/// Plan opening a device that has no crypttab entry (manual unlock).
+pub fn plan_manual_open(
+    ctx: &Context<'_>,
+    device_spec: &str,
+    key_file: Option<&Path>,
+    passphrase: Option<&[u8]>,
+) -> Result<CommandPlan> {
+    let device = crypttab::resolve_device_spec(ctx.runner, ctx.fs, device_spec);
+    let mapping = device.rsplit('/').next().unwrap_or(&device).to_string();
+    let mut args = vec!["luksOpen".to_string(), device.clone(), mapping];
+    if let Some(key_file) = key_file {
+        args.push(format!("--key-file={}", key_file.display()));
+        return Ok(CommandPlan::new("cryptsetup", args));
+    }
+    let Some(passphrase) = passphrase else {
+        bail!("no keyfile configured and no passphrase provided for {device}");
+    };
+    args.push("--key-file=-".into());
+    Ok(CommandPlan::new("cryptsetup", args).with_stdin(passphrase.to_vec()))
+}
+
+/// Plan closing an open mapping; refuses while mounts are active unless forced.
+pub fn plan_close(
+    ctx: &Context<'_>,
+    mapping: &str,
+    force: bool,
+    lazy_unmount: bool,
+) -> Result<(Vec<PlanStep>, Vec<String>)> {
+    let open = crate::backend::dmsetup::open_mappings(ctx.runner);
+    if !open.iter().any(|name| name == mapping) {
+        bail!("'{mapping}' is not open");
+    }
+    let mounts = findmnt_df::mount_targets(ctx.runner, &format!("/dev/mapper/{mapping}"));
+    if !mounts.is_empty() && !force && !lazy_unmount {
+        bail!(
+            "'{mapping}' still has active mounts: {}\nUse --lazy-unmount or --force.",
+            mounts.join(", ")
+        );
+    }
+    let mut steps = Vec::new();
+    if lazy_unmount && !mounts.is_empty() {
+        for mount in &mounts {
+            steps.push(PlanStep {
+                label: format!("lazy-unmount {mount}"),
+                plan: CommandPlan::new("umount", vec!["-l".into(), mount.clone()]),
+            });
+        }
+    }
+    steps.push(PlanStep {
+        label: format!("close {mapping}"),
+        plan: CommandPlan::new("cryptsetup", vec!["luksClose".into(), mapping.to_string()]),
+    });
+    Ok((steps, mounts))
+}
+
+/// Resolve a CLI target (mapping name, device path, UUID=/LABEL=) to a device.
+pub fn resolve_target_device(ctx: &Context<'_>, target: &str) -> Result<String> {
+    let entries = ctx.entries();
+    if let Some(entry) = crypttab::find_by_name(&entries, target) {
+        return Ok(crypttab::resolve_device_spec(
+            ctx.runner,
+            ctx.fs,
+            &entry.device,
+        ));
+    }
+    if target.contains('/') || target.starts_with("UUID=") || target.starts_with("LABEL=") {
+        return Ok(crypttab::resolve_device_spec(ctx.runner, ctx.fs, target));
+    }
+    if ctx.fs.is_mapper_present(target) {
+        if let Some(device) = crate::backend::cryptsetup::status_device(ctx.runner, target) {
+            return Ok(device);
+        }
+        return Ok(format!("/dev/mapper/{target}"));
+    }
+    bail!(
+        "'{target}' is neither in {} nor a device path",
+        ctx.crypttab_path.display()
+    )
+}
+
+pub fn verify_key_plan(device: &str, key_file: &Path) -> CommandPlan {
+    CommandPlan::new(
+        "cryptsetup",
+        vec![
+            "open".into(),
+            "--test-passphrase".into(),
+            "--key-file".into(),
+            key_file.to_string_lossy().into_owned(),
+            device.to_string(),
+        ],
+    )
+    .with_note("verify the key unlocks the device")
+}
+
+pub fn add_key_plan(
+    device: &str,
+    existing_key: &Path,
+    new_key: &Path,
+    slot: Option<u32>,
+) -> CommandPlan {
+    let mut args = vec![
+        "luksAddKey".into(),
+        device.to_string(),
+        new_key.to_string_lossy().into_owned(),
+        "--key-file".into(),
+        existing_key.to_string_lossy().into_owned(),
+    ];
+    if let Some(slot) = slot {
+        args.push("--key-slot".into());
+        args.push(slot.to_string());
+    }
+    CommandPlan::new("cryptsetup", args)
+}
+
+/// Verify-then-add workflow: verify existing key, add, verify new key.
+pub fn add_key_steps(
+    device: &str,
+    existing_key: &Path,
+    new_key: &Path,
+    slot: Option<u32>,
+) -> Vec<PlanStep> {
+    vec![
+        PlanStep {
+            label: "verify existing key".into(),
+            plan: verify_key_plan(device, existing_key),
+        },
+        PlanStep {
+            label: "add new key".into(),
+            plan: add_key_plan(device, existing_key, new_key, slot),
+        },
+        PlanStep {
+            label: "verify new key".into(),
+            plan: verify_key_plan(device, new_key),
+        },
+    ]
+}
+
+pub fn remove_key_plan(device: &str, key_file: &Path, slot: u32) -> CommandPlan {
+    CommandPlan::new(
+        "cryptsetup",
+        vec![
+            "luksRemoveKey".into(),
+            device.to_string(),
+            key_file.to_string_lossy().into_owned(),
+            "--key-slot".into(),
+            slot.to_string(),
+        ],
+    )
+}
+
+pub fn wipe_plan(device: &str) -> CommandPlan {
+    CommandPlan::new(
+        "cryptsetup",
+        vec!["luksErase".into(), device.to_string()],
+    )
+    .with_note("DESTRUCTIVE: erases all key slots")
+}
+
+pub fn confirm_token(expected: &str, typed: &str) -> bool {
+    typed.trim() == expected
+}
+
+pub fn change_key_plan(
+    device: &str,
+    old_key: &Path,
+    new_key: &Path,
+    slot: Option<u32>,
+) -> CommandPlan {
+    let mut args = vec![
+        "luksChangeKey".into(),
+        device.to_string(),
+        new_key.to_string_lossy().into_owned(),
+        "--key-file".into(),
+        old_key.to_string_lossy().into_owned(),
+    ];
+    if let Some(slot) = slot {
+        args.push("--key-slot".into());
+        args.push(slot.to_string());
+    }
+    CommandPlan::new("cryptsetup", args)
+}
+
+pub fn default_header_backup_path(name: &str) -> PathBuf {
+    PathBuf::from("/etc/luks-headers").join(format!("{name}.bak"))
+}
+
+pub fn prepare_header_dir(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn header_backup_plan(device: &str, output: &Path) -> CommandPlan {
+    CommandPlan::new(
+        "cryptsetup",
+        vec![
+            "luksHeaderBackup".into(),
+            device.to_string(),
+            "--header-backup-file".into(),
+            output.to_string_lossy().into_owned(),
+        ],
+    )
+}
+
+/// Mount an fstab target (uses the existing fstab entry, if any).
+pub fn mount_plan(target: &str) -> CommandPlan {
+    CommandPlan::new("mount", vec![target.to_string()])
+}
+
+pub fn header_restore_plan(device: &str, input: &Path) -> CommandPlan {
+    CommandPlan::new(
+        "cryptsetup",
+        vec![
+            "luksHeaderRestore".into(),
+            device.to_string(),
+            "--header-backup-file".into(),
+            input.to_string_lossy().into_owned(),
+        ],
+    )
+    .with_note("DESTRUCTIVE: replaces the on-disk LUKS header")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LuksVersion {
+    Luks1,
+    Luks2,
+}
+
+impl LuksVersion {
+    pub fn label(self) -> &'static str {
+        match self {
+            LuksVersion::Luks1 => "luks1",
+            LuksVersion::Luks2 => "luks2",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormatPbkdf {
+    Argon2id {
+        memory_kib: u64,
+        time_cost: u32,
+        threads: u32,
+    },
+    Pbkdf2 {
+        iterations: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatOptions {
+    pub device: String,
+    pub version: LuksVersion,
+    pub cipher: String,
+    pub key_size: u32,
+    pub pbkdf: FormatPbkdf,
+    pub key_file: Option<PathBuf>,
+}
+
+impl FormatOptions {
+    pub fn defaults(device: impl Into<String>, version: LuksVersion) -> Self {
+        let (cipher, key_size) = match version {
+            LuksVersion::Luks1 => ("aes-cbc-essiv:sha256", 256),
+            LuksVersion::Luks2 => ("aes-xts-plain64", 512),
+        };
+        Self {
+            device: device.into(),
+            version,
+            cipher: cipher.into(),
+            key_size,
+            pbkdf: match version {
+                LuksVersion::Luks1 => FormatPbkdf::Pbkdf2 {
+                    iterations: 100_000,
+                },
+                LuksVersion::Luks2 => FormatPbkdf::Argon2id {
+                    memory_kib: 1_048_576,
+                    time_cost: 4,
+                    threads: 4,
+                },
+            },
+            key_file: None,
+        }
+    }
+}
+
+pub fn format_plan(options: &FormatOptions) -> CommandPlan {
+    let mut args = vec![
+        "luksFormat".into(),
+        "--type".into(),
+        options.version.label().into(),
+        "--cipher".into(),
+        options.cipher.clone(),
+        "--key-size".into(),
+        options.key_size.to_string(),
+    ];
+    match &options.pbkdf {
+        FormatPbkdf::Argon2id {
+            memory_kib,
+            time_cost,
+            threads,
+        } => {
+            args.extend([
+                "--pbkdf".into(),
+                "argon2id".into(),
+                "--pbkdf-memory".into(),
+                memory_kib.to_string(),
+                "--pbkdf-time".into(),
+                time_cost.to_string(),
+                "--pbkdf-parallel".into(),
+                threads.to_string(),
+            ]);
+        }
+        FormatPbkdf::Pbkdf2 { iterations } => {
+            args.extend([
+                "--pbkdf".into(),
+                "pbkdf2".into(),
+                "--pbkdf-force-iterations".into(),
+                iterations.to_string(),
+            ]);
+        }
+    }
+    if let Some(key_file) = &options.key_file {
+        args.push("--key-file".into());
+        args.push(key_file.to_string_lossy().into_owned());
+    }
+    args.push(options.device.clone());
+    CommandPlan::new("cryptsetup", args)
+}
+
+/// Run a list of steps, stopping at the first failure.
+pub fn run_steps(
+    runner: &dyn CommandRunner,
+    steps: &[PlanStep],
+) -> Result<Vec<(String, CommandOutput)>> {
+    let mut results = Vec::new();
+    for step in steps {
+        let output = step.plan.run(runner);
+        let ok = output.success;
+        results.push((step.label.clone(), output));
+        if !ok {
+            bail!("step '{}' failed", step.label);
+        }
+    }
+    Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translates_crypttab_options() {
+        let options = [
+            "luks",
+            "discard",
+            "key-slot=1",
+            "read-only",
+            "noauto",
+            "tpm2-device=auto",
+            "bogus",
+        ]
+        .map(str::to_string);
+        let (args, warnings) = cryptsetup_args_for_options(&options);
+        assert_eq!(
+            args,
+            ["--allow-discards", "--key-slot=1", "--readonly"]
+        );
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("bogus"));
+    }
+
+    #[test]
+    fn format_plan_luks2_argon2id() {
+        let mut options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+        options.pbkdf = FormatPbkdf::Argon2id {
+            memory_kib: 1024,
+            time_cost: 4,
+            threads: 2,
+        };
+        let plan = format_plan(&options);
+        assert_eq!(
+            plan.args,
+            [
+                "luksFormat",
+                "--type",
+                "luks2",
+                "--cipher",
+                "aes-xts-plain64",
+                "--key-size",
+                "512",
+                "--pbkdf",
+                "argon2id",
+                "--pbkdf-memory",
+                "1024",
+                "--pbkdf-time",
+                "4",
+                "--pbkdf-parallel",
+                "2",
+                "/dev/sda1",
+            ]
+        );
+    }
+
+    #[test]
+    fn format_plan_luks1_pbkdf2() {
+        let options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks1);
+        let plan = format_plan(&options);
+        assert!(plan.args.contains(&"luks1".to_string()));
+        assert!(plan.args.contains(&"aes-cbc-essiv:sha256".to_string()));
+        assert!(plan.args.contains(&"--pbkdf-force-iterations".to_string()));
+    }
+
+    #[test]
+    fn secret_file_is_0600_and_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let secret = SecretFile::create(b"hunter2").unwrap();
+        let path = secret.path().to_path_buf();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(secret);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn add_key_workflow_verifies_then_adds_then_verifies() {
+        let steps = add_key_steps(
+            "/dev/sda1",
+            Path::new("/old.key"),
+            Path::new("/new.key"),
+            Some(2),
+        );
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].plan.args[0], "open");
+        assert!(steps[0].plan.args.contains(&"--test-passphrase".to_string()));
+        assert_eq!(steps[1].plan.args[0], "luksAddKey");
+        assert!(steps[1].plan.args.contains(&"--key-slot".to_string()));
+        assert_eq!(steps[2].label, "verify new key");
+    }
+
+    #[test]
+    fn confirm_token_requires_exact_text() {
+        assert!(confirm_token("cryptroot", "cryptroot\n"));
+        assert!(!confirm_token("cryptroot", "crypt"));
+    }
+}

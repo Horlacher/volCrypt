@@ -1,0 +1,318 @@
+//! ratatui `TestBackend` render tests: table columns, inspect sections,
+//! dialogs, secret masking and color-off behavior.
+
+use std::path::PathBuf;
+
+use ratatui::backend::TestBackend;
+use ratatui::style::Color;
+use ratatui::Terminal;
+use tempfile::TempDir;
+
+use volcrypt::app::{App, Form, FormField, FormPurpose, Screen};
+use volcrypt::backend::CommandOutput;
+use volcrypt::gather::Context;
+use volcrypt::model::{
+    Device, DeviceSource, DfUsage, FsInfo, HeaderProbe, InspectReport, LsblkInfo, LuksHeader,
+    MountPoint, OpenState,
+};
+use volcrypt::testkit::{FakeFs, MockRunner};
+
+fn empty_context<'a>(runner: &'a MockRunner, fs: &'a FakeFs, dir: &TempDir) -> Context<'a> {
+    let path = dir.path().join("crypttab");
+    std::fs::write(&path, "").unwrap();
+    Context::new(runner, fs).with_crypttab(path)
+}
+
+fn sample_device() -> Device {
+    Device {
+        key: "data".into(),
+        name: "data".into(),
+        source: DeviceSource::Crypttab("data".into()),
+        container: Some("/dev/sda1".into()),
+        device_path: Some("/dev/sda1".into()),
+        crypttab: None,
+        mapper: Some("data".into()),
+        open: OpenState::Opened,
+        header: HeaderProbe::Valid(LuksHeader {
+            version: 2,
+            uuid: "LUKS-UUID".into(),
+            label: Some("data".into()),
+            cipher: Some("aes-xts-plain64".into()),
+            key_size: Some("512 bits".into()),
+            pbkdf: Some("argon2id".into()),
+            keyslots: Vec::new(),
+            tokens: Vec::new(),
+        }),
+        uid: Some("LUKS-UUID".into()),
+        backing: None,
+        fs: None,
+        mounts: Vec::new(),
+        lvm: Default::default(),
+    }
+}
+
+fn render_to_text(terminal: &Terminal<TestBackend>) -> String {
+    let buffer = terminal.backend().buffer();
+    let area = buffer.area;
+    let mut out = String::new();
+    for y in 0..area.height {
+        for x in 0..area.width {
+            if let Some(cell) = buffer.cell((x, y)) {
+                out.push_str(cell.symbol());
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn find_cell<'a>(
+    terminal: &'a Terminal<TestBackend>,
+    needle: &str,
+) -> Option<&'a ratatui::buffer::Cell> {
+    let buffer = terminal.backend().buffer();
+    let area = buffer.area;
+    for y in 0..area.height {
+        for x in 0..area.width {
+            if let Some(cell) = buffer.cell((x, y)) {
+                if cell.symbol() == needle {
+                    return Some(cell);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn main_table_has_all_columns() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+
+    let backend = TestBackend::new(140, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    for column in ["Device Path", "Status", "Mapping", "Ctab", "Header", "UID"] {
+        assert!(text.contains(column), "missing column {column}:\n{text}");
+    }
+    assert!(text.contains("/dev/sda1"));
+    assert!(text.contains("OPENED"));
+}
+
+#[test]
+fn color_off_disables_colored_cells() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+    app.settings.color = true;
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    assert_eq!(find_cell(&terminal, "O").unwrap().fg, Color::Green);
+
+    app.settings.color = false;
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    for cell in &buffer.content {
+        assert_eq!(cell.fg, Color::Reset, "colored cell with color off");
+    }
+}
+
+#[test]
+fn inspect_panel_renders_all_sections() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.backing = Some(LsblkInfo {
+        model: Some("Samsung SSD".into()),
+        size: Some("500G".into()),
+        ..Default::default()
+    });
+    device.fs = Some(FsInfo {
+        fstype: "ext4".into(),
+        uuid: Some("fs-uuid".into()),
+        label: Some("data".into()),
+    });
+    device.mounts = vec![MountPoint {
+        target: "/data".into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: Some("rw".into()),
+        label: Some("data".into()),
+        df: Some(DfUsage {
+            size: "100G".into(),
+            used: "40G".into(),
+            avail: "60G".into(),
+            percent: "40%".into(),
+        }),
+    }];
+    app.screen = Screen::Inspect {
+        report: InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+        },
+        scroll: 0,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    for needle in [
+        "Inspect",
+        "Backing device",
+        "LUKS header",
+        "Filesystem",
+        "Mounts",
+        "Samsung SSD",
+        "ext4",
+        "/data",
+    ] {
+        assert!(text.contains(needle), "missing {needle}:\n{text}");
+    }
+}
+
+#[test]
+fn secret_form_fields_are_masked() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Form(Form {
+        title: "Unlock".into(),
+        fields: vec![FormField {
+            label: "passphrase".into(),
+            value: "hunter2".into(),
+            secret: true,
+        }],
+        focus: 0,
+        purpose: FormPurpose::Unlock {
+            target: "data".into(),
+        },
+        error: None,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("•••••••"), "{text}");
+    assert!(!text.contains("hunter2"), "{text}");
+}
+
+#[test]
+fn actions_menu_is_context_sensitive() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+    app.screen = Screen::Actions { selected: 0 };
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("Inspect"));
+    assert!(text.contains("Lock"));
+    assert!(!text.contains("Unlock"), "unlock must be hidden when open");
+}
+
+#[test]
+fn crypttab_editor_shows_entries_and_dirty_marker() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let doc = volcrypt::crypttab::CrypttabDocument::parse(
+        "# keep me\nroot\tUUID=abc\tnone\tluks\n",
+    );
+    app.screen = Screen::Crypttab {
+        doc,
+        selected: 0,
+        dirty: true,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("root"));
+    assert!(text.contains("UUID=abc"));
+    assert!(text.contains("[modified]"));
+}
+
+#[test]
+fn format_wizard_shows_plan_and_partitions() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    runner.on("lsblk", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let options = volcrypt::actions::FormatOptions::defaults("/dev/sda1", volcrypt::actions::LuksVersion::Luks2);
+    app.screen = Screen::Format(volcrypt::app::FormatState {
+        partitions: vec!["/dev/sda1".into()],
+        selected: 0,
+        version: volcrypt::actions::LuksVersion::Luks2,
+        options,
+        recommendation: None,
+        benchmark: None,
+        error: None,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("Format wizard"));
+    assert!(text.contains("/dev/sda1"));
+    assert!(text.contains("luksFormat"));
+}
+
+#[test]
+fn settings_screen_renders_values() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Settings;
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("target unlock"));
+    assert!(text.contains("probe workers"));
+    assert!(text.contains("crypttab"));
+}
+
+#[test]
+fn app_paths_are_non_empty() {
+    // Guards the default crypttab path helper used by the CLI.
+    let path: PathBuf = volcrypt::gather::default_crypttab_path();
+    assert!(!path.as_os_str().is_empty());
+}

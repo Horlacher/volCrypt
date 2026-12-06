@@ -1,0 +1,13 @@
+LUKS1 header:
+  Version:        1
+  UUID:           uuid-1-42
+  Label:          dump-one-label
+  Cipher name:    aes
+  Cipher mode:    xts-plain64
+  MK bits:        256
+  Hash spec:      sha512
+  MK iterations:  1000
+Key Slot 0: ENABLED
+	Iterations:      1234
+Key Slot 1: ENABLED
+Key Slot 2: DISABLED

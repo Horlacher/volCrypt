@@ -1,0 +1,31 @@
+.TH LUKSLIST 1 "2026-10-20" "luks-utils" "List all LUKS devices with their status"
+.SH NAME
+luksList \- list all LUKS devices (crypttab + disk scan) with open/closed status
+.SH SYNOPSIS
+.B luksList
+.SH DESCRIPTION
+.B luksList
+prints a colorized table of every LUKS device known from
+.IR /etc/crypttab
+and the on-disk partition scan: mapping name, backing device, open/closed state,
+header validity, and UUID. Color is emitted on a TTY only (unset
+.IR NO_COLOR );
+piping/grepping stays clean.
+.PP
+A device opened outside crypttab shows up too, reported as
+.RB `` In crypttab = NO ''.
+.SH ENVIRONMENT
+.TP
+.I CRYPTTAB
+Override the default
+.IR /etc/crypttab .
+.TP
+.I NO_COLOR
+If set, disable color output.
+.SH SEE ALSO
+.BR luksOpen (1),
+.BR luksClose (1),
+.BR luksInspect (1),
+.BR cryptsetup (8),
+.BR lsblk (8),
+.BR dmsetup (8)

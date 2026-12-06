@@ -1,0 +1,24 @@
+LUKS2 header:
+  Version:        2
+  UUID:           uuid-2-42
+  Label:          l2-label
+  Subsystem:      crypt
+  Cipher:         aes-xts-plain64
+  Cipher key:     256 bits
+  PBKDF:          argon2id
+  Time cost:      4
+  Memory:         1048576
+  Threads:        4
+  Keyslots:
+    0: luks2
+	PBKDF:      argon2id
+	Time cost:  8
+	Memory:     1048576
+	Threads:    4
+    1: luks2
+	PBKDF:      argon2i
+	Time cost:  3
+	Memory:     524288
+	Threads:    2
+  Tokens:
+    0: systemd-fido2

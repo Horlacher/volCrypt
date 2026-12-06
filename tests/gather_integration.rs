@@ -1,0 +1,321 @@
+//! Port of `scripts/tests/test_lukslist_integration.sh` (11 scenarios) to the
+//! Rust gather model, using mocked commands and stubbed device presence.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use tempfile::TempDir;
+use volcrypt::backend::CommandOutput;
+use volcrypt::gather::{gather_devices, Context};
+use volcrypt::model::{Device, HeaderProbe, OpenState};
+use volcrypt::testkit::{FakeFs, MockRunner};
+
+#[derive(Default)]
+struct Fixture {
+    crypttab: String,
+    luks: HashMap<String, String>,
+    status: HashMap<String, String>,
+    open: Vec<String>,
+    parts: Vec<String>,
+    block: Vec<String>,
+    regular: Vec<String>,
+    exists: Vec<String>,
+    links: HashMap<String, String>,
+    lsblk_fields: HashMap<(String, String), String>,
+    dump: Option<String>,
+    labels: HashMap<String, String>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn build(&mut self) -> (TempDir, PathBuf, MockRunner, FakeFs) {
+        let dir = TempDir::new().unwrap();
+        let crypttab = dir.path().join("crypttab");
+        std::fs::write(&crypttab, &self.crypttab).unwrap();
+
+        let luks = self.luks.clone();
+        let dump = self.dump.clone();
+        let status = self.status.clone();
+        let labels = self.labels.clone();
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", move |args, _| match args.first().map(String::as_str) {
+            Some("luksDump") => {
+                if let Some(dump) = &dump {
+                    return CommandOutput::ok(dump.clone());
+                }
+                let dev = args.get(1).map(String::as_str).unwrap_or("");
+                if luks.contains_key(dev) {
+                    CommandOutput::ok("")
+                } else {
+                    CommandOutput::fail(1, "not a LUKS device")
+                }
+            }
+            Some("luksUUID") => {
+                let dev = args.get(1).map(String::as_str).unwrap_or("");
+                match luks.get(dev) {
+                    Some(uuid) => CommandOutput::ok(format!("{uuid}\n")),
+                    None => CommandOutput::fail(1, "not a LUKS device"),
+                }
+            }
+            Some("status") => {
+                let mapper = args.get(1).map(String::as_str).unwrap_or("");
+                match status.get(mapper) {
+                    Some(dev) => CommandOutput::ok(format!("  device: {dev}\n")),
+                    None => CommandOutput::fail(1, "not open"),
+                }
+            }
+            Some("config") => {
+                let dev = args.get(2).map(String::as_str).unwrap_or("");
+                match labels.get(dev) {
+                    Some(label) => CommandOutput::ok(format!("{label}\n")),
+                    None => CommandOutput::fail(1, ""),
+                }
+            }
+            _ => CommandOutput::fail(1, "unsupported"),
+        });
+
+        let open = self.open.clone();
+        runner.on("dmsetup", move |_, _| {
+            if open.is_empty() {
+                CommandOutput::ok("")
+            } else {
+                CommandOutput::ok(format!("{}\n", open.join("\n")))
+            }
+        });
+
+        let parts = self.parts.clone();
+        let fields = self.lsblk_fields.clone();
+        runner.on("lsblk", move |args, _| {
+            if args.iter().any(|arg| arg == "NAME,TYPE") {
+                let text: String = parts.iter().map(|name| format!("{name} part\n")).collect();
+                return CommandOutput::ok(text);
+            }
+            if args.iter().any(|arg| arg == "NAME,TYPE,FSTYPE,UUID,PKNAME") {
+                return CommandOutput::ok("");
+            }
+            let field = args.get(1).map(String::as_str).unwrap_or("");
+            let dev = args.get(3).map(String::as_str).unwrap_or("");
+            match fields.get(&(dev.to_string(), field.to_string())) {
+                Some(value) => CommandOutput::ok(format!("{value}\n")),
+                None => CommandOutput::ok(""),
+            }
+        });
+
+        runner.on("findfs", |_, _| CommandOutput::fail(1, ""));
+        runner.on("blkid", |_, _| CommandOutput::fail(1, ""));
+        runner.on("stat", |_, _| CommandOutput::ok("600\n"));
+        runner.on("pvs", |_, _| CommandOutput::ok(""));
+        runner.on("lvs", |_, _| CommandOutput::ok(""));
+        runner.on("vgs", |_, _| CommandOutput::ok(""));
+        runner.on("df", |_, _| CommandOutput::ok(""));
+        runner.on("findmnt", |_, _| CommandOutput::ok(""));
+
+        let mut fs = FakeFs::new();
+        for path in self.block.iter().chain(self.exists.iter()) {
+            fs = fs.with_exists(path);
+        }
+        for path in &self.block {
+            fs = fs.with_block(path);
+        }
+        for path in &self.regular {
+            fs = fs.with_regular(path);
+        }
+        for (from, to) in &self.links {
+            fs = fs.with_link(from, to);
+        }
+
+        (dir, crypttab, runner, fs)
+    }
+}
+
+fn gather(fixture: &mut Fixture) -> Vec<Device> {
+    let (_dir, crypttab, runner, fs) = fixture.build();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    gather_devices(&ctx)
+}
+
+fn row<'a>(devices: &'a [Device], name: &str) -> &'a Device {
+    devices
+        .iter()
+        .find(|device| device.name == name || device.key == name)
+        .unwrap_or_else(|| panic!("row {name} not found in {:?}", devices.iter().map(|d| &d.name).collect::<Vec<_>>()))
+}
+
+#[test]
+fn scenario_1_offline_uuid_entry() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "mycrypt\tUUID=abc-123-def\t-\t-\n".into();
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1);
+    let device = &devices[0];
+    assert_eq!(device.name, "mycrypt");
+    assert!(device.in_crypttab());
+    assert_eq!(device.open, OpenState::Offline);
+    assert_eq!(device.header, HeaderProbe::Na);
+    assert_eq!(device.uid.as_deref(), Some("abc-123-def"));
+    assert!(device.device_path.is_none());
+}
+
+#[test]
+fn scenario_2_offline_by_uuid_path() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "other\t/dev/disk/by-uuid/deadbeef-00\t-\t-\n".into();
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1);
+    let device = &devices[0];
+    assert_eq!(device.name, "other");
+    assert_eq!(
+        device.device_path.as_deref(),
+        Some("/dev/disk/by-uuid/deadbeef-00")
+    );
+    assert_eq!(device.open, OpenState::Offline);
+    assert_eq!(device.uid.as_deref(), Some("deadbeef-00"));
+}
+
+#[test]
+fn scenario_3_present_regular_file_is_closed_na() {
+    let mut fx = Fixture::new();
+    let src = "/tmp/volcrypt-sdasrc";
+    fx.crypttab = format!("plain\t{src}\t-\t-\n");
+    fx.regular = vec![src.into()];
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1);
+    let device = &devices[0];
+    assert_eq!(device.device_path.as_deref(), Some(src));
+    assert_eq!(device.open, OpenState::Closed);
+    assert_eq!(device.header, HeaderProbe::Na);
+}
+
+#[test]
+fn scenario_4_empty_crypttab_and_scan() {
+    let mut fx = Fixture::new();
+    assert!(gather(&mut fx).is_empty());
+}
+
+#[test]
+fn scenario_6_online_uuid_is_not_duplicated() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "mycrypt\tUUID=ABC-123\t-\t-\n".into();
+    fx.parts = vec!["sda1".into()];
+    fx.luks = HashMap::from([
+        ("/dev/sda1".to_string(), "ABC-123".to_string()),
+        ("/dev/disk/by-uuid/ABC-123".to_string(), "ABC-123".to_string()),
+    ]);
+    fx.block = vec!["/dev/sda1".into(), "/dev/disk/by-uuid/ABC-123".into()];
+    fx.links
+        .insert("/dev/disk/by-uuid/ABC-123".into(), "/dev/sda1".into());
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1);
+    let device = &devices[0];
+    assert_eq!(device.name, "mycrypt");
+    assert_eq!(device.device_path.as_deref(), Some("/dev/sda1"));
+    assert_eq!(device.open, OpenState::Closed);
+    assert!(matches!(device.header, HeaderProbe::Valid(_)));
+    assert_eq!(device.uid.as_deref(), Some("ABC-123"));
+}
+
+#[test]
+fn scenario_7_standalone_scan_skips_non_luks() {
+    let mut fx = Fixture::new();
+    fx.parts = vec!["sda1".into(), "sda2".into()];
+    fx.luks = HashMap::from([("/dev/sda1".to_string(), "STANDALONE-UUID".to_string())]);
+    fx.block = vec!["/dev/sda1".into(), "/dev/sda2".into()];
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1);
+    let device = &devices[0];
+    assert_eq!(device.name, "-");
+    assert!(!device.in_crypttab());
+    assert!(matches!(device.header, HeaderProbe::Valid(_)));
+    assert_eq!(device.uid.as_deref(), Some("STANDALONE-UUID"));
+}
+
+#[test]
+fn scenario_8_valid_and_invalid_crypttab_rows() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "valid\t/dev/sda1\t-\t-\nbroken\t/dev/sda2\t-\t-\n".into();
+    fx.luks = HashMap::from([("/dev/sda1".to_string(), "UUID-V".to_string())]);
+    fx.block = vec!["/dev/sda1".into(), "/dev/sda2".into()];
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 2);
+    assert!(matches!(row(&devices, "valid").header, HeaderProbe::Valid(_)));
+    assert_eq!(row(&devices, "valid").uid.as_deref(), Some("UUID-V"));
+    assert_eq!(row(&devices, "broken").header, HeaderProbe::Invalid);
+}
+
+#[test]
+fn scenario_9_open_mapping_shows_opened() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "mycrypt\tUUID=ABC-123\t-\t-\n".into();
+    fx.open = vec!["mycrypt".into()];
+    fx.links
+        .insert("/dev/disk/by-uuid/ABC-123".into(), "/dev/sda1".into());
+    fx.luks = HashMap::from([
+        ("/dev/disk/by-uuid/ABC-123".to_string(), "ABC-123".to_string()),
+        ("/dev/sda1".to_string(), "ABC-123".to_string()),
+    ]);
+    fx.block = vec!["/dev/disk/by-uuid/ABC-123".into()];
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1);
+    let device = &devices[0];
+    assert_eq!(device.open, OpenState::Opened);
+    assert_eq!(device.name, "mycrypt");
+    assert_eq!(device.device_path.as_deref(), Some("/dev/sda1"));
+}
+
+#[test]
+fn scenario_11_custom_mapper_regression() {
+    let mut fx = Fixture::new();
+    fx.luks = HashMap::from([("/dev/sda2".to_string(), "ROOT-UUID-7".to_string())]);
+    fx.parts = vec!["sda2".into()];
+    fx.open = vec!["cryptroot".into()];
+    fx.status
+        .insert("cryptroot".into(), "/dev/sda2".into());
+    fx.block = vec!["/dev/sda2".into()];
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1);
+    let device = row(&devices, "cryptroot");
+    assert_eq!(device.open, OpenState::Opened);
+    assert!(matches!(device.header, HeaderProbe::Valid(_)));
+    assert_eq!(device.uid.as_deref(), Some("ROOT-UUID-7"));
+}
+
+#[test]
+fn gather_is_deterministic_and_sorted_by_mapping() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "zeta /dev/sdz1 - luks\nalpha /dev/sda1 - luks\n".into();
+    let devices = gather(&mut fx);
+    let names: Vec<&str> = devices.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(names, ["alpha", "zeta"]);
+}
+
+#[test]
+fn worker_count_does_not_change_results() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "a /dev/sda1 - luks\nb /dev/sdb1 - luks\n".into();
+    fx.parts = vec!["sdc1".into(), "sdd1".into()];
+    fx.luks = HashMap::from([
+        ("/dev/sda1".to_string(), "A".to_string()),
+        ("/dev/sdb1".to_string(), "B".to_string()),
+        ("/dev/sdc1".to_string(), "C".to_string()),
+        ("/dev/sdd1".to_string(), "D".to_string()),
+    ]);
+    fx.block = vec![
+        "/dev/sda1".into(),
+        "/dev/sdb1".into(),
+        "/dev/sdc1".into(),
+        "/dev/sdd1".into(),
+    ];
+    let (_dir, crypttab, runner, fs) = fx.build();
+    let one = volcrypt::gather::gather_devices_workers(
+        &Context::new(&runner, &fs).with_crypttab(crypttab.clone()).with_workers(1),
+        1,
+    );
+    let four = volcrypt::gather::gather_devices_workers(
+        &Context::new(&runner, &fs).with_crypttab(crypttab).with_workers(4),
+        4,
+    );
+    assert_eq!(one, four);
+}

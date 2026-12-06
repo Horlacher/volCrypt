@@ -1,0 +1,329 @@
+//! Inspect-panel resolution tests (open custom mapper, offline entry, UUID
+//! resolution, btrfs-aware mounts, LVM stacking).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use tempfile::TempDir;
+use volcrypt::backend::CommandOutput;
+use volcrypt::gather::{inspect_target, Context};
+use volcrypt::model::{HeaderProbe, LvmInfo, OpenState};
+use volcrypt::testkit::{FakeFs, MockRunner};
+
+#[derive(Default)]
+struct World {
+    crypttab: String,
+    luks: HashMap<String, String>,
+    dump: Option<String>,
+    status: HashMap<String, String>,
+    open: Vec<String>,
+    block: Vec<String>,
+    mappers: Vec<String>,
+    links: HashMap<String, String>,
+    fields: HashMap<(String, String), String>,
+    mounts: HashMap<String, Vec<String>>,
+    mount_fields: HashMap<(String, String), String>,
+    df: String,
+    pvs: String,
+    lvs: String,
+}
+
+struct Built {
+    _dir: TempDir,
+    crypttab: PathBuf,
+    runner: MockRunner,
+    fs: FakeFs,
+}
+
+impl World {
+    fn build(&self) -> Built {
+        let dir = TempDir::new().unwrap();
+        let crypttab = dir.path().join("crypttab");
+        std::fs::write(&crypttab, &self.crypttab).unwrap();
+
+        let runner = MockRunner::new();
+        let luks = self.luks.clone();
+        let dump = self.dump.clone();
+        let status = self.status.clone();
+        runner.on("cryptsetup", move |args, _| match args.first().map(String::as_str) {
+            Some("luksDump") => {
+                if let Some(dump) = &dump {
+                    return CommandOutput::ok(dump.clone());
+                }
+                let dev = args.get(1).map(String::as_str).unwrap_or("");
+                if luks.contains_key(dev) {
+                    CommandOutput::ok("")
+                } else {
+                    CommandOutput::fail(1, "not luks")
+                }
+            }
+            Some("luksUUID") => {
+                let dev = args.get(1).map(String::as_str).unwrap_or("");
+                match luks.get(dev) {
+                    Some(uuid) => CommandOutput::ok(format!("{uuid}\n")),
+                    None => CommandOutput::fail(1, "not luks"),
+                }
+            }
+            Some("status") => {
+                let mapper = args.get(1).map(String::as_str).unwrap_or("");
+                match status.get(mapper) {
+                    Some(dev) => CommandOutput::ok(format!(
+                        "  type: LUKS2\n  cipher: aes-xts-plain64\n  keysize: 512 bits\n  device: {dev}\n  mode: read/write\n"
+                    )),
+                    None => CommandOutput::fail(1, "not open"),
+                }
+            }
+            Some("config") => CommandOutput::fail(1, ""),
+            _ => CommandOutput::fail(1, ""),
+        });
+
+        let open = self.open.clone();
+        runner.on("dmsetup", move |_, _| {
+            CommandOutput::ok(if open.is_empty() {
+                String::new()
+            } else {
+                format!("{}\n", open.join("\n"))
+            })
+        });
+
+        let fields = self.fields.clone();
+        runner.on("lsblk", move |args, _| {
+            if args.iter().any(|arg| arg == "NAME,TYPE") {
+                return CommandOutput::ok("");
+            }
+            if args.iter().any(|arg| arg == "NAME,TYPE,FSTYPE,UUID,PKNAME") {
+                return CommandOutput::ok("");
+            }
+            let field = args.get(1).map(String::as_str).unwrap_or("");
+            let dev = args.get(3).map(String::as_str).unwrap_or("");
+            match fields.get(&(dev.to_string(), field.to_string())) {
+                Some(value) => CommandOutput::ok(format!("{value}\n")),
+                None => CommandOutput::ok(""),
+            }
+        });
+
+        let mounts = self.mounts.clone();
+        let mount_fields = self.mount_fields.clone();
+        runner.on("findmnt", move |args, _| {
+            let field = args.get(2).map(String::as_str).unwrap_or("");
+            let target = args.get(3).map(String::as_str).unwrap_or("");
+            if field == "TARGET" {
+                let list = mounts.get(target).cloned().unwrap_or_default();
+                return CommandOutput::ok(list.join("\n"));
+            }
+            match mount_fields.get(&(target.to_string(), field.to_string())) {
+                Some(value) => CommandOutput::ok(format!("{value}\n")),
+                None => CommandOutput::ok(""),
+            }
+        });
+
+        let df = self.df.clone();
+        runner.on("df", move |_, _| CommandOutput::ok(df.clone()));
+        runner.on("blkid", |_, _| CommandOutput::ok(""));
+        runner.on("stat", |_, _| CommandOutput::ok("600\n"));
+        runner.on("findfs", |args, _| match args.first().map(String::as_str) {
+            Some("UUID=root-uuid") => CommandOutput::ok("/dev/sda2\n"),
+            _ => CommandOutput::fail(1, ""),
+        });
+        let pvs = self.pvs.clone();
+        runner.on("pvs", move |_, _| CommandOutput::ok(pvs.clone()));
+        let lvs = self.lvs.clone();
+        runner.on("lvs", move |_, _| CommandOutput::ok(lvs.clone()));
+        runner.on("vgs", |_, _| CommandOutput::ok(""));
+
+        let mut fs = FakeFs::new();
+        for path in &self.block {
+            fs = fs.with_block(path);
+        }
+        for mapper in &self.mappers {
+            fs = fs.with_mapper(mapper);
+        }
+        for (from, to) in &self.links {
+            fs = fs.with_link(from, to);
+        }
+
+        Built {
+            _dir: dir,
+            crypttab,
+            runner,
+            fs,
+        }
+    }
+}
+
+const LUKS2: &str = "\
+LUKS header information
+Version:        2
+UUID:           ROOT-UUID-7
+Label:          root
+Cipher:         aes-xts-plain64
+Cipher key:     512 bits
+PBKDF:          argon2id
+Time cost:      4
+Memory:         1048576
+Threads:        4
+Keyslots:
+  0: luks2
+\tPBKDF:      argon2id
+\tTime cost:  4
+\tMemory:     1048576
+\tThreads:    4
+";
+
+#[test]
+fn open_custom_mapper_resolves_container_and_header() {
+    let world = World {
+        crypttab: "cryptroot\tUUID=root-uuid\tnone\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda2".into(), "ROOT-UUID-7".into())]),
+        dump: Some(LUKS2.into()),
+        status: HashMap::from([("cryptroot".into(), "/dev/sda2".into())]),
+        open: vec!["cryptroot".into()],
+        block: vec!["/dev/sda2".into()],
+        mappers: vec!["cryptroot".into()],
+        fields: HashMap::from([
+            (("/dev/sda2".to_string(), "MODEL".to_string()), "Samsung SSD".to_string()),
+            (("/dev/sda2".to_string(), "SIZE".to_string()), "500G".to_string()),
+            (
+                ("/dev/mapper/cryptroot".to_string(), "FSTYPE".to_string()),
+                "ext4".to_string(),
+            ),
+            (
+                ("/dev/mapper/cryptroot".to_string(), "UUID".to_string()),
+                "fs-uuid".to_string(),
+            ),
+        ]),
+        mounts: HashMap::from([("/dev/mapper/cryptroot".into(), vec!["/data".into()])]),
+        mount_fields: HashMap::from([
+            (("/data".to_string(), "SOURCE".to_string()), "/dev/mapper/cryptroot".to_string()),
+            (("/data".to_string(), "FSTYPE".to_string()), "ext4".to_string()),
+            (("/data".to_string(), "OPTIONS".to_string()), "rw".to_string()),
+        ]),
+        df: "Size Used Avail Use%\n100G 40G 60G 40%\n".into(),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "cryptroot").unwrap();
+
+    assert_eq!(report.device.open, OpenState::Opened);
+    assert_eq!(report.device.device_path.as_deref(), Some("/dev/sda2"));
+    assert!(matches!(report.device.header, HeaderProbe::Valid(_)));
+    assert_eq!(report.device.uid.as_deref(), Some("ROOT-UUID-7"));
+    assert_eq!(
+        report.device.backing.as_ref().unwrap().model.as_deref(),
+        Some("Samsung SSD")
+    );
+    assert_eq!(report.device.fs.as_ref().unwrap().fstype, "ext4");
+    assert_eq!(report.device.mounts.len(), 1);
+    assert_eq!(report.device.mounts[0].df.as_ref().unwrap().used, "40G");
+    assert_eq!(
+        report.open_mode.as_ref().unwrap().key_size.as_deref(),
+        Some("512 bits")
+    );
+}
+
+#[test]
+fn offline_crypttab_entry_has_no_backing_or_header() {
+    let world = World {
+        crypttab: "missing\t/dev/never-here-xyz\t-\t-\n".into(),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "missing").unwrap();
+    assert_eq!(report.device.open, OpenState::Offline);
+    assert_eq!(report.device.header, HeaderProbe::Na);
+    assert!(report.device.backing.is_none());
+    assert!(report.device.mounts.is_empty());
+}
+
+#[test]
+fn uuid_specifier_resolves_for_closed_device() {
+    let world = World {
+        crypttab: "luks-root\tUUID=root-uuid\t-\t-\n".into(),
+        luks: HashMap::from([("/dev/sda2".into(), "ROOT-UUID-7".into())]),
+        dump: Some(LUKS2.into()),
+        block: vec!["/dev/sda2".into()],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "luks-root").unwrap();
+    assert_eq!(report.device.open, OpenState::Closed);
+    assert_eq!(report.device.device_path.as_deref(), Some("/dev/sda2"));
+    assert!(matches!(report.device.header, HeaderProbe::Valid(_)));
+}
+
+#[test]
+fn btrfs_subvolumes_share_df() {
+    let world = World {
+        crypttab: "data\t/dev/sda1\t-\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda1".into(), "DATA-UUID".into())]),
+        dump: Some(LUKS2.replace("ROOT-UUID-7", "DATA-UUID")),
+        open: vec!["data".into()],
+        block: vec!["/dev/sda1".into()],
+        mappers: vec!["data".into()],
+        mounts: HashMap::from([("/dev/mapper/data".into(), vec!["/".into(), "/home".into()])]),
+        mount_fields: HashMap::from([
+            (("/".to_string(), "SOURCE".to_string()), "/dev/mapper/data".to_string()),
+            (("/".to_string(), "FSTYPE".to_string()), "btrfs".to_string()),
+            (("/".to_string(), "OPTIONS".to_string()), "rw".to_string()),
+            (("/home".to_string(), "SOURCE".to_string()), "/dev/mapper/data".to_string()),
+            (("/home".to_string(), "FSTYPE".to_string()), "btrfs".to_string()),
+            (("/home".to_string(), "OPTIONS".to_string()), "rw,subvol=home".to_string()),
+        ]),
+        df: "Source Size Used Avail Use% Target\n/dev/mapper/data 100G 40G 60G 40% /\n".into(),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "data").unwrap();
+    assert_eq!(report.device.mounts.len(), 2);
+    assert_eq!(
+        report.device.mounts[0].df.as_ref().unwrap().used,
+        report.device.mounts[1].df.as_ref().unwrap().used
+    );
+}
+
+#[test]
+fn detects_luks_on_lvm_and_lvm_on_luks() {
+    let world = World {
+        crypttab: "cryptroot\t/dev/sda2\t-\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda2".into(), "ROOT-UUID-7".into())]),
+        dump: Some(LUKS2.into()),
+        open: vec!["cryptroot".into()],
+        block: vec!["/dev/sda2".into()],
+        mappers: vec!["cryptroot".into()],
+        pvs: "  /dev/mapper/cryptroot   vg0\n".into(),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "cryptroot").unwrap();
+    assert_eq!(
+        report.device.lvm,
+        LvmInfo::LuksOnLvm {
+            vgs: vec!["vg0".into()]
+        }
+    );
+
+    let world = World {
+        crypttab: "cryptroot\t/dev/vg0/data\t-\tluks\n".into(),
+        luks: HashMap::from([("/dev/vg0/data".into(), "ROOT-UUID-7".into())]),
+        dump: Some(LUKS2.into()),
+        block: vec!["/dev/vg0/data".into()],
+        lvs: "  /dev/vg0/data  vg0  data\n".into(),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "cryptroot").unwrap();
+    assert_eq!(
+        report.device.lvm,
+        LvmInfo::LvmOnLuks {
+            lv_path: "/dev/vg0/data".into(),
+            vg: Some("vg0".into()),
+            lv: Some("data".into()),
+        }
+    );
+}

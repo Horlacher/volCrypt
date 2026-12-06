@@ -1,0 +1,42 @@
+.TH LUKSOPEN 1 "2026-10-20" "luks-utils" "Open a LUKS mapping by name, registered in crypttab"
+.SH NAME
+luksOpen \- open a LUKS mapping, looking up device, keyfile and options from /etc/crypttab
+.SH SYNOPSIS
+.B luksOpen [\fINAME\fR]
+.SH DESCRIPTION
+.B luksOpen
+opens a LUKS mapping. Unlike
+.BR cryptsetup ,
+the device, keyfile and options are read automatically from
+.IR /etc/crypttab ,
+so you do not have to look them up by hand.
+.PP
+With a
+.I NAME
+argument, the matching crypttab entry is opened. With no argument, an
+interactive picker lists the mappings that are not yet open and prompts for one.
+.PP
+Options in the fourth crypttab field are translated to their
+.BR cryptsetup (8)
+equivalents where possible (for example
+.BR discard ,
+.BR key-slot= ,
+.BR timeout= ,
+and
+.BR header= ).
+systemd-cryptsetup-only options such as
+.BR noauto ,
+.BR nofail ,
+and
+.BR noearly
+are ignored, and unknown options are reported.
+.SH FILES
+.I /etc/crypttab
+.br
+The mapping table. Override the path with
+.IR CRYPTTAB .
+.SH SEE ALSO
+.BR luksClose (1),
+.BR luksList (1),
+.BR luksInspect (1),
+.BR cryptsetup (8)

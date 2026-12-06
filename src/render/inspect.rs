@@ -1,0 +1,405 @@
+//! Inspect panel, key-slot view and settings.
+
+use ratatui::layout::{Constraint, Layout};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph, Row, Table, TableState, Wrap};
+use ratatui::Frame;
+
+use crate::app::{App, Screen};
+use crate::model::{HeaderProbe, OpenState};
+use crate::render::colored;
+
+fn field(app: &App, label: &str, value: &str, color: Option<Color>) -> Line<'static> {
+    let value_style = color.map(|c| colored(app, c)).unwrap_or_default();
+    Line::from(vec![
+        Span::styled(
+            format!("    {:<20} : ", label),
+            colored(app, Color::DarkGray),
+        ),
+        Span::styled(value.to_string(), value_style),
+    ])
+}
+
+fn section(app: &App, title: &str) -> Line<'static> {
+    Line::from(Span::styled(
+        format!("  {title}"),
+        colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+    ))
+}
+
+pub fn render(frame: &mut Frame, app: &App) {
+    match &app.screen {
+        Screen::Inspect { report, scroll } => render_inspect(frame, app, report, *scroll),
+        Screen::Keys {
+            device,
+            header,
+            selected,
+            backup_exists,
+        } => render_keys(
+            frame,
+            app,
+            device,
+            header.as_ref(),
+            *selected,
+            *backup_exists,
+        ),
+        Screen::Settings => render_settings(frame, app),
+        _ => {}
+    }
+}
+
+fn render_inspect(frame: &mut Frame, app: &App, report: &crate::model::InspectReport, scroll: u16) {
+    let device = &report.device;
+    let mut lines = vec![
+        Line::from(Span::styled(
+            format!(
+                " {} {}",
+                if device.mapper.is_some() {
+                    "Mapping:"
+                } else {
+                    "Device:"
+                },
+                device.name
+            ),
+            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+        )),
+        Line::from("─".repeat(60)),
+        field(
+            app,
+            "Device",
+            device.device_path.as_deref().unwrap_or("(none)"),
+            None,
+        ),
+    ];
+    let (state, color) = match device.open {
+        OpenState::Opened => ("OPENED", Color::Green),
+        OpenState::Closed => ("CLOSED", Color::DarkGray),
+        OpenState::Offline => ("OFFLINE", Color::Red),
+    };
+    lines.push(field(app, "State", state, Some(color)));
+    if let Some(mapper) = &device.mapper {
+        lines.push(field(
+            app,
+            "Mapper",
+            &format!("/dev/mapper/{mapper}"),
+            Some(Color::Green),
+        ));
+    }
+    lines.push(field(
+        app,
+        "In crypttab",
+        if device.in_crypttab() { "YES" } else { "NO" },
+        Some(if device.in_crypttab() {
+            Color::Green
+        } else {
+            Color::DarkGray
+        }),
+    ));
+    if let Some(entry) = &device.crypttab {
+        lines.push(field(app, "Options", &entry.options.join(","), None));
+    }
+    if let Some(keyfile) = &report.keyfile {
+        if keyfile.exists {
+            lines.push(field(
+                app,
+                "Keyfile",
+                &format!(
+                    "{}{}",
+                    keyfile.path,
+                    if keyfile.insecure {
+                        " (group/other bits set; use 0600/0400)"
+                    } else {
+                        ""
+                    }
+                ),
+                Some(if keyfile.insecure {
+                    Color::Yellow
+                } else {
+                    Color::Green
+                }),
+            ));
+        } else {
+            lines.push(field(
+                app,
+                "Keyfile",
+                &format!("{} (missing)", keyfile.path),
+                Some(Color::Red),
+            ));
+        }
+    }
+
+    if let Some(backing) = &device.backing {
+        lines.push(section(app, "Backing device"));
+        if let Some(model) = &backing.model {
+            lines.push(field(app, "Model", model, None));
+        }
+        if let Some(size) = &backing.size {
+            lines.push(field(app, "Size", size, None));
+        }
+        if let Some(sec) = backing.logical_sector {
+            lines.push(field(app, "Logical sector", &format!("{sec} B"), None));
+        }
+        if let Some(sec) = backing.physical_sector {
+            lines.push(field(app, "Physical sector", &format!("{sec} B"), None));
+        }
+        if backing.read_only {
+            lines.push(field(app, "Read-only", "yes", Some(Color::Yellow)));
+        }
+        if let Some(partname) = &backing.partname {
+            lines.push(field(app, "Partition name", partname, None));
+        }
+        if let Some(parent) = &backing.pkname {
+            lines.push(field(app, "Parent device", parent, None));
+        }
+        if let Some(serial) = &backing.serial {
+            lines.push(field(app, "Serial", serial, None));
+        }
+        if let Some(wwn) = &backing.wwn {
+            lines.push(field(app, "WWN", wwn, None));
+        }
+    }
+
+    lines.push(section(app, "LUKS header"));
+    match &device.header {
+        HeaderProbe::Valid(header) => {
+            lines.push(field(app, "Header", "VALID", Some(Color::Green)));
+            lines.push(field(app, "Version", &header.version.to_string(), None));
+            if let Some(cipher) = &header.cipher {
+                lines.push(field(app, "Cipher", cipher, None));
+            }
+            if let Some(key_size) = &header.key_size {
+                lines.push(field(app, "Key size", key_size, None));
+            }
+            if !header.uuid.is_empty() {
+                lines.push(field(app, "LUKS UUID", &header.uuid, None));
+            }
+            if let Some(pbkdf) = &header.pbkdf {
+                lines.push(field(app, "PBKDF", pbkdf, None));
+            }
+            let slots = header.enabled_slots();
+            let ids: Vec<String> = slots.iter().map(|slot| slot.id.to_string()).collect();
+            lines.push(field(
+                app,
+                "Key slots in use",
+                &format!(
+                    "{}{}",
+                    slots.len(),
+                    if ids.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", ids.join(","))
+                    }
+                ),
+                None,
+            ));
+            lines.push(field(
+                app,
+                "Label",
+                header.label.as_deref().unwrap_or("(no label)"),
+                None,
+            ));
+        }
+        HeaderProbe::Invalid => lines.push(field(app, "Header", "INVALID", Some(Color::Red))),
+        HeaderProbe::Na => lines.push(field(app, "Header", "N/A", Some(Color::Yellow))),
+    }
+
+    if let Some(mode) = &report.open_mode {
+        lines.push(section(app, "Open mode"));
+        if let Some(cipher) = &mode.cipher {
+            lines.push(field(app, "Cipher", cipher, None));
+        }
+        if let Some(key_size) = &mode.key_size {
+            lines.push(field(app, "Key size", key_size, None));
+        }
+        lines.push(field(
+            app,
+            "Mode",
+            if mode.read_only {
+                "read-only"
+            } else {
+                "read/write"
+            },
+            None,
+        ));
+    }
+
+    lines.push(section(app, "Filesystem"));
+    match &device.fs {
+        Some(fs) => {
+            lines.push(field(app, "Type", &fs.fstype, None));
+            if let Some(uuid) = &fs.uuid {
+                lines.push(field(app, "FS UUID", uuid, None));
+            }
+            if let Some(label) = &fs.label {
+                lines.push(field(app, "FS Label", label, None));
+            }
+        }
+        None => lines.push(field(app, "Type", "N/A", None)),
+    }
+
+    if !device.mounts.is_empty() {
+        lines.push(section(app, "Mounts"));
+        for mount in &device.mounts {
+            let df = mount
+                .df
+                .as_ref()
+                .map(|df| {
+                    format!(
+                        " - {} used ({}) of {}, {} free",
+                        df.used, df.percent, df.size, df.avail
+                    )
+                })
+                .unwrap_or_default();
+            lines.push(field(
+                app,
+                &mount.target,
+                &format!(
+                    "({}) {}{}",
+                    mount.fstype.as_deref().unwrap_or("?"),
+                    mount
+                        .label
+                        .as_deref()
+                        .map(|label| format!(" [{label}]"))
+                        .unwrap_or_default(),
+                    df
+                ),
+                None,
+            ));
+        }
+    }
+
+    if !report.fstab.is_empty() {
+        lines.push(section(app, "fstab"));
+        for entry in &report.fstab {
+            lines.push(field(
+                app,
+                &entry.target,
+                &format!("{} {} {}", entry.spec, entry.fstype, entry.options),
+                None,
+            ));
+        }
+    }
+
+    let paragraph = Paragraph::new(lines)
+        .block(Block::default().title(" Inspect ").borders(Borders::ALL))
+        .wrap(Wrap { trim: false })
+        .scroll((scroll, 0));
+    frame.render_widget(paragraph, frame.area());
+}
+
+fn render_keys(
+    frame: &mut Frame,
+    app: &App,
+    device: &str,
+    header: Option<&crate::model::LuksHeader>,
+    selected: usize,
+    backup_exists: bool,
+) {
+    let area = frame.area();
+    let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).split(area);
+    let backup_path = crate::actions::default_header_backup_path(
+        device.rsplit('/').next().unwrap_or(device),
+    );
+    let backup_note = if backup_exists {
+        "header backup: present".to_string()
+    } else {
+        format!(
+            "WARNING: no header backup at {} - back it up first",
+            backup_path.display()
+        )
+    };
+    frame.render_widget(
+        Paragraph::new(format!(
+            " Key slots: {device}\n {}\n a add key · r remove slot · w wipe all keys · Esc back",
+            backup_note
+        ))
+        .style(if backup_exists {
+            colored(app, Color::DarkGray)
+        } else {
+            colored(app, Color::Yellow)
+        })
+        .block(Block::default().borders(Borders::BOTTOM)),
+        chunks[0],
+    );
+    let rows: Vec<Row> = header
+        .map(|header| {
+            header
+                .keyslots
+                .iter()
+                .map(|slot| {
+                    Row::new(vec![
+                        slot.id.to_string(),
+                        slot.kind.clone(),
+                        slot.pbkdf.clone().unwrap_or_default(),
+                        slot.iterations
+                            .map(|v| v.to_string())
+                            .unwrap_or_default(),
+                        slot.memory_kib
+                            .map(|v| v.to_string())
+                            .unwrap_or_default(),
+                        slot.threads.map(|v| v.to_string()).unwrap_or_default(),
+                    ])
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(4),
+            Constraint::Length(8),
+            Constraint::Length(12),
+            Constraint::Length(12),
+            Constraint::Length(12),
+            Constraint::Length(8),
+        ],
+    )
+    .header(
+        Row::new(["slot", "kind", "PBKDF", "iterations", "memory", "threads"])
+            .style(Style::default().add_modifier(Modifier::BOLD)),
+    )
+    .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+    .highlight_symbol("▶ ");
+    let mut state = TableState::default().with_selected(Some(selected));
+    frame.render_stateful_widget(table, chunks[1], &mut state);
+}
+
+fn render_settings(frame: &mut Frame, app: &App) {
+    let settings = &app.settings;
+    let lines = vec![
+        Line::from(Span::styled(
+            " Settings",
+            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        field(
+            app,
+            "crypttab",
+            &app.ctx.crypttab_path.to_string_lossy(),
+            None,
+        ),
+        field(app, "color", if settings.color { "on" } else { "off" }, None),
+        field(app, "df units", &settings.df_units, None),
+        field(
+            app,
+            "target unlock (s)",
+            &format!("{:.0}", settings.target_unlock_secs),
+            None,
+        ),
+        field(
+            app,
+            "probe workers",
+            &settings.worker_count.to_string(),
+            None,
+        ),
+        Line::from(""),
+        Line::from(" ←/→ target unlock · c color · d df units · w workers · Esc back"),
+        Line::from(""),
+        Line::from(" In inspect: m mounts a matching fstab entry"),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::default().borders(Borders::ALL)),
+        frame.area(),
+    );
+}

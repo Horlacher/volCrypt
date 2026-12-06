@@ -1,0 +1,1476 @@
+//! TUI application: screen state, key handling and action workflows.
+
+use std::path::PathBuf;
+
+use anyhow::{bail, Result};
+use crossterm::event::{self, KeyCode, KeyEvent};
+use crossterm::{cursor, execute, terminal};
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+
+use crate::actions::{self, FormatOptions, FormatPbkdf, LuksVersion, PlanStep, SecretFile};
+use crate::benchmark;
+use crate::cli::{format_partitions, mapping_mounts};
+use crate::crypttab::CrypttabDocument;
+use crate::gather::{self, Context};
+use crate::model::{Device, InspectReport, LuksHeader, OpenState};
+
+#[derive(Debug, Clone, Default)]
+pub struct AppOptions {
+    /// Reserved for future startup flags.
+    pub start_filter: Option<String>,
+}
+
+/// Run the interactive TUI until the user quits.
+pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
+    let original_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = terminal::disable_raw_mode();
+        let _ = execute!(std::io::stdout(), terminal::LeaveAlternateScreen, cursor::Show);
+        original_hook(info);
+    }));
+
+    let mut guard = TerminalGuard::enter()?;
+    let mut app = App::new(ctx);
+    if let Some(filter) = options.start_filter {
+        app.filter = filter;
+    }
+    app.refresh();
+    loop {
+        guard
+            .terminal
+            .draw(|frame| crate::render::render(frame, &app))?;
+        if let event::Event::Key(key) = event::read()? {
+            if app.handle_key(key)? == Flow::Quit {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+struct TerminalGuard {
+    terminal: Terminal<CrosstermBackend<std::io::Stdout>>,
+}
+
+impl TerminalGuard {
+    fn enter() -> Result<Self> {
+        terminal::enable_raw_mode()?;
+        execute!(
+            std::io::stdout(),
+            terminal::EnterAlternateScreen,
+            cursor::Hide
+        )?;
+        let backend = CrosstermBackend::new(std::io::stdout());
+        Ok(Self {
+            terminal: Terminal::new(backend)?,
+        })
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = terminal::disable_raw_mode();
+        let _ = execute!(
+            self.terminal.backend_mut(),
+            terminal::LeaveAlternateScreen,
+            cursor::Show
+        );
+        let _ = self.terminal.show_cursor();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    Continue,
+    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortColumn {
+    Device,
+    Status,
+    Mapping,
+    Crypttab,
+    Header,
+    Uid,
+}
+
+impl SortColumn {
+    fn next(self) -> Self {
+        match self {
+            SortColumn::Device => SortColumn::Status,
+            SortColumn::Status => SortColumn::Mapping,
+            SortColumn::Mapping => SortColumn::Crypttab,
+            SortColumn::Crypttab => SortColumn::Header,
+            SortColumn::Header => SortColumn::Uid,
+            SortColumn::Uid => SortColumn::Device,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortColumn::Device => "device",
+            SortColumn::Status => "status",
+            SortColumn::Mapping => "mapping",
+            SortColumn::Crypttab => "crypttab",
+            SortColumn::Header => "header",
+            SortColumn::Uid => "uid",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub target_unlock_secs: f64,
+    pub worker_count: usize,
+    pub df_units: String,
+    pub color: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            target_unlock_secs: 6.0,
+            worker_count: 4,
+            df_units: "human".into(),
+            color: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FormField {
+    pub label: String,
+    pub value: String,
+    pub secret: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum FormPurpose {
+    Unlock { target: String },
+    AddKey { device: String },
+    RemoveKey { device: String, slot: u32 },
+    ChangeKey { device: String },
+    HeaderBackup { device: String },
+    HeaderRestore { device: String },
+    Wipe { device: String },
+    CrypttabEntry { original: Option<String> },
+    FormatConfirm { options: FormatOptions },
+}
+
+#[derive(Debug, Clone)]
+pub struct Form {
+    pub title: String,
+    pub fields: Vec<FormField>,
+    pub focus: usize,
+    pub purpose: FormPurpose,
+    pub error: Option<String>,
+}
+
+impl Form {
+    fn new(title: impl Into<String>, purpose: FormPurpose, fields: Vec<FormField>) -> Self {
+        Self {
+            title: title.into(),
+            fields,
+            focus: 0,
+            purpose,
+            error: None,
+        }
+    }
+
+    fn value(&self, index: usize) -> &str {
+        self.fields
+            .get(index)
+            .map(|field| field.value.as_str())
+            .unwrap_or("")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ConfirmAction {
+    ForceClose { mapping: String, force: bool },
+    Wipe { device: String },
+    RestoreHeader { device: String, input: PathBuf },
+    Mount { target: String },
+    Format { options: FormatOptions },
+}
+
+#[derive(Debug, Clone)]
+pub struct FormatState {
+    pub partitions: Vec<String>,
+    pub selected: usize,
+    pub version: LuksVersion,
+    pub options: FormatOptions,
+    pub recommendation: Option<benchmark::Recommendation>,
+    pub benchmark: Option<benchmark::Benchmark>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum Screen {
+    Main,
+    Inspect { report: InspectReport, scroll: u16 },
+    Actions { selected: usize },
+    Form(Form),
+    Confirm {
+        title: String,
+        text: String,
+        typed: String,
+        action: ConfirmAction,
+    },
+    Keys {
+        device: String,
+        header: Option<LuksHeader>,
+        selected: usize,
+        backup_exists: bool,
+    },
+    Crypttab {
+        doc: CrypttabDocument,
+        selected: usize,
+        dirty: bool,
+    },
+    Format(FormatState),
+    Settings,
+    Message {
+        title: String,
+        text: String,
+        next: Option<Box<Screen>>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionItem {
+    Inspect,
+    Unlock,
+    Lock,
+    Keys,
+    ChangePassphrase,
+    BackupHeader,
+    RestoreHeader,
+    Wipe,
+    EditCrypttab,
+    Format,
+    Settings,
+}
+
+impl ActionItem {
+    pub fn label(self) -> &'static str {
+        match self {
+            ActionItem::Inspect => "Inspect",
+            ActionItem::Unlock => "Unlock",
+            ActionItem::Lock => "Lock",
+            ActionItem::Keys => "Manage keys",
+            ActionItem::ChangePassphrase => "Change passphrase",
+            ActionItem::BackupHeader => "Backup header",
+            ActionItem::RestoreHeader => "Restore header",
+            ActionItem::Wipe => "Wipe keys (destructive)",
+            ActionItem::EditCrypttab => "Edit crypttab",
+            ActionItem::Format => "Format new LUKS",
+            ActionItem::Settings => "Settings",
+        }
+    }
+}
+
+pub struct App<'a> {
+    pub ctx: &'a Context<'a>,
+    pub devices: Vec<Device>,
+    pub selected: usize,
+    pub filter: String,
+    pub filter_input: Option<String>,
+    pub sort: SortColumn,
+    pub sort_desc: bool,
+    pub screen: Screen,
+    pub status: String,
+    pub settings: Settings,
+}
+
+impl<'a> App<'a> {
+    pub fn new(ctx: &'a Context<'a>) -> Self {
+        Self {
+            ctx,
+            devices: Vec::new(),
+            selected: 0,
+            filter: String::new(),
+            filter_input: None,
+            sort: SortColumn::Device,
+            sort_desc: false,
+            screen: Screen::Main,
+            status: String::new(),
+            settings: Settings {
+                color: std::env::var_os("NO_COLOR").is_none(),
+                ..Settings::default()
+            },
+        }
+    }
+
+    pub fn refresh(&mut self) {
+        self.devices = gather::gather_devices_workers(self.ctx, self.settings.worker_count);
+        self.clamp_selection();
+    }
+
+    fn clamp_selection(&mut self) {
+        let len = self.visible_indices().len();
+        if len == 0 {
+            self.selected = 0;
+        } else if self.selected >= len {
+            self.selected = len - 1;
+        }
+    }
+
+    pub fn visible_indices(&self) -> Vec<usize> {
+        let needle = self.filter.to_lowercase();
+        let mut indices: Vec<usize> = self
+            .devices
+            .iter()
+            .enumerate()
+            .filter(|(_, device)| {
+                if needle.is_empty() {
+                    return true;
+                }
+                let haystack = format!(
+                    "{} {} {} {} {}",
+                    device.name,
+                    device.device_path.as_deref().unwrap_or("-"),
+                    device.open.label(),
+                    device.header.label(),
+                    device.uid.as_deref().unwrap_or("")
+                )
+                .to_lowercase();
+                haystack.contains(&needle)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        indices.sort_by(|a, b| {
+            let left = &self.devices[*a];
+            let right = &self.devices[*b];
+            let order = match self.sort {
+                SortColumn::Device => left
+                    .device_path
+                    .as_deref()
+                    .unwrap_or("-")
+                    .cmp(right.device_path.as_deref().unwrap_or("-")),
+                SortColumn::Status => left.open.label().cmp(right.open.label()),
+                SortColumn::Mapping => left.name.cmp(&right.name),
+                SortColumn::Crypttab => left.in_crypttab().cmp(&right.in_crypttab()),
+                SortColumn::Header => left.header.label().cmp(right.header.label()),
+                SortColumn::Uid => left.uid.cmp(&right.uid),
+            };
+            if self.sort_desc {
+                order.reverse()
+            } else {
+                order
+            }
+        });
+        indices
+    }
+
+    pub fn selected_device(&self) -> Option<&Device> {
+        self.visible_indices()
+            .get(self.selected)
+            .map(|index| &self.devices[*index])
+    }
+
+    fn selected_key(&self) -> Option<String> {
+        self.selected_device().map(|device| device.key.clone())
+    }
+
+    pub fn action_items(&self) -> Vec<ActionItem> {
+        let Some(device) = self.selected_device() else {
+            return vec![ActionItem::EditCrypttab, ActionItem::Format, ActionItem::Settings];
+        };
+        let mut items = vec![ActionItem::Inspect];
+        if device.open != OpenState::Opened {
+            items.push(ActionItem::Unlock);
+        }
+        if device.open == OpenState::Opened {
+            items.push(ActionItem::Lock);
+        }
+        items.extend([
+            ActionItem::Keys,
+            ActionItem::ChangePassphrase,
+            ActionItem::BackupHeader,
+            ActionItem::RestoreHeader,
+            ActionItem::Wipe,
+            ActionItem::EditCrypttab,
+            ActionItem::Format,
+            ActionItem::Settings,
+        ]);
+        items
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) -> Result<Flow> {
+        if key.kind == crossterm::event::KeyEventKind::Release {
+            return Ok(Flow::Continue);
+        }
+        let screen = std::mem::replace(&mut self.screen, Screen::Main);
+        let (screen, flow) = self.handle_screen(screen, key)?;
+        self.screen = screen;
+        Ok(flow)
+    }
+
+    fn handle_screen(&mut self, mut screen: Screen, key: KeyEvent) -> Result<(Screen, Flow)> {
+        match &mut screen {
+            Screen::Main => {
+                if key.code == KeyCode::Char('q') && self.filter_input.is_none() {
+                    return Ok((Screen::Main, Flow::Quit));
+                }
+                if let Some(new_screen) = self.handle_main_key(key)? {
+                    screen = new_screen;
+                }
+            }
+            Screen::Inspect { report, scroll } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => screen = Screen::Main,
+                KeyCode::Char('m') => {
+                    if let Some(entry) = report.fstab.first() {
+                        screen = Screen::Confirm {
+                            title: "Mount".into(),
+                            text: format!(
+                                "mount {} ({} {}, options {})\nType 'mount' to confirm.",
+                                entry.target, entry.spec, entry.fstype, entry.options
+                            ),
+                            typed: String::new(),
+                            action: ConfirmAction::Mount {
+                                target: entry.target.clone(),
+                            },
+                        };
+                    } else {
+                        screen = Screen::Message {
+                            title: "nothing to mount".into(),
+                            text: "No matching fstab entry for this volume.".into(),
+                            next: Some(Box::new(Screen::Main)),
+                        };
+                    }
+                }
+                KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
+                KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+                KeyCode::PageDown => *scroll = scroll.saturating_add(15),
+                KeyCode::PageUp => *scroll = scroll.saturating_sub(15),
+                _ => {}
+            },
+            Screen::Actions { selected } => {
+                let items = self.action_items();
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => screen = Screen::Main,
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *selected = (*selected + 1).min(items.len().saturating_sub(1))
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
+                    KeyCode::Enter => {
+                        if let Some(item) = items.get(*selected).copied() {
+                            if let Some(new_screen) = self.activate(item)? {
+                                screen = new_screen;
+                            }
+                        }
+                    }
+                    KeyCode::Char(c) if c.is_ascii_digit() => {
+                        let index = c.to_digit(10).unwrap_or(0) as usize;
+                        if index > 0 && index <= items.len() {
+                            if let Some(new_screen) = self.activate(items[index - 1])? {
+                                screen = new_screen;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Screen::Form(form) => {
+                if let Some(new_screen) = self.handle_form_key(form, key)? {
+                    screen = new_screen;
+                }
+            }
+            Screen::Confirm {
+                title,
+                text,
+                typed,
+                action,
+            } => match key.code {
+                KeyCode::Esc => screen = Screen::Main,
+                KeyCode::Backspace => {
+                    typed.pop();
+                }
+                KeyCode::Char(c) => typed.push(c),
+                KeyCode::Enter => {
+                    let action = action.clone();
+                    let typed = typed.clone();
+                    let _ = (title, text);
+                    screen = self.run_confirmed(action, &typed)?;
+                }
+                _ => {}
+            },
+            Screen::Keys {
+                device,
+                header,
+                selected,
+                ..
+            } => match key.code {
+                KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q') => screen = Screen::Main,
+                KeyCode::Down | KeyCode::Char('j') => {
+                    let len = header.as_ref().map(|h| h.keyslots.len()).unwrap_or(0);
+                    *selected = (*selected + 1).min(len.saturating_sub(1));
+                }
+                KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
+                KeyCode::Char('a') => {
+                    screen = self.add_key_form(device.clone());
+                }
+                KeyCode::Char('r') => {
+                    let slot = header
+                        .as_ref()
+                        .and_then(|h| h.keyslots.get(*selected))
+                        .map(|slot| slot.id);
+                    if let Some(slot) = slot {
+                        screen = self.remove_key_form(device.clone(), slot);
+                    }
+                }
+                KeyCode::Char('w') => {
+                    screen = self.wipe_form(device.clone());
+                }
+                _ => {}
+            },
+            Screen::Crypttab {
+                doc,
+                selected,
+                dirty,
+            } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    if *dirty {
+                        screen = Screen::Confirm {
+                            title: "Discard changes?".into(),
+                            text: "Crypttab has unsaved changes. Type 'discard' to leave.".into(),
+                            typed: String::new(),
+                            action: ConfirmAction::ForceClose {
+                                mapping: "__discard__".into(),
+                                force: false,
+                            },
+                        };
+                    } else {
+                        screen = Screen::Main;
+                    }
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    let len = doc.entries().len();
+                    *selected = (*selected + 1).min(len.saturating_sub(1));
+                }
+                KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
+                KeyCode::Char('a') => {
+                    screen = self.crypttab_form(None);
+                }
+                KeyCode::Char('e') => {
+                    let name = doc
+                        .entries()
+                        .get(*selected)
+                        .map(|entry| entry.name.clone());
+                    if let Some(name) = name {
+                        screen = self.crypttab_form(Some(name));
+                    }
+                }
+                KeyCode::Char('d') => {
+                    let name = doc
+                        .entries()
+                        .get(*selected)
+                        .map(|entry| entry.name.clone());
+                    if let Some(name) = name {
+                        doc.remove(&name);
+                        *dirty = true;
+                    }
+                }
+                KeyCode::Char('s') => {
+                    let warnings = crypttab_warnings(self.ctx, doc);
+                    match doc.save_with_backup(&self.ctx.crypttab_path) {
+                        Ok(backup) => {
+                            *dirty = false;
+                            let mut text = match backup {
+                                Some(path) => format!(
+                                    "Saved {}. Backup: {}",
+                                    self.ctx.crypttab_path.display(),
+                                    path.display()
+                                ),
+                                None => format!("Saved {}", self.ctx.crypttab_path.display()),
+                            };
+                            if !warnings.is_empty() {
+                                text.push_str("\nWarnings:\n");
+                                text.push_str(&warnings.join("\n"));
+                            }
+                            self.refresh();
+                            screen = Screen::Message {
+                                title: "crypttab saved".into(),
+                                text,
+                                next: Some(Box::new(Screen::Main)),
+                            };
+                        }
+                        Err(err) => {
+                            screen = Screen::Message {
+                                title: "save failed".into(),
+                                text: err.to_string(),
+                                next: Some(Box::new(Screen::Crypttab {
+                                    doc: doc.clone(),
+                                    selected: *selected,
+                                    dirty: *dirty,
+                                })),
+                            };
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Screen::Format(state) => {
+                if let Some(new_screen) = self.handle_format_key(state, key)? {
+                    screen = new_screen;
+                }
+            }
+            Screen::Settings => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => screen = Screen::Main,
+                KeyCode::Left | KeyCode::Char('-') => {
+                    self.settings.target_unlock_secs =
+                        (self.settings.target_unlock_secs - 1.0).max(1.0);
+                }
+                KeyCode::Right | KeyCode::Char('+') => {
+                    self.settings.target_unlock_secs += 1.0;
+                }
+                KeyCode::Char('c') => self.settings.color = !self.settings.color,
+                KeyCode::Char('w') => {
+                    self.settings.worker_count = match self.settings.worker_count {
+                        1 => 2,
+                        2 => 4,
+                        4 => 8,
+                        _ => 1,
+                    }
+                }
+                KeyCode::Char('d') => {
+                    self.settings.df_units = if self.settings.df_units == "human" {
+                        "bytes".into()
+                    } else {
+                        "human".into()
+                    }
+                }
+                _ => {}
+            },
+            Screen::Message { next, .. } => {
+                let next = next.take().map(|screen| *screen).unwrap_or(Screen::Main);
+                screen = next;
+            }
+        }
+        Ok((screen, Flow::Continue))
+    }
+
+    fn handle_main_key(&mut self, key: KeyEvent) -> Result<Option<Screen>> {
+        if let Some(input) = &mut self.filter_input {
+            match key.code {
+                KeyCode::Esc => {
+                    self.filter_input = None;
+                }
+                KeyCode::Enter => {
+                    self.filter = input.clone();
+                    self.filter_input = None;
+                    self.selected = 0;
+                }
+                KeyCode::Backspace => {
+                    input.pop();
+                }
+                KeyCode::Char(c) => input.push(c),
+                _ => {}
+            }
+            return Ok(None);
+        }
+        match key.code {
+            KeyCode::Down | KeyCode::Char('j') => {
+                let len = self.visible_indices().len();
+                if len > 0 {
+                    self.selected = (self.selected + 1).min(len - 1);
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => self.selected = self.selected.saturating_sub(1),
+            KeyCode::Home => self.selected = 0,
+            KeyCode::End => {
+                self.selected = self.visible_indices().len().saturating_sub(1);
+            }
+            KeyCode::Char('/') => {
+                self.filter_input = Some(self.filter.clone());
+            }
+            KeyCode::Char('S') => self.sort = self.sort.next(),
+            KeyCode::Char('R') => self.sort_desc = !self.sort_desc,
+            KeyCode::Char('r') => self.refresh(),
+            KeyCode::Enter => {
+                return Ok(Some(Screen::Actions { selected: 0 }));
+            }
+            KeyCode::Char('i') => return self.open_inspect(),
+            KeyCode::Char('o') => {
+                if let Some(key) = self.selected_key() {
+                    return Ok(Some(self.unlock_form(key)));
+                }
+            }
+            KeyCode::Char('l') => {
+                if let Some(device) = self.selected_device() {
+                    if device.open == OpenState::Opened {
+                        return Ok(Some(self.lock_screen(device.key.clone())));
+                    }
+                }
+            }
+            KeyCode::Char('K') => {
+                if let Some(key) = self.selected_key() {
+                    return Ok(Some(self.keys_screen(key)));
+                }
+            }
+            KeyCode::Char('p') => {
+                if let Some(key) = self.selected_key() {
+                    return Ok(Some(self.change_key_form(key)));
+                }
+            }
+            KeyCode::Char('h') => {
+                if let Some(key) = self.selected_key() {
+                    return Ok(Some(self.header_backup_form(key)));
+                }
+            }
+            KeyCode::Char('e') => return self.crypttab_screen(),
+            KeyCode::Char('f') => return self.format_screen(),
+            KeyCode::Char(',') => return Ok(Some(Screen::Settings)),
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn open_inspect(&self) -> Result<Option<Screen>> {
+        let Some(device) = self.selected_device() else {
+            return Ok(None);
+        };
+        match gather::inspect_target(self.ctx, &device.key) {
+            Ok(report) => Ok(Some(Screen::Inspect { report, scroll: 0 })),
+            Err(err) => Ok(Some(self.message("inspect failed", err.to_string()))),
+        }
+    }
+
+    fn message(&self, title: impl Into<String>, text: impl Into<String>) -> Screen {
+        Screen::Message {
+            title: title.into(),
+            text: text.into(),
+            next: Some(Box::new(Screen::Main)),
+        }
+    }
+
+    fn activate(&mut self, item: ActionItem) -> Result<Option<Screen>> {
+        let Some(key) = self.selected_key() else {
+            return Ok(None);
+        };
+        Ok(match item {
+            ActionItem::Inspect => self.open_inspect()?,
+            ActionItem::Unlock => Some(self.unlock_form(key)),
+            ActionItem::Lock => Some(self.lock_screen(key)),
+            ActionItem::Keys => Some(self.keys_screen(key)),
+            ActionItem::ChangePassphrase => Some(self.change_key_form(key)),
+            ActionItem::BackupHeader => Some(self.header_backup_form(key)),
+            ActionItem::RestoreHeader => Some(self.header_restore_form(key)),
+            ActionItem::Wipe => Some(self.wipe_form(key)),
+            ActionItem::EditCrypttab => self.crypttab_screen()?,
+            ActionItem::Format => self.format_screen()?,
+            ActionItem::Settings => Some(Screen::Settings),
+        })
+    }
+
+    fn unlock_form(&self, target: String) -> Screen {
+        Screen::Form(Form::new(
+            format!("Unlock {target}"),
+            FormPurpose::Unlock {
+                target: target.clone(),
+            },
+            vec![
+                FormField {
+                    label: "key file (empty = passphrase)".into(),
+                    value: String::new(),
+                    secret: false,
+                },
+                FormField {
+                    label: "passphrase".into(),
+                    value: String::new(),
+                    secret: true,
+                },
+            ],
+        ))
+    }
+
+    fn lock_screen(&self, mapping: String) -> Screen {
+        let mounts = mapping_mounts(self.ctx.runner, &mapping);
+        let force = !mounts.is_empty();
+        let text = if force {
+            format!(
+                "Active mounts: {}\nType 'force' to close anyway (or unmount first).",
+                mounts.join(", ")
+            )
+        } else {
+            format!("Close {mapping}?\nType 'close' to confirm.")
+        };
+        Screen::Confirm {
+            title: format!("Lock {mapping}"),
+            text,
+            typed: String::new(),
+            action: ConfirmAction::ForceClose { mapping, force },
+        }
+    }
+
+    fn run_steps_screen(&self, title: &str, steps: &[PlanStep]) -> Screen {
+        match actions::run_steps(self.ctx.runner, steps) {
+            Ok(results) => {
+                let text = results
+                    .iter()
+                    .map(|(label, output)| {
+                        let stdout = output.stdout.trim();
+                        if stdout.is_empty() {
+                            format!("{label}: ok")
+                        } else {
+                            format!("{label}: ok ({stdout})")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Screen::Message {
+                    title: title.into(),
+                    text,
+                    next: Some(Box::new(Screen::Main)),
+                }
+            }
+            Err(err) => self.message("action failed", err.to_string()),
+        }
+    }
+
+    fn keys_screen(&self, device: String) -> Screen {
+        let header = match gather::inspect_target(self.ctx, &device) {
+            Ok(report) => report.device.header.header().cloned(),
+            Err(err) => return self.message("key probe failed", err.to_string()),
+        };
+        let name = device.rsplit('/').next().unwrap_or(&device);
+        let backup_exists = actions::default_header_backup_path(name).exists();
+        Screen::Keys {
+            device,
+            header,
+            selected: 0,
+            backup_exists,
+        }
+    }
+
+    fn add_key_form(&self, device: String) -> Screen {
+        Screen::Form(Form::new(
+            format!("Add key to {device}"),
+            FormPurpose::AddKey {
+                device: device.clone(),
+            },
+            vec![
+                FormField {
+                    label: "existing key file".into(),
+                    value: String::new(),
+                    secret: false,
+                },
+                FormField {
+                    label: "new key file".into(),
+                    value: String::new(),
+                    secret: false,
+                },
+                FormField {
+                    label: "slot (empty = next)".into(),
+                    value: String::new(),
+                    secret: false,
+                },
+            ],
+        ))
+    }
+
+    fn remove_key_form(&self, device: String, slot: u32) -> Screen {
+        Screen::Form(Form::new(
+            format!("Remove slot {slot} from {device}"),
+            FormPurpose::RemoveKey {
+                device: device.clone(),
+                slot,
+            },
+            vec![FormField {
+                label: "key file for an existing slot".into(),
+                value: String::new(),
+                secret: false,
+            }],
+        ))
+    }
+
+    fn change_key_form(&self, device: String) -> Screen {
+        Screen::Form(Form::new(
+            format!("Change passphrase for {device}"),
+            FormPurpose::ChangeKey {
+                device: device.clone(),
+            },
+            vec![
+                FormField {
+                    label: "current key file".into(),
+                    value: String::new(),
+                    secret: false,
+                },
+                FormField {
+                    label: "new key file".into(),
+                    value: String::new(),
+                    secret: false,
+                },
+                FormField {
+                    label: "slot (empty = auto)".into(),
+                    value: String::new(),
+                    secret: false,
+                },
+            ],
+        ))
+    }
+
+    fn header_backup_form(&self, device: String) -> Screen {
+        let name = device.rsplit('/').next().unwrap_or(&device);
+        Screen::Form(Form::new(
+            format!("Backup header of {device}"),
+            FormPurpose::HeaderBackup {
+                device: device.clone(),
+            },
+            vec![FormField {
+                label: "output path".into(),
+                value: actions::default_header_backup_path(name)
+                    .to_string_lossy()
+                    .into_owned(),
+                secret: false,
+            }],
+        ))
+    }
+
+    fn header_restore_form(&self, device: String) -> Screen {
+        Screen::Form(Form::new(
+            format!("Restore header of {device}"),
+            FormPurpose::HeaderRestore {
+                device: device.clone(),
+            },
+            vec![
+                FormField {
+                    label: "backup path".into(),
+                    value: String::new(),
+                    secret: false,
+                },
+                FormField {
+                    label: "type the device path to confirm".into(),
+                    value: String::new(),
+                    secret: false,
+                },
+            ],
+        ))
+    }
+
+    fn wipe_form(&self, device: String) -> Screen {
+        Screen::Form(Form::new(
+            format!("Wipe all keys of {device}"),
+            FormPurpose::Wipe {
+                device: device.clone(),
+            },
+            vec![FormField {
+                label: "type the device path to confirm".into(),
+                value: String::new(),
+                secret: false,
+            }],
+        ))
+    }
+
+    fn crypttab_form(&self, name: Option<String>) -> Screen {
+        let existing = name
+            .as_deref()
+            .and_then(|name| CrypttabDocument::read(&self.ctx.crypttab_path).ok()?.find(name).cloned());
+        Screen::Form(Form::new(
+            match &existing {
+                Some(entry) => format!("Edit {}", entry.name),
+                None => "Add crypttab entry".into(),
+            },
+            FormPurpose::CrypttabEntry {
+                original: existing.as_ref().map(|entry| entry.name.clone()),
+            },
+            vec![
+                FormField {
+                    label: "name".into(),
+                    value: existing.as_ref().map(|e| e.name.clone()).unwrap_or_default(),
+                    secret: false,
+                },
+                FormField {
+                    label: "device".into(),
+                    value: existing
+                        .as_ref()
+                        .map(|e| e.device.clone())
+                        .unwrap_or_default(),
+                    secret: false,
+                },
+                FormField {
+                    label: "key file".into(),
+                    value: existing
+                        .as_ref()
+                        .map(|e| e.keyfile.clone())
+                        .unwrap_or_else(|| "-".into()),
+                    secret: false,
+                },
+                FormField {
+                    label: "options".into(),
+                    value: existing
+                        .as_ref()
+                        .map(|e| e.options.join(","))
+                        .unwrap_or_default(),
+                    secret: false,
+                },
+            ],
+        ))
+    }
+
+    fn crypttab_screen(&self) -> Result<Option<Screen>> {
+        let doc = if self.ctx.crypttab_path.exists() {
+            CrypttabDocument::read(&self.ctx.crypttab_path)?
+        } else {
+            CrypttabDocument::default()
+        };
+        Ok(Some(Screen::Crypttab {
+            doc,
+            selected: 0,
+            dirty: false,
+        }))
+    }
+
+    fn format_screen(&self) -> Result<Option<Screen>> {
+        let partitions = format_partitions(self.ctx.runner, self.ctx.fs);
+        let selected = 0;
+        let version = LuksVersion::Luks2;
+        let options = FormatOptions::defaults(
+            partitions.first().cloned().unwrap_or_default(),
+            version,
+        );
+        Ok(Some(Screen::Format(FormatState {
+            partitions,
+            selected,
+            version,
+            options,
+            recommendation: None,
+            benchmark: None,
+            error: None,
+        })))
+    }
+
+    fn handle_format_key(
+        &mut self,
+        state: &mut FormatState,
+        key: KeyEvent,
+    ) -> Result<Option<Screen>> {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => return Ok(Some(Screen::Main)),
+            KeyCode::Down | KeyCode::Char('j') => {
+                if !state.partitions.is_empty() {
+                    state.selected =
+                        (state.selected + 1).min(state.partitions.len() - 1);
+                    self.sync_format_device(state);
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                state.selected = state.selected.saturating_sub(1);
+                self.sync_format_device(state);
+            }
+            KeyCode::Char('1') => {
+                state.version = LuksVersion::Luks1;
+                self.sync_format_options(state);
+            }
+            KeyCode::Char('2') => {
+                state.version = LuksVersion::Luks2;
+                self.sync_format_options(state);
+            }
+            KeyCode::Char('b') => {
+                let out = self.ctx.runner.run("cryptsetup", &["benchmark"]);
+                if out.success {
+                    let bench = benchmark::parse(&out.stdout);
+                    let rec = match state.version {
+                        LuksVersion::Luks2 => bench
+                            .argon2id
+                            .as_ref()
+                            .map(|argon| {
+                                benchmark::recommend_argon2id(
+                                    argon,
+                                    self.settings.target_unlock_secs,
+                                    None,
+                                    None,
+                                )
+                            }),
+                        LuksVersion::Luks1 => bench
+                            .pbkdf2_sha512
+                            .or(bench.pbkdf2_sha256)
+                            .map(|iters| {
+                                benchmark::recommend_pbkdf2(
+                                    iters,
+                                    self.settings.target_unlock_secs,
+                                )
+                            }),
+                    };
+                    apply_recommendation(state, rec.clone());
+                    state.benchmark = Some(bench);
+                    state.recommendation = rec;
+                    state.error = None;
+                } else {
+                    state.error = Some("cryptsetup benchmark failed".into());
+                }
+            }
+            KeyCode::Enter => {
+                if state.options.device.is_empty() {
+                    state.error = Some("select a partition first".into());
+                } else {
+                    return Ok(Some(Screen::Confirm {
+                        title: "Format device".into(),
+                        text: format!(
+                            "{}\nType 'FORMAT' to confirm.",
+                            actions::format_plan(&state.options).shell_line()
+                        ),
+                        typed: String::new(),
+                        action: ConfirmAction::Format {
+                            options: state.options.clone(),
+                        },
+                    }));
+                }
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn sync_format_device(&self, state: &mut FormatState) {
+        if let Some(device) = state.partitions.get(state.selected) {
+            state.options.device = device.clone();
+        }
+    }
+
+    fn sync_format_options(&self, state: &mut FormatState) {
+        let mut options = FormatOptions::defaults(state.options.device.clone(), state.version);
+        if let Some(rec) = &state.recommendation {
+            match rec {
+                benchmark::Recommendation::Argon2id {
+                    memory_kib,
+                    time_cost,
+                    threads,
+                    ..
+                } => {
+                    options.pbkdf = FormatPbkdf::Argon2id {
+                        memory_kib: *memory_kib,
+                        time_cost: *time_cost,
+                        threads: *threads,
+                    }
+                }
+                benchmark::Recommendation::Pbkdf2 { iterations, .. } => {
+                    options.pbkdf = FormatPbkdf::Pbkdf2 {
+                        iterations: *iterations,
+                    }
+                }
+            }
+        }
+        state.options = options;
+    }
+
+    fn handle_form_key(&mut self, form: &mut Form, key: KeyEvent) -> Result<Option<Screen>> {
+        match key.code {
+            KeyCode::Esc => return Ok(Some(Screen::Main)),
+            KeyCode::Tab | KeyCode::Down => {
+                form.focus = (form.focus + 1) % form.fields.len().max(1);
+            }
+            KeyCode::BackTab | KeyCode::Up => {
+                form.focus = form
+                    .focus
+                    .checked_sub(1)
+                    .unwrap_or_else(|| form.fields.len().saturating_sub(1));
+            }
+            KeyCode::Backspace => {
+                if let Some(field) = form.fields.get_mut(form.focus) {
+                    field.value.pop();
+                }
+            }
+            KeyCode::Char(c) => {
+                if let Some(field) = form.fields.get_mut(form.focus) {
+                    field.value.push(c);
+                }
+            }
+            KeyCode::Enter => {
+                let form = form.clone();
+                return self.submit_form(form);
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn submit_form(&mut self, form: Form) -> Result<Option<Screen>> {
+        match form.purpose.clone() {
+            FormPurpose::Unlock { target } => {
+                let key_file = form.value(0).trim();
+                let passphrase = form.value(1).as_bytes().to_vec();
+                let in_crypttab = crate::crypttab::find_by_name(&self.ctx.entries(), &target).is_some();
+                let plan = if in_crypttab {
+                    if key_file.is_empty() {
+                        actions::plan_open_with_secret(
+                            self.ctx,
+                            &target,
+                            None,
+                            Some(&passphrase),
+                        )?
+                    } else {
+                        actions::plan_open(
+                            self.ctx,
+                            &target,
+                            Some(std::path::Path::new(key_file)),
+                        )?
+                    }
+                } else if key_file.is_empty() {
+                    actions::plan_manual_open(self.ctx, &target, None, Some(&passphrase))?
+                } else {
+                    actions::plan_manual_open(
+                        self.ctx,
+                        &target,
+                        Some(std::path::Path::new(key_file)),
+                        None,
+                    )?
+                };
+                let output = plan.run(self.ctx.runner);
+                self.after_command("unlock", &plan.shell_line(), &output)
+            }
+            FormPurpose::AddKey { device } => {
+                let existing = PathBuf::from(form.value(0));
+                let new = PathBuf::from(form.value(1));
+                let slot = form.value(2).trim().parse().ok();
+                let steps = actions::add_key_steps(&device, &existing, &new, slot);
+                Ok(Some(self.run_steps_screen("add key", &steps)))
+            }
+            FormPurpose::RemoveKey { device, slot } => {
+                let key = PathBuf::from(form.value(0));
+                let plan = actions::remove_key_plan(&device, &key, slot);
+                let output = plan.run(self.ctx.runner);
+                self.after_command("remove key", &plan.shell_line(), &output)
+            }
+            FormPurpose::ChangeKey { device } => {
+                let old = PathBuf::from(form.value(0));
+                let new = PathBuf::from(form.value(1));
+                let slot = form.value(2).trim().parse().ok();
+                let plan = actions::change_key_plan(&device, &old, &new, slot);
+                let output = plan.run(self.ctx.runner);
+                self.after_command("change key", &plan.shell_line(), &output)
+            }
+            FormPurpose::HeaderBackup { device } => {
+                let output = PathBuf::from(form.value(0));
+                actions::prepare_header_dir(&output)?;
+                let plan = actions::header_backup_plan(&device, &output);
+                let result = plan.run(self.ctx.runner);
+                self.after_command("backup header", &plan.shell_line(), &result)
+            }
+            FormPurpose::HeaderRestore { device } => {
+                let input = PathBuf::from(form.value(0));
+                if form.value(1).trim() != device {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some("device path read-back did not match".into()),
+                        ..form
+                    })));
+                }
+                Ok(Some(Screen::Confirm {
+                    title: "Restore header".into(),
+                    text: format!(
+                        "Restore {} into {device}?\nType 'RESTORE' to confirm.",
+                        input.display()
+                    ),
+                    typed: String::new(),
+                    action: ConfirmAction::RestoreHeader { device, input },
+                }))
+            }
+            FormPurpose::Wipe { device } => {
+                if form.value(0).trim() != device {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some("confirmation text did not match".into()),
+                        ..form
+                    })));
+                }
+                Ok(Some(Screen::Confirm {
+                    title: "Wipe keys".into(),
+                    text: format!(
+                        "This erases ALL key slots on {device}.\nType 'WIPE' to confirm."
+                    ),
+                    typed: String::new(),
+                    action: ConfirmAction::Wipe { device },
+                }))
+            }
+            FormPurpose::CrypttabEntry { original } => {
+                let mut doc = CrypttabDocument::read(&self.ctx.crypttab_path)
+                    .unwrap_or_default();
+                if let Some(original) = &original {
+                    doc.remove(original);
+                }
+                doc.upsert(crate::model::CrypttabEntry {
+                    name: form.value(0).trim().to_string(),
+                    device: form.value(1).trim().to_string(),
+                    keyfile: form.value(2).trim().to_string(),
+                    options: crate::crypttab::parse_options(form.value(3)),
+                });
+                Ok(Some(Screen::Crypttab {
+                    doc,
+                    selected: 0,
+                    dirty: true,
+                }))
+            }
+            FormPurpose::FormatConfirm { options } => {
+                Ok(Some(Screen::Confirm {
+                    title: "Format device".into(),
+                    text: format!(
+                        "{}\nType 'FORMAT' to confirm.",
+                        actions::format_plan(&options).shell_line()
+                    ),
+                    typed: String::new(),
+                    action: ConfirmAction::Format { options },
+                }))
+            }
+        }
+    }
+
+    fn after_command(
+        &mut self,
+        title: &str,
+        command: &str,
+        output: &crate::backend::CommandOutput,
+    ) -> Result<Option<Screen>> {
+        self.refresh();
+        if output.success {
+            Ok(Some(self.message(
+                format!("{title} ok"),
+                format!("{command}\n{}", output.stdout.trim()),
+            )))
+        } else {
+            Ok(Some(self.message(
+                format!("{title} failed"),
+                format!("{command}\n{}", output.stderr.trim()),
+            )))
+        }
+    }
+
+    fn run_confirmed(&mut self, action: ConfirmAction, typed: &str) -> Result<Screen> {
+        match action {
+            ConfirmAction::ForceClose { mapping, force } => {
+                if mapping == "__discard__" {
+                    if typed.trim() == "discard" {
+                        return Ok(Screen::Main);
+                    }
+                    return Ok(Screen::Message {
+                        title: "not discarded".into(),
+                        text: "confirmation text did not match".into(),
+                        next: Some(Box::new(Screen::Main)),
+                    });
+                }
+                let expected = if force { "force" } else { "close" };
+                if typed.trim() != expected {
+                    return Ok(Screen::Message {
+                        title: "not closed".into(),
+                        text: "confirmation text did not match".into(),
+                        next: Some(Box::new(Screen::Main)),
+                    });
+                }
+                match actions::plan_close(self.ctx, &mapping, force, false) {
+                    Ok((steps, _)) => Ok(self.run_steps_screen("close", &steps)),
+                    Err(err) => Ok(self.message("lock failed", err.to_string())),
+                }
+            }
+            ConfirmAction::Wipe { device } => {
+                if typed.trim() != "WIPE" {
+                    return Ok(self.message("not wiped", "confirmation text did not match"));
+                }
+                let plan = actions::wipe_plan(&device);
+                let output = plan.run(self.ctx.runner);
+                self.refresh();
+                Ok(self.message(
+                    if output.success { "wipe ok" } else { "wipe failed" },
+                    format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
+                ))
+            }
+            ConfirmAction::RestoreHeader { device, input } => {
+                if typed.trim() != "RESTORE" {
+                    return Ok(self.message("not restored", "confirmation text did not match"));
+                }
+                let plan = actions::header_restore_plan(&device, &input);
+                let output = plan.run(self.ctx.runner);
+                self.refresh();
+                Ok(self.message(
+                    if output.success {
+                        "header restored"
+                    } else {
+                        "restore failed"
+                    },
+                    format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
+                ))
+            }
+            ConfirmAction::Mount { target } => {
+                if typed.trim() != "mount" {
+                    return Ok(self.message("not mounted", "confirmation text did not match"));
+                }
+                let plan = actions::mount_plan(&target);
+                let output = plan.run(self.ctx.runner);
+                self.refresh();
+                Ok(self.message(
+                    if output.success { "mount ok" } else { "mount failed" },
+                    format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
+                ))
+            }
+            ConfirmAction::Format { options } => {
+                if typed.trim() != "FORMAT" {
+                    return Ok(self.message("not formatted", "confirmation text did not match"));
+                }
+                let plan = actions::format_plan(&options);
+                let output = plan.run(self.ctx.runner);
+                self.refresh();
+                Ok(self.message(
+                    if output.success {
+                        "format ok"
+                    } else {
+                        "format failed"
+                    },
+                    format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
+                ))
+            }
+        }
+    }
+}
+
+fn crypttab_warnings(ctx: &Context<'_>, doc: &CrypttabDocument) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for entry in doc.entries() {
+        if entry.device.starts_with("/dev/") && !ctx.fs.path_exists(&entry.device) {
+            warnings.push(format!(
+                "{}: device {} is not present on this host",
+                entry.name, entry.device
+            ));
+        }
+        if entry.has_keyfile() && !ctx.fs.path_exists(&entry.keyfile) {
+            warnings.push(format!(
+                "{}: key file {} is missing",
+                entry.name, entry.keyfile
+            ));
+        }
+    }
+    warnings
+}
+
+fn apply_recommendation(
+    state: &mut FormatState,
+    recommendation: Option<benchmark::Recommendation>,
+) {
+    match &recommendation {
+        Some(benchmark::Recommendation::Argon2id {
+            memory_kib,
+            time_cost,
+            threads,
+            ..
+        }) => {
+            state.options.pbkdf = FormatPbkdf::Argon2id {
+                memory_kib: *memory_kib,
+                time_cost: *time_cost,
+                threads: *threads,
+            };
+        }
+        Some(benchmark::Recommendation::Pbkdf2 { iterations, .. }) => {
+            state.options.pbkdf = FormatPbkdf::Pbkdf2 {
+                iterations: *iterations,
+            };
+        }
+        None => {}
+    }
+}
+
+/// Create a secret file from TUI input (re-exported for tests).
+pub fn secret_from_input(input: &str) -> Result<SecretFile> {
+    if input.is_empty() {
+        bail!("secret must not be empty");
+    }
+    SecretFile::create(input.as_bytes())
+}
