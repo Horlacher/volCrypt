@@ -1,0 +1,40 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='1260' height='648' viewBox='0 0 1260 648'>
+<rect width='100%' height='100%' fill='rgb(30,30,30)'/>
+<g font-family='DejaVu Sans Mono, monospace' font-size='14'>
+<text x='225' y='122' fill='rgb(212,212,212)' xml:space='preserve'>┌ Add key ───────────────────────────────────────────────────────────────────────────────┐</text>
+<text x='225' y='140' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='234' y='140' fill='rgb(78,201,176)' xml:space='preserve'>▶ existing source</text>
+<text x='432' y='140' fill='rgb(212,212,212)' xml:space='preserve'>◀ passphrase ▶  (space/←→ to change)                              │</text>
+<text x='225' y='158' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='176' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='252' y='176' fill='rgb(128,128,128)' xml:space='preserve'>existing passphrase</text>
+<text x='432' y='176' fill='rgb(212,212,212)' xml:space='preserve'>•••••••                                                           │</text>
+<text x='225' y='194' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='212' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='252' y='212' fill='rgb(128,128,128)' xml:space='preserve'>new source</text>
+<text x='450' y='212' fill='rgb(212,212,212)' xml:space='preserve'>key file                                                        │</text>
+<text x='225' y='230' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='248' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='252' y='248' fill='rgb(128,128,128)' xml:space='preserve'>new key file path</text>
+<text x='432' y='248' fill='rgb(212,212,212)' xml:space='preserve'>/etc/keys/data.key                                                │</text>
+<text x='225' y='266' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='284' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='252' y='284' fill='rgb(128,128,128)' xml:space='preserve'>slot (empty = next)</text>
+<text x='1026' y='284' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='225' y='302' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='320' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='243' y='320' fill='rgb(128,128,128)' xml:space='preserve'>Tab/↑↓ field · Enter submit · Esc cancel</text>
+<text x='1026' y='320' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='225' y='338' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='356' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='374' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='392' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='410' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='428' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='446' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='464' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='482' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='500' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='518' fill='rgb(212,212,212)' xml:space='preserve'>└────────────────────────────────────────────────────────────────────────────────────────┘</text>
+</g>
+</svg>

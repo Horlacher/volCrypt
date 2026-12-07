@@ -8,6 +8,8 @@ system already trusts.
 reads `/etc/fstab`: resolve a volume by name, unlock it, inspect it, rotate its
 keys, or edit the table — without retyping device paths every time.
 
+![volcrypt TUI](docs/media/preview.webp)
+
 ## Features
 
 - **TUI** (no arguments): merged crypttab + disk-scan table, inspect panel,

@@ -1,0 +1,39 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='1260' height='648' viewBox='0 0 1260 648'>
+<rect width='100%' height='100%' fill='rgb(30,30,30)'/>
+<g font-family='DejaVu Sans Mono, monospace' font-size='14'>
+<text x='225' y='158' fill='rgb(212,212,212)' xml:space='preserve'>┌ Settings ──────────────────────────────────────────────────────────────────────────────┐</text>
+<text x='225' y='176' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='194' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='243' y='194' fill='rgb(78,201,176)' xml:space='preserve'>▶</text>
+<text x='261' y='194' fill='rgb(128,128,128)' xml:space='preserve'>crypttab             :</text>
+<text x='468' y='194' fill='rgb(78,201,176)' xml:space='preserve'>/tmp/volcrypt-screenshots-1856/crypttab</text>
+<text x='1026' y='194' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='225' y='212' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='261' y='212' fill='rgb(128,128,128)' xml:space='preserve'>color                :</text>
+<text x='468' y='212' fill='rgb(212,212,212)' xml:space='preserve'>on                                                            │</text>
+<text x='225' y='230' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='261' y='230' fill='rgb(128,128,128)' xml:space='preserve'>df units             :</text>
+<text x='468' y='230' fill='rgb(212,212,212)' xml:space='preserve'>human                                                         │</text>
+<text x='225' y='248' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='261' y='248' fill='rgb(128,128,128)' xml:space='preserve'>target unlock (s)    :</text>
+<text x='468' y='248' fill='rgb(212,212,212)' xml:space='preserve'>6                                                             │</text>
+<text x='225' y='266' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='261' y='266' fill='rgb(128,128,128)' xml:space='preserve'>probe workers        :</text>
+<text x='468' y='266' fill='rgb(212,212,212)' xml:space='preserve'>4                                                             │</text>
+<text x='225' y='284' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='302' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='243' y='302' fill='rgb(128,128,128)' xml:space='preserve'>↑↓ select · ←/→ change · Enter edit · Esc back</text>
+<text x='1026' y='302' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
+<text x='225' y='320' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='338' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='356' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='374' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='392' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='410' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='428' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='446' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='464' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='482' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
+<text x='225' y='500' fill='rgb(212,212,212)' xml:space='preserve'>└────────────────────────────────────────────────────────────────────────────────────────┘</text>
+</g>
+</svg>
