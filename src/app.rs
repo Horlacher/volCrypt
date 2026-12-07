@@ -1763,7 +1763,21 @@ impl<'a> App<'a> {
                 }))
             }
             FormPurpose::CrypttabEntry { original } => {
-                let mut doc = CrypttabDocument::read(&self.crypttab_path).unwrap_or_default();
+                let mut doc = match CrypttabDocument::read(&self.crypttab_path) {
+                    Ok(doc) => doc,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        CrypttabDocument::default()
+                    }
+                    Err(err) => {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some(format!(
+                                "cannot read {}: {err}",
+                                self.crypttab_path.display()
+                            )),
+                            ..form
+                        })));
+                    }
+                };
                 if let Some(original) = &original {
                     doc.remove(original);
                 }

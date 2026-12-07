@@ -56,13 +56,6 @@ pub fn lvs(runner: &dyn CommandRunner) -> Vec<LvRow> {
     .collect()
 }
 
-pub fn vgs(runner: &dyn CommandRunner) -> Vec<String> {
-    rows(runner, "vgs", &["--noheadings", "-o", "vg_name"])
-        .into_iter()
-        .filter_map(|fields| fields.first().cloned())
-        .collect()
-}
-
 /// Detect LUKS<->LVM stacking for an open mapper and its container.
 pub fn detect(
     runner: &dyn CommandRunner,
@@ -83,10 +76,9 @@ pub fn detect(
                 .collect();
             names.sort();
             names.dedup();
-            if names.is_empty() {
-                names = vgs(runner);
+            if !names.is_empty() {
+                return LvmInfo::LuksOnLvm { vgs: names };
             }
-            return LvmInfo::LuksOnLvm { vgs: names };
         }
     }
 
@@ -125,6 +117,17 @@ mod tests {
             LvmInfo::LuksOnLvm {
                 vgs: vec!["vg0".to_string()]
             }
+        );
+    }
+
+    #[test]
+    fn empty_vg_name_does_not_report_unrelated_vgs() {
+        let runner = MockRunner::new();
+        runner.on("pvs", |_, _| CommandOutput::ok("/dev/mapper/cryptroot\n"));
+        runner.on("vgs", |_, _| CommandOutput::ok("vg1\n"));
+        assert_eq!(
+            detect(&runner, Some("cryptroot"), Some("/dev/sda2")),
+            LvmInfo::None
         );
     }
 

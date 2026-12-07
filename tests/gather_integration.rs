@@ -363,3 +363,22 @@ fn scenario_10_subprocess_offline_uuid() {
     assert_eq!(device.uid.as_deref(), Some("zzz-999"));
     assert!(device.device_path.is_none());
 }
+
+#[test]
+fn inspect_resolves_uuid_specifier() {
+    let dir = TempDir::new().unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, "").unwrap();
+    let runner = MockRunner::new();
+    runner.on("findfs", |args, _| {
+        if args.first().map(String::as_str) == Some("UUID=1234-abcd") {
+            CommandOutput::ok("/dev/sda1\n")
+        } else {
+            CommandOutput::fail(1, "")
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    let report = volcrypt::gather::inspect_target(&ctx, "UUID=1234-abcd").unwrap();
+    assert_eq!(report.device.device_path.as_deref(), Some("/dev/sda1"));
+}

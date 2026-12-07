@@ -365,13 +365,32 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
     let open_names = dmsetup::open_mappings(ctx.runner);
     let index = build_device_index(ctx.runner, ctx.fs, &open_names);
 
-    let target_is_path = target.contains('/') || ctx.fs.is_block_device(target);
-    let mut mapping = if target_is_path {
-        target.rsplit('/').next().unwrap_or(target).to_string()
+    let is_spec = target.starts_with("UUID=")
+        || target.starts_with("LABEL=")
+        || target.starts_with("PARTUUID=")
+        || target.starts_with("PARTLABEL=");
+    let target_is_path = target.contains('/') || is_spec || ctx.fs.is_block_device(target);
+    let resolved_target = if is_spec {
+        resolve_device_spec(ctx.runner, ctx.fs, target)
     } else {
         target.to_string()
     };
-    let device_hint = target_is_path.then(|| target.to_string());
+    let mut mapping = if target_is_path {
+        entries
+            .iter()
+            .find(|entry| entry.device == *target)
+            .map(|entry| entry.name.clone())
+            .unwrap_or_else(|| {
+                resolved_target
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&resolved_target)
+                    .to_string()
+            })
+    } else {
+        target.to_string()
+    };
+    let device_hint = target_is_path.then(|| resolved_target.clone());
 
     if !target_is_path
         && crypttab::find_by_name(&entries, &mapping).is_none()

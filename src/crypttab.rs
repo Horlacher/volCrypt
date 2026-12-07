@@ -240,12 +240,11 @@ impl CrypttabDocument {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let backup = path.with_extension(format!(
-                "{}.{stamp}.bak",
-                path.extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("crypttab")
-            ));
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("crypttab");
+            let backup = path.with_file_name(format!("{file_name}.{stamp}.bak"));
             std::fs::copy(path, &backup)?;
             Some(backup)
         } else {
@@ -320,6 +319,20 @@ mod tests {
         assert!(text.starts_with("# c\n"));
         assert!(text.contains("new\t/dev/sdb1"));
         assert!(!text.contains("/dev/sdc1"));
+    }
+
+    #[test]
+    fn save_backup_does_not_double_the_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crypttab");
+        std::fs::write(&path, "old\n").unwrap();
+        let doc = CrypttabDocument::parse("new /dev/sda1 - luks\n");
+        let backup = doc.save_with_backup(&path).unwrap().unwrap();
+        let name = backup.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("crypttab."), "{name}");
+        assert!(name.ends_with(".bak"), "{name}");
+        assert!(!name.starts_with("crypttab.crypttab"), "{name}");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "old\n");
     }
 
     #[test]
