@@ -55,6 +55,11 @@ impl<'a> Context<'a> {
 }
 
 pub fn default_crypttab_path() -> PathBuf {
+    // When running as root, ignore an inherited $CRYPTTAB to avoid redirecting a
+    // privileged session at an attacker-chosen file. Use --crypttab instead.
+    if unsafe { libc::geteuid() == 0 } {
+        return PathBuf::from("/etc/crypttab");
+    }
     std::env::var_os("CRYPTTAB")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/etc/crypttab"))

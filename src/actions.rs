@@ -87,6 +87,7 @@ pub struct PlanStep {
 #[derive(Debug)]
 pub struct SecretFile {
     path: PathBuf,
+    dir: Option<PathBuf>,
 }
 
 impl SecretFile {
@@ -102,7 +103,15 @@ impl SecretFile {
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         );
-        let path = std::env::temp_dir().join(name);
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("volcrypt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("creating secret directory {}", dir.display()))?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        let path = dir.join(name);
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -111,7 +120,10 @@ impl SecretFile {
             .with_context(|| format!("creating secret file {}", path.display()))?;
         file.write_all(secret)?;
         file.flush()?;
-        Ok(Self { path })
+        Ok(Self {
+            path,
+            dir: Some(dir),
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -122,6 +134,9 @@ impl SecretFile {
 impl Drop for SecretFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_dir(dir);
+        }
     }
 }
 

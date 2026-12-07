@@ -130,6 +130,14 @@ pub fn is_modal(screen: &Screen) -> bool {
     )
 }
 
+impl Screen {
+    fn sanitize_for_back_stack(&mut self) {
+        if let Screen::Form(form) = self {
+            form.zeroize_secrets();
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortColumn {
     Device,
@@ -205,7 +213,7 @@ fn next_workers(count: usize) -> usize {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FormField {
     pub label: String,
     pub value: String,
@@ -214,6 +222,29 @@ pub struct FormField {
     pub choices: Option<Vec<String>>,
     /// When set, the field value can be picked with the built-in file browser.
     pub browse: Browse,
+}
+
+impl std::fmt::Debug for FormField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let value: &dyn std::fmt::Debug = if self.secret {
+            &"<redacted>"
+        } else {
+            &self.value
+        };
+        f.debug_struct("FormField")
+            .field("label", &self.label)
+            .field("value", value)
+            .field("secret", &self.secret)
+            .field("choices", &self.choices)
+            .field("browse", &self.browse)
+            .finish()
+    }
+}
+
+impl Drop for FormField {
+    fn drop(&mut self) {
+        self.zeroize_value();
+    }
 }
 
 impl FormField {
@@ -268,7 +299,28 @@ impl FormField {
         } else {
             current - 1
         };
-        self.value = choices[next].clone();
+        self.set_value(choices[next].clone());
+    }
+
+    pub fn set_value(&mut self, value: String) {
+        if self.secret {
+            self.zeroize_value();
+        }
+        self.value = value;
+    }
+
+    pub fn clear_value(&mut self) {
+        if self.secret {
+            self.zeroize_value();
+        }
+        self.value.clear();
+    }
+
+    pub fn zeroize_value(&mut self) {
+        if self.secret && !self.value.is_empty() {
+            use zeroize::Zeroize;
+            self.value.zeroize();
+        }
     }
 }
 
@@ -338,6 +390,12 @@ impl Form {
             .find(|field| field.label == label)
             .map(|field| field.value.as_str())
             .unwrap_or("")
+    }
+
+    fn zeroize_secrets(&mut self) {
+        for field in &mut self.fields {
+            field.zeroize_value();
+        }
     }
 }
 
@@ -755,10 +813,14 @@ impl<'a> App<'a> {
         // Leaving a modal for a full-screen view replaces its parent, e.g.
         // submitting the crypttab entry form lands back on the editor.
         if is_modal(previous) && !is_modal(&next) {
-            self.back_stack.pop();
+            if let Some(mut popped) = self.back_stack.pop() {
+                popped.sanitize_for_back_stack();
+            }
             return next;
         }
-        self.back_stack.push(previous.clone());
+        let mut back = previous.clone();
+        back.sanitize_for_back_stack();
+        self.back_stack.push(back);
         next
     }
 
