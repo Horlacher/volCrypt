@@ -97,6 +97,9 @@ for chroots and tests.
 | `h` / `F1` / `?` | all commands |
 | `q` | quit |
 
+Path fields in dialogs (key files, header backup/restore, crypttab path) open a
+built-in file browser with `Ctrl-O` (or `F2`) — no external file manager needed.
+
 ## Safety model
 
 - Destructive operations (`remove-key`, `wipe`, `restore-header`, `format`)

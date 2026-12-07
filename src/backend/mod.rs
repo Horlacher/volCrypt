@@ -95,4 +95,6 @@ pub trait FsProbe: Send + Sync {
     fn resolve_link(&self, path: &str) -> Option<String>;
     /// Entries of a directory (used for the `/dev` fallback scan).
     fn read_dir(&self, path: &str) -> Vec<String>;
+    /// Whether `path` is a directory (follows symlinks).
+    fn is_dir(&self, path: &str) -> bool;
 }

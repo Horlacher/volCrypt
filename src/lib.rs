@@ -8,5 +8,6 @@ pub mod cli;
 pub mod crypttab;
 pub mod gather;
 pub mod model;
+pub mod picker;
 pub mod render;
 pub mod testkit;

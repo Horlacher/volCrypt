@@ -15,7 +15,8 @@ use volcrypt::model::{
     Device, DeviceSource, DfUsage, FsInfo, HeaderProbe, InspectReport, LsblkInfo, LuksHeader,
     MountPoint, OpenState,
 };
-use volcrypt::testkit::{FakeFs, MockRunner};
+use volcrypt::picker::{Browse, Picker};
+use volcrypt::testkit::{FakeFs, MockRunner, RealFs};
 
 fn empty_context<'a>(runner: &'a MockRunner, fs: &'a FakeFs, dir: &TempDir) -> Context<'a> {
     let path = dir.path().join("crypttab");
@@ -299,6 +300,7 @@ fn secret_form_fields_are_masked() {
             value: "hunter2".into(),
             secret: true,
             choices: None,
+            browse: volcrypt::picker::Browse::None,
         }],
         focus: 0,
         purpose: FormPurpose::Unlock {
@@ -307,6 +309,7 @@ fn secret_form_fields_are_masked() {
         error: None,
         note: None,
         cursor: 0,
+        picker: None,
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -483,6 +486,7 @@ fn smaller_dialog_does_not_keep_old_dialog_text() {
                 value: String::new(),
                 secret: false,
                 choices: None,
+                browse: volcrypt::picker::Browse::None,
             })
             .collect(),
         focus: 0,
@@ -492,6 +496,7 @@ fn smaller_dialog_does_not_keep_old_dialog_text() {
         error: None,
         note: None,
         cursor: 0,
+        picker: None,
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -538,6 +543,7 @@ fn choice_field_renders_selector_without_text_cursor() {
         error: None,
         note: None,
         cursor: 0,
+        picker: None,
     };
     volcrypt::app::sync_key_form(&mut form);
     // Focus is on the choice field ("source") by default.
@@ -562,6 +568,72 @@ fn choice_field_renders_selector_without_text_cursor() {
         !text.contains('█'),
         "text cursor shown on choice field:\n{text}"
     );
+}
+
+#[test]
+fn path_picker_renders_entries_and_save_mode() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let path = dir.path().join("cryptroot.bak");
+    std::fs::write(&path, b"header").unwrap();
+    let picker = Picker::open(&path.to_string_lossy(), Browse::SaveFile, &RealFs);
+    app.screen = Screen::Form(Form {
+        title: "Backup header".into(),
+        fields: vec![
+            FormField::text("output path", path.to_string_lossy()).with_browse(Browse::SaveFile)
+        ],
+        focus: 0,
+        purpose: FormPurpose::HeaderBackup {
+            device: "/dev/sda1".into(),
+        },
+        error: None,
+        note: None,
+        cursor: 0,
+        picker: Some(picker),
+    });
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    for needle in [
+        "Save file",
+        "cryptroot.bak",
+        "file: cryptroot.bak",
+        "Tab name",
+    ] {
+        assert!(text.contains(needle), "missing {needle}:\n{text}");
+    }
+}
+
+#[test]
+fn browsable_field_shows_the_picker_hint() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Form(Form {
+        title: "Unlock".into(),
+        fields: vec![FormField::text("key file path", "").with_browse(Browse::OpenFile)],
+        focus: 0,
+        purpose: FormPurpose::Unlock {
+            target: "data".into(),
+        },
+        error: None,
+        note: None,
+        cursor: 0,
+        picker: None,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("Ctrl-O browse"), "{text}");
 }
 
 #[test]

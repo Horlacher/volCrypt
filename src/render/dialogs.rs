@@ -11,6 +11,7 @@ use ratatui::Frame;
 
 use crate::actions;
 use crate::app::{ActionItem, App, Screen, SortColumn};
+use crate::picker::Browse;
 use crate::render::{centered_area, colored};
 
 pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
@@ -73,6 +74,10 @@ fn render_actions(frame: &mut Frame, app: &App, selected: usize) {
 }
 
 fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
+    if let Some(picker) = &form.picker {
+        render_picker(frame, app, picker);
+        return;
+    }
     let note_lines = form
         .note
         .as_deref()
@@ -141,8 +146,18 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
             colored(app, Color::Red),
         )));
     }
+    let can_browse = form
+        .fields
+        .get(form.focus)
+        .is_some_and(|field| field.browse != Browse::None);
     let hint = if form.fields.len() > 1 {
-        " Tab/↑↓ field · Enter submit · Esc cancel"
+        if can_browse {
+            " Tab/↑↓ field · Enter submit · Ctrl-O browse · Esc cancel"
+        } else {
+            " Tab/↑↓ field · Enter submit · Esc cancel"
+        }
+    } else if can_browse {
+        " Enter submit · Ctrl-O browse · Esc cancel"
     } else {
         " Enter submit · Esc cancel"
     };
@@ -156,6 +171,117 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
             .wrap(Wrap { trim: false }),
         area,
     );
+}
+
+fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {
+    let area = centered_area(frame.area(), 80, 80);
+    frame.render_widget(Clear, area);
+    let title = match picker.mode {
+        Browse::OpenFile => "Open file",
+        Browse::SaveFile => "Save file",
+        Browse::None => "Path",
+    };
+    let block = popup_block(title);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let mut constraints = vec![Constraint::Length(1), Constraint::Min(3)];
+    if picker.mode == Browse::SaveFile {
+        constraints.push(Constraint::Length(1));
+    }
+    constraints.push(Constraint::Length(1)); // filter
+    constraints.push(Constraint::Length(1)); // hints
+    if picker.error.is_some() {
+        constraints.push(Constraint::Length(1));
+    }
+    let chunks = Layout::vertical(constraints).split(inner);
+
+    frame.render_widget(
+        Paragraph::new(format!(" {}", picker.cwd.display())).style(colored(app, Color::Cyan)),
+        chunks[0],
+    );
+
+    let items: Vec<ListItem> = picker
+        .entries
+        .iter()
+        .map(|entry| {
+            let style = if entry.name == ".." {
+                colored(app, Color::DarkGray)
+            } else if entry.is_dir {
+                colored(app, Color::Cyan)
+            } else {
+                Style::default()
+            };
+            let suffix = if entry.is_dir && entry.name != ".." {
+                "/"
+            } else {
+                ""
+            };
+            ListItem::new(Line::from(vec![
+                Span::styled(format!(" {}", entry.name), style),
+                Span::styled(suffix, colored(app, Color::DarkGray)),
+            ]))
+        })
+        .collect();
+    let list = List::new(items)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol("▶");
+    let mut state = ratatui::widgets::ListState::default().with_selected(Some(picker.selected));
+    frame.render_stateful_widget(list, chunks[1], &mut state);
+
+    let mut index = 2;
+    if picker.mode == Browse::SaveFile {
+        let mut chars: Vec<char> = picker.name.chars().collect();
+        if picker.name_focus {
+            chars.insert(picker.name_cursor.min(chars.len()), '█');
+        }
+        let style = if picker.name_focus {
+            colored(app, Color::Yellow)
+        } else {
+            colored(app, Color::DarkGray)
+        };
+        frame.render_widget(
+            Paragraph::new(format!(" file: {}", chars.into_iter().collect::<String>()))
+                .style(style),
+            chunks[index],
+        );
+        index += 1;
+    }
+
+    let filter = picker.filter_input.as_deref().unwrap_or(&picker.filter);
+    let filter_line = if picker.filter_input.is_some() {
+        format!(" /{filter}█")
+    } else if filter.is_empty() {
+        String::new()
+    } else {
+        format!(" /{filter}")
+    };
+    frame.render_widget(
+        Paragraph::new(filter_line).style(colored(app, Color::Yellow)),
+        chunks[index],
+    );
+    index += 1;
+
+    let hint = if picker.filter_input.is_some() {
+        " Enter apply · Esc cancel"
+    } else if picker.name_focus {
+        " Enter save · Esc back to list"
+    } else if picker.mode == Browse::SaveFile {
+        " ↑↓ move · Enter open · Tab name · s save · . hidden · / filter · Esc cancel"
+    } else {
+        " ↑↓ move · Enter select · ⌫ parent · . hidden · / filter · Esc cancel"
+    };
+    frame.render_widget(
+        Paragraph::new(hint).style(colored(app, Color::DarkGray)),
+        chunks[index],
+    );
+    index += 1;
+    if let Some(error) = &picker.error {
+        frame.render_widget(
+            Paragraph::new(error.clone()).style(colored(app, Color::Red)),
+            chunks[index],
+        );
+    }
 }
 
 fn render_confirm(frame: &mut Frame, app: &App, title: &str, text: &str, typed: &str) {
@@ -406,6 +532,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("↑↓ / Tab", "field or list item"),
             ("Enter", "submit / select"),
+            ("Ctrl-O / F2", "browse for a path"),
             ("Esc", "cancel / back"),
         ],
     ),

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use anyhow::{bail, Result};
-use crossterm::event::{self, KeyCode, KeyEvent};
+use crossterm::event::{self, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::{cursor, execute, terminal};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
@@ -14,6 +14,7 @@ use crate::cli::{format_partitions, mapping_mounts};
 use crate::crypttab::CrypttabDocument;
 use crate::gather::{self, Context};
 use crate::model::{Device, HeaderProbe, InspectReport, LuksHeader, OpenState};
+use crate::picker::{Browse, Picker, PickerOutcome};
 
 #[derive(Debug, Clone, Default)]
 pub struct AppOptions {
@@ -183,6 +184,8 @@ pub struct FormField {
     pub secret: bool,
     /// When set, the field cycles through these choices instead of accepting free text.
     pub choices: Option<Vec<String>>,
+    /// When set, the field value can be picked with the built-in file browser.
+    pub browse: Browse,
 }
 
 impl FormField {
@@ -192,6 +195,7 @@ impl FormField {
             value: value.into(),
             secret: false,
             choices: None,
+            browse: Browse::None,
         }
     }
     pub fn secret(label: impl Into<String>) -> Self {
@@ -200,6 +204,7 @@ impl FormField {
             value: String::new(),
             secret: true,
             choices: None,
+            browse: Browse::None,
         }
     }
     pub fn choice(label: impl Into<String>, choices: Vec<String>, selected: usize) -> Self {
@@ -209,7 +214,13 @@ impl FormField {
             value,
             secret: false,
             choices: Some(choices),
+            browse: Browse::None,
         }
+    }
+    /// Allow the built-in picker to fill this field.
+    pub fn with_browse(mut self, browse: Browse) -> Self {
+        self.browse = browse;
+        self
     }
     pub fn is_choice(&self) -> bool {
         self.choices.is_some()
@@ -258,6 +269,8 @@ pub struct Form {
     pub note: Option<String>,
     /// Cursor position (in chars) inside the focused field.
     pub cursor: usize,
+    /// Built-in file browser opened on the focused path field.
+    pub picker: Option<Picker>,
 }
 
 impl Form {
@@ -274,6 +287,7 @@ impl Form {
             error: None,
             note: None,
             cursor,
+            picker: None,
         }
     }
 
@@ -890,12 +904,10 @@ impl<'a> App<'a> {
                         screen = Screen::Form(Form::new(
                             "crypttab path",
                             FormPurpose::SettingsCrypttab,
-                            vec![FormField {
-                                label: "path".into(),
-                                value: self.crypttab_path.to_string_lossy().into_owned(),
-                                secret: false,
-                                choices: None,
-                            }],
+                            vec![
+                                FormField::text("path", self.crypttab_path.to_string_lossy())
+                                    .with_browse(Browse::OpenFile),
+                            ],
                         ));
                     }
                     1 => self.settings.color = !self.settings.color,
@@ -919,12 +931,10 @@ impl<'a> App<'a> {
                     screen = Screen::Form(Form::new(
                         "crypttab path",
                         FormPurpose::SettingsCrypttab,
-                        vec![FormField {
-                            label: "path".into(),
-                            value: self.crypttab_path.to_string_lossy().into_owned(),
-                            secret: false,
-                            choices: None,
-                        }],
+                        vec![
+                            FormField::text("path", self.crypttab_path.to_string_lossy())
+                                .with_browse(Browse::OpenFile),
+                        ],
                     ));
                 }
                 KeyCode::Char('c') => {
@@ -1235,14 +1245,11 @@ impl<'a> App<'a> {
             FormPurpose::HeaderBackup {
                 device: device.clone(),
             },
-            vec![FormField {
-                label: "output path".into(),
-                value: actions::default_header_backup_path(name)
-                    .to_string_lossy()
-                    .into_owned(),
-                secret: false,
-                choices: None,
-            }],
+            vec![FormField::text(
+                "output path",
+                actions::default_header_backup_path(name).to_string_lossy(),
+            )
+            .with_browse(Browse::SaveFile)],
         ))
     }
 
@@ -1253,18 +1260,8 @@ impl<'a> App<'a> {
                 device: device.clone(),
             },
             vec![
-                FormField {
-                    label: "backup path".into(),
-                    value: String::new(),
-                    secret: false,
-                    choices: None,
-                },
-                FormField {
-                    label: "type the device path to confirm".into(),
-                    value: String::new(),
-                    secret: false,
-                    choices: None,
-                },
+                FormField::text("backup path", "").with_browse(Browse::OpenFile),
+                FormField::text("type the device path to confirm", ""),
             ],
         ))
     }
@@ -1276,12 +1273,7 @@ impl<'a> App<'a> {
                 FormPurpose::Wipe {
                     device: device.clone(),
                 },
-                vec![FormField {
-                    label: "type the device path to confirm".into(),
-                    value: String::new(),
-                    secret: false,
-                    choices: None,
-                }],
+                vec![FormField::text("type the device path to confirm", "")],
             )
             .with_note(
                 "This erases every key slot: all passphrases and key files stop working. \
@@ -1307,42 +1299,35 @@ impl<'a> App<'a> {
                 original: existing.as_ref().map(|entry| entry.name.clone()),
             },
             vec![
-                FormField {
-                    label: "name".into(),
-                    value: existing
+                FormField::text(
+                    "name",
+                    existing
                         .as_ref()
                         .map(|e| e.name.clone())
                         .unwrap_or_default(),
-                    secret: false,
-                    choices: None,
-                },
-                FormField {
-                    label: "device".into(),
-                    value: existing
+                ),
+                FormField::text(
+                    "device",
+                    existing
                         .as_ref()
                         .map(|e| e.device.clone())
                         .unwrap_or_default(),
-                    secret: false,
-                    choices: None,
-                },
-                FormField {
-                    label: "key file".into(),
-                    value: existing
+                ),
+                FormField::text(
+                    "key file",
+                    existing
                         .as_ref()
                         .map(|e| e.keyfile.clone())
                         .unwrap_or_else(|| "-".into()),
-                    secret: false,
-                    choices: None,
-                },
-                FormField {
-                    label: "options".into(),
-                    value: existing
+                )
+                .with_browse(Browse::OpenFile),
+                FormField::text(
+                    "options",
+                    existing
                         .as_ref()
                         .map(|e| e.options.join(","))
                         .unwrap_or_default(),
-                    secret: false,
-                    choices: None,
-                },
+                ),
             ],
         ))
     }
@@ -1357,33 +1342,16 @@ impl<'a> App<'a> {
             format!("Add crypttab entry for {}", device.name),
             FormPurpose::CrypttabEntry { original: None },
             vec![
-                FormField {
-                    label: "name".into(),
-                    value: device.name.clone(),
-                    secret: false,
-                    choices: None,
-                },
-                FormField {
-                    label: "device".into(),
-                    value: device
+                FormField::text("name", device.name.clone()),
+                FormField::text(
+                    "device",
+                    device
                         .device_path
                         .clone()
                         .unwrap_or_else(|| device.key.clone()),
-                    secret: false,
-                    choices: None,
-                },
-                FormField {
-                    label: "key file".into(),
-                    value: "-".into(),
-                    secret: false,
-                    choices: None,
-                },
-                FormField {
-                    label: "options".into(),
-                    value: "luks".into(),
-                    secret: false,
-                    choices: None,
-                },
+                ),
+                FormField::text("key file", "-").with_browse(Browse::OpenFile),
+                FormField::text("options", "luks"),
             ],
         ))
     }
@@ -1466,12 +1434,10 @@ impl<'a> App<'a> {
                     FormPurpose::FormatKeyfile {
                         state: Box::new(state.clone()),
                     },
-                    vec![FormField {
-                        label: "keyfile path".into(),
-                        value: format!("/etc/luks-keys/{name}.key"),
-                        secret: false,
-                        choices: None,
-                    }],
+                    vec![
+                        FormField::text("keyfile path", format!("/etc/luks-keys/{name}.key"))
+                            .with_browse(Browse::SaveFile),
+                    ],
                 ))));
             }
             KeyCode::Char('m') => {
@@ -1594,12 +1560,19 @@ impl<'a> App<'a> {
     }
 
     fn handle_form_key(&mut self, form: &mut Form, key: KeyEvent) -> Result<Option<Screen>> {
+        if form.picker.is_some() {
+            return Ok(self.handle_picker_key(form, key));
+        }
         let focused_is_choice = form
             .fields
             .get(form.focus)
             .is_some_and(|field| field.is_choice());
         match key.code {
             KeyCode::Esc => return Ok(Some(Screen::Back)),
+            KeyCode::F(2) => self.open_picker(form),
+            KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.open_picker(form)
+            }
             KeyCode::Tab | KeyCode::Down => {
                 form.focus = (form.focus + 1) % form.fields.len().max(1);
                 form.cursor = field_len(form);
@@ -1655,6 +1628,36 @@ impl<'a> App<'a> {
             _ => {}
         }
         Ok(None)
+    }
+
+    fn open_picker(&self, form: &mut Form) {
+        let Some(field) = form.fields.get(form.focus) else {
+            return;
+        };
+        if field.browse == Browse::None {
+            return;
+        }
+        form.picker = Some(Picker::open(&field.value, field.browse, self.ctx.fs));
+    }
+
+    fn handle_picker_key(&self, form: &mut Form, key: KeyEvent) -> Option<Screen> {
+        let outcome = form
+            .picker
+            .as_mut()
+            .map(|picker| picker.handle_key(key, self.ctx.fs))
+            .unwrap_or(PickerOutcome::None);
+        match outcome {
+            PickerOutcome::Cancel => form.picker = None,
+            PickerOutcome::Selected(path) => {
+                if let Some(field) = form.fields.get_mut(form.focus) {
+                    field.value = path.to_string_lossy().into_owned();
+                    form.cursor = field.value.chars().count();
+                }
+                form.picker = None;
+            }
+            PickerOutcome::None => {}
+        }
+        None
     }
 
     fn submit_form(&mut self, form: Form) -> Result<Option<Screen>> {
@@ -2106,7 +2109,11 @@ impl<'a> App<'a> {
                 let output = plan.run(self.ctx.runner);
                 self.refresh();
                 Ok(self.message(
-                    if output.success { "wipe ok" } else { "wipe failed" },
+                    if output.success {
+                        "wipe ok"
+                    } else {
+                        "wipe failed"
+                    },
                     command_message_text(&plan.shell_line(), &output),
                 ))
             }
@@ -2158,7 +2165,11 @@ impl<'a> App<'a> {
                 let output = plan.run(self.ctx.runner);
                 self.refresh();
                 Ok(self.message(
-                    if output.success { "mount ok" } else { "mount failed" },
+                    if output.success {
+                        "mount ok"
+                    } else {
+                        "mount failed"
+                    },
                     command_message_text(&plan.shell_line(), &output),
                 ))
             }
@@ -2190,34 +2201,18 @@ impl<'a> App<'a> {
                     "Write crypttab entry?",
                     FormPurpose::CrypttabEntry { original: None },
                     vec![
-                        FormField {
-                            label: "name".into(),
-                            value: name,
-                            secret: false,
-                            choices: None,
-                        },
-                        FormField {
-                            label: "device".into(),
-                            value: options.device.clone(),
-                            secret: false,
-                            choices: None,
-                        },
-                        FormField {
-                            label: "key file".into(),
-                            value: options
+                        FormField::text("name", name),
+                        FormField::text("device", options.device.clone()),
+                        FormField::text(
+                            "key file",
+                            options
                                 .key_file
                                 .as_ref()
                                 .map(|path| path.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| "-".into()),
-                            secret: false,
-                            choices: None,
-                        },
-                        FormField {
-                            label: "options".into(),
-                            value: "luks".into(),
-                            secret: false,
-                            choices: None,
-                        },
+                        )
+                        .with_browse(Browse::OpenFile),
+                        FormField::text("options", "luks"),
                     ],
                 )))
             }
@@ -2302,18 +2297,20 @@ fn is_key_file_source(value: &str) -> bool {
     value == SOURCE_KEY_FILE
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_source_fields(
     fields: &mut Vec<FormField>,
     source_label: &str,
     source: &str,
     pass_label: &str,
     file_label: &str,
+    file_browse: Browse,
     include_repeat: bool,
     repeat_label: &str,
 ) {
     fields.push(source_choice(source_label, source));
     if is_key_file_source(source) {
-        fields.push(FormField::text(file_label, ""));
+        fields.push(FormField::text(file_label, "").with_browse(file_browse));
     } else {
         fields.push(FormField::secret(pass_label));
         if include_repeat {
@@ -2361,6 +2358,7 @@ pub fn sync_key_form(form: &mut Form) {
                 source,
                 "passphrase",
                 "key file path",
+                Browse::OpenFile,
                 false,
                 "",
             );
@@ -2382,6 +2380,7 @@ pub fn sync_key_form(form: &mut Form) {
                 existing_source,
                 "existing passphrase",
                 "existing key file path",
+                Browse::OpenFile,
                 false,
                 "",
             );
@@ -2391,6 +2390,7 @@ pub fn sync_key_form(form: &mut Form) {
                 new_source,
                 "new passphrase",
                 "new key file path",
+                Browse::SaveFile,
                 true,
                 "repeat new passphrase",
             );
@@ -2409,6 +2409,7 @@ pub fn sync_key_form(form: &mut Form) {
                 source,
                 "passphrase",
                 "key file path",
+                Browse::OpenFile,
                 false,
                 "",
             );
@@ -2430,6 +2431,7 @@ pub fn sync_key_form(form: &mut Form) {
                 current_source,
                 "current passphrase",
                 "current key file path",
+                Browse::OpenFile,
                 false,
                 "",
             );
@@ -2439,6 +2441,7 @@ pub fn sync_key_form(form: &mut Form) {
                 new_source,
                 "new passphrase",
                 "new key file path",
+                Browse::SaveFile,
                 true,
                 "repeat new passphrase",
             );
@@ -2541,6 +2544,106 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_o_opens_the_picker_and_writes_the_selected_path_back() {
+        let runner = MockRunner::new();
+        let fs = crate::testkit::RealFs;
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("data.key");
+        std::fs::write(&key, b"secret").unwrap();
+        app.screen = Screen::Form(Form::new(
+            "Unlock",
+            FormPurpose::Unlock {
+                target: "data".into(),
+            },
+            vec![
+                FormField::text("key file path", dir.path().to_string_lossy())
+                    .with_browse(Browse::OpenFile),
+            ],
+        ));
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL))
+            .unwrap();
+        // Entries are `..` first, then data.key.
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+
+        match &app.screen {
+            Screen::Form(form) => {
+                assert_eq!(form.fields[0].value, key.to_string_lossy());
+                assert!(form.picker.is_none());
+            }
+            other => panic!("unexpected screen: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn escape_closes_the_picker_without_touching_the_field() {
+        let runner = MockRunner::new();
+        let fs = crate::testkit::RealFs;
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        app.screen = Screen::Form(Form::new(
+            "Backup header",
+            FormPurpose::HeaderBackup {
+                device: "/dev/sda1".into(),
+            },
+            vec![FormField::text(
+                "output path",
+                dir.path().join("header.bak").to_string_lossy(),
+            )
+            .with_browse(Browse::SaveFile)],
+        ));
+        app.handle_key(KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+        match &app.screen {
+            Screen::Form(form) => {
+                assert!(form.picker.is_none());
+                assert_eq!(
+                    form.fields[0].value,
+                    dir.path().join("header.bak").to_string_lossy()
+                );
+            }
+            other => panic!("unexpected screen: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn key_forms_mark_existing_and_new_key_files_for_browsing() {
+        let mut form = Form::new(
+            "Add key",
+            FormPurpose::AddKey {
+                device: "/dev/sda1".into(),
+            },
+            Vec::new(),
+        );
+        let choices = vec![SOURCE_PASSPHRASE.to_string(), SOURCE_KEY_FILE.to_string()];
+        form.fields = vec![
+            FormField::choice("existing source", choices.clone(), 1),
+            FormField::choice("new source", choices, 1),
+        ];
+        sync_key_form(&mut form);
+        let existing = form
+            .fields
+            .iter()
+            .find(|field| field.label == "existing key file path")
+            .unwrap();
+        assert_eq!(existing.browse, Browse::OpenFile);
+        let new = form
+            .fields
+            .iter()
+            .find(|field| field.label == "new key file path")
+            .unwrap();
+        assert_eq!(new.browse, Browse::SaveFile);
+    }
+
+    #[test]
     fn submitting_a_form_back_to_a_list_replaces_its_parent() {
         let runner = MockRunner::new();
         let fs = FakeFs::new();
@@ -2640,12 +2743,8 @@ mod tests {
             FormPurpose::FormatKeyfile {
                 state: Box::new(state),
             },
-            vec![FormField {
-                label: "keyfile path".into(),
-                value: path.to_string_lossy().into_owned(),
-                secret: false,
-                choices: None,
-            }],
+            vec![FormField::text("keyfile path", path.to_string_lossy())
+                .with_browse(Browse::SaveFile)],
         );
         let next = app.submit_form(form).unwrap().unwrap();
         assert!(!path.exists(), "keyfile created before confirmation");

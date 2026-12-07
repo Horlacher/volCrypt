@@ -151,6 +151,10 @@ impl FsProbe for FakeFs {
     fn read_dir(&self, path: &str) -> Vec<String> {
         self.dirs.get(path).cloned().unwrap_or_default()
     }
+
+    fn is_dir(&self, path: &str) -> bool {
+        self.dirs.contains_key(path)
+    }
 }
 
 /// Real filesystem probe.
@@ -192,5 +196,9 @@ impl FsProbe for RealFs {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn is_dir(&self, path: &str) -> bool {
+        Path::new(path).is_dir()
     }
 }
