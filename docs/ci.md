@@ -2,7 +2,7 @@
 
 ## Test workflow
 
-`.forgejo/workflows/ci.yml` runs on pushes and pull requests: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`, and the bash integration suite.
+`.forgejo/workflows/ci.yml` runs on pushes and pull requests: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`.
 
 ## On-demand build artifact
 

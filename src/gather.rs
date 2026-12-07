@@ -1,5 +1,5 @@
-//! Build the device model from crypttab + disk scan (the `luksList` logic) and
-//! the detailed per-volume probe (the `luksInspect` logic).
+//! Build the device model from crypttab + disk scan and run the detailed
+//! per-volume probe.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -138,8 +138,8 @@ where
         .collect()
 }
 
-/// Probe a path exactly like `luksList`'s `inspect_luks` (block device gate,
-/// dump success -> VALID, block but no dump -> INVALID, else N/A).
+/// Probe a path (block device gate, dump success -> VALID, block but no dump
+/// -> INVALID, else N/A).
 fn inspect_luks(
     runner: &dyn CommandRunner,
     fs: &dyn FsProbe,

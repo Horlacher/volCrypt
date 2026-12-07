@@ -243,7 +243,7 @@ pub enum LvmInfo {
     },
 }
 
-/// One row of the merged device list (the `luksList` model).
+/// One row of the merged device list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
     /// Stable row key: mapper name or partition path.

@@ -84,8 +84,7 @@ pub trait CommandRunner: Send + Sync {
     }
 }
 
-/// Filesystem/device presence checks (the `path_exists()`/`is_block_device()`
-/// shims from the bash suite).
+/// Filesystem/device presence checks.
 pub trait FsProbe: Send + Sync {
     fn is_block_device(&self, path: &str) -> bool;
     fn is_regular_file(&self, path: &str) -> bool;

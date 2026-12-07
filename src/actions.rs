@@ -125,7 +125,7 @@ impl Drop for SecretFile {
     }
 }
 
-/// Translate crypttab options into cryptsetup arguments (mirrors `luksOpen`).
+/// Translate crypttab options into cryptsetup arguments.
 pub fn cryptsetup_args_for_options(options: &[String]) -> (Vec<String>, Vec<String>) {
     let mut args = Vec::new();
     let mut warnings = Vec::new();

@@ -1,5 +1,5 @@
-//! Port of `scripts/tests/test_lukslist_integration.sh` (11 scenarios) to the
-//! Rust gather model, using mocked commands and stubbed device presence.
+//! Integration tests for the merged device list (11 scenarios), using mocked
+//! commands and stubbed device presence.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

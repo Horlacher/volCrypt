@@ -24,9 +24,6 @@ keys, or edit the table — without retyping device paths every time.
   can optionally generate a random keyfile in `/etc/volume-keys`, add a verified
   extra LUKS key slot authorized by an existing key, and link that keyfile; the
   crypttab change still needs saving.
-- **Scripts stay**: the original `luksList`, `luksInspect`, `luksOpen`,
-  `luksClose` shell scripts remain shipped and unchanged as the stable
-  automation API.
 - **Testable without root**: every external command and device check goes
   through a backend trait, so the suite runs with mocked binaries and fake
   devices.
@@ -48,7 +45,7 @@ $ nix build
 $ sudo ./result/bin/volcrypt
 ```
 
-The package contains `volcrypt`, the four `luks*` scripts and `cryptsetup`.
+The package contains `volcrypt` and `cryptsetup`.
 
 ## CLI examples
 
@@ -120,10 +117,9 @@ built-in file browser with `F2` (or `Ctrl-O`) — no external file manager neede
 $ cargo fmt --check
 $ cargo clippy -- -D warnings
 $ cargo test
-$ bash scripts/tests/test_lukslist_integration.sh   # original bash suite
 ```
 
-The Rust suite mirrors the 11 bash `luksList` integration scenarios (including
+The Rust suite covers the 11 merged-list integration scenarios (including
 the offline-`UUID=` and custom-mapper regressions), LUKS1/LUKS2 dump parsing,
 crypttab resolution, mocked action argv, JSON contracts and ratatui buffer
 rendering.
@@ -132,11 +128,10 @@ Layout:
 
 ```
 src/            Rust TUI + CLI (backend/, render/, gather.rs, crypttab.rs, actions.rs)
-scripts/        the four bash scripts + libluks.sh + original tests/man pages
 tests/          Rust unit/integration tests and fixtures
-flake.nix       package: volcrypt + scripts + cryptsetup
+flake.nix       package: volcrypt + cryptsetup
 ```
 
 ## License
 
-GPL-3.0-or-later (same as the original luks-utils scripts).
+GPL-3.0-or-later.

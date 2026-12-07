@@ -46,9 +46,9 @@ pub fn find_by_name<'a>(entries: &'a [CrypttabEntry], name: &str) -> Option<&'a 
 
 /// Resolve a crypttab device specifier to a real device node.
 ///
-/// Mirrors `libluks.sh::resolve_device`: `findfs` -> `blkid` ->
-/// `/dev/disk/by-*` symlink -> `lsblk` lookup; `/dev/*` paths are canonicalized.
-/// Returns the original specifier when nothing resolves.
+/// Resolution order: `findfs` -> `blkid` -> `/dev/disk/by-*` symlink ->
+/// `lsblk` lookup; `/dev/*` paths are canonicalized. Returns the original
+/// specifier when nothing resolves.
 pub fn resolve_device_spec(runner: &dyn CommandRunner, fs: &dyn FsProbe, spec: &str) -> String {
     let (kind, value) = if let Some(value) = spec.strip_prefix("UUID=") {
         ("UUID", value)

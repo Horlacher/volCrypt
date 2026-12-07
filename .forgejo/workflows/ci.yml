@@ -27,6 +27,3 @@ jobs:
 
       - name: Test
         run: cargo test --all-targets
-
-      - name: Bash integration tests
-        run: bash scripts/tests/test_lukslist_integration.sh

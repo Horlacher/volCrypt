@@ -1,5 +1,5 @@
 {
-  description = "volcrypt - crypttab-aware LUKS management (TUI + CLI), plus the luks-utils scripts";
+  description = "volcrypt - crypttab-aware LUKS management (TUI + CLI)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -25,25 +25,6 @@
               };
             })
 
-            # The four scripts remain the stable, dependency-light automation
-            # API. libluks.sh is sourced at runtime from the same bin/ dir.
-            (pkgs.writeShellScriptBin "luksOpen" (builtins.readFile ./scripts/luksOpen.sh))
-            (pkgs.writeShellScriptBin "luksClose" (builtins.readFile ./scripts/luksClose.sh))
-            (pkgs.writeShellScriptBin "luksInspect" (builtins.readFile ./scripts/luksInspect.sh))
-            (pkgs.writeShellScriptBin "luksList" (builtins.readFile ./scripts/luksList.sh))
-            (pkgs.runCommand "libluks.sh" { } ''
-              mkdir -p $out/bin
-              cp ${./scripts/libluks.sh} $out/bin/libluks.sh
-            '')
-
-            (pkgs.runCommand "volcrypt-man" { } ''
-              mkdir -p $out/share/man/man1
-              cp ${./scripts/man/man1/luksOpen.1}   $out/share/man/man1/luksOpen.1
-              cp ${./scripts/man/man1/luksClose.1}  $out/share/man/man1/luksClose.1
-              cp ${./scripts/man/man1/luksInspect.1} $out/share/man/man1/luksInspect.1
-              cp ${./scripts/man/man1/luksList.1}   $out/share/man/man1/luksList.1
-            '')
-
             pkgs.cryptsetup
           ];
         };
@@ -63,8 +44,6 @@
             rustc
             rustfmt
             clippy
-            bats
-            shellcheck
             cryptsetup
           ];
         };
