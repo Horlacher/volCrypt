@@ -2,6 +2,7 @@
 
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
 
@@ -24,9 +25,10 @@ pub fn render_main(frame: &mut Frame, app: &App) {
         .map(|input| format!("/{input}"))
         .or_else(|| (!app.filter.is_empty()).then(|| format!("/{}", app.filter)))
         .unwrap_or_default();
+    let count = app.devices.len();
     let title = format!(
-        " volcrypt  {} device(s)  sort: {}{}  {} ",
-        app.devices.len(),
+        " volcrypt  {count} volume{}  sort: {}{}  {} ",
+        if count == 1 { "" } else { "s" },
         app.sort.label(),
         if app.sort_desc { "↓" } else { "↑" },
         filter
@@ -95,9 +97,14 @@ pub fn render_main(frame: &mut Frame, app: &App) {
             )
         })
         .unwrap_or_else(|| " (no device)".into());
-    let help = " ↑↓ move · Enter actions · i inspect · o/u unlock · l lock · f format volume\n / filter · S sort · r refresh · F1 help · q quit";
+    let help = [
+        " ↑↓ move · Enter actions · i inspect · o/u unlock · l lock · c crypttab · f format volume",
+        " / filter · S sort · r refresh · F1 help · q quit",
+    ];
+    let mut footer = vec![Line::from(selected)];
+    footer.extend(help.map(|line| Line::from(Span::styled(line, colored(app, Color::DarkGray)))));
     frame.render_widget(
-        Paragraph::new(format!("{selected}\n{help}")).block(Block::default().borders(Borders::TOP)),
+        Paragraph::new(footer).block(Block::default().borders(Borders::TOP)),
         chunks[2],
     );
 }

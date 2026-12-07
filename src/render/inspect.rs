@@ -3,12 +3,12 @@
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Row, Table, TableState, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Screen};
 use crate::model::{HeaderProbe, OpenState};
-use crate::render::colored;
+use crate::render::{centered_area, colored};
 
 fn field(app: &App, label: &str, value: &str, color: Option<Color>) -> Line<'static> {
     let value_style = color.map(|c| colored(app, c)).unwrap_or_default();
@@ -28,8 +28,8 @@ fn section(app: &App, title: &str) -> Line<'static> {
     ))
 }
 
-pub fn render(frame: &mut Frame, app: &App) {
-    match &app.screen {
+pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
+    match screen {
         Screen::Inspect {
             report,
             scroll,
@@ -48,7 +48,7 @@ pub fn render(frame: &mut Frame, app: &App) {
             *selected,
             *backup_exists,
         ),
-        Screen::Settings => render_settings(frame, app),
+        Screen::Settings { selected } => render_settings(frame, app, *selected),
         _ => {}
     }
 }
@@ -88,6 +88,21 @@ fn render_inspect(
         OpenState::Offline => ("OFFLINE", Color::Red),
     };
     lines.push(field(app, "State", state, Some(color)));
+    let mount_text = match device.mounts.as_slice() {
+        [] => "not mounted".to_string(),
+        [only] => only.target.clone(),
+        [first, rest @ ..] => format!("{} (and {} more)", first.target, rest.len()),
+    };
+    lines.push(field(
+        app,
+        "Mount",
+        &mount_text,
+        Some(if device.mounts.is_empty() {
+            Color::DarkGray
+        } else {
+            Color::Green
+        }),
+    ));
     if let Some(mapper) = &device.mapper {
         lines.push(field(
             app,
@@ -432,43 +447,49 @@ fn render_keys(
     );
 }
 
-fn render_settings(frame: &mut Frame, app: &App) {
+fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
     let settings = &app.settings;
-    let lines = vec![
-        Line::from(Span::styled(
-            " Settings",
-            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-        field(app, "crypttab", &app.crypttab_path.to_string_lossy(), None),
-        field(
-            app,
+    let rows = [
+        ("crypttab", app.crypttab_path.to_string_lossy().into_owned()),
+        (
             "color",
-            if settings.color { "on" } else { "off" },
-            None,
+            if settings.color { "on" } else { "off" }.to_string(),
         ),
-        field(app, "df units", &settings.df_units, None),
-        field(
-            app,
+        ("df units", settings.df_units.clone()),
+        (
             "target unlock (s)",
-            &format!("{:.0}", settings.target_unlock_secs),
-            None,
+            format!("{:.0}", settings.target_unlock_secs),
         ),
-        field(
-            app,
-            "probe workers",
-            &settings.worker_count.to_string(),
-            None,
-        ),
-        Line::from(""),
-        Line::from(
-            " ←/→ target unlock · p crypttab path · c color · d df units · w workers · Esc back",
-        ),
-        Line::from(""),
-        Line::from(" In inspect: Tab selects an fstab entry, m mounts it"),
+        ("probe workers", settings.worker_count.to_string()),
     ];
+    let area = centered_area(frame.area(), 64, 55);
+    frame.render_widget(Clear, area);
+    let mut lines = vec![Line::from("")];
+    for (index, (label, value)) in rows.iter().enumerate() {
+        let focused = index == selected;
+        lines.push(Line::from(vec![
+            Span::styled(
+                if focused { " ▶ " } else { "   " }.to_string(),
+                colored(app, Color::Cyan),
+            ),
+            Span::styled(format!("{label:<20} : "), colored(app, Color::DarkGray)),
+            Span::styled(
+                value.clone(),
+                if focused {
+                    colored(app, Color::Cyan)
+                } else {
+                    Style::default()
+                },
+            ),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        " ↑↓ select · ←/→ change · Enter edit · Esc back",
+        colored(app, Color::DarkGray),
+    )));
     frame.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL)),
-        frame.area(),
+        Paragraph::new(lines).block(Block::default().title(" Settings ").borders(Borders::ALL)),
+        area,
     );
 }

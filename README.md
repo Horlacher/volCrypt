@@ -87,7 +87,7 @@ for chroots and tests.
 | `K` | key slots |
 | `p` | change passphrase |
 | `h` | header backup |
-| `e` | crypttab editor |
+| `c` | crypttab editor |
 | `f` | format wizard |
 | `/` | filter |
 | `S` / `R` | cycle sort column / reverse |

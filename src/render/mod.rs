@@ -10,7 +10,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Clear, Widget};
 use ratatui::Frame;
 
-use crate::app::{App, Screen};
+use crate::app::{is_modal, App, Screen};
 
 /// Dim overlay drawn over the base screen behind modal dialogs.
 struct Dim;
@@ -25,23 +25,44 @@ pub fn render(frame: &mut Frame, app: &App) {
     // ratatui keeps the previous frame's cells; clear first so a widget that
     // does not paint its whole area cannot leave stale text behind.
     frame.render_widget(Clear, frame.area());
-    match &app.screen {
-        Screen::Main => list::render_main(frame, app),
-        Screen::Inspect { .. } | Screen::Keys { .. } | Screen::Settings => {
-            inspect::render(frame, app)
+    if is_modal(&app.screen) {
+        // Redraw the stack below the dialog (from the last full-screen view
+        // up), dimming each layer that has something on top of it.
+        let mut layers: Vec<&Screen> = Vec::new();
+        let mut start = 0;
+        for (index, screen) in app.back_stack.iter().enumerate() {
+            if !is_modal(screen) {
+                start = index;
+            }
         }
-        Screen::Crypttab { .. } | Screen::Format(_) => dialogs::render(frame, app),
-        Screen::Actions { .. }
+        layers.extend(app.back_stack[start..].iter());
+        layers.push(&app.screen);
+        let last = layers.len() - 1;
+        for (index, screen) in layers.iter().enumerate() {
+            draw_screen(frame, app, screen);
+            if index != last {
+                frame.render_widget(Dim, frame.area());
+            }
+        }
+    } else {
+        draw_screen(frame, app, &app.screen);
+    }
+}
+
+fn draw_screen(frame: &mut Frame, app: &App, screen: &Screen) {
+    match screen {
+        Screen::Main => list::render_main(frame, app),
+        Screen::Inspect { .. } | Screen::Keys { .. } | Screen::Settings { .. } => {
+            inspect::render(frame, app, screen)
+        }
+        Screen::Crypttab { .. }
+        | Screen::Format(_)
+        | Screen::Actions { .. }
         | Screen::Form(_)
         | Screen::Confirm { .. }
         | Screen::Message { .. }
-        | Screen::Help { .. } => {
-            // Transparent-around dialogs: keep the main list visible behind,
-            // dimmed, then draw the popup on top (dialogs clear their own area).
-            list::render_main(frame, app);
-            frame.render_widget(Dim, frame.area());
-            dialogs::render(frame, app);
-        }
+        | Screen::Help { .. } => dialogs::render(frame, app, screen),
+        Screen::Back => {}
     }
 }
 

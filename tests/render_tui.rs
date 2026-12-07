@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use ratatui::backend::TestBackend;
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
 use tempfile::TempDir;
 
@@ -104,6 +104,7 @@ fn main_table_has_all_columns() {
     }
     assert!(text.contains("/dev/sda1"));
     assert!(text.contains("OPENED"));
+    assert!(text.contains("1 volume"), "wrong volume count:\n{text}");
 }
 
 #[test]
@@ -150,19 +151,29 @@ fn inspect_panel_renders_all_sections() {
         uuid: Some("fs-uuid".into()),
         label: Some("data".into()),
     });
-    device.mounts = vec![MountPoint {
-        target: "/data".into(),
-        source: "/dev/mapper/data".into(),
-        fstype: Some("ext4".into()),
-        options: Some("rw".into()),
-        label: Some("data".into()),
-        df: Some(DfUsage {
-            size: "100G".into(),
-            used: "40G".into(),
-            avail: "60G".into(),
-            percent: "40%".into(),
-        }),
-    }];
+    device.mounts = vec![
+        MountPoint {
+            target: "/data".into(),
+            source: "/dev/mapper/data".into(),
+            fstype: Some("ext4".into()),
+            options: Some("rw".into()),
+            label: Some("data".into()),
+            df: Some(DfUsage {
+                size: "100G".into(),
+                used: "40G".into(),
+                avail: "60G".into(),
+                percent: "40%".into(),
+            }),
+        },
+        MountPoint {
+            target: "/data/subvol".into(),
+            source: "/dev/mapper/data".into(),
+            fstype: Some("btrfs".into()),
+            options: Some("rw".into()),
+            label: None,
+            df: None,
+        },
+    ];
     app.screen = Screen::Inspect {
         report: InspectReport {
             device,
@@ -187,6 +198,7 @@ fn inspect_panel_renders_all_sections() {
         "Samsung SSD",
         "ext4",
         "/data",
+        "/data (and 1 more)",
     ] {
         assert!(text.contains(needle), "missing {needle}:\n{text}");
     }
@@ -212,6 +224,7 @@ fn secret_form_fields_are_masked() {
         },
         error: None,
         note: None,
+        cursor: 0,
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -273,6 +286,7 @@ fn crypttab_editor_shows_entries_and_dirty_marker() {
     for column in ["Name", "Device", "Key file", "Options"] {
         assert!(text.contains(column), "missing column {column}:\n{text}");
     }
+    assert!(text.contains("crypttab editor"), "{text}");
     assert!(text.contains("root"));
     assert!(text.contains("UUID=abc"));
     assert!(text.contains("[modified]"));
@@ -311,13 +325,15 @@ fn format_wizard_shows_plan_and_partitions() {
 }
 
 #[test]
-fn settings_screen_renders_values() {
+fn settings_dialog_renders_over_the_main_screen() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let ctx = empty_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
-    app.screen = Screen::Settings;
+    app.devices = vec![sample_device()];
+    app.back_stack = vec![Screen::Main];
+    app.screen = Screen::Settings { selected: 1 };
     let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
     terminal
         .draw(|frame| volcrypt::render::render(frame, &app))
@@ -326,6 +342,19 @@ fn settings_screen_renders_values() {
     assert!(text.contains("target unlock"));
     assert!(text.contains("probe workers"));
     assert!(text.contains("crypttab"));
+    assert!(
+        text.contains("volcrypt"),
+        "main screen missing behind dialog:\n{text}"
+    );
+    assert!(
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .any(|cell| cell.modifier.contains(Modifier::DIM)),
+        "base screen is not dimmed"
+    );
 }
 
 #[test]
@@ -375,6 +404,7 @@ fn smaller_dialog_does_not_keep_old_dialog_text() {
         },
         error: None,
         note: None,
+        cursor: 0,
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal

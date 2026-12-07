@@ -90,6 +90,19 @@ pub enum Flow {
     Quit,
 }
 
+/// Screens drawn as popups over the previous screen.
+pub fn is_modal(screen: &Screen) -> bool {
+    matches!(
+        screen,
+        Screen::Actions { .. }
+            | Screen::Form(_)
+            | Screen::Confirm { .. }
+            | Screen::Message { .. }
+            | Screen::Help { .. }
+            | Screen::Settings { .. }
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortColumn {
     Device,
@@ -143,6 +156,25 @@ impl Default for Settings {
     }
 }
 
+pub const SETTINGS_ROWS: usize = 5;
+
+fn toggle_df_units(units: &str) -> String {
+    if units == "human" {
+        "bytes".into()
+    } else {
+        "human".into()
+    }
+}
+
+fn next_workers(count: usize) -> usize {
+    match count {
+        1 => 2,
+        2 => 4,
+        4 => 8,
+        _ => 1,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FormField {
     pub label: String,
@@ -173,10 +205,16 @@ pub struct Form {
     pub purpose: FormPurpose,
     pub error: Option<String>,
     pub note: Option<String>,
+    /// Cursor position (in chars) inside the focused field.
+    pub cursor: usize,
 }
 
 impl Form {
     fn new(title: impl Into<String>, purpose: FormPurpose, fields: Vec<FormField>) -> Self {
+        let cursor = fields
+            .first()
+            .map(|field| field.value.chars().count())
+            .unwrap_or(0);
         Self {
             title: title.into(),
             fields,
@@ -184,6 +222,7 @@ impl Form {
             purpose,
             error: None,
             note: None,
+            cursor,
         }
     }
 
@@ -239,10 +278,12 @@ pub struct FormatState {
     pub error: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum Screen {
     Main,
+    /// Navigation sentinel: return to the previous screen. Never rendered.
+    Back,
     Inspect {
         report: InspectReport,
         scroll: u16,
@@ -270,7 +311,9 @@ pub enum Screen {
         dirty: bool,
     },
     Format(FormatState),
-    Settings,
+    Settings {
+        selected: usize,
+    },
     Help {
         scroll: u16,
     },
@@ -307,7 +350,7 @@ impl ActionItem {
             ActionItem::BackupHeader => "Backup header",
             ActionItem::RestoreHeader => "Restore header",
             ActionItem::Wipe => "Wipe keys (destructive)",
-            ActionItem::EditCrypttab => "Edit crypttab",
+            ActionItem::EditCrypttab => "Crypttab entry",
             ActionItem::Format => "Format new LUKS",
             ActionItem::Settings => "Settings",
         }
@@ -323,6 +366,8 @@ pub struct App<'a> {
     pub sort: SortColumn,
     pub sort_desc: bool,
     pub screen: Screen,
+    /// Parent screens behind the current one (bottom first).
+    pub back_stack: Vec<Screen>,
     pub status: String,
     pub settings: Settings,
     pub crypttab_path: PathBuf,
@@ -339,6 +384,7 @@ impl<'a> App<'a> {
             sort: SortColumn::Device,
             sort_desc: false,
             screen: Screen::Main,
+            back_stack: Vec::new(),
             status: String::new(),
             crypttab_path: ctx.crypttab_path.clone(),
             settings: Settings {
@@ -458,9 +504,33 @@ impl<'a> App<'a> {
             return Ok(Flow::Continue);
         }
         let screen = std::mem::replace(&mut self.screen, Screen::Main);
+        let previous = screen.clone();
         let (screen, flow) = self.handle_screen(screen, key)?;
-        self.screen = screen;
+        self.screen = self.navigate(&previous, screen);
         Ok(flow)
+    }
+
+    /// Resolve a screen transition against the navigation stack.
+    fn navigate(&mut self, previous: &Screen, next: Screen) -> Screen {
+        if matches!(next, Screen::Back) {
+            return self.back_stack.pop().unwrap_or(Screen::Main);
+        }
+        if matches!(next, Screen::Main) {
+            self.back_stack.clear();
+            return Screen::Main;
+        }
+        // The same screen updated in place (selection, typed text, ...).
+        if std::mem::discriminant(previous) == std::mem::discriminant(&next) {
+            return next;
+        }
+        // Leaving a modal for a full-screen view replaces its parent, e.g.
+        // submitting the crypttab entry form lands back on the editor.
+        if is_modal(previous) && !is_modal(&next) {
+            self.back_stack.pop();
+            return next;
+        }
+        self.back_stack.push(previous.clone());
+        next
     }
 
     fn handle_screen(&mut self, mut screen: Screen, key: KeyEvent) -> Result<(Screen, Flow)> {
@@ -478,7 +548,7 @@ impl<'a> App<'a> {
                 scroll,
                 fstab_selected,
             } => match key.code {
-                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => screen = Screen::Main,
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => screen = Screen::Back,
                 KeyCode::Char('m') => {
                     let entry = report
                         .fstab
@@ -531,7 +601,7 @@ impl<'a> App<'a> {
             Screen::Actions { selected } => {
                 let items = self.action_items();
                 match key.code {
-                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => screen = Screen::Main,
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => screen = Screen::Back,
                     KeyCode::Down | KeyCode::Char('j') => {
                         *selected = (*selected + 1).min(items.len().saturating_sub(1))
                     }
@@ -565,7 +635,7 @@ impl<'a> App<'a> {
                 typed,
                 action,
             } => match key.code {
-                KeyCode::Esc => screen = Screen::Main,
+                KeyCode::Esc => screen = Screen::Back,
                 KeyCode::Backspace => {
                     typed.pop();
                 }
@@ -584,7 +654,7 @@ impl<'a> App<'a> {
                 selected,
                 ..
             } => match key.code {
-                KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q') => screen = Screen::Main,
+                KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q') => screen = Screen::Back,
                 KeyCode::Down | KeyCode::Char('j') => {
                     let len = header.as_ref().map(|h| h.keyslots.len()).unwrap_or(0);
                     *selected = (*selected + 1).min(len.saturating_sub(1));
@@ -640,7 +710,7 @@ impl<'a> App<'a> {
                             },
                         };
                     } else {
-                        screen = Screen::Main;
+                        screen = Screen::Back;
                     }
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
@@ -714,16 +784,42 @@ impl<'a> App<'a> {
                     screen = new_screen;
                 }
             }
-            Screen::Settings => match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => screen = Screen::Main,
-                KeyCode::Left | KeyCode::Char('-') => {
-                    self.settings.target_unlock_secs =
-                        (self.settings.target_unlock_secs - 1.0).max(1.0);
+            Screen::Settings { selected } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => screen = Screen::Back,
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *selected = (*selected + 1).min(SETTINGS_ROWS - 1);
                 }
-                KeyCode::Right | KeyCode::Char('+') => {
-                    self.settings.target_unlock_secs += 1.0;
-                }
+                KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
+                KeyCode::Right | KeyCode::Char('+') | KeyCode::Enter => match *selected {
+                    0 => {
+                        screen = Screen::Form(Form::new(
+                            "crypttab path",
+                            FormPurpose::SettingsCrypttab,
+                            vec![FormField {
+                                label: "path".into(),
+                                value: self.crypttab_path.to_string_lossy().into_owned(),
+                                secret: false,
+                            }],
+                        ));
+                    }
+                    1 => self.settings.color = !self.settings.color,
+                    2 => self.settings.df_units = toggle_df_units(&self.settings.df_units),
+                    3 => self.settings.target_unlock_secs += 1.0,
+                    4 => self.settings.worker_count = next_workers(self.settings.worker_count),
+                    _ => {}
+                },
+                KeyCode::Left | KeyCode::Char('-') => match *selected {
+                    1 => self.settings.color = !self.settings.color,
+                    2 => self.settings.df_units = toggle_df_units(&self.settings.df_units),
+                    3 => {
+                        self.settings.target_unlock_secs =
+                            (self.settings.target_unlock_secs - 1.0).max(1.0);
+                    }
+                    4 => self.settings.worker_count = next_workers(self.settings.worker_count),
+                    _ => {}
+                },
                 KeyCode::Char('p') => {
+                    *selected = 0;
                     screen = Screen::Form(Form::new(
                         "crypttab path",
                         FormPurpose::SettingsCrypttab,
@@ -734,27 +830,23 @@ impl<'a> App<'a> {
                         }],
                     ));
                 }
-                KeyCode::Char('c') => self.settings.color = !self.settings.color,
+                KeyCode::Char('c') => {
+                    *selected = 1;
+                    self.settings.color = !self.settings.color;
+                }
                 KeyCode::Char('w') => {
-                    self.settings.worker_count = match self.settings.worker_count {
-                        1 => 2,
-                        2 => 4,
-                        4 => 8,
-                        _ => 1,
-                    }
+                    *selected = 4;
+                    self.settings.worker_count = next_workers(self.settings.worker_count);
                 }
                 KeyCode::Char('d') => {
-                    self.settings.df_units = if self.settings.df_units == "human" {
-                        "bytes".into()
-                    } else {
-                        "human".into()
-                    }
+                    *selected = 2;
+                    self.settings.df_units = toggle_df_units(&self.settings.df_units);
                 }
                 _ => {}
             },
             Screen::Help { scroll } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::F(1) => {
-                    screen = Screen::Main
+                    screen = Screen::Back
                 }
                 KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
                 KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
@@ -766,6 +858,7 @@ impl<'a> App<'a> {
                 let next = next.take().map(|screen| *screen).unwrap_or(Screen::Main);
                 screen = next;
             }
+            Screen::Back => {} // resolved by App::navigate
         }
         Ok((screen, Flow::Continue))
     }
@@ -838,9 +931,9 @@ impl<'a> App<'a> {
                     return Ok(Some(self.header_backup_form(key)));
                 }
             }
-            KeyCode::Char('e') => return self.crypttab_screen(),
+            KeyCode::Char('c') => return self.crypttab_screen(),
             KeyCode::Char('f') => return self.format_screen(),
-            KeyCode::Char(',') => return Ok(Some(Screen::Settings)),
+            KeyCode::Char(',') => return Ok(Some(Screen::Settings { selected: 0 })),
             KeyCode::F(1) | KeyCode::Char('?') => return Ok(Some(Screen::Help { scroll: 0 })),
             _ => {}
         }
@@ -873,7 +966,7 @@ impl<'a> App<'a> {
         Ok(match item {
             ActionItem::EditCrypttab => self.edit_crypttab()?,
             ActionItem::Format => self.format_screen()?,
-            ActionItem::Settings => Some(Screen::Settings),
+            ActionItem::Settings => Some(Screen::Settings { selected: 0 }),
             _ => {
                 let Some(key) = self.selected_key() else {
                     return Ok(None);
@@ -1272,7 +1365,7 @@ impl<'a> App<'a> {
         key: KeyEvent,
     ) -> Result<Option<Screen>> {
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => return Ok(Some(Screen::Main)),
+            KeyCode::Esc | KeyCode::Char('q') => return Ok(Some(Screen::Back)),
             KeyCode::Down | KeyCode::Char('j') if !state.partitions.is_empty() => {
                 state.selected = (state.selected + 1).min(state.partitions.len() - 1);
                 self.sync_format_device(state);
@@ -1416,26 +1509,37 @@ impl<'a> App<'a> {
 
     fn handle_form_key(&mut self, form: &mut Form, key: KeyEvent) -> Result<Option<Screen>> {
         match key.code {
-            KeyCode::Esc => return Ok(Some(Screen::Main)),
+            KeyCode::Esc => return Ok(Some(Screen::Back)),
             KeyCode::Tab | KeyCode::Down => {
                 form.focus = (form.focus + 1) % form.fields.len().max(1);
+                form.cursor = field_len(form);
             }
             KeyCode::BackTab | KeyCode::Up => {
                 form.focus = form
                     .focus
                     .checked_sub(1)
                     .unwrap_or_else(|| form.fields.len().saturating_sub(1));
+                form.cursor = field_len(form);
             }
-            KeyCode::Backspace => {
-                if let Some(field) = form.fields.get_mut(form.focus) {
-                    field.value.pop();
+            KeyCode::Backspace => edit_field(form, |chars, cursor| {
+                if *cursor > 0 {
+                    chars.remove(*cursor - 1);
+                    *cursor -= 1;
                 }
-            }
-            KeyCode::Char(c) => {
-                if let Some(field) = form.fields.get_mut(form.focus) {
-                    field.value.push(c);
+            }),
+            KeyCode::Delete => edit_field(form, |chars, cursor| {
+                if *cursor < chars.len() {
+                    chars.remove(*cursor);
                 }
-            }
+            }),
+            KeyCode::Left => form.cursor = form.cursor.saturating_sub(1),
+            KeyCode::Right => form.cursor = (form.cursor + 1).min(field_len(form)),
+            KeyCode::Home => form.cursor = 0,
+            KeyCode::End => form.cursor = field_len(form),
+            KeyCode::Char(c) => edit_field(form, |chars, cursor| {
+                chars.insert(*cursor, c);
+                *cursor += 1;
+            }),
             KeyCode::Enter => {
                 let form = form.clone();
                 return self.submit_form(form);
@@ -1672,7 +1776,7 @@ impl<'a> App<'a> {
                 }
                 self.crypttab_path = PathBuf::from(path);
                 self.refresh();
-                Ok(Some(Screen::Settings))
+                Ok(Some(Screen::Back))
             }
             FormPurpose::FormatKeyfile { state } => {
                 let path = PathBuf::from(form.value(0));
@@ -1931,6 +2035,25 @@ fn apply_recommendation(
     }
 }
 
+fn field_len(form: &Form) -> usize {
+    form.fields
+        .get(form.focus)
+        .map(|field| field.value.chars().count())
+        .unwrap_or(0)
+}
+
+fn edit_field(form: &mut Form, edit: impl FnOnce(&mut Vec<char>, &mut usize)) {
+    let focus = form.focus;
+    let mut cursor = form.cursor;
+    if let Some(field) = form.fields.get_mut(focus) {
+        let mut chars: Vec<char> = field.value.chars().collect();
+        cursor = cursor.min(chars.len());
+        edit(&mut chars, &mut cursor);
+        field.value = chars.into_iter().collect();
+    }
+    form.cursor = cursor;
+}
+
 /// Client-side validation shared by passphrase change/add-key forms.
 pub fn validate_new_passphrase(new: &str, repeat: &str) -> Result<(), &'static str> {
     if new.is_empty() {
@@ -1953,6 +2076,75 @@ pub fn secret_from_input(input: &str) -> Result<SecretFile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::{FakeFs, MockRunner};
+
+    #[test]
+    fn navigation_stack_returns_to_the_parent_screen() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+
+        let current = app.screen.clone();
+        app.screen = app.navigate(&current, Screen::Actions { selected: 0 });
+        let form = Screen::Form(Form::new(
+            "unlock",
+            FormPurpose::Unlock {
+                target: "data".into(),
+            },
+            Vec::new(),
+        ));
+        let current = app.screen.clone();
+        app.screen = app.navigate(&current, form);
+        assert_eq!(app.back_stack.len(), 2);
+
+        let current = app.screen.clone();
+        app.screen = app.navigate(&current, Screen::Back);
+        assert!(matches!(app.screen, Screen::Actions { .. }));
+
+        let current = app.screen.clone();
+        app.screen = app.navigate(&current, Screen::Back);
+        assert!(matches!(app.screen, Screen::Main));
+        assert!(app.back_stack.is_empty());
+    }
+
+    #[test]
+    fn submitting_a_form_back_to_a_list_replaces_its_parent() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+
+        let current = app.screen.clone();
+        app.screen = app.navigate(
+            &current,
+            Screen::Crypttab {
+                doc: CrypttabDocument::default(),
+                selected: 0,
+                dirty: false,
+            },
+        );
+        let form = Screen::Form(Form::new(
+            "entry",
+            FormPurpose::CrypttabEntry { original: None },
+            Vec::new(),
+        ));
+        let current = app.screen.clone();
+        app.screen = app.navigate(&current, form);
+        assert_eq!(app.back_stack.len(), 2);
+
+        let current = app.screen.clone();
+        app.screen = app.navigate(
+            &current,
+            Screen::Crypttab {
+                doc: CrypttabDocument::default(),
+                selected: 0,
+                dirty: true,
+            },
+        );
+        assert!(matches!(app.screen, Screen::Crypttab { .. }));
+        assert_eq!(app.back_stack.len(), 1);
+    }
 
     #[test]
     fn new_passphrase_must_match_and_be_non_empty() {

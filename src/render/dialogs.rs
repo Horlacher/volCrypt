@@ -13,8 +13,8 @@ use crate::actions;
 use crate::app::{ActionItem, App, Screen, SortColumn};
 use crate::render::{centered_area, colored};
 
-pub fn render(frame: &mut Frame, app: &App) {
-    match &app.screen {
+pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
+    match screen {
         Screen::Actions { selected } => render_actions(frame, app, *selected),
         Screen::Form(form) => render_form(frame, app, form),
         Screen::Confirm {
@@ -95,17 +95,28 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
         }
         lines.push(Line::from(""));
     }
+    let label_width = form
+        .fields
+        .iter()
+        .map(|field| field.label.chars().count())
+        .max()
+        .unwrap_or(0);
     for (index, field) in form.fields.iter().enumerate() {
         let focused = index == form.focus;
         let marker = if focused { "▶ " } else { "  " };
-        let value = if field.secret {
-            "•".repeat(field.value.chars().count())
+        let mut chars: Vec<char> = if field.secret {
+            "•".repeat(field.value.chars().count()).chars().collect()
         } else {
-            field.value.clone()
+            field.value.chars().collect()
         };
+        if focused {
+            let cursor = form.cursor.min(chars.len());
+            chars.insert(cursor, '█');
+        }
+        let value: String = chars.into_iter().collect();
         lines.push(Line::from(vec![
             Span::styled(
-                format!("{marker}{} ", field.label),
+                format!("{marker}{:<label_width$} ", field.label),
                 if focused {
                     colored(app, Color::Cyan)
                 } else {
@@ -172,7 +183,20 @@ fn render_crypttab(
     dirty: bool,
 ) {
     let area = frame.area();
-    let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).split(area);
+    let chunks = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(2),
+    ])
+    .split(area);
+    frame.render_widget(
+        Paragraph::new(format!(
+            " volcrypt - crypttab editor: {}",
+            app.ctx.crypttab_path.display()
+        ))
+        .style(Style::default().add_modifier(Modifier::BOLD)),
+        chunks[0],
+    );
     let rows: Vec<Row> = doc
         .entries()
         .iter()
@@ -205,20 +229,19 @@ fn render_crypttab(
         Row::new(["Name", "Device", "Key file", "Options"])
             .style(Style::default().add_modifier(Modifier::BOLD)),
     )
-    .block(Block::default().borders(Borders::ALL))
+    .block(Block::default().borders(Borders::TOP))
     .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
     .highlight_symbol("▶ ");
     let mut state = TableState::default().with_selected(Some(selected));
-    frame.render_stateful_widget(table, chunks[0], &mut state);
+    frame.render_stateful_widget(table, chunks[1], &mut state);
     frame.render_widget(
         Paragraph::new(format!(
-            " crypttab: {}{}\n a add · e/Enter edit · d delete · s save (backup first) · Esc back",
-            app.ctx.crypttab_path.display(),
+            " a add · e/Enter edit · d delete · s save (auto-backup) · Esc back{}",
             if dirty { "  [modified]" } else { "" }
         ))
         .style(colored(app, Color::DarkGray))
         .block(Block::default().borders(Borders::TOP)),
-        chunks[1],
+        chunks[2],
     );
 }
 
@@ -313,24 +336,34 @@ fn render_message(frame: &mut Frame, app: &App, title: &str, text: &str) {
 
 const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
-        "Main",
+        "Navigation",
         &[
             ("↑↓ / j k", "move"),
             ("Enter", "actions"),
+            ("/", "filter"),
+            ("S / R", "sort / reverse"),
+            ("r", "refresh"),
+            ("q", "quit"),
+        ],
+    ),
+    (
+        "Volume actions",
+        &[
             ("i", "inspect"),
             ("o / u", "unlock"),
             ("l", "lock"),
             ("K", "manage keys"),
             ("p", "change key"),
             ("h", "backup header"),
-            ("e", "edit crypttab"),
+        ],
+    ),
+    (
+        "Global actions",
+        &[
+            ("c", "crypttab editor"),
             ("f", "format new volume"),
-            ("/", "filter"),
-            ("S / R", "sort / reverse"),
-            ("r", "refresh"),
             (",", "settings"),
             ("F1 / ?", "this help"),
-            ("q", "quit"),
         ],
     ),
     (
