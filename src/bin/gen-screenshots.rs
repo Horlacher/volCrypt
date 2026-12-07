@@ -89,6 +89,7 @@ fn sample_devices() -> Vec<Device> {
                 }),
             }],
             lvm: Default::default(),
+            warnings: Vec::new(),
         },
         Device {
             key: "backup".into(),
@@ -127,6 +128,7 @@ fn sample_devices() -> Vec<Device> {
             fs: None,
             mounts: Vec::new(),
             lvm: Default::default(),
+            warnings: Vec::new(),
         },
     ]
 }
