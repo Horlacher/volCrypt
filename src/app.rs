@@ -278,6 +278,7 @@ pub enum FormPurpose {
     AddKey { device: String },
     RemoveKey { device: String, slot: u32 },
     ChangeKey { device: String },
+    TestKey { device: String, slot: Option<u32> },
     HeaderBackup { device: String },
     HeaderRestore { device: String },
     Wipe { device: String },
@@ -889,6 +890,13 @@ impl<'a> App<'a> {
                 KeyCode::Char('e') => {
                     screen = self.change_key_form(device.clone());
                 }
+                KeyCode::Char('t') => {
+                    let slot = header
+                        .as_ref()
+                        .and_then(|h| h.keyslots.get(*selected))
+                        .map(|slot| slot.id);
+                    screen = self.test_key_form(device.clone(), slot);
+                }
                 KeyCode::Char('r') => {
                     let enabled = header
                         .as_ref()
@@ -1346,6 +1354,16 @@ impl<'a> App<'a> {
         let mut form = Form::new(
             format!("Edit keyslot in {device}"),
             FormPurpose::ChangeKey { device },
+            Vec::new(),
+        );
+        sync_key_form(&mut form);
+        Screen::Form(form)
+    }
+
+    fn test_key_form(&self, device: String, slot: Option<u32>) -> Screen {
+        let mut form = Form::new(
+            format!("Test key for {device}"),
+            FormPurpose::TestKey { device, slot },
             Vec::new(),
         );
         sync_key_form(&mut form);
@@ -1944,6 +1962,65 @@ impl<'a> App<'a> {
                         title: "remove key".into(),
                         plan,
                         token: "remove".into(),
+                        secrets,
+                    },
+                }))
+            }
+            FormPurpose::TestKey { device, slot } => {
+                let source = form.value_by_label("source");
+                let key_file = form.value_by_label("key file path").trim().to_string();
+                let passphrase = form.value_by_label("passphrase").to_string();
+                if (source == SOURCE_PASSPHRASE && !key_file.is_empty())
+                    || (source == SOURCE_KEY_FILE && !passphrase.is_empty())
+                {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some("provide either a passphrase or a key file, not both".into()),
+                        ..form
+                    })));
+                }
+                let mut secrets = Vec::new();
+                let key = if source == SOURCE_KEY_FILE {
+                    if key_file.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("key file path is required".into()),
+                            ..form
+                        })));
+                    }
+                    PathBuf::from(key_file)
+                } else {
+                    if passphrase.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("passphrase is required".into()),
+                            ..form
+                        })));
+                    }
+                    let secret = std::sync::Arc::new(SecretFile::create(passphrase.as_bytes())?);
+                    let path = secret.path().to_path_buf();
+                    secrets.push(secret);
+                    path
+                };
+                let mut args = vec![
+                    "open".to_string(),
+                    "--test-passphrase".to_string(),
+                    "--verbose".to_string(),
+                    "--key-file".to_string(),
+                    key.to_string_lossy().into_owned(),
+                ];
+                if let Some(slot) = slot {
+                    args.push("--key-slot".to_string());
+                    args.push(slot.to_string());
+                }
+                args.push(device.clone());
+                let plan = crate::actions::CommandPlan::new("cryptsetup", args)
+                    .with_note("test whether the key unlocks the device");
+                Ok(Some(Screen::Confirm {
+                    title: "Test key".into(),
+                    text: format!("{}\nType 'test' to confirm.", plan.shell_line()),
+                    typed: String::new(),
+                    action: ConfirmAction::RunPlan {
+                        title: "test key".into(),
+                        plan,
+                        token: "test".into(),
                         secrets,
                     },
                 }))
@@ -2811,6 +2888,23 @@ pub fn sync_key_form(form: &mut Form) {
             );
             let slot = preserved_value(&old, "slot (empty = auto)").unwrap_or_default();
             fields.push(FormField::text("slot (empty = auto)", slot));
+        }
+        FormPurpose::TestKey { .. } => {
+            let source = old
+                .iter()
+                .find(|field| field.label == "source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            push_source_fields(
+                &mut fields,
+                "source",
+                source,
+                "passphrase",
+                "key file path",
+                Browse::OpenFile,
+                false,
+                "",
+            );
         }
         FormPurpose::CrypttabEntry { .. } => {
             fields.push(FormField::text(
