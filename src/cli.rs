@@ -55,7 +55,7 @@ pub enum Command {
         #[arg(long)]
         passphrase_stdin: bool,
     },
-    /// Lock an open mapping.
+    /// Lock an open mapping (by mapping name, device path, or UUID=/LABEL=).
     Close {
         name: String,
         #[arg(long)]

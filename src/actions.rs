@@ -338,17 +338,52 @@ pub fn plan_manual_open(
     Ok(plan)
 }
 
+/// Resolve a close target (mapping name, mapper path, device path, UUID=/LABEL=
+/// or crypttab name) to the name of the currently open mapping.
+fn resolve_open_mapping(ctx: &Context<'_>, target: &str, open: &[String]) -> Result<String> {
+    if let Some(name) = target.strip_prefix("/dev/mapper/") {
+        if open.iter().any(|open| open == name) {
+            return Ok(name.to_string());
+        }
+        bail!("'{target}' is not open");
+    }
+    let is_device_spec = target.contains('/')
+        || target.starts_with("UUID=")
+        || target.starts_with("LABEL=");
+    if !is_device_spec {
+        if open.iter().any(|name| name == target) {
+            return Ok(target.to_string());
+        }
+    }
+    let entries = ctx.entries();
+    let device = if let Some(entry) = crypttab::find_by_name(&entries, target) {
+        crypttab::resolve_device_spec(ctx.runner, ctx.fs, &entry.device)
+    } else if is_device_spec {
+        crypttab::resolve_device_spec(ctx.runner, ctx.fs, target)
+    } else {
+        bail!("'{target}' is not open");
+    };
+    let device = ctx.fs.resolve_link(&device).unwrap_or(device);
+    for name in open {
+        if let Some(backing) = crate::backend::cryptsetup::status_device(ctx.runner, name) {
+            let backing = ctx.fs.resolve_link(&backing).unwrap_or(backing);
+            if backing == device {
+                return Ok(name.clone());
+            }
+        }
+    }
+    bail!("'{target}' is not open")
+}
+
 /// Plan closing an open mapping; refuses while mounts are active unless forced.
 pub fn plan_close(
     ctx: &Context<'_>,
-    mapping: &str,
+    target: &str,
     force: bool,
     lazy_unmount: bool,
 ) -> Result<(Vec<PlanStep>, Vec<String>)> {
     let open = crate::backend::dmsetup::open_mappings(ctx.runner);
-    if !open.iter().any(|name| name == mapping) {
-        bail!("'{mapping}' is not open");
-    }
+    let mapping = resolve_open_mapping(ctx, target, &open)?;
     let mounts = findmnt_df::mount_targets(ctx.runner, &format!("/dev/mapper/{mapping}"));
     if !mounts.is_empty() && !force && !lazy_unmount {
         bail!(

@@ -111,6 +111,29 @@ fn close_refuses_active_mounts_unless_forced_or_lazy() {
 }
 
 #[test]
+fn close_resolves_device_and_mapper_paths_to_mapping_name() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    runner.on("dmsetup", |_, _| CommandOutput::ok("cryptroot\n"));
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("status") {
+            CommandOutput::ok("  device: /dev/nvme0n1p2\n")
+        } else {
+            CommandOutput::fail(1, "")
+        }
+    });
+    runner.on("findmnt", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new().with_block("/dev/nvme0n1p2");
+    let ctx = context(&runner, &fs, &dir, "cryptroot\t/dev/nvme0n1p2\t-\tluks\n");
+
+    let (steps, _) = plan_close(&ctx, "/dev/nvme0n1p2", false, false).unwrap();
+    assert_eq!(steps[0].plan.args, ["luksClose", "cryptroot"]);
+
+    let (steps, _) = plan_close(&ctx, "/dev/mapper/cryptroot", false, false).unwrap();
+    assert_eq!(steps[0].plan.args, ["luksClose", "cryptroot"]);
+}
+
+#[test]
 fn close_rejects_unknown_mapping() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
