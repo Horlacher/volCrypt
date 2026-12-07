@@ -12,7 +12,7 @@ use crate::backend::{cryptsetup, findmnt_df, lsblk, CommandRunner, FsProbe};
 use crate::benchmark;
 use crate::crypttab::{self, CrypttabDocument};
 use crate::gather::{self, default_crypttab_path, Context};
-use crate::model::{Device, InspectReport, OpenState};
+use crate::model::{Device, InspectReport, OpenState, Severity};
 use crate::testkit::RealFs;
 
 #[derive(Debug, Parser)]
@@ -800,56 +800,144 @@ fn print_device_table(devices: &[Device], crypttab: &Path, color: bool) {
         crypttab.display()
     );
     println!();
-    println!(
-        "{:<43} {:<10} {:<44} {:<11} {:<14} UID",
-        "Device Path", "Status", "Mapping Name", "In crypttab", "LUKS Header"
-    );
-    println!("{}", "=".repeat(150));
-    for device in devices {
-        let device_path = device.device_path.as_deref().unwrap_or("-");
-        let status = device.open.label();
-        let header = device.header.label();
-        let in_crypttab = if device.in_crypttab() { "YES" } else { "NO" };
-        let status_cell = match device.open {
-            OpenState::Opened => paint(color, GREEN, &format!("{status:<10}")),
-            OpenState::Offline => paint(color, RED, &format!("{status:<10}")),
-            OpenState::Closed => format!("{status:<10}"),
-        };
-        let header_cell = match device.header.label() {
-            "VALID" => paint(color, GREEN, &format!("{header:<14}")),
-            "INVALID" => paint(color, RED, &format!("{header:<14}")),
-            _ => paint(color, YELLOW, &format!("{header:<14}")),
-        };
-        let ct_cell = if device.in_crypttab() {
-            paint(color, GREEN, &format!("{in_crypttab:<11}"))
-        } else {
-            paint(color, GREY, &format!("{in_crypttab:<11}"))
-        };
-        let dev_cell = if device_path == "-" {
-            paint(color, GREY, &format!("{device_path:<43}"))
-        } else {
-            format!("{device_path:<43}")
-        };
-        let name_cell = if device.name == "-" {
-            paint(color, GREY, &format!("{:<44}", device.name))
-        } else {
-            format!("{:<44}", device.name)
-        };
-        println!(
-            "{} {} {} {} {} {}",
-            dev_cell,
-            status_cell,
-            name_cell,
-            ct_cell,
-            header_cell,
-            device.uid.as_deref().unwrap_or("")
-        );
-    }
+    print!("{}", render_device_table(devices, color, terminal_width()));
     println!();
     println!("Legend:");
-    println!("  Status:      OPENED (green) / OFFLINE (red) / CLOSED");
-    println!("  In crypttab: YES (green) / NO (grey)");
-    println!("  LUKS Header: VALID (green) / INVALID (red) / N/A (yellow)");
+    println!("  State: OPENED / CLOSED / OFFLINE");
+    println!("  Ctab:  YES (green) / NO (grey); filter `/yes` matches in-crypttab rows");
+    println!("  Warn:  OK / WARN / ERROR; findings are listed in Inspect");
+    println!("  Size:  container size; `-` when the backing device is absent");
+    println!("  UUID:  shortened with `…`; full value in inspect / --json");
+}
+
+/// Render the shared main table. Width is in terminal cells; output has no ANSI
+/// when `color` is false. `COLUMNS` or terminal width controls UUID shrinking.
+pub fn render_device_table(devices: &[Device], color: bool, total_width: usize) -> String {
+    use crate::render::table::{
+        pad_left, pad_right, responsive_layout, truncate_end, truncate_middle,
+        uuid_display_with_peers, MAIN_COLUMNS,
+    };
+
+    let layout = responsive_layout(total_width);
+    let widths = layout.all_widths();
+    let name_width = widths[0];
+    let ctab_width = widths[1];
+    let state_width = widths[2];
+    let warn_width = widths[3];
+    let size_width = widths[4];
+    let device_width = widths[5];
+    let uuid_width = layout.uuid_width;
+
+    let mut visible_columns: Vec<&str> = MAIN_COLUMNS.to_vec();
+    if uuid_width.is_none() {
+        visible_columns.pop();
+    }
+    let header_cells: Vec<String> = visible_columns
+        .iter()
+        .zip(widths.iter())
+        .map(|(label, width)| pad_right(&truncate_end(label, *width), *width))
+        .collect();
+    let header = header_cells.join(" ");
+    let rule = "=".repeat(header.chars().count());
+    let mut lines = vec![header, rule];
+
+    let mut sorted = devices.to_vec();
+    sorted.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.key.cmp(&right.key))
+    });
+    let uuid_peers: Vec<&str> = sorted
+        .iter()
+        .filter_map(|device| device.uid.as_deref())
+        .filter(|uuid| !uuid.is_empty())
+        .collect();
+
+    for device in &sorted {
+        let name_raw = truncate_end(&device.name, name_width);
+        let name_cell = pad_right(&name_raw, name_width);
+        let name_cell = if device.name == "-" {
+            paint(color, GREY, &name_cell)
+        } else {
+            name_cell
+        };
+
+        let in_crypttab = if device.in_crypttab() { "YES" } else { "NO" };
+        let ctab_raw = pad_right(in_crypttab, ctab_width);
+        let ctab_cell = if device.in_crypttab() {
+            paint(color, GREEN, &ctab_raw)
+        } else {
+            paint(color, GREY, &ctab_raw)
+        };
+
+        let state = device.open.label();
+        let state_raw = pad_right(state, state_width);
+        let state_cell = match device.open {
+            OpenState::Opened => paint(color, GREEN, &state_raw),
+            OpenState::Offline => paint(color, RED, &state_raw),
+            OpenState::Closed => state_raw,
+        };
+
+        let warning_severity = device.warning_severity();
+        let warn_raw = pad_right(warning_severity.label(), warn_width);
+        let warn_cell = match warning_severity {
+            Severity::Ok => paint(color, GREEN, &warn_raw),
+            Severity::Warn => paint(color, YELLOW, &warn_raw),
+            Severity::Error => paint(color, RED, &warn_raw),
+        };
+
+        let size = device
+            .backing
+            .as_ref()
+            .and_then(|backing| backing.size.as_deref())
+            .filter(|size| !size.is_empty())
+            .unwrap_or("-");
+        let size_cell = pad_left(&truncate_end(size, size_width), size_width);
+
+        let device_raw =
+            truncate_middle(device.device_path.as_deref().unwrap_or("-"), device_width);
+        let device_cell = pad_right(&device_raw, device_width);
+        let device_cell = if device.device_path.is_none() {
+            paint(color, GREY, &device_cell)
+        } else {
+            device_cell
+        };
+
+        let mut cells = vec![
+            name_cell,
+            ctab_cell,
+            state_cell,
+            warn_cell,
+            size_cell,
+            device_cell,
+        ];
+        if let Some(uuid_width) = uuid_width {
+            cells.push(pad_right(
+                &uuid_display_with_peers(device.uid.as_deref(), uuid_width, &uuid_peers),
+                uuid_width,
+            ));
+        }
+        lines.push(cells.join(" "));
+    }
+
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+fn terminal_width() -> usize {
+    if let Some(columns) = std::env::var("COLUMNS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|columns| *columns > 0)
+    {
+        return columns;
+    }
+    crossterm::terminal::size()
+        .map(|(width, _)| width as usize)
+        .ok()
+        .filter(|width| *width > 0)
+        .unwrap_or(100)
 }
 
 fn field(color: bool, label: &str, value: &str) -> String {
@@ -1023,6 +1111,31 @@ fn print_inspect(report: &InspectReport, color: bool) {
         }
         crate::model::HeaderProbe::Na => {
             println!("{}", field(color, "Header", &paint(color, YELLOW, "N/A")));
+        }
+    }
+
+    println!("{}", section(color, "Findings"));
+    if device.warnings.is_empty() {
+        println!(
+            "{}",
+            field(color, "OK", &paint(color, GREEN, "no findings"))
+        );
+    } else {
+        for warning in &device.warnings {
+            let severity_color = match warning.severity {
+                Severity::Ok => GREEN,
+                Severity::Warn => YELLOW,
+                Severity::Error => RED,
+            };
+            let message = format!("[{}] {}", warning.code, warning.message);
+            println!(
+                "{}",
+                field(
+                    color,
+                    warning.severity.label(),
+                    &paint(color, severity_color, &message),
+                )
+            );
         }
     }
 

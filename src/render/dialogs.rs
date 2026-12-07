@@ -601,8 +601,8 @@ fn render_help(frame: &mut Frame, app: &App, scroll: u16) {
 }
 
 /// Exposed for tests: the main-table column labels in order.
-pub fn main_columns() -> [&'static str; 6] {
-    ["Volume path", "Status", "Mapping", "Ctab", "Header", "UID"]
+pub fn main_columns() -> [&'static str; 7] {
+    crate::render::table::MAIN_COLUMNS
 }
 
 /// Exposed for tests: sort label.

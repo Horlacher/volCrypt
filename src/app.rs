@@ -111,30 +111,33 @@ pub enum SortColumn {
     Status,
     Mapping,
     Crypttab,
-    Header,
+    Warn,
+    Size,
     Uid,
 }
 
 impl SortColumn {
     fn next(self) -> Self {
         match self {
-            SortColumn::Device => SortColumn::Status,
-            SortColumn::Status => SortColumn::Mapping,
             SortColumn::Mapping => SortColumn::Crypttab,
-            SortColumn::Crypttab => SortColumn::Header,
-            SortColumn::Header => SortColumn::Uid,
-            SortColumn::Uid => SortColumn::Device,
+            SortColumn::Crypttab => SortColumn::Status,
+            SortColumn::Status => SortColumn::Warn,
+            SortColumn::Warn => SortColumn::Size,
+            SortColumn::Size => SortColumn::Device,
+            SortColumn::Device => SortColumn::Uid,
+            SortColumn::Uid => SortColumn::Mapping,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             SortColumn::Device => "device",
-            SortColumn::Status => "status",
-            SortColumn::Mapping => "mapping",
-            SortColumn::Crypttab => "crypttab",
-            SortColumn::Header => "header",
-            SortColumn::Uid => "uid",
+            SortColumn::Status => "state",
+            SortColumn::Mapping => "name",
+            SortColumn::Crypttab => "ctab",
+            SortColumn::Warn => "warn",
+            SortColumn::Size => "size",
+            SortColumn::Uid => "uuid",
         }
     }
 }
@@ -456,6 +459,67 @@ pub struct App<'a> {
     pub crypttab_path: PathBuf,
 }
 
+/// Lifecycle order: absent -> present inactive -> active.
+fn state_lifecycle_rank(state: OpenState) -> u8 {
+    match state {
+        OpenState::Offline => 0,
+        OpenState::Closed => 1,
+        OpenState::Opened => 2,
+    }
+}
+
+fn size_cmp(left: &Device, right: &Device) -> std::cmp::Ordering {
+    let left_size = device_size(left);
+    let right_size = device_size(right);
+    match (left_size, right_size) {
+        (Some(left), Some(right)) => left
+            .partial_cmp(&right)
+            .unwrap_or(std::cmp::Ordering::Equal),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+fn device_size(device: &Device) -> Option<f64> {
+    device
+        .backing
+        .as_ref()
+        .and_then(|backing| backing.size.as_deref())
+        .and_then(human_size_bytes)
+}
+
+fn human_size_bytes(value: &str) -> Option<f64> {
+    let value = value.trim();
+    if value.is_empty() || value == "-" {
+        return None;
+    }
+    let mut number_end = 0;
+    for (index, ch) in value.char_indices() {
+        if ch.is_ascii_digit() || ch == '.' {
+            number_end = index + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if number_end == 0 {
+        return None;
+    }
+    let number: f64 = value[..number_end].parse().ok()?;
+    let suffix = value[number_end..].trim().to_ascii_lowercase();
+    let multiplier = match suffix.chars().next() {
+        None => 1.0,
+        Some('b') => 1.0,
+        Some('k') => 1024.0,
+        Some('m') => 1024.0_f64.powi(2),
+        Some('g') => 1024.0_f64.powi(3),
+        Some('t') => 1024.0_f64.powi(4),
+        Some('p') => 1024.0_f64.powi(5),
+        Some('e') => 1024.0_f64.powi(6),
+        _ => return None,
+    };
+    Some(number * multiplier)
+}
 
 fn command_message_text(command: &str, output: &crate::backend::CommandOutput) -> String {
     let body = if output.success {
@@ -482,7 +546,7 @@ impl<'a> App<'a> {
             selected: 0,
             filter: String::new(),
             filter_input: None,
-            sort: SortColumn::Device,
+            sort: SortColumn::Mapping,
             sort_desc: false,
             screen: Screen::Main,
             back_stack: Vec::new(),
@@ -530,13 +594,23 @@ impl<'a> App<'a> {
                 if needle.is_empty() {
                     return true;
                 }
+                let in_crypttab = if device.in_crypttab() { "YES" } else { "NO" };
+                let size = device
+                    .backing
+                    .as_ref()
+                    .and_then(|backing| backing.size.as_deref())
+                    .unwrap_or("-");
                 let haystack = format!(
-                    "{} {} {} {} {}",
+                    "{} {} {} {} {} {} {} {} {}",
                     device.name,
                     device.device_path.as_deref().unwrap_or("-"),
                     device.open.label(),
                     device.header.label(),
-                    device.uid.as_deref().unwrap_or("")
+                    device.uid.as_deref().unwrap_or(""),
+                    in_crypttab,
+                    device.warning_severity().label(),
+                    size,
+                    if device.in_crypttab() { "yes" } else { "no" }
                 )
                 .to_lowercase();
                 haystack.contains(&needle)
@@ -547,15 +621,20 @@ impl<'a> App<'a> {
             let left = &self.devices[*a];
             let right = &self.devices[*b];
             let order = match self.sort {
-                SortColumn::Device => left
-                    .device_path
-                    .as_deref()
-                    .unwrap_or("-")
-                    .cmp(right.device_path.as_deref().unwrap_or("-")),
-                SortColumn::Status => left.open.label().cmp(right.open.label()),
+                SortColumn::Device => crate::render::table::natural_cmp(
+                    left.device_path.as_deref().unwrap_or("-"),
+                    right.device_path.as_deref().unwrap_or("-"),
+                ),
+                SortColumn::Status => {
+                    state_lifecycle_rank(left.open).cmp(&state_lifecycle_rank(right.open))
+                }
                 SortColumn::Mapping => left.name.cmp(&right.name),
                 SortColumn::Crypttab => left.in_crypttab().cmp(&right.in_crypttab()),
-                SortColumn::Header => left.header.label().cmp(right.header.label()),
+                SortColumn::Warn => left
+                    .warning_severity()
+                    .rank()
+                    .cmp(&right.warning_severity().rank()),
+                SortColumn::Size => size_cmp(left, right),
                 SortColumn::Uid => left.uid.cmp(&right.uid),
             };
             if self.sort_desc {
@@ -3375,6 +3454,7 @@ mod tests {
             fs: None,
             mounts: Vec::new(),
             lvm: Default::default(),
+            warnings: Vec::new(),
         }
     }
 

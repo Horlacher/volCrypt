@@ -92,6 +92,13 @@ impl Fixture {
         let parts = self.parts.clone();
         let fields = self.lsblk_fields.clone();
         runner.on("lsblk", move |args, _| {
+            if args.iter().any(|arg| arg == "NAME,SIZE,TYPE") {
+                let text: String = parts
+                    .iter()
+                    .map(|name| format!("{name} 1G part\n"))
+                    .collect();
+                return CommandOutput::ok(text);
+            }
             if args.iter().any(|arg| arg == "NAME,TYPE") {
                 let text: String = parts.iter().map(|name| format!("{name} part\n")).collect();
                 return CommandOutput::ok(text);
@@ -248,6 +255,58 @@ fn scenario_7_standalone_scan_skips_non_luks() {
     assert!(!device.in_crypttab());
     assert!(matches!(device.header, HeaderProbe::Valid(_)));
     assert_eq!(device.uid.as_deref(), Some("STANDALONE-UUID"));
+}
+
+#[test]
+fn missing_keyfile_on_crypttab_managed_device_is_error_when_checked() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "secret /dev/sda1 /etc/luks-keys/secret.key luks\n".into();
+    fx.parts = vec!["sda1".into()];
+    fx.block = vec!["/dev/sda1".into()];
+    let devices = gather(&mut fx);
+    let warnings = &row(&devices, "secret").warnings;
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.code == "missing-keyfile"
+                && warning.severity == volcrypt::model::Severity::Error),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn size_uses_batched_scan_for_open_and_closed_and_dash_source_for_offline() {
+    let mut fx = Fixture::new();
+    fx.crypttab =
+        "closed /dev/sda1 - luks\nopen /dev/sda2 - luks\nmissing UUID=absent - luks\n".into();
+    fx.parts = vec!["sda1".into(), "sda2".into()];
+    fx.block = vec!["/dev/sda1".into(), "/dev/sda2".into()];
+    fx.open = vec!["open".into()];
+    fx.status.insert("open".into(), "/dev/sda2".into());
+    let (_dir, crypttab, runner, fs) = fx.build();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    let devices = gather_devices(&ctx);
+
+    assert_eq!(
+        row(&devices, "closed")
+            .backing
+            .as_ref()
+            .unwrap()
+            .size
+            .as_deref(),
+        Some("1G")
+    );
+    assert_eq!(
+        row(&devices, "open")
+            .backing
+            .as_ref()
+            .unwrap()
+            .size
+            .as_deref(),
+        Some("1G")
+    );
+    assert!(row(&devices, "missing").backing.is_none());
+    assert!(row(&devices, "missing").device_path.is_none());
 }
 
 #[test]

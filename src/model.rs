@@ -50,6 +50,42 @@ impl OpenState {
     }
 }
 
+/// Finding severity for a device warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Ok,
+    Warn,
+    Error,
+}
+
+impl Severity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Severity::Ok => "OK",
+            Severity::Warn => "WARN",
+            Severity::Error => "ERROR",
+        }
+    }
+
+    /// Semantic sort rank; `ERROR > WARN > OK`.
+    pub fn rank(self) -> u8 {
+        match self {
+            Severity::Ok => 0,
+            Severity::Warn => 1,
+            Severity::Error => 2,
+        }
+    }
+}
+
+/// One conservative integrity/security finding for a device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Warning {
+    pub code: String,
+    pub severity: Severity,
+    pub message: String,
+}
+
 /// One LUKS key slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeySlot {
@@ -227,7 +263,7 @@ pub struct Device {
     pub mapper: Option<String>,
     pub open: OpenState,
     pub header: HeaderProbe,
-    /// UID column: LUKS UUID, or the crypttab UUID= specifier when offline.
+    /// UUID column: LUKS UUID, or the crypttab UUID= specifier when offline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -238,6 +274,8 @@ pub struct Device {
     pub mounts: Vec<MountPoint>,
     #[serde(default)]
     pub lvm: LvmInfo,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Warning>,
 }
 
 impl Device {
@@ -248,6 +286,131 @@ impl Device {
     pub fn header_label(&self) -> &'static str {
         self.header.label()
     }
+
+    pub fn warning_severity(&self) -> Severity {
+        if self
+            .warnings
+            .iter()
+            .any(|warning| warning.severity == Severity::Error)
+        {
+            Severity::Error
+        } else if self
+            .warnings
+            .iter()
+            .any(|warning| warning.severity == Severity::Warn)
+        {
+            Severity::Warn
+        } else {
+            Severity::Ok
+        }
+    }
+}
+
+/// Conservative findings derived from a gathered volume.
+pub fn compute_warnings(device: &Device) -> Vec<Warning> {
+    compute_warnings_with_keyfile(device, None)
+}
+
+/// [`compute_warnings`], plus an already-performed keyfile existence check.
+///
+/// `keyfile_missing == None` means no keyfile check was attempted.
+pub fn compute_warnings_with_keyfile(
+    device: &Device,
+    keyfile_missing: Option<bool>,
+) -> Vec<Warning> {
+    let mut warnings = Vec::new();
+    let in_crypttab = device.in_crypttab();
+
+    if in_crypttab && matches!(device.header, HeaderProbe::Invalid) {
+        warnings.push(Warning {
+            code: "invalid-header".into(),
+            severity: Severity::Error,
+            message: "crypttab-managed device is present but not a valid LUKS volume".into(),
+        });
+    }
+
+    if in_crypttab && keyfile_missing == Some(true) {
+        let keyfile = device
+            .crypttab
+            .as_ref()
+            .map(|entry| entry.keyfile.as_str())
+            .unwrap_or("");
+        let message = if keyfile.is_empty() {
+            "crypttab keyfile is missing".into()
+        } else {
+            format!("keyfile not found: {keyfile}")
+        };
+        warnings.push(Warning {
+            code: "missing-keyfile".into(),
+            severity: Severity::Error,
+            message,
+        });
+    }
+
+    if let Some(header) = device.header.header() {
+        if header.version == 2 {
+            if uses_pbkdf2(header) {
+                warnings.push(Warning {
+                    code: "luks2-pbkdf2".into(),
+                    severity: Severity::Warn,
+                    message: "LUKS2 uses pbkdf2; prefer argon2id".into(),
+                });
+            }
+
+            if let Some(cipher) = &header.cipher {
+                if legacy_or_non_xts_cipher(cipher) {
+                    warnings.push(Warning {
+                        code: "legacy-or-non-xts-cipher".into(),
+                        severity: Severity::Warn,
+                        message: format!("{cipher} is legacy or non-XTS; prefer aes-xts-plain64"),
+                    });
+                }
+            }
+
+            if let Some(bits) = header.key_size.as_deref().and_then(key_size_bits) {
+                if bits < MIN_RECOMMENDED_KEY_BITS {
+                    warnings.push(Warning {
+                        code: "small-key-size".into(),
+                        severity: Severity::Warn,
+                        message: format!(
+                            "key size {bits} bits; recommend at least {MIN_RECOMMENDED_KEY_BITS} bits"
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    warnings
+}
+
+/// Minimum explicitly recommended key size for LUKS2 AES-XTS volumes.
+pub const MIN_RECOMMENDED_KEY_BITS: u32 = 256;
+
+fn uses_pbkdf2(header: &LuksHeader) -> bool {
+    let header_pbkdf = header.pbkdf.as_deref().unwrap_or("").to_ascii_lowercase();
+    if header_pbkdf == "pbkdf2" || header_pbkdf.starts_with("pbkdf2 ") {
+        return true;
+    }
+    header.enabled_slots().iter().any(|slot| {
+        slot.pbkdf
+            .as_deref()
+            .is_some_and(|pbkdf| pbkdf.eq_ignore_ascii_case("pbkdf2"))
+    })
+}
+
+fn legacy_or_non_xts_cipher(cipher: &str) -> bool {
+    let cipher = cipher.to_ascii_lowercase();
+    if !cipher.contains("xts") {
+        return true;
+    }
+    ["blowfish", "twofish", "serpent", "cast", "des", "3des"]
+        .iter()
+        .any(|legacy| cipher.starts_with(legacy))
+}
+
+fn key_size_bits(value: &str) -> Option<u32> {
+    value.split_whitespace().next()?.parse().ok()
 }
 
 /// Keyfile permission audit.

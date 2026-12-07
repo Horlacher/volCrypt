@@ -1,6 +1,8 @@
 //! `lsblk` helpers: partition scan, backing-device attributes, filesystem
 //! identity.
 
+use std::collections::HashMap;
+
 use crate::backend::{CommandRunner, FsProbe};
 use crate::model::{FsInfo, LsblkInfo};
 
@@ -27,6 +29,53 @@ pub fn list_partitions(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Vec<Stri
         }
     }
     partitions
+}
+
+/// Partition scan plus per-device sizes from one batched `lsblk` call.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PartitionScan {
+    pub partitions: Vec<String>,
+    /// `/dev/<kernel-name>` -> human-readable `lsblk SIZE`.
+    pub sizes: HashMap<String, String>,
+}
+
+/// List partitions and sizes in one `lsblk -rno NAME,SIZE,TYPE` scan.
+pub fn list_partitions_with_sizes(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> PartitionScan {
+    let out = runner.run("lsblk", &["-rno", "NAME,SIZE,TYPE"]);
+    if out.available() && out.success {
+        let mut scan = PartitionScan::default();
+        for line in out.stdout.lines() {
+            let mut fields = line.split_whitespace();
+            let Some(name) = fields.next() else { continue };
+            let size = fields.next().unwrap_or("").to_string();
+            let kind = fields.next().unwrap_or("");
+            if kind != "part" {
+                continue;
+            }
+            let path = format!("/dev/{name}");
+            if !size.is_empty() {
+                scan.sizes.insert(path.clone(), size);
+            }
+            scan.partitions.push(path);
+        }
+        return scan;
+    }
+
+    let mut scan = PartitionScan::default();
+    for name in fs.read_dir("/dev") {
+        if is_partition_name(&name) && fs.is_block_device(&format!("/dev/{name}")) {
+            scan.partitions.push(format!("/dev/{name}"));
+        }
+    }
+    scan
+}
+
+/// Best-effort single-device `SIZE` lookup for blocks outside the partition scan.
+pub fn device_size(runner: &dyn CommandRunner, fs: &dyn FsProbe, device: &str) -> Option<String> {
+    if !fs.is_block_device(device) {
+        return None;
+    }
+    blk_field(runner, device, "SIZE")
 }
 
 fn is_partition_name(name: &str) -> bool {
@@ -147,6 +196,35 @@ mod tests {
             list_partitions(&runner, &fs),
             ["/dev/sda1", "/dev/sda2", "/dev/nvme0n1p1"]
         );
+    }
+
+    #[test]
+    fn scans_partition_sizes_in_one_batched_call() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a == "NAME,SIZE,TYPE") {
+                CommandOutput::ok(
+                    "sda1 499.8G part\nsda2 512M part\nnvme0n1p1 1T part\nnvme0n1 1.8T disk\n",
+                )
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let fs = FakeFs::new();
+        let scan = list_partitions_with_sizes(&runner, &fs);
+        assert_eq!(
+            scan.partitions,
+            ["/dev/sda1", "/dev/sda2", "/dev/nvme0n1p1"]
+        );
+        assert_eq!(scan.sizes["/dev/sda1"], "499.8G");
+        assert_eq!(scan.sizes["/dev/sda2"], "512M");
+        assert_eq!(scan.sizes["/dev/nvme0n1p1"], "1T");
+        let scans = runner
+            .calls_for("lsblk")
+            .into_iter()
+            .filter(|call| call.args.iter().any(|arg| arg == "NAME,SIZE,TYPE"))
+            .count();
+        assert_eq!(scans, 1);
     }
 
     #[test]

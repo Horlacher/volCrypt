@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row, Table, TableState,
 use ratatui::Frame;
 
 use crate::app::{App, Screen};
-use crate::model::{HeaderProbe, OpenState};
+use crate::model::{HeaderProbe, OpenState, Severity};
 use crate::render::{centered_area, colored};
 
 fn field(app: &App, label: &str, value: &str, color: Option<Color>) -> Line<'static> {
@@ -227,6 +227,25 @@ fn render_inspect(
         }
         HeaderProbe::Invalid => lines.push(field(app, "Header", "✖ INVALID", Some(Color::Red))),
         HeaderProbe::Na => lines.push(field(app, "Header", "⚠ N/A", Some(Color::Yellow))),
+    }
+
+    lines.push(section(app, "Findings"));
+    if device.warnings.is_empty() {
+        lines.push(field(app, "OK", "no findings", Some(Color::Green)));
+    } else {
+        for warning in &device.warnings {
+            let severity_color = match warning.severity {
+                Severity::Ok => Color::Green,
+                Severity::Warn => Color::Yellow,
+                Severity::Error => Color::Red,
+            };
+            lines.push(field(
+                app,
+                warning.severity.label(),
+                &format!("[{}] {}", warning.code, warning.message),
+                Some(severity_color),
+            ));
+        }
     }
 
     if let Some(mode) = &report.open_mode {

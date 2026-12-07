@@ -1,0 +1,135 @@
+//! Conservative device findings shared by list, JSON and inspect.
+
+use volcrypt::model::{
+    compute_warnings, compute_warnings_with_keyfile, CrypttabEntry, Device, DeviceSource,
+    HeaderProbe, KeySlot, LuksHeader, OpenState, Severity, Warning,
+};
+
+fn healthy_header(version: u8) -> LuksHeader {
+    LuksHeader {
+        version,
+        uuid: "uuid".into(),
+        label: None,
+        cipher: Some("aes-xts-plain64".into()),
+        key_size: Some(if version == 1 { "256 bits" } else { "512 bits" }.into()),
+        pbkdf: Some(if version == 1 { "pbkdf2" } else { "argon2id" }.into()),
+        keyslots: vec![KeySlot {
+            id: 0,
+            kind: if version == 1 { "luks1" } else { "luks2" }.into(),
+            enabled: true,
+            pbkdf: (version == 2).then(|| "argon2id".into()),
+            iterations: None,
+            memory_kib: None,
+            threads: None,
+        }],
+        tokens: Vec::new(),
+    }
+}
+
+fn device(header: HeaderProbe) -> Device {
+    Device {
+        key: "data".into(),
+        name: "data".into(),
+        source: DeviceSource::Crypttab("data".into()),
+        container: Some("/dev/sda1".into()),
+        device_path: Some("/dev/sda1".into()),
+        crypttab: Some(CrypttabEntry {
+            name: "data".into(),
+            device: "/dev/sda1".into(),
+            keyfile: "-".into(),
+            options: vec!["luks".into()],
+        }),
+        mapper: None,
+        open: OpenState::Closed,
+        header,
+        uid: Some("uuid".into()),
+        backing: None,
+        fs: None,
+        mounts: Vec::new(),
+        lvm: Default::default(),
+        warnings: Vec::new(),
+    }
+}
+
+fn has_code(warnings: &[Warning], code: &str, severity: Severity) -> bool {
+    warnings
+        .iter()
+        .any(|warning| warning.code == code && warning.severity == severity)
+}
+
+#[test]
+fn invalid_header_on_crypttab_managed_present_device_is_error() {
+    let warnings = compute_warnings(&device(HeaderProbe::Invalid));
+    assert!(has_code(&warnings, "invalid-header", Severity::Error));
+}
+
+#[test]
+fn invalid_header_on_standalone_or_offline_is_not_duplicated() {
+    let mut standalone = device(HeaderProbe::Invalid);
+    standalone.source = DeviceSource::Standalone;
+    standalone.crypttab = None;
+    assert!(!has_code(
+        &compute_warnings(&standalone),
+        "invalid-header",
+        Severity::Error
+    ));
+
+    let mut offline = device(HeaderProbe::Na);
+    offline.open = OpenState::Offline;
+    assert!(compute_warnings(&offline).is_empty());
+}
+
+#[test]
+fn healthy_luks2_has_no_warnings() {
+    let warnings = compute_warnings(&device(HeaderProbe::Valid(healthy_header(2))));
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn luks2_pbkdf2_is_warn() {
+    let mut header = healthy_header(2);
+    header.pbkdf = Some("pbkdf2 (time cost 4)".into());
+    header.keyslots[0].pbkdf = Some("pbkdf2".into());
+    let warnings = compute_warnings(&device(HeaderProbe::Valid(header)));
+    assert!(has_code(&warnings, "luks2-pbkdf2", Severity::Warn));
+}
+
+#[test]
+fn legacy_or_non_xts_cipher_is_warn() {
+    for cipher in ["aes-cbc-essiv:sha256", "twofish-xts-plain64", "aes-ecb"] {
+        let mut header = healthy_header(2);
+        header.cipher = Some(cipher.into());
+        let warnings = compute_warnings(&device(HeaderProbe::Valid(header)));
+        assert!(
+            has_code(&warnings, "legacy-or-non-xts-cipher", Severity::Warn),
+            "cipher {cipher}: {warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn unusually_small_key_size_is_warn_with_explicit_minimum() {
+    let mut header = healthy_header(2);
+    header.key_size = Some("128 bits".into());
+    let warnings = compute_warnings(&device(HeaderProbe::Valid(header)));
+    assert!(has_code(&warnings, "small-key-size", Severity::Warn));
+}
+
+#[test]
+fn luks1_is_not_flagged_for_luks1_only_legacy_details() {
+    let warnings = compute_warnings(&device(HeaderProbe::Valid(healthy_header(1))));
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn missing_keyfile_is_error_when_checked() {
+    let mut device = device(HeaderProbe::Valid(healthy_header(2)));
+    device.crypttab.as_mut().unwrap().keyfile = "/etc/luks-keys/data.key".into();
+    let warnings = compute_warnings_with_keyfile(&device, Some(true));
+    assert!(has_code(&warnings, "missing-keyfile", Severity::Error));
+    assert!(!has_code(
+        &compute_warnings_with_keyfile(&device, Some(false)),
+        "missing-keyfile",
+        Severity::Error
+    ));
+}

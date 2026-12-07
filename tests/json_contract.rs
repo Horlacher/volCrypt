@@ -1,7 +1,8 @@
 //! Stable JSON contract for `--json list/status/inspect`.
 
 use volcrypt::model::{
-    Device, DeviceSource, FsInfo, HeaderProbe, InspectReport, KeySlot, LuksHeader, OpenState,
+    Device, DeviceSource, FsInfo, HeaderProbe, InspectReport, KeySlot, LsblkInfo, LuksHeader,
+    OpenState, Severity, Warning,
 };
 
 fn header() -> LuksHeader {
@@ -45,6 +46,7 @@ fn device() -> Device {
         }),
         mounts: vec![],
         lvm: Default::default(),
+        warnings: vec![],
     }
 }
 
@@ -65,6 +67,45 @@ fn device_json_has_stable_keys_and_no_ansi() {
     assert_eq!(value["header"]["header"]["keyslots"][0]["id"], 0);
     let text = serde_json::to_string(&value).unwrap();
     assert!(!text.contains('\u{1b}'), "ANSI escape leaked into JSON");
+}
+
+#[test]
+fn size_and_warnings_are_additive_and_luks_payload_is_unchanged() {
+    let original = device();
+    let without_new_fields = serde_json::to_value(&original).unwrap();
+    assert!(!without_new_fields
+        .as_object()
+        .unwrap()
+        .contains_key("warnings"));
+    assert!(!without_new_fields
+        .as_object()
+        .unwrap()
+        .contains_key("backing"));
+
+    let mut with_new_fields = original.clone();
+    with_new_fields.backing = Some(LsblkInfo {
+        size: Some("499.8G".into()),
+        ..Default::default()
+    });
+    with_new_fields.warnings = vec![Warning {
+        code: "luks2-pbkdf2".into(),
+        severity: Severity::Warn,
+        message: "LUKS2 uses pbkdf2; prefer argon2id".into(),
+    }];
+    let value = serde_json::to_value(with_new_fields).unwrap();
+    assert_eq!(value["backing"]["size"], "499.8G");
+    assert_eq!(value["warnings"][0]["code"], "luks2-pbkdf2");
+    assert_eq!(value["warnings"][0]["severity"], "warn");
+    assert_eq!(
+        value["warnings"][0]["message"],
+        "LUKS2 uses pbkdf2; prefer argon2id"
+    );
+    assert_eq!(
+        value["header"],
+        serde_json::to_value(original.header).unwrap()
+    );
+    let text = serde_json::to_string(&value).unwrap();
+    assert!(!text.contains('\u{1b}'));
 }
 
 #[test]

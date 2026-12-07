@@ -238,6 +238,27 @@ fn open_custom_mapper_resolves_container_and_header() {
 }
 
 #[test]
+fn inspect_reports_missing_keyfile_finding() {
+    let world = World {
+        crypttab: "secret /dev/sda1 /etc/luks-keys/secret.key luks\n".into(),
+        luks: HashMap::from([("/dev/sda1".into(), "UUID".into())]),
+        dump: Some(LUKS2.into()),
+        block: vec!["/dev/sda1".into()],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "secret").unwrap();
+    assert!(report
+        .keyfile
+        .as_ref()
+        .is_some_and(|keyfile| !keyfile.exists));
+    assert!(report.device.warnings.iter().any(|warning| {
+        warning.code == "missing-keyfile" && warning.message.contains("/etc/luks-keys/secret.key")
+    }));
+}
+
+#[test]
 fn offline_crypttab_entry_has_no_backing_or_header() {
     let world = World {
         crypttab: "missing\t/dev/never-here-xyz\t-\t-\n".into(),

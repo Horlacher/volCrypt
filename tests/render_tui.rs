@@ -8,12 +8,12 @@ use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
 use tempfile::TempDir;
 
-use volcrypt::app::{ActionItem, App, Form, FormField, FormPurpose, Screen};
+use volcrypt::app::{ActionItem, App, Form, FormField, FormPurpose, Screen, SortColumn};
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
 use volcrypt::model::{
     Device, DeviceSource, DfUsage, FsInfo, HeaderProbe, InspectReport, LsblkInfo, LuksHeader,
-    MountPoint, OpenState,
+    MountPoint, OpenState, Severity, Warning,
 };
 use volcrypt::picker::{Browse, Picker};
 use volcrypt::testkit::{FakeFs, MockRunner, RealFs};
@@ -49,6 +49,7 @@ fn sample_device() -> Device {
         fs: None,
         mounts: Vec::new(),
         lvm: Default::default(),
+        warnings: Vec::new(),
     }
 }
 
@@ -100,12 +101,163 @@ fn main_table_has_all_columns() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    for column in ["Volume path", "Status", "Mapping", "Ctab", "Header", "UID"] {
-        assert!(text.contains(column), "missing column {column}:\n{text}");
+    let columns = ["Name", "Ctab", "State", "Warn", "Size", "Device", "UUID"];
+    let header = text
+        .lines()
+        .find(|line| columns.iter().all(|column| line.contains(column)))
+        .unwrap_or_else(|| panic!("missing table header:\n{text}"));
+    let mut previous = 0;
+    for column in columns {
+        let position = header.find(column).unwrap();
+        assert!(position >= previous, "wrong column order:\n{header}");
+        previous = position;
     }
     assert!(text.contains("/dev/sda1"));
     assert!(text.contains("OPENED"));
     assert!(text.contains("1 volume"), "wrong volume count:\n{text}");
+}
+
+#[test]
+fn main_table_shortens_uuid_and_responsive_width_never_hard_clips() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.uid = Some("3f2a9c1d-1234-5678-9abc-def012345678".into());
+    app.devices = vec![device];
+
+    let render_at = |width| {
+        let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
+        terminal
+            .draw(|frame| volcrypt::render::render(frame, &app))
+            .unwrap();
+        render_to_text(&terminal)
+    };
+
+    let full = render_at(80);
+    assert!(full.contains("3f2a9c1d…"), "{full}");
+    assert!(!full.contains("3f2a9c1d-1234"), "{full}");
+
+    let narrowed = render_at(76);
+    assert!(narrowed.contains("3f2a9c1…"), "{narrowed}");
+    assert!(narrowed.contains("UUID"), "{narrowed}");
+
+    let hidden = render_at(71);
+    assert!(!hidden.contains("UUID"), "{hidden}");
+    assert!(!hidden.contains("3f2a9c1"), "{hidden}");
+    for column in ["Name", "Ctab", "State", "Warn", "Size", "Device"] {
+        assert!(hidden.contains(column), "missing {column}:\n{hidden}");
+    }
+}
+
+#[test]
+fn main_table_shows_size_and_only_warning_severity_in_list() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.backing = Some(LsblkInfo {
+        size: Some("499.8G".into()),
+        ..Default::default()
+    });
+    device.warnings = vec![Warning {
+        code: "luks2-pbkdf2".into(),
+        severity: Severity::Warn,
+        message: "a concrete finding that belongs in inspect".into(),
+    }];
+    app.devices = vec![device];
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("499.8G"), "{text}");
+    assert!(text.contains("WARN"), "{text}");
+    assert!(
+        !text.contains("a concrete finding that belongs in inspect"),
+        "{text}"
+    );
+}
+
+#[test]
+fn sorting_uses_semantic_ranks_natural_numbers_and_ctab_filter() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut sda10 = sample_device();
+    sda10.key = "sda10".into();
+    sda10.name = "sda10".into();
+    sda10.device_path = Some("/dev/sda10".into());
+    let mut sda2 = sample_device();
+    sda2.key = "sda2".into();
+    sda2.name = "sda2".into();
+    sda2.device_path = Some("/dev/sda2".into());
+    let mut sda1 = sample_device();
+    sda1.key = "sda1".into();
+    sda1.name = "sda1".into();
+    sda1.device_path = Some("/dev/sda1".into());
+    app.devices = vec![sda10, sda2, sda1];
+
+    app.sort = SortColumn::Device;
+    let names: Vec<&str> = app
+        .visible_indices()
+        .iter()
+        .map(|index| app.devices[*index].name.as_str())
+        .collect();
+    assert_eq!(names, ["sda1", "sda2", "sda10"]);
+
+    let mut ok = sample_device();
+    ok.key = "ok".into();
+    ok.name = "ok".into();
+    let mut warn = sample_device();
+    warn.key = "warn".into();
+    warn.name = "warn".into();
+    warn.warnings.push(Warning {
+        code: "x".into(),
+        severity: Severity::Warn,
+        message: "x".into(),
+    });
+    let mut error = sample_device();
+    error.key = "error".into();
+    error.name = "error".into();
+    error.warnings.push(Warning {
+        code: "x".into(),
+        severity: Severity::Error,
+        message: "x".into(),
+    });
+    app.devices = vec![error, ok, warn];
+    app.sort = SortColumn::Warn;
+    let names: Vec<&str> = app
+        .visible_indices()
+        .iter()
+        .map(|index| app.devices[*index].name.as_str())
+        .collect();
+    assert_eq!(names, ["ok", "warn", "error"]);
+
+    let mut standalone = sample_device();
+    standalone.source = DeviceSource::Standalone;
+    standalone.crypttab = None;
+    standalone.key = "standalone".into();
+    standalone.name = "standalone".into();
+    let mut managed = sample_device();
+    managed.key = "managed".into();
+    managed.name = "managed".into();
+    app.devices = vec![standalone, managed];
+    app.sort = SortColumn::Mapping;
+    app.filter = "yes".into();
+    let names: Vec<&str> = app
+        .visible_indices()
+        .iter()
+        .map(|index| app.devices[*index].name.as_str())
+        .collect();
+    assert_eq!(names, ["managed"]);
 }
 
 #[test]
@@ -284,6 +436,54 @@ fn inspect_panel_renders_all_sections() {
     ] {
         assert!(text.contains(needle), "missing {needle}:\n{text}");
     }
+}
+
+#[test]
+fn inspect_lists_warning_messages_with_severity() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.warnings = vec![
+        Warning {
+            code: "luks2-pbkdf2".into(),
+            severity: Severity::Warn,
+            message: "LUKS2 uses pbkdf2; prefer argon2id".into(),
+        },
+        Warning {
+            code: "invalid-header".into(),
+            severity: Severity::Error,
+            message: "crypttab-managed device is present but not LUKS".into(),
+        },
+    ];
+    app.screen = Screen::Inspect {
+        report: InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+        },
+        scroll: 0,
+        fstab_selected: 0,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("Findings"), "{text}");
+    assert!(text.contains("WARN"), "{text}");
+    assert!(text.contains("ERROR"), "{text}");
+    assert!(
+        text.contains("LUKS2 uses pbkdf2; prefer argon2id"),
+        "{text}"
+    );
+    assert!(
+        text.contains("crypttab-managed device is present but not LUKS"),
+        "{text}"
+    );
 }
 
 #[test]

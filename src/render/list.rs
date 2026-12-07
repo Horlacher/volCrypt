@@ -6,9 +6,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
 
-use crate::app::App;
-use crate::model::OpenState;
+use crate::app::{App, SortColumn};
+use crate::model::{OpenState, Severity};
 use crate::render::colored;
+use crate::render::table::{
+    responsive_layout, truncate_end, truncate_middle, uuid_display_with_peers, MAIN_COLUMNS,
+};
 
 pub fn render_main(frame: &mut Frame, app: &App) {
     let area = frame.area();
@@ -50,50 +53,105 @@ pub fn render_main(frame: &mut Frame, app: &App) {
         top[1],
     );
 
+    let table_width = chunks[1].width.saturating_sub(2) as usize;
+    let layout = responsive_layout(table_width);
+    let widths = layout.all_widths();
+    let name_width = widths[0];
+    let state_width = widths[2];
+    let warn_width = widths[3];
+    let size_width = widths[4];
+    let device_width = widths[5];
+    let uuid_width = layout.uuid_width;
+
     let indices = app.visible_indices();
+    let uuid_peers: Vec<&str> = indices
+        .iter()
+        .filter_map(|index| app.devices[*index].uid.as_deref())
+        .filter(|uuid| !uuid.is_empty())
+        .collect();
     let rows: Vec<Row> = indices
         .iter()
         .map(|index| {
             let device = &app.devices[*index];
-            let status_style = match device.open {
+            let state_style = match device.open {
                 OpenState::Opened => colored(app, Color::Green),
                 OpenState::Offline => colored(app, Color::Red),
                 OpenState::Closed => Style::default(),
             };
-            let header_style = match device.header.label() {
-                "VALID" => colored(app, Color::Green),
-                "INVALID" => colored(app, Color::Red),
-                _ => colored(app, Color::Yellow),
+            let warning_severity = device.warning_severity();
+            let warning_style = match warning_severity {
+                Severity::Ok => colored(app, Color::Green),
+                Severity::Warn => colored(app, Color::Yellow),
+                Severity::Error => colored(app, Color::Red),
             };
-            Row::new(vec![
-                Cell::from(device.device_path.as_deref().unwrap_or("-")),
-                Cell::from(device.open.label()).style(status_style),
-                Cell::from(device.name.clone()),
+            let size = device
+                .backing
+                .as_ref()
+                .and_then(|backing| backing.size.as_deref())
+                .filter(|size| !size.is_empty())
+                .unwrap_or("-");
+            let mut cells = vec![
+                Cell::from(truncate_end(&device.name, name_width)),
                 Cell::from(if device.in_crypttab() { "YES" } else { "NO" }),
-                Cell::from(device.header.label()).style(header_style),
-                Cell::from(device.uid.clone().unwrap_or_default()),
-            ])
+                Cell::from(truncate_end(device.open.label(), state_width)).style(state_style),
+                Cell::from(truncate_end(warning_severity.label(), warn_width)).style(warning_style),
+                Cell::from(
+                    ratatui::text::Line::from(truncate_end(size, size_width))
+                        .alignment(ratatui::layout::Alignment::Right),
+                ),
+                Cell::from(truncate_middle(
+                    device.device_path.as_deref().unwrap_or("-"),
+                    device_width,
+                )),
+            ];
+            if let Some(uuid_width) = uuid_width {
+                cells.push(Cell::from(uuid_display_with_peers(
+                    device.uid.as_deref(),
+                    uuid_width,
+                    &uuid_peers,
+                )));
+            }
+            Row::new(cells)
         })
         .collect();
 
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Percentage(28),
-            Constraint::Length(8),
-            Constraint::Percentage(22),
-            Constraint::Length(6),
-            Constraint::Length(9),
-            Constraint::Min(12),
-        ],
-    )
-    .header(
-        Row::new(["Volume path", "Status", "Mapping", "Ctab", "Header", "UID"])
-            .style(Style::default().add_modifier(Modifier::BOLD)),
-    )
-    .block(Block::default().borders(Borders::TOP))
-    .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
-    .highlight_symbol("▶ ");
+    let mut headers: Vec<Cell> = Vec::new();
+    let sort_columns = [
+        SortColumn::Mapping,
+        SortColumn::Crypttab,
+        SortColumn::Status,
+        SortColumn::Warn,
+        SortColumn::Size,
+        SortColumn::Device,
+        SortColumn::Uid,
+    ];
+    for (index, label) in MAIN_COLUMNS.iter().enumerate() {
+        if index == 6 && uuid_width.is_none() {
+            break;
+        }
+        let column = sort_columns[index];
+        let width = widths[index];
+        let active = app.sort == column;
+        let mut text = (*label).to_string();
+        if active {
+            text.push(if app.sort_desc { '↓' } else { '↑' });
+        }
+        let mut style = Style::default().add_modifier(Modifier::BOLD);
+        if active {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
+        headers.push(Cell::from(truncate_end(&text, width)).style(style));
+    }
+
+    let constraints: Vec<Constraint> = widths
+        .iter()
+        .map(|width| Constraint::Length(*width as u16))
+        .collect();
+    let table = Table::new(rows, constraints)
+        .header(Row::new(headers).style(Style::default().add_modifier(Modifier::BOLD)))
+        .block(Block::default().borders(Borders::TOP))
+        .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol("▶ ");
 
     let mut state = TableState::default().with_selected(Some(app.selected));
     frame.render_stateful_widget(table, chunks[1], &mut state);

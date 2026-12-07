@@ -3,6 +3,7 @@
 pub mod dialogs;
 pub mod inspect;
 pub mod list;
+pub mod table;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;

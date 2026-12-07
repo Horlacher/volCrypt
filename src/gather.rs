@@ -9,8 +9,8 @@ use anyhow::{bail, Result};
 use crate::backend::{cryptsetup, dmsetup, findmnt_df, lsblk, lvm, CommandRunner, FsProbe};
 use crate::crypttab::{self, resolve_device_spec};
 use crate::model::{
-    CrypttabEntry, Device, DeviceSource, FsInfo, HeaderProbe, InspectReport, KeyfileInfo,
-    LuksHeader, LvmInfo, MountPoint, OpenMode, OpenState,
+    compute_warnings_with_keyfile, CrypttabEntry, Device, DeviceSource, FsInfo, HeaderProbe,
+    InspectReport, KeyfileInfo, LsblkInfo, LuksHeader, LvmInfo, MountPoint, OpenMode, OpenState,
 };
 
 /// Shared access to the outside world plus the configured crypttab path.
@@ -199,7 +199,9 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
         device_paths.insert(entry.name.clone(), entry.device.clone());
     }
 
-    let parts = lsblk::list_partitions(ctx.runner, ctx.fs);
+    let partition_scan = lsblk::list_partitions_with_sizes(ctx.runner, ctx.fs);
+    let parts = partition_scan.partitions;
+    let partition_sizes = partition_scan.sizes;
     let probed = parallel_map(&parts, workers, |part| {
         let (header, uuid) = inspect_luks(ctx.runner, ctx.fs, part);
         match header {
@@ -336,7 +338,29 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
         } else {
             Vec::new()
         };
-        devices.push(Device {
+        let keyfile_missing = crypttab.as_ref().and_then(|entry| {
+            entry
+                .has_keyfile()
+                .then(|| !ctx.fs.path_exists(&entry.keyfile))
+        });
+        let device_path = (device_path != "-").then_some(device_path);
+        let backing_size = device_path.as_deref().and_then(|device| {
+            let resolved = ctx
+                .fs
+                .resolve_link(device)
+                .unwrap_or_else(|| device.to_string());
+            partition_sizes
+                .get(device)
+                .or_else(|| partition_sizes.get(&resolved))
+                .cloned()
+                .or_else(|| lsblk::device_size(ctx.runner, ctx.fs, &resolved))
+                .or_else(|| lsblk::device_size(ctx.runner, ctx.fs, device))
+        });
+        let backing = backing_size.map(|size| LsblkInfo {
+            size: Some(size),
+            ..Default::default()
+        });
+        let mut row = Device {
             key: mapping.clone(),
             name: display_name,
             source: if in_crypttab {
@@ -345,17 +369,20 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
                 DeviceSource::Standalone
             },
             container,
-            device_path: (device_path != "-").then_some(device_path),
+            device_path,
             crypttab,
             mapper: (open == OpenState::Opened).then_some(mapping),
             open,
             header,
             uid,
-            backing: None,
+            backing,
             fs: None,
             mounts,
             lvm: LvmInfo::None,
-        });
+            warnings: Vec::new(),
+        };
+        row.warnings = compute_warnings_with_keyfile(&row, keyfile_missing);
+        devices.push(row);
     }
     devices
 }
@@ -578,6 +605,7 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
     let keyfile = keyfile
         .filter(|path| !path.is_empty() && path != "-" && path != "none")
         .map(|path| keyfile_info(ctx.runner, ctx.fs, &path));
+    let keyfile_missing = keyfile.as_ref().map(|keyfile| !keyfile.exists);
 
     let device_model = Device {
         key: mapping.clone(),
@@ -602,6 +630,7 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         fs,
         mounts,
         lvm,
+        warnings: Vec::new(),
     };
 
     let mut report = InspectReport {
@@ -616,6 +645,7 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         .header()
         .map(|header| header.uuid.clone())
         .filter(|uuid| !uuid.is_empty());
+    report.device.warnings = compute_warnings_with_keyfile(&report.device, keyfile_missing);
     let fstab_entries = findmnt_df::read_fstab(&ctx.fstab_path.to_string_lossy());
     report.fstab = findmnt_df::related_fstab(
         &fstab_entries,
