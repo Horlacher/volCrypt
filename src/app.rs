@@ -1551,7 +1551,7 @@ impl<'a> App<'a> {
                         state: Box::new(state.clone()),
                     },
                     vec![
-                        FormField::text("keyfile path", format!("/etc/luks-keys/{name}.key"))
+                        FormField::text("keyfile path", format!("/etc/volume-keys/{name}.key"))
                             .with_browse(Browse::SaveFile),
                     ],
                 ))));
@@ -2566,7 +2566,7 @@ const SOURCE_KEY_FILE: &str = "key file";
 const CREATE_KEYFILE_LABEL: &str = "create keyfile";
 const CREATE_KEYFILE_NO: &str = "no";
 const CREATE_KEYFILE_YES: &str = "yes";
-const LUKS_KEYS_DIR: &str = "/etc/luks-keys";
+const VOLUME_KEYS_DIR: &str = "/etc/volume-keys";
 
 fn crypttab_create_keyfile_field() -> FormField {
     FormField::choice(
@@ -2596,7 +2596,7 @@ fn safe_keyfile_stem(name: &str) -> String {
 }
 
 fn generated_keyfile_path(name: &str) -> PathBuf {
-    PathBuf::from(LUKS_KEYS_DIR).join(format!("{}.key", safe_keyfile_stem(name)))
+    PathBuf::from(VOLUME_KEYS_DIR).join(format!("{}.key", safe_keyfile_stem(name)))
 }
 
 fn available_generated_keyfile_path(name: &str) -> PathBuf {
@@ -2604,7 +2604,7 @@ fn available_generated_keyfile_path(name: &str) -> PathBuf {
     if !first.exists() {
         return first;
     }
-    let dir = PathBuf::from(LUKS_KEYS_DIR);
+    let dir = PathBuf::from(VOLUME_KEYS_DIR);
     let stem = safe_keyfile_stem(name);
     for number in 1..1000 {
         let candidate = dir.join(format!("{stem}-{number}.key"));
@@ -3263,9 +3263,9 @@ mod tests {
     }
 
     #[test]
-    fn generated_crypttab_keyfile_path_is_in_luks_keys_dir() {
+    fn generated_crypttab_keyfile_path_is_in_volume_keys_dir() {
         let path = generated_keyfile_path("cryptroot");
-        assert_eq!(path, PathBuf::from(LUKS_KEYS_DIR).join("cryptroot.key"));
+        assert_eq!(path, PathBuf::from(VOLUME_KEYS_DIR).join("cryptroot.key"));
         assert_eq!(safe_keyfile_stem("crypt root/.."), "crypt_root_..");
     }
 
@@ -3318,7 +3318,7 @@ mod tests {
         assert_eq!(device, "/dev/sda2");
         assert_eq!(keyslot_device, "/dev/sda2");
         assert_eq!(keyfile.to_string_lossy(), keyfile_value);
-        assert!(keyfile.to_string_lossy().starts_with(LUKS_KEYS_DIR));
+        assert!(keyfile.to_string_lossy().starts_with(VOLUME_KEYS_DIR));
         assert_eq!(secrets.len(), 1);
         assert!(!keyfile.exists());
         assert!(runner.calls_for("cryptsetup").is_empty());

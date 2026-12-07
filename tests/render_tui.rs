@@ -889,7 +889,7 @@ fn crypttab_keyfile_and_create_keyfile_have_yellow_per_field_hints() {
         1,
         "{text}"
     );
-    assert!(lines[create_keyfile_position + 1].contains("random keyfile in /etc/luks-keys"));
+    assert!(lines[create_keyfile_position + 1].contains("random keyfile in /etc/volume-keys"));
     let rendered_create_hint = lines[create_keyfile_position + 1..keyfile_position]
         .join(" ")
         .replace('│', " ");
@@ -938,7 +938,7 @@ fn existing_source_explains_key_slot_authorization() {
             FormField::text("name", "cryptroot"),
             FormField::text("device", "/dev/sda2"),
             FormField::choice("create keyfile", vec!["no".into(), "yes".into()], 1),
-            FormField::text("key file", "/etc/luks-keys/cryptroot.key"),
+            FormField::text("key file", "/etc/volume-keys/cryptroot.key"),
             FormField::text("options", "luks"),
             FormField::choice(
                 "existing source",

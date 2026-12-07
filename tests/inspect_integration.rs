@@ -240,7 +240,7 @@ fn open_custom_mapper_resolves_container_and_header() {
 #[test]
 fn inspect_reports_missing_keyfile_finding() {
     let world = World {
-        crypttab: "secret /dev/sda1 /etc/luks-keys/secret.key luks\n".into(),
+        crypttab: "secret /dev/sda1 /etc/volume-keys/secret.key luks\n".into(),
         luks: HashMap::from([("/dev/sda1".into(), "UUID".into())]),
         dump: Some(LUKS2.into()),
         block: vec!["/dev/sda1".into()],
@@ -254,7 +254,7 @@ fn inspect_reports_missing_keyfile_finding() {
         .as_ref()
         .is_some_and(|keyfile| !keyfile.exists));
     assert!(report.device.warnings.iter().any(|warning| {
-        warning.code == "missing-keyfile" && warning.message.contains("/etc/luks-keys/secret.key")
+        warning.code == "missing-keyfile" && warning.message.contains("/etc/volume-keys/secret.key")
     }));
 }
 

@@ -21,7 +21,7 @@ keys, or edit the table — without retyping device paths every time.
   verify → add → verify; remove/wipe/restore require explicit confirmation;
   crypttab edits are backed up before saving.
 - **Crypttab keyfiles**: key file `-` means no key file. The crypttab entry form
-  can optionally generate a random keyfile in `/etc/luks-keys`, add a verified
+  can optionally generate a random keyfile in `/etc/volume-keys`, add a verified
   extra LUKS key slot authorized by an existing key, and link that keyfile; the
   crypttab change still needs saving.
 - **Scripts stay**: the original `luksList`, `luksInspect`, `luksOpen`,

@@ -124,7 +124,7 @@ fn luks1_is_not_flagged_for_luks1_only_legacy_details() {
 #[test]
 fn missing_keyfile_is_error_when_checked() {
     let mut device = device(HeaderProbe::Valid(healthy_header(2)));
-    device.crypttab.as_mut().unwrap().keyfile = "/etc/luks-keys/data.key".into();
+    device.crypttab.as_mut().unwrap().keyfile = "/etc/volume-keys/data.key".into();
     let warnings = compute_warnings_with_keyfile(&device, Some(true));
     assert!(has_code(&warnings, "missing-keyfile", Severity::Error));
     assert!(!has_code(

@@ -260,7 +260,7 @@ fn scenario_7_standalone_scan_skips_non_luks() {
 #[test]
 fn missing_keyfile_on_crypttab_managed_device_is_error_when_checked() {
     let mut fx = Fixture::new();
-    fx.crypttab = "secret /dev/sda1 /etc/luks-keys/secret.key luks\n".into();
+    fx.crypttab = "secret /dev/sda1 /etc/volume-keys/secret.key luks\n".into();
     fx.parts = vec!["sda1".into()];
     fx.block = vec!["/dev/sda1".into()];
     let devices = gather(&mut fx);

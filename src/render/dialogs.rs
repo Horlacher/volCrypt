@@ -196,7 +196,7 @@ fn rendered_field_hint(form: &crate::app::Form, field_label: &str) -> Option<Str
                 .filter(|name| !name.is_empty())
                 .unwrap_or("cryptroot");
             Some(format!(
-                "Create an additional key slot with a random keyfile in /etc/luks-keys for use in {name}"
+                "Create an additional key slot with a random keyfile in /etc/volume-keys for use in {name}"
             ))
         }
         _ => None,
