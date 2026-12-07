@@ -24,6 +24,7 @@ struct Fixture {
     lsblk_fields: HashMap<(String, String), String>,
     dump: Option<String>,
     labels: HashMap<String, String>,
+    mounts: HashMap<String, Vec<String>>,
 }
 
 impl Fixture {
@@ -113,7 +114,14 @@ impl Fixture {
         runner.on("lvs", |_, _| CommandOutput::ok(""));
         runner.on("vgs", |_, _| CommandOutput::ok(""));
         runner.on("df", |_, _| CommandOutput::ok(""));
-        runner.on("findmnt", |_, _| CommandOutput::ok(""));
+        let mounts = self.mounts.clone();
+        runner.on("findmnt", move |args, _| {
+            let source = args.get(3).map(String::as_str).unwrap_or("");
+            match mounts.get(source) {
+                Some(targets) => CommandOutput::ok(format!("{}\n", targets.join("\n"))),
+                None => CommandOutput::ok(""),
+            }
+        });
 
         let mut fs = FakeFs::new();
         for path in self.block.iter().chain(self.exists.iter()) {
@@ -273,12 +281,16 @@ fn scenario_9_open_mapping_shows_opened() {
         ("/dev/sda1".to_string(), "ABC-123".to_string()),
     ]);
     fx.block = vec!["/dev/disk/by-uuid/ABC-123".into()];
+    fx.mounts
+        .insert("/dev/mapper/mycrypt".into(), vec!["/data".into()]);
     let devices = gather(&mut fx);
     assert_eq!(devices.len(), 1);
     let device = &devices[0];
     assert_eq!(device.open, OpenState::Opened);
     assert_eq!(device.name, "mycrypt");
     assert_eq!(device.device_path.as_deref(), Some("/dev/sda1"));
+    assert_eq!(device.mounts.len(), 1);
+    assert_eq!(device.mounts[0].target, "/data");
 }
 
 #[test]

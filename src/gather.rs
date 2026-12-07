@@ -301,6 +301,21 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
             None
         };
         let container = (!inspect.is_empty() && inspect != "-").then(|| inspect.clone());
+        let mounts = if open == OpenState::Opened {
+            findmnt_df::mount_targets(ctx.runner, &format!("/dev/mapper/{mapping}"))
+                .into_iter()
+                .map(|target| MountPoint {
+                    target,
+                    source: format!("/dev/mapper/{mapping}"),
+                    fstype: None,
+                    options: None,
+                    label: None,
+                    df: None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         devices.push(Device {
             key: mapping.clone(),
             name: display_name,
@@ -318,7 +333,7 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
             uid,
             backing: None,
             fs: None,
-            mounts: Vec::new(),
+            mounts,
             lvm: LvmInfo::None,
         });
     }
