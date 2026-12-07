@@ -401,6 +401,7 @@ impl<'a> App<'a> {
             crypttab_path: self.crypttab_path.clone(),
             fstab_path: self.ctx.fstab_path.clone(),
             workers: self.settings.worker_count,
+            df_human: self.settings.df_units == "human",
         }
     }
 
@@ -1806,18 +1807,17 @@ impl<'a> App<'a> {
                 Ok(Some(Screen::Back))
             }
             FormPurpose::FormatKeyfile { state } => {
-                let path = PathBuf::from(form.value(0));
-                match actions::create_random_keyfile(&path) {
-                    Ok(path) => {
-                        let mut state = *state;
-                        state.options.key_file = Some(path);
-                        Ok(Some(Screen::Format(state)))
-                    }
-                    Err(err) => Ok(Some(Screen::Form(Form {
-                        error: Some(err.to_string()),
+                let path = PathBuf::from(form.value(0).trim());
+                if path.as_os_str().is_empty() {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some("keyfile path must not be empty".into()),
                         ..form
-                    }))),
+                    })));
                 }
+                let mut state = *state;
+                state.options.key_file = Some(path);
+                state.options.create_key_file = true;
+                Ok(Some(Screen::Format(state)))
             }
             FormPurpose::FormatConfirm { options } => Ok(Some(Screen::Confirm {
                 title: "Format device".into(),
@@ -1966,6 +1966,11 @@ impl<'a> App<'a> {
             ConfirmAction::Format { options } => {
                 if typed.trim() != "FORMAT" {
                     return Ok(self.message("not formatted", "confirmation text did not match"));
+                }
+                if options.create_key_file {
+                    if let Some(path) = &options.key_file {
+                        actions::create_random_keyfile(path)?;
+                    }
                 }
                 let plan = actions::format_plan(&options);
                 let output = plan.run(self.ctx.runner);
@@ -2210,6 +2215,46 @@ mod tests {
             state.options.key_file,
             Some(PathBuf::from("/keys/data.key"))
         );
+    }
+
+    #[test]
+    fn format_keyfile_is_created_only_when_the_format_is_confirmed() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.key");
+        let state = FormatState {
+            partitions: vec!["/dev/sda1".into()],
+            selected: 0,
+            version: LuksVersion::Luks2,
+            options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
+            recommendation: None,
+            benchmark: None,
+            warning: None,
+            error: None,
+        };
+        let form = Form::new(
+            "Create keyfile",
+            FormPurpose::FormatKeyfile {
+                state: Box::new(state),
+            },
+            vec![FormField {
+                label: "keyfile path".into(),
+                value: path.to_string_lossy().into_owned(),
+                secret: false,
+            }],
+        );
+        let next = app.submit_form(form).unwrap().unwrap();
+        assert!(!path.exists(), "keyfile created before confirmation");
+        match next {
+            Screen::Format(state) => {
+                assert!(state.options.create_key_file);
+                assert_eq!(state.options.key_file.as_deref(), Some(path.as_path()));
+            }
+            other => panic!("unexpected screen: {other:?}"),
+        }
     }
 
     #[test]

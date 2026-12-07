@@ -614,6 +614,8 @@ pub struct FormatOptions {
     pub key_size: u32,
     pub pbkdf: FormatPbkdf,
     pub key_file: Option<PathBuf>,
+    /// The key file does not exist yet; create it when the format is confirmed.
+    pub create_key_file: bool,
 }
 
 impl FormatOptions {
@@ -638,6 +640,7 @@ impl FormatOptions {
                 },
             },
             key_file: None,
+            create_key_file: false,
         }
     }
 }
@@ -697,7 +700,16 @@ pub fn format_plan(options: &FormatOptions) -> CommandPlan {
         args.push(key_file.to_string_lossy().into_owned());
     }
     args.push(options.device.clone());
-    CommandPlan::new("cryptsetup", args)
+    let mut plan = CommandPlan::new("cryptsetup", args);
+    if options.create_key_file {
+        if let Some(path) = &options.key_file {
+            plan.note = Some(format!(
+                "a random key file will be created at {}",
+                path.display()
+            ));
+        }
+    }
+    plan
 }
 
 /// Run a list of steps, stopping at the first failure.

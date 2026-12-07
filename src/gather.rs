@@ -21,6 +21,8 @@ pub struct Context<'a> {
     pub fstab_path: PathBuf,
     /// Bounded probe parallelism (cryptsetup is rate-limited on some hosts).
     pub workers: usize,
+    /// Human-readable (`df -h`) or byte (`df -B1`) usage.
+    pub df_human: bool,
 }
 
 impl<'a> Context<'a> {
@@ -31,6 +33,7 @@ impl<'a> Context<'a> {
             crypttab_path: default_crypttab_path(),
             fstab_path: PathBuf::from("/etc/fstab"),
             workers: 4,
+            df_human: true,
         }
     }
 
@@ -60,7 +63,6 @@ pub fn default_crypttab_path() -> PathBuf {
 pub struct DeviceIndex {
     pub dev_to_mapper: HashMap<String, String>,
     pub mapper_to_dev: HashMap<String, String>,
-    pub uuid_to_dev: HashMap<String, String>,
 }
 
 pub fn build_device_index(
@@ -84,24 +86,16 @@ pub fn build_device_index(
         let mut fields = line.split_whitespace();
         let Some(name) = fields.next() else { continue };
         let kind = fields.next().unwrap_or("");
-        let fstype = fields.next().unwrap_or("");
-        let uuid = fields.next().unwrap_or("");
+        let _fstype = fields.next().unwrap_or("");
+        let _uuid = fields.next().unwrap_or("");
         let pkname = fields.next().unwrap_or("");
-        match kind {
-            "crypt" => {
-                if index.mapper_to_dev.contains_key(name) || pkname.is_empty() || pkname == name {
-                    continue;
-                }
-                let device = format!("/dev/{pkname}");
-                index.mapper_to_dev.insert(name.to_string(), device.clone());
-                index.dev_to_mapper.insert(device, name.to_string());
+        if kind == "crypt" {
+            if index.mapper_to_dev.contains_key(name) || pkname.is_empty() || pkname == name {
+                continue;
             }
-            "part" if fstype == "crypto_LUKS" && !uuid.is_empty() => {
-                index
-                    .uuid_to_dev
-                    .insert(uuid.to_string(), format!("/dev/{name}"));
-            }
-            _ => {}
+            let device = format!("/dev/{pkname}");
+            index.mapper_to_dev.insert(name.to_string(), device.clone());
+            index.dev_to_mapper.insert(device, name.to_string());
         }
     }
     let _ = fs;
@@ -151,28 +145,28 @@ fn inspect_luks(
     fs: &dyn FsProbe,
     device: &str,
 ) -> (HeaderProbe, Option<String>) {
-    if fs.is_block_device(device) && cryptsetup::luks_dump(runner, device).success {
-        let uuid = cryptsetup::luks_uuid(runner, device);
-        let dump = cryptsetup::luks_dump(runner, device);
-        let mut header = cryptsetup::parse_luks_dump(&dump.stdout).unwrap_or(LuksHeader {
-            version: 0,
-            uuid: uuid.clone().unwrap_or_default(),
-            label: None,
-            cipher: None,
-            key_size: None,
-            pbkdf: None,
-            keyslots: Vec::new(),
-            tokens: Vec::new(),
-        });
-        if let Some(uuid) = &uuid {
-            header.uuid = uuid.clone();
-        }
-        return (HeaderProbe::Valid(header), uuid);
+    if !fs.is_block_device(device) {
+        return (HeaderProbe::Na, None);
     }
-    if fs.is_block_device(device) {
+    let dump = cryptsetup::luks_dump(runner, device);
+    if !dump.success {
         return (HeaderProbe::Invalid, None);
     }
-    (HeaderProbe::Na, None)
+    let uuid = cryptsetup::luks_uuid(runner, device);
+    let mut header = cryptsetup::parse_luks_dump(&dump.stdout).unwrap_or(LuksHeader {
+        version: 0,
+        uuid: uuid.clone().unwrap_or_default(),
+        label: None,
+        cipher: None,
+        key_size: None,
+        pbkdf: None,
+        keyslots: Vec::new(),
+        tokens: Vec::new(),
+    });
+    if let Some(uuid) = &uuid {
+        header.uuid = uuid.clone();
+    }
+    (HeaderProbe::Valid(header), uuid)
 }
 
 /// Merge crypttab entries and the disk scan into one deduplicated device list.
@@ -200,6 +194,19 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
     }
 
     let parts = lsblk::list_partitions(ctx.runner, ctx.fs);
+    let crypttab_uuids: Vec<String> = crypttab_entries
+        .values()
+        .filter_map(|mapped_device| {
+            let mapped_device = match mapped_device.strip_prefix("UUID=") {
+                Some(uuid) => format!("/dev/disk/by-uuid/{uuid}"),
+                None => mapped_device.clone(),
+            };
+            ctx.fs
+                .is_block_device(&mapped_device)
+                .then(|| cryptsetup::luks_uuid(ctx.runner, &mapped_device))
+                .flatten()
+        })
+        .collect();
     let probed = parallel_map(&parts, workers, |part| {
         if !ctx.fs.is_block_device(part) || !cryptsetup::luks_dump(ctx.runner, part).success {
             return None;
@@ -210,22 +217,7 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
         ))
     });
     for (part, uuid) in probed.into_iter().flatten() {
-        let mut matched = false;
-        for mapped_device in crypttab_entries.values() {
-            let mapped_device = match mapped_device.strip_prefix("UUID=") {
-                Some(uuid) => format!("/dev/disk/by-uuid/{uuid}"),
-                None => mapped_device.clone(),
-            };
-            if ctx.fs.is_block_device(&mapped_device) {
-                let mapped_uuid =
-                    cryptsetup::luks_uuid(ctx.runner, &mapped_device).unwrap_or_default();
-                if mapped_uuid == uuid {
-                    matched = true;
-                    break;
-                }
-            }
-        }
-        if matched {
+        if crypttab_uuids.contains(&uuid) {
             continue;
         }
 
@@ -279,11 +271,13 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
                     device_path = ctx.fs.resolve_link(&inspect).unwrap_or(inspect.clone());
                 } else {
                     device_path = "-".to_string();
-                    open = OpenState::Offline;
+                    if open != OpenState::Opened {
+                        open = OpenState::Offline;
+                    }
                 }
             } else {
                 inspect = device.clone();
-                if !ctx.fs.path_exists(&device) {
+                if !ctx.fs.path_exists(&device) && open != OpenState::Opened {
                     open = OpenState::Offline;
                 }
             }
@@ -523,7 +517,7 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
 
     let mounts: Vec<MountPoint> = if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping)
     {
-        findmnt_df::mounts_for(ctx.runner, &format!("/dev/mapper/{mapping}"))
+        findmnt_df::mounts_for(ctx.runner, &format!("/dev/mapper/{mapping}"), ctx.df_human)
     } else {
         Vec::new()
     };

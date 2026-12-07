@@ -315,8 +315,14 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 bail!("refusing to remove a key without --yes");
             }
             let device = actions::resolve_target_device(ctx, device)?;
-            if !force && actions::enabled_slot_count(ctx.runner, &device) == Some(1) {
-                bail!("refusing to remove the last usable key slot; use --force");
+            if !force && !cli.dry_run {
+                match actions::enabled_slot_count(ctx.runner, &device) {
+                    Some(1) => bail!("refusing to remove the last usable key slot; use --force"),
+                    None => bail!(
+                        "cannot verify the remaining key slots (luksDump failed); use --force"
+                    ),
+                    _ => {}
+                }
             }
             let plan = actions::remove_key_plan(&device, key_file, *key_slot);
             execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;

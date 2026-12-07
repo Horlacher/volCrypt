@@ -64,15 +64,25 @@ fn parse_df_line(line: &str, columns: &[&str]) -> Option<DfUsage> {
     })
 }
 
-fn df_usage(runner: &dyn CommandRunner, target: &str, btrfs_shared: bool) -> Option<DfUsage> {
+fn df_usage(
+    runner: &dyn CommandRunner,
+    target: &str,
+    btrfs_shared: bool,
+    human: bool,
+) -> Option<DfUsage> {
+    let size_flag = if human { "-h" } else { "-B1" };
     let (args, columns): (Vec<&str>, Vec<&str>) = if btrfs_shared {
         (
-            vec!["-h", "--output=source,size,used,avail,pcent,target", target],
+            vec![
+                size_flag,
+                "--output=source,size,used,avail,pcent,target",
+                target,
+            ],
             vec!["source", "size", "used", "avail", "pcent", "target"],
         )
     } else {
         (
-            vec!["-h", "--output=size,used,avail,pcent", target],
+            vec![size_flag, "--output=size,used,avail,pcent", target],
             vec!["size", "used", "avail", "pcent"],
         )
     };
@@ -89,7 +99,7 @@ fn df_usage(runner: &dyn CommandRunner, target: &str, btrfs_shared: bool) -> Opt
 
 /// Mounted views of `source`, with `df` usage (btrfs-aware: subvolumes share
 /// one df result).
-pub fn mounts_for(runner: &dyn CommandRunner, source: &str) -> Vec<MountPoint> {
+pub fn mounts_for(runner: &dyn CommandRunner, source: &str, human: bool) -> Vec<MountPoint> {
     let targets = mount_targets(runner, source);
     let mut mounts = Vec::new();
     let btrfs = targets
@@ -100,7 +110,7 @@ pub fn mounts_for(runner: &dyn CommandRunner, source: &str) -> Vec<MountPoint> {
     let shared_df = if btrfs {
         targets
             .first()
-            .and_then(|target| df_usage(runner, target, true))
+            .and_then(|target| df_usage(runner, target, true, human))
     } else {
         None
     };
@@ -109,7 +119,7 @@ pub fn mounts_for(runner: &dyn CommandRunner, source: &str) -> Vec<MountPoint> {
         let df = if btrfs {
             shared_df.clone()
         } else {
-            df_usage(runner, &target, false)
+            df_usage(runner, &target, false, human)
         };
         mounts.push(MountPoint {
             label: blkid_label(runner, &source),
@@ -205,7 +215,7 @@ mod tests {
             )
         });
         runner.on("blkid", |_, _| CommandOutput::ok(""));
-        let mounts = mounts_for(&runner, "/dev/mapper/data");
+        let mounts = mounts_for(&runner, "/dev/mapper/data", true);
         assert_eq!(mounts.len(), 2);
         assert_eq!(mounts[0].df.as_ref().unwrap().used, "40G");
         assert_eq!(mounts[1].df.as_ref().unwrap().used, "40G");
@@ -227,7 +237,7 @@ mod tests {
             CommandOutput::ok("Size Used Avail Use%\n10G 2G 8G 20%\n")
         });
         runner.on("blkid", |_, _| CommandOutput::ok(""));
-        let mounts = mounts_for(&runner, "/dev/mapper/data");
+        let mounts = mounts_for(&runner, "/dev/mapper/data", true);
         assert_eq!(mounts[0].df.as_ref().unwrap().size, "10G");
         assert_eq!(mounts[0].df.as_ref().unwrap().percent, "20%");
     }
