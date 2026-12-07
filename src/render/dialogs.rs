@@ -138,6 +138,12 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
             ),
             Span::raw(value),
         ]));
+        if let Some(hint) = rendered_field_hint(form, &field.label) {
+            lines.push(Line::from(Span::styled(
+                format!("   {hint}"),
+                colored(app, Color::Yellow),
+            )));
+        }
         lines.push(Line::from(""));
     }
     if let Some(error) = &form.error {
@@ -171,6 +177,29 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
             .wrap(Wrap { trim: false }),
         area,
     );
+}
+
+fn rendered_field_hint(form: &crate::app::Form, field_label: &str) -> Option<String> {
+    if !matches!(&form.purpose, crate::app::FormPurpose::CrypttabEntry { .. }) {
+        return None;
+    }
+
+    match field_label {
+        "key file" => Some("Key file '-' means *no* key file.".into()),
+        "create keyfile" => {
+            let name = form
+                .fields
+                .iter()
+                .find(|field| field.label == "name")
+                .map(|field| field.value.trim())
+                .filter(|name| !name.is_empty())
+                .unwrap_or("cryptroot");
+            Some(format!(
+                "Create an additional key slot with a random keyfile in /etc/luks-keys for use in {name}"
+            ))
+        }
+        _ => None,
+    }
 }
 
 fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {

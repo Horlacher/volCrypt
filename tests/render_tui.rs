@@ -837,6 +837,93 @@ fn browsable_field_shows_the_picker_hint() {
 }
 
 #[test]
+fn crypttab_keyfile_and_create_keyfile_have_yellow_per_field_hints() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.settings.color = true;
+    app.screen = Screen::Form(Form {
+        title: "Add crypttab entry for cryptroot".into(),
+        purpose: FormPurpose::CrypttabEntry { original: None },
+        fields: vec![
+            FormField::text("name", "cryptroot"),
+            FormField::text("device", "/dev/sda2"),
+            FormField::choice("create keyfile", vec!["no".into(), "yes".into()], 0),
+            FormField::text("key file", "-"),
+            FormField::text("options", "luks"),
+        ],
+        focus: 0,
+        error: None,
+        note: None,
+        cursor: 0,
+        picker: None,
+    });
+
+    let backend = TestBackend::new(140, 50);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let lines: Vec<&str> = text.lines().collect();
+
+    let keyfile_position = lines
+        .iter()
+        .position(|line| line.contains("key file"))
+        .unwrap_or_else(|| panic!("missing key file:\n{text}"));
+    let create_keyfile_position = lines
+        .iter()
+        .position(|line| line.contains("create keyfile"))
+        .unwrap_or_else(|| panic!("missing create keyfile:\n{text}"));
+    assert!(create_keyfile_position < keyfile_position, "{text}");
+    assert!(
+        lines[keyfile_position + 1].contains("Key file '-' means *no* key file."),
+        "{text}"
+    );
+    assert_eq!(
+        lines[create_keyfile_position + 1]
+            .matches("Create an additional key slot")
+            .count(),
+        1,
+        "{text}"
+    );
+    assert!(lines[create_keyfile_position + 1].contains("random keyfile in /etc/luks-keys"));
+    let rendered_create_hint = lines[create_keyfile_position + 1..keyfile_position]
+        .join(" ")
+        .replace('│', " ");
+    let rendered_create_hint = rendered_create_hint
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        rendered_create_hint.contains("for use in cryptroot"),
+        "{text}"
+    );
+    assert!(!lines
+        .iter()
+        .take(keyfile_position)
+        .any(|line| { line.contains("Key file '-' means *no* key file.") }));
+
+    let buffer = terminal.backend().buffer();
+    for hint_row in [keyfile_position + 1, create_keyfile_position + 1] {
+        let mut rendered = String::new();
+        let mut first_text_cell = None;
+        for x in 0..buffer.area.width {
+            if let Some(cell) = buffer.cell((x, hint_row as u16)) {
+                rendered.push_str(cell.symbol());
+                if first_text_cell.is_none() && cell.symbol() != " " && cell.symbol() != "│" {
+                    first_text_cell = Some(cell);
+                }
+            }
+        }
+        let cell = first_text_cell.expect("hint has rendered cells");
+        assert_eq!(cell.fg, Color::Yellow, "hint not yellow: {rendered}");
+    }
+}
+
+#[test]
 fn confirm_dialog_preserves_multiline_message() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

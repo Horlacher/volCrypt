@@ -1379,50 +1379,47 @@ impl<'a> App<'a> {
                 .find(name)
                 .cloned()
         });
-        Screen::Form(
-            Form::new(
-                match &existing {
-                    Some(entry) => format!("Edit {}", entry.name),
-                    None => "Add crypttab entry".into(),
-                },
-                FormPurpose::CrypttabEntry {
-                    original: existing.as_ref().map(|entry| entry.name.clone()),
-                },
-                vec![
-                    FormField::text(
-                        "name",
-                        existing
-                            .as_ref()
-                            .map(|e| e.name.clone())
-                            .unwrap_or_default(),
-                    ),
-                    FormField::text(
-                        "device",
-                        existing
-                            .as_ref()
-                            .map(|e| e.device.clone())
-                            .unwrap_or_default(),
-                    ),
-                    FormField::text(
-                        "key file",
-                        existing
-                            .as_ref()
-                            .map(|e| e.keyfile.clone())
-                            .unwrap_or_else(|| "-".into()),
-                    )
-                    .with_browse(Browse::OpenFile),
-                    FormField::text(
-                        "options",
-                        existing
-                            .as_ref()
-                            .map(|e| e.options.join(","))
-                            .unwrap_or_default(),
-                    ),
-                    crypttab_create_keyfile_field(),
-                ],
-            )
-            .with_note(CRYPTTAB_KEYFILE_NOTE),
-        )
+        Screen::Form(Form::new(
+            match &existing {
+                Some(entry) => format!("Edit {}", entry.name),
+                None => "Add crypttab entry".into(),
+            },
+            FormPurpose::CrypttabEntry {
+                original: existing.as_ref().map(|entry| entry.name.clone()),
+            },
+            vec![
+                FormField::text(
+                    "name",
+                    existing
+                        .as_ref()
+                        .map(|e| e.name.clone())
+                        .unwrap_or_default(),
+                ),
+                FormField::text(
+                    "device",
+                    existing
+                        .as_ref()
+                        .map(|e| e.device.clone())
+                        .unwrap_or_default(),
+                ),
+                crypttab_create_keyfile_field(),
+                FormField::text(
+                    "key file",
+                    existing
+                        .as_ref()
+                        .map(|e| e.keyfile.clone())
+                        .unwrap_or_else(|| "-".into()),
+                )
+                .with_browse(Browse::OpenFile),
+                FormField::text(
+                    "options",
+                    existing
+                        .as_ref()
+                        .map(|e| e.options.join(","))
+                        .unwrap_or_default(),
+                ),
+            ],
+        ))
     }
 
     /// Edit the crypttab entry of the selected volume, or create one prefilled
@@ -1431,26 +1428,23 @@ impl<'a> App<'a> {
         if let Some(entry) = &device.crypttab {
             return self.crypttab_form(Some(entry.name.clone()));
         }
-        Screen::Form(
-            Form::new(
-                format!("Add crypttab entry for {}", device.name),
-                FormPurpose::CrypttabEntry { original: None },
-                vec![
-                    FormField::text("name", device.name.clone()),
-                    FormField::text(
-                        "device",
-                        device
-                            .device_path
-                            .clone()
-                            .unwrap_or_else(|| device.key.clone()),
-                    ),
-                    FormField::text("key file", "-").with_browse(Browse::OpenFile),
-                    FormField::text("options", "luks"),
-                    crypttab_create_keyfile_field(),
-                ],
-            )
-            .with_note(CRYPTTAB_KEYFILE_NOTE),
-        )
+        Screen::Form(Form::new(
+            format!("Add crypttab entry for {}", device.name),
+            FormPurpose::CrypttabEntry { original: None },
+            vec![
+                FormField::text("name", device.name.clone()),
+                FormField::text(
+                    "device",
+                    device
+                        .device_path
+                        .clone()
+                        .unwrap_or_else(|| device.key.clone()),
+                ),
+                crypttab_create_keyfile_field(),
+                FormField::text("key file", "-").with_browse(Browse::OpenFile),
+                FormField::text("options", "luks"),
+            ],
+        ))
     }
 
     fn edit_crypttab(&self) -> Result<Option<Screen>> {
@@ -2060,10 +2054,10 @@ impl<'a> App<'a> {
                 }))
             }
             FormPurpose::CrypttabEntry { original } => {
-                let name = form.value(0).trim().to_string();
-                let device = form.value(1).trim().to_string();
-                let keyfile_raw = form.value(2).trim().to_string();
-                let options = crate::crypttab::parse_options(form.value(3));
+                let name = form.value_by_label("name").trim().to_string();
+                let device = form.value_by_label("device").trim().to_string();
+                let keyfile_raw = form.value_by_label("key file").trim().to_string();
+                let options = crate::crypttab::parse_options(form.value_by_label("options"));
                 let create_keyfile =
                     form.value_by_label(CREATE_KEYFILE_LABEL).trim() == CREATE_KEYFILE_YES;
 
@@ -2548,11 +2542,6 @@ const CREATE_KEYFILE_LABEL: &str = "create keyfile";
 const CREATE_KEYFILE_NO: &str = "no";
 const CREATE_KEYFILE_YES: &str = "yes";
 const LUKS_KEYS_DIR: &str = "/etc/luks-keys";
-const CRYPTTAB_KEYFILE_NOTE: &str = concat!(
-    "Key file '-' means no key file. ",
-    "Choose create keyfile: yes to generate a random keyfile in /etc/luks-keys, ",
-    "add a LUKS key slot, and link it here."
-);
 
 fn crypttab_create_keyfile_field() -> FormField {
     FormField::choice(
@@ -2807,6 +2796,7 @@ pub fn sync_key_form(form: &mut Form) {
                 "device",
                 preserved_value(&old, "device").unwrap_or_default(),
             ));
+            fields.push(crypttab_create_keyfile_field());
             fields.push(
                 FormField::text(
                     "key file",
@@ -2818,7 +2808,6 @@ pub fn sync_key_form(form: &mut Form) {
                 "options",
                 preserved_value(&old, "options").unwrap_or_default(),
             ));
-            fields.push(crypttab_create_keyfile_field());
             if crypttab_create_keyfile {
                 let existing_source = preserved_value(&old, "existing source")
                     .unwrap_or_else(|| SOURCE_PASSPHRASE.to_string());
@@ -3175,10 +3164,17 @@ mod tests {
         };
         assert_eq!(form.value_by_label("key file"), "-");
         assert_eq!(form.value_by_label(CREATE_KEYFILE_LABEL), CREATE_KEYFILE_NO);
-        assert!(form
-            .note
-            .as_deref()
-            .is_some_and(|note| note.contains("-") && note.contains(LUKS_KEYS_DIR)));
+        let keyfile_position = form
+            .fields
+            .iter()
+            .position(|field| field.label == "key file")
+            .unwrap();
+        let create_keyfile_position = form
+            .fields
+            .iter()
+            .position(|field| field.label == CREATE_KEYFILE_LABEL)
+            .unwrap();
+        assert!(create_keyfile_position < keyfile_position);
 
         form.focus = form
             .fields
