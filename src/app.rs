@@ -2900,4 +2900,268 @@ mod tests {
             Err("new passphrase and repeat do not match")
         );
     }
+
+    fn labels(form: &Form) -> Vec<&str> {
+        form.fields.iter().map(|f| f.label.as_str()).collect()
+    }
+
+    #[test]
+    fn sync_key_form_sets_fields_per_purpose_and_source() {
+        let mut remove = Form::new(
+            "remove",
+            FormPurpose::RemoveKey {
+                device: "/dev/sda1".into(),
+                slot: 2,
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut remove);
+        assert_eq!(labels(&remove), vec!["source", "passphrase"]);
+        assert!(!remove.fields.iter().any(|f| f.label.contains("repeat")));
+
+        let mut add = Form::new(
+            "add",
+            FormPurpose::AddKey {
+                device: "/dev/sda1".into(),
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut add);
+        assert_eq!(
+            labels(&add),
+            vec![
+                "existing source",
+                "existing key file path",
+                "new source",
+                "new passphrase",
+                "repeat new passphrase",
+                "slot (empty = next)",
+            ]
+        );
+
+        // Toggle add-key existing to passphrase and new to key file.
+        add.fields
+            .iter_mut()
+            .find(|f| f.label == "existing source")
+            .unwrap()
+            .value = "passphrase".into();
+        add.fields
+            .iter_mut()
+            .find(|f| f.label == "new source")
+            .unwrap()
+            .value = "key file".into();
+        sync_key_form(&mut add);
+        assert_eq!(
+            labels(&add),
+            vec![
+                "existing source",
+                "existing passphrase",
+                "new source",
+                "new key file path",
+                "slot (empty = next)",
+            ]
+        );
+        assert!(!add
+            .fields
+            .iter()
+            .any(|f| f.label == "repeat new passphrase"));
+        assert!(!add
+            .fields
+            .iter()
+            .any(|f| f.label == "existing key file path"));
+    }
+
+    #[test]
+    fn sync_key_form_preserves_values_and_clamps_focus() {
+        let mut form = Form::new(
+            "change",
+            FormPurpose::ChangeKey {
+                device: "/dev/sda1".into(),
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut form);
+        // Fill values.
+        form.fields
+            .iter_mut()
+            .find(|f| f.label == "current passphrase")
+            .unwrap()
+            .value = "old-secret".into();
+        form.fields
+            .iter_mut()
+            .find(|f| f.label == "new passphrase")
+            .unwrap()
+            .value = "new-secret".into();
+        form.fields
+            .iter_mut()
+            .find(|f| f.label == "repeat new passphrase")
+            .unwrap()
+            .value = "new-secret".into();
+        form.fields
+            .iter_mut()
+            .find(|f| f.label == "slot (empty = auto)")
+            .unwrap()
+            .value = "3".into();
+
+        // Toggle current source to key file; current passphrase value is removed but others preserved.
+        form.fields
+            .iter_mut()
+            .find(|f| f.label == "current source")
+            .unwrap()
+            .value = "key file".into();
+        // Put focus on "repeat new passphrase" (index 4 before toggle) to exercise focus-by-label.
+        form.focus = form
+            .fields
+            .iter()
+            .position(|f| f.label == "repeat new passphrase")
+            .unwrap();
+        sync_key_form(&mut form);
+
+        assert_eq!(form.value_by_label("new passphrase"), "new-secret");
+        assert_eq!(form.value_by_label("repeat new passphrase"), "new-secret");
+        assert_eq!(form.value_by_label("slot (empty = auto)"), "3");
+        assert_eq!(form.value_by_label("current key file path"), "");
+        assert_eq!(
+            form.fields[form.focus].label, "repeat new passphrase",
+            "focus should follow the same field label across rebuild"
+        );
+
+        // Force an out-of-range focus and a missing label case.
+        form.focus = 99;
+        // Remove the focused label by switching new source to key file (drops repeat).
+        form.fields
+            .iter_mut()
+            .find(|f| f.label == "new source")
+            .unwrap()
+            .value = "key file".into();
+        sync_key_form(&mut form);
+        assert!(form.focus < form.fields.len());
+        assert_eq!(form.cursor, form.fields[form.focus].value.chars().count());
+    }
+
+    #[test]
+    fn submit_validation_rejects_missing_mixed_and_mismatch() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+
+        // Add-key: missing new key file when source is key file.
+        let mut add = Form::new(
+            "add",
+            FormPurpose::AddKey {
+                device: "/dev/sda1".into(),
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut add);
+        add.fields
+            .iter_mut()
+            .find(|f| f.label == "existing source")
+            .unwrap()
+            .value = "passphrase".into();
+        add.fields
+            .iter_mut()
+            .find(|f| f.label == "new source")
+            .unwrap()
+            .value = "key file".into();
+        sync_key_form(&mut add);
+        add.fields
+            .iter_mut()
+            .find(|f| f.label == "existing passphrase")
+            .unwrap()
+            .value = "old".into();
+        let Screen::Form(err) = app.submit_form(add).unwrap().unwrap() else {
+            panic!("expected form");
+        };
+        assert_eq!(err.error.as_deref(), Some("new key file path is required"));
+
+        // Add-key: new passphrase mismatch.
+        let mut add = Form::new(
+            "add",
+            FormPurpose::AddKey {
+                device: "/dev/sda1".into(),
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut add);
+        add.fields
+            .iter_mut()
+            .find(|f| f.label == "existing source")
+            .unwrap()
+            .value = "passphrase".into();
+        sync_key_form(&mut add);
+        add.fields
+            .iter_mut()
+            .find(|f| f.label == "existing passphrase")
+            .unwrap()
+            .value = "old".into();
+        add.fields
+            .iter_mut()
+            .find(|f| f.label == "new passphrase")
+            .unwrap()
+            .value = "a".into();
+        add.fields
+            .iter_mut()
+            .find(|f| f.label == "repeat new passphrase")
+            .unwrap()
+            .value = "b".into();
+        let Screen::Form(err) = app.submit_form(add).unwrap().unwrap() else {
+            panic!("expected form");
+        };
+        assert_eq!(
+            err.error.as_deref(),
+            Some("new passphrase and repeat do not match")
+        );
+
+        // Change-key: mixed input rejected.
+        let mut change = Form::new(
+            "change",
+            FormPurpose::ChangeKey {
+                device: "/dev/sda1".into(),
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut change);
+        // Manually inject a conflicting value to simulate stale/mixed state.
+        change
+            .fields
+            .push(FormField::text("current key file path", "/tmp/k"));
+        change
+            .fields
+            .iter_mut()
+            .find(|f| f.label == "current passphrase")
+            .unwrap()
+            .value = "secret".into();
+        let Screen::Form(err) = app.submit_form(change).unwrap().unwrap() else {
+            panic!("expected form");
+        };
+        assert_eq!(
+            err.error.as_deref(),
+            Some("provide either a passphrase or a key file, not both")
+        );
+
+        // Change-key: missing new passphrase.
+        let mut change = Form::new(
+            "change",
+            FormPurpose::ChangeKey {
+                device: "/dev/sda1".into(),
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut change);
+        change
+            .fields
+            .iter_mut()
+            .find(|f| f.label == "current passphrase")
+            .unwrap()
+            .value = "old".into();
+        let Screen::Form(err) = app.submit_form(change).unwrap().unwrap() else {
+            panic!("expected form");
+        };
+        assert_eq!(
+            err.error.as_deref(),
+            Some("new passphrase must not be empty")
+        );
+    }
 }

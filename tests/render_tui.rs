@@ -518,3 +518,48 @@ fn app_paths_are_non_empty() {
     let path: PathBuf = volcrypt::gather::default_crypttab_path();
     assert!(!path.as_os_str().is_empty());
 }
+
+#[test]
+fn choice_field_renders_selector_without_text_cursor() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let mut form = Form {
+        title: "Remove key".into(),
+        fields: Vec::new(),
+        focus: 0,
+        purpose: FormPurpose::RemoveKey {
+            device: "/dev/sda1".into(),
+            slot: 1,
+        },
+        error: None,
+        note: None,
+        cursor: 0,
+    };
+    volcrypt::app::sync_key_form(&mut form);
+    // Focus is on the choice field ("source") by default.
+    assert!(form.fields[form.focus].is_choice());
+    app.screen = Screen::Form(form);
+
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(
+        text.contains("◀ passphrase ▶"),
+        "choice selector not rendered:\n{text}"
+    );
+    assert!(
+        text.contains("space/←→ to change"),
+        "choice hint missing:\n{text}"
+    );
+    assert!(
+        !text.contains('█'),
+        "text cursor shown on choice field:\n{text}"
+    );
+}
