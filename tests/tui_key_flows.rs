@@ -1,0 +1,383 @@
+//! End-to-end TUI flow tests for the key dialogs.
+//!
+//! These drive real `App::handle_key` events through the same screens a user
+//! sees, so the unlock/add/remove/change workflows stay smoke-tested without an
+//! interactive terminal. They also pin down that toggling a key source drops the
+//! hidden field instead of leaking a stale value into the executed command.
+
+use std::sync::Arc;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use tempfile::TempDir;
+
+use volcrypt::actions::{CommandPlan, SecretFile};
+use volcrypt::app::{App, ConfirmAction, Screen};
+use volcrypt::backend::CommandOutput;
+use volcrypt::gather::Context;
+use volcrypt::model::{Device, DeviceSource, HeaderProbe, KeySlot, LuksHeader, OpenState};
+use volcrypt::testkit::{FakeFs, MockRunner};
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn press(app: &mut App<'_>, code: KeyCode) {
+    app.handle_key(key(code)).expect("handle key");
+}
+
+fn type_text(app: &mut App<'_>, text: &str) {
+    for ch in text.chars() {
+        press(app, KeyCode::Char(ch));
+    }
+}
+
+fn tab(app: &mut App<'_>) {
+    press(app, KeyCode::Tab);
+}
+
+fn backtab(app: &mut App<'_>) {
+    press(app, KeyCode::BackTab);
+}
+
+fn enter(app: &mut App<'_>) {
+    press(app, KeyCode::Enter);
+}
+
+fn choose_next(app: &mut App<'_>) {
+    press(app, KeyCode::Right);
+}
+
+fn header() -> LuksHeader {
+    LuksHeader {
+        version: 2,
+        uuid: "LUKS-UUID".into(),
+        label: None,
+        cipher: Some("aes-xts-plain64".into()),
+        key_size: Some("512 bits".into()),
+        pbkdf: Some("argon2id".into()),
+        keyslots: vec![
+            KeySlot {
+                id: 0,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: Some("argon2id".into()),
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            },
+            KeySlot {
+                id: 1,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: Some("argon2id".into()),
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            },
+        ],
+        tokens: Vec::new(),
+    }
+}
+
+fn device() -> Device {
+    Device {
+        key: "data".into(),
+        name: "data".into(),
+        source: DeviceSource::Crypttab("data".into()),
+        container: Some("/dev/sda1".into()),
+        device_path: Some("/dev/sda1".into()),
+        crypttab: None,
+        mapper: None,
+        open: OpenState::Closed,
+        header: HeaderProbe::Valid(header()),
+        uid: None,
+        backing: None,
+        fs: None,
+        mounts: Vec::new(),
+        lvm: Default::default(),
+        warnings: Vec::new(),
+    }
+}
+
+fn keys_screen() -> Screen {
+    Screen::Keys {
+        device: "/dev/sda1".into(),
+        header: Some(header()),
+        selected: 0,
+        backup_exists: false,
+    }
+}
+
+fn crypttab_context<'a>(runner: &'a MockRunner, fs: &'a FakeFs, dir: &TempDir) -> Context<'a> {
+    let path = dir.path().join("crypttab");
+    std::fs::write(&path, "data /dev/sda1 - luks\n").unwrap();
+    Context::new(runner, fs).with_crypttab(path)
+}
+
+fn run_plan(app: &App<'_>) -> (String, CommandPlan, String, Vec<Arc<SecretFile>>) {
+    match &app.screen {
+        Screen::Confirm {
+            action: ConfirmAction::RunPlan {
+                title,
+                plan,
+                token,
+                secrets,
+            },
+            ..
+        } => (title.clone(), plan.clone(), token.clone(), secrets.clone()),
+        other => panic!("expected a run-plan confirmation, got {other:?}"),
+    }
+}
+
+fn value_after<'a>(args: &'a [String], flag: &str) -> &'a str {
+    let index = args
+        .iter()
+        .position(|arg| arg == flag)
+        .unwrap_or_else(|| panic!("missing {flag} in {args:?}"));
+    args.get(index + 1)
+        .map(String::as_str)
+        .unwrap_or_else(|| panic!("missing value after {flag} in {args:?}"))
+}
+
+fn is_secret_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("volcrypt-secret-"))
+}
+
+#[test]
+fn unlock_flow_uses_only_the_selected_source() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+
+    press(&mut app, KeyCode::Char('O'));
+    tab(&mut app);
+    type_text(&mut app, "typed-pass");
+    backtab(&mut app);
+    choose_next(&mut app);
+    tab(&mut app);
+    type_text(&mut app, "/tmp/unlock.key");
+    enter(&mut app);
+
+    let (_, plan, _, secrets) = run_plan(&app);
+    assert!(secrets.is_empty());
+    assert!(
+        plan.args
+            .iter()
+            .any(|arg| arg == "--key-file=/tmp/unlock.key"),
+        "{:?}",
+        plan.args
+    );
+    assert_eq!(plan.stdin, None, "stale passphrase leaked into the plan");
+
+    press(&mut app, KeyCode::Esc);
+    backtab(&mut app);
+    press(&mut app, KeyCode::Left);
+    tab(&mut app);
+    type_text(&mut app, "fresh-pass");
+    enter(&mut app);
+
+    let (_, plan, _, _) = run_plan(&app);
+    assert_eq!(plan.stdin.as_deref(), Some(b"fresh-pass".as_slice()));
+    assert!(plan.args.iter().any(|arg| arg == "--key-file=-"));
+    assert!(
+        !plan.args.iter().any(|arg| arg.contains("/tmp/unlock.key")),
+        "stale key file leaked into the plan: {:?}",
+        plan.args
+    );
+
+    runner.clear_calls();
+    type_text(&mut app, "open");
+    enter(&mut app);
+    let calls = runner.calls_for("cryptsetup");
+    let open = calls
+        .iter()
+        .find(|call| call.args.first().map(String::as_str) == Some("luksOpen"))
+        .unwrap_or_else(|| panic!("no luksOpen call: {calls:?}"));
+    assert_eq!(open.stdin.as_deref(), Some(b"fresh-pass".as_slice()));
+    assert!(!open.args.iter().any(|arg| arg.contains("/tmp/unlock.key")));
+}
+
+#[test]
+fn add_key_flow_drops_a_hidden_key_file_when_switching_to_passphrase() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('a'));
+    tab(&mut app);
+    type_text(&mut app, "/tmp/stale-existing.key");
+    backtab(&mut app);
+    choose_next(&mut app);
+    tab(&mut app);
+    type_text(&mut app, "old-pass");
+    tab(&mut app);
+    tab(&mut app);
+    type_text(&mut app, "new-pass");
+    tab(&mut app);
+    type_text(&mut app, "new-pass");
+    tab(&mut app);
+    enter(&mut app);
+
+    let calls = runner.calls_for("cryptsetup");
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    let existing_key = value_after(&calls[0].args, "--key-file");
+    assert!(is_secret_path(existing_key), "{existing_key}");
+    assert_ne!(existing_key, "/tmp/stale-existing.key");
+    let new_key = calls[1].args[2].as_str();
+    assert!(is_secret_path(new_key), "{new_key}");
+    assert_eq!(value_after(&calls[1].args, "--key-file"), existing_key);
+    assert_eq!(value_after(&calls[2].args, "--key-file"), new_key);
+    match &app.screen {
+        Screen::Message { title, .. } => assert_eq!(title, "add key"),
+        other => panic!("expected success message, got {other:?}"),
+    }
+}
+
+#[test]
+fn add_key_flow_drops_a_hidden_passphrase_when_switching_to_key_file() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('a'));
+    choose_next(&mut app);
+    tab(&mut app);
+    type_text(&mut app, "stale-pass");
+    backtab(&mut app);
+    choose_next(&mut app);
+    tab(&mut app);
+    type_text(&mut app, "/tmp/real-existing.key");
+    tab(&mut app);
+    tab(&mut app);
+    type_text(&mut app, "new-pass");
+    tab(&mut app);
+    type_text(&mut app, "new-pass");
+    tab(&mut app);
+    enter(&mut app);
+
+    let calls = runner.calls_for("cryptsetup");
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(
+        value_after(&calls[0].args, "--key-file"),
+        "/tmp/real-existing.key"
+    );
+    assert!(!is_secret_path(value_after(&calls[0].args, "--key-file")));
+}
+
+#[test]
+fn remove_key_flow_works_for_both_sources() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    app.screen = keys_screen();
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('r'));
+    tab(&mut app);
+    type_text(&mut app, "old-pass");
+    enter(&mut app);
+
+    let (_, plan, token, secrets) = run_plan(&app);
+    assert_eq!(token, "remove");
+    assert_eq!(plan.args[0], "luksKillSlot");
+    assert_eq!(plan.args[1], "/dev/sda1");
+    assert_eq!(plan.args[2], "1");
+    let passphrase_key = value_after(&plan.args, "--key-file").to_string();
+    assert!(is_secret_path(&passphrase_key), "{passphrase_key}");
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(std::fs::read(secrets[0].path()).unwrap(), b"old-pass");
+
+    runner.clear_calls();
+    type_text(&mut app, "remove");
+    enter(&mut app);
+    let calls = runner.calls_for("cryptsetup");
+    let kill = calls
+        .iter()
+        .find(|call| call.args.first().map(String::as_str) == Some("luksKillSlot"))
+        .unwrap_or_else(|| panic!("no luksKillSlot call: {calls:?}"));
+    assert_eq!(kill.args, plan.args);
+
+    app.screen = keys_screen();
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('r'));
+    choose_next(&mut app);
+    tab(&mut app);
+    type_text(&mut app, "/tmp/remove.key");
+    enter(&mut app);
+
+    let (_, plan, _, secrets) = run_plan(&app);
+    assert!(secrets.is_empty());
+    assert_eq!(value_after(&plan.args, "--key-file"), "/tmp/remove.key");
+}
+
+#[test]
+fn change_key_flow_works_for_both_sources() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    app.screen = keys_screen();
+    press(&mut app, KeyCode::Char('e'));
+    tab(&mut app);
+    type_text(&mut app, "old-pass");
+    tab(&mut app);
+    tab(&mut app);
+    type_text(&mut app, "new-pass");
+    tab(&mut app);
+    type_text(&mut app, "new-pass");
+    tab(&mut app);
+    enter(&mut app);
+
+    let (_, plan, token, secrets) = run_plan(&app);
+    assert_eq!(token, "change");
+    assert_eq!(plan.args[0], "luksChangeKey");
+    assert_eq!(plan.args[1], "/dev/sda1");
+    let new_key = plan.args[2].clone();
+    assert!(is_secret_path(&new_key), "{new_key}");
+    let old_key = value_after(&plan.args, "--key-file").to_string();
+    assert!(is_secret_path(&old_key), "{old_key}");
+    assert_eq!(secrets.len(), 2);
+    assert_eq!(std::fs::read(secrets[0].path()).unwrap(), b"old-pass");
+    assert_eq!(std::fs::read(secrets[1].path()).unwrap(), b"new-pass");
+
+    app.screen = keys_screen();
+    press(&mut app, KeyCode::Char('e'));
+    tab(&mut app);
+    type_text(&mut app, "stale-pass");
+    backtab(&mut app);
+    choose_next(&mut app);
+    tab(&mut app);
+    type_text(&mut app, "/tmp/current.key");
+    tab(&mut app);
+    choose_next(&mut app);
+    tab(&mut app);
+    type_text(&mut app, "/tmp/new.key");
+    tab(&mut app);
+    enter(&mut app);
+
+    let (_, plan, _, secrets) = run_plan(&app);
+    assert!(secrets.is_empty(), "stale passphrase leaked into secrets");
+    assert_eq!(plan.args[2], "/tmp/new.key");
+    assert_eq!(value_after(&plan.args, "--key-file"), "/tmp/current.key");
+}
