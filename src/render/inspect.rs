@@ -471,8 +471,10 @@ fn render_keys(
     let mut state = TableState::default().with_selected(Some(selected));
     frame.render_stateful_widget(table, chunks[1], &mut state);
     frame.render_widget(
-        Paragraph::new(" a add · e edit · t test · r remove · b backup header · w wipe all · Esc back")
-            .style(colored(app, Color::DarkGray)),
+        Paragraph::new(
+            " a add · e edit · t test · r remove · b backup header · w wipe all · Esc back",
+        )
+        .style(colored(app, Color::DarkGray)),
         chunks[2],
     );
 }
