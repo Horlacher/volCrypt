@@ -149,7 +149,7 @@ pub enum Command {
         iterations: Option<u64>,
         #[arg(long)]
         key_file: Option<PathBuf>,
-        /// Read the LUKS passphrase from stdin instead of a key file.
+        /// Read the volume passphrase from stdin instead of a key file.
         #[arg(long)]
         passphrase_stdin: bool,
         /// Create a random 0600 keyfile at this path and use it.
@@ -319,7 +319,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 match actions::enabled_slot_count(ctx.runner, &device) {
                     Some(1) => bail!("refusing to remove the last usable key slot; use --force"),
                     None => bail!(
-                        "cannot verify the remaining key slots (luksDump failed); use --force"
+                        "cannot verify the remaining key slots (key-slot check failed); use --force"
                     ),
                     _ => {}
                 }
@@ -464,7 +464,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 let passphrase = if cli.dry_run {
                     Vec::new()
                 } else {
-                    read_passphrase(true, "LUKS passphrase: ")?
+                    read_passphrase(true, "Volume passphrase: ")?
                 };
                 actions::format_plan_with_passphrase(&options, &passphrase)
             } else {
@@ -796,7 +796,7 @@ fn print_output(output: &crate::backend::CommandOutput) -> Result<()> {
 
 fn print_device_table(devices: &[Device], crypttab: &Path, color: bool) {
     println!(
-        "=== All LUKS Devices (merged from disks and {}) ===",
+        "=== All Encrypted Volumes (merged from disks and {}) ===",
         crypttab.display()
     );
     println!();
@@ -1062,7 +1062,7 @@ fn print_inspect(report: &InspectReport, color: bool) {
         }
     }
 
-    println!("{}", section(color, "LUKS header"));
+    println!("{}", section(color, "Volume header"));
     match &device.header {
         crate::model::HeaderProbe::Valid(header) => {
             println!("{}", field(color, "Header", &paint(color, GREEN, "VALID")));
@@ -1074,7 +1074,7 @@ fn print_inspect(report: &InspectReport, color: bool) {
                 println!("{}", field(color, "Key size", key_size));
             }
             if !header.uuid.is_empty() {
-                println!("{}", field(color, "LUKS UUID", &header.uuid));
+                println!("{}", field(color, "Volume UUID", &header.uuid));
             }
             if let Some(pbkdf) = &header.pbkdf {
                 println!("{}", field(color, "PBKDF", pbkdf));

@@ -426,7 +426,7 @@ fn inspect_panel_renders_all_sections() {
     for needle in [
         "Inspect",
         "Backing device",
-        "LUKS header",
+        "Volume header",
         "Filesystem",
         "Mounts",
         "Samsung SSD",

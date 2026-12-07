@@ -1,5 +1,5 @@
 {
-  description = "volcrypt - crypttab-aware LUKS management (TUI + CLI)";
+  description = "volcrypt - crypttab-aware encrypted-volume management (TUI + CLI)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

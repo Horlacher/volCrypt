@@ -251,7 +251,7 @@ pub struct Device {
     /// Mapping name, or `-` for a closed standalone device.
     pub name: String,
     pub source: DeviceSource,
-    /// LUKS container device (header lives here), when known.
+    /// Encrypted-volume container device (header lives here), when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
     /// Device path shown in the table (`-`/absent when offline).
@@ -263,7 +263,7 @@ pub struct Device {
     pub mapper: Option<String>,
     pub open: OpenState,
     pub header: HeaderProbe,
-    /// UUID column: LUKS UUID, or the crypttab UUID= specifier when offline.
+    /// UUID column: volume UUID, or the crypttab UUID= specifier when offline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

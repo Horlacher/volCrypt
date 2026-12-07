@@ -431,7 +431,7 @@
 <rect x='1254.75' y='152.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='162.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='170.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
-<text x='27.00' y='176.00' fill='rgb(108,231,206)' font-weight='bold' textLength='99.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>LUKS header</text>
+<text x='27.00' y='176.00' fill='rgb(108,231,206)' font-weight='bold' textLength='117.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Volume header</text>
 <rect x='1254.75' y='162.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='1254.75' y='170.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='180.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
@@ -460,7 +460,7 @@
 <rect x='1254.75' y='242.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='252.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='260.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
-<text x='45.00' y='266.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>LUKS UUID            :</text>
+<text x='45.00' y='266.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Volume UUID          :</text>
 <text x='252.00' y='266.00' fill='rgb(212,212,212)' textLength='171.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>1111-2222-3333-4444</text>
 <rect x='1254.75' y='252.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='1254.75' y='260.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>

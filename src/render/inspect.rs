@@ -185,7 +185,7 @@ fn render_inspect(
         }
     }
 
-    lines.push(section(app, "LUKS header"));
+    lines.push(section(app, "Volume header"));
     match &device.header {
         HeaderProbe::Valid(header) => {
             lines.push(field(app, "Header", "✔ VALID", Some(Color::Green)));
@@ -197,7 +197,7 @@ fn render_inspect(
                 lines.push(field(app, "Key size", key_size, None));
             }
             if !header.uuid.is_empty() {
-                lines.push(field(app, "LUKS UUID", &header.uuid, None));
+                lines.push(field(app, "Volume UUID", &header.uuid, None));
             }
             if let Some(pbkdf) = &header.pbkdf {
                 lines.push(field(app, "PBKDF", pbkdf, None));

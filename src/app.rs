@@ -70,7 +70,7 @@ fn maybe_show_unprivileged_empty_warning(app: &mut App<'_>, running_as_root: boo
     app.screen = Screen::Message {
         title: "not running as root".into(),
         text: concat!(
-            "No volumes or readable LUKS information could be found.\n\n",
+            "No volumes or readable encryption information could be found.\n\n",
             "If you expected encrypted volumes or crypttab entries, you may need root or ",
             "equivalent permissions.\nRe-run with `sudo volcrypt`, or check `--crypttab`."
         )
@@ -1562,7 +1562,7 @@ impl<'a> App<'a> {
                 self.sync_format_options(state);
             }
             KeyCode::Char('K') => {
-                let name = state.options.device.rsplit('/').next().unwrap_or("luks");
+                let name = state.options.device.rsplit('/').next().unwrap_or("volume");
                 return Ok(Some(Screen::Form(Form::new(
                     "Create keyfile",
                     FormPurpose::FormatKeyfile {
@@ -2548,7 +2548,7 @@ impl<'a> App<'a> {
                     .device
                     .rsplit('/')
                     .next()
-                    .unwrap_or("luks")
+                    .unwrap_or("volume")
                     .to_string();
                 Ok(Screen::Form(Form::new(
                     "Write crypttab entry?",
@@ -2666,7 +2666,7 @@ fn safe_keyfile_stem(name: &str) -> String {
         })
         .collect();
     if stem.is_empty() || stem == "." || stem == ".." {
-        "luks".into()
+        "volume".into()
     } else {
         stem
     }
