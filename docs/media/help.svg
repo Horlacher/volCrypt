@@ -1,91 +1,515 @@
 <svg xmlns='http://www.w3.org/2000/svg' width='1260' height='648' viewBox='0 0 1260 648'>
 <rect width='100%' height='100%' fill='rgb(30,30,30)'/>
 <g font-family='DejaVu Sans Mono, monospace' font-size='14'>
-<text x='225' y='50' fill='rgb(212,212,212)' xml:space='preserve'>┌ Commands ──────────────────────────────────────────────────────────────────────────────┐</text>
-<text x='225' y='68' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='243' y='68' fill='rgb(108,231,206)' font-weight='bold' xml:space='preserve'>Navigation</text>
-<text x='1026' y='68' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='225' y='86' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='86' fill='rgb(215,186,125)' xml:space='preserve'>↑↓ / j k</text>
-<text x='369' y='86' fill='rgb(212,212,212)' xml:space='preserve'>move                                                                     │</text>
-<text x='225' y='104' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='104' fill='rgb(215,186,125)' xml:space='preserve'>Enter</text>
-<text x='369' y='104' fill='rgb(212,212,212)' xml:space='preserve'>actions                                                                  │</text>
-<text x='225' y='122' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='122' fill='rgb(215,186,125)' xml:space='preserve'>/</text>
-<text x='369' y='122' fill='rgb(212,212,212)' xml:space='preserve'>filter                                                                   │</text>
-<text x='225' y='140' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='140' fill='rgb(215,186,125)' xml:space='preserve'>S / R</text>
-<text x='369' y='140' fill='rgb(212,212,212)' xml:space='preserve'>sort / reverse                                                           │</text>
-<text x='225' y='158' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='158' fill='rgb(215,186,125)' xml:space='preserve'>r</text>
-<text x='369' y='158' fill='rgb(212,212,212)' xml:space='preserve'>refresh                                                                  │</text>
-<text x='225' y='176' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='176' fill='rgb(215,186,125)' xml:space='preserve'>q</text>
-<text x='369' y='176' fill='rgb(212,212,212)' xml:space='preserve'>quit                                                                     │</text>
-<text x='225' y='194' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
-<text x='225' y='212' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='243' y='212' fill='rgb(108,231,206)' font-weight='bold' xml:space='preserve'>Volume actions</text>
-<text x='1026' y='212' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='225' y='230' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='230' fill='rgb(215,186,125)' xml:space='preserve'>i</text>
-<text x='369' y='230' fill='rgb(212,212,212)' xml:space='preserve'>inspect                                                                  │</text>
-<text x='225' y='248' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='248' fill='rgb(215,186,125)' xml:space='preserve'>u / o</text>
-<text x='369' y='248' fill='rgb(212,212,212)' xml:space='preserve'>unlock (crypttab)                                                        │</text>
-<text x='225' y='266' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='266' fill='rgb(215,186,125)' xml:space='preserve'>U / O</text>
-<text x='369' y='266' fill='rgb(212,212,212)' xml:space='preserve'>unlock with options                                                      │</text>
-<text x='225' y='284' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='284' fill='rgb(215,186,125)' xml:space='preserve'>l</text>
-<text x='369' y='284' fill='rgb(212,212,212)' xml:space='preserve'>lock                                                                     │</text>
-<text x='225' y='302' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='302' fill='rgb(215,186,125)' xml:space='preserve'>K</text>
-<text x='369' y='302' fill='rgb(212,212,212)' xml:space='preserve'>manage keys                                                              │</text>
-<text x='225' y='320' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='320' fill='rgb(215,186,125)' xml:space='preserve'>p</text>
-<text x='369' y='320' fill='rgb(212,212,212)' xml:space='preserve'>change key                                                               │</text>
-<text x='225' y='338' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='338' fill='rgb(215,186,125)' xml:space='preserve'>b</text>
-<text x='369' y='338' fill='rgb(212,212,212)' xml:space='preserve'>backup header                                                            │</text>
-<text x='225' y='356' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
-<text x='225' y='374' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='243' y='374' fill='rgb(108,231,206)' font-weight='bold' xml:space='preserve'>Global actions</text>
-<text x='1026' y='374' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='225' y='392' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='392' fill='rgb(215,186,125)' xml:space='preserve'>c</text>
-<text x='369' y='392' fill='rgb(212,212,212)' xml:space='preserve'>crypttab editor                                                          │</text>
-<text x='225' y='410' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='410' fill='rgb(215,186,125)' xml:space='preserve'>f</text>
-<text x='369' y='410' fill='rgb(212,212,212)' xml:space='preserve'>format new volume                                                        │</text>
-<text x='225' y='428' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='428' fill='rgb(215,186,125)' xml:space='preserve'>,</text>
-<text x='369' y='428' fill='rgb(212,212,212)' xml:space='preserve'>settings                                                                 │</text>
-<text x='225' y='446' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='446' fill='rgb(215,186,125)' xml:space='preserve'>h / F1 / ?</text>
-<text x='369' y='446' fill='rgb(212,212,212)' xml:space='preserve'>this help                                                                │</text>
-<text x='225' y='464' fill='rgb(212,212,212)' xml:space='preserve'>│                                                                                        │</text>
-<text x='225' y='482' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='243' y='482' fill='rgb(108,231,206)' font-weight='bold' xml:space='preserve'>Keys screen</text>
-<text x='1026' y='482' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='225' y='500' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='500' fill='rgb(215,186,125)' xml:space='preserve'>a</text>
-<text x='369' y='500' fill='rgb(212,212,212)' xml:space='preserve'>add key                                                                  │</text>
-<text x='225' y='518' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='518' fill='rgb(215,186,125)' xml:space='preserve'>e</text>
-<text x='369' y='518' fill='rgb(212,212,212)' xml:space='preserve'>edit keyslot                                                             │</text>
-<text x='225' y='536' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='536' fill='rgb(215,186,125)' xml:space='preserve'>r</text>
-<text x='369' y='536' fill='rgb(212,212,212)' xml:space='preserve'>remove key                                                               │</text>
-<text x='225' y='554' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='554' fill='rgb(215,186,125)' xml:space='preserve'>b</text>
-<text x='369' y='554' fill='rgb(212,212,212)' xml:space='preserve'>backup header                                                            │</text>
-<text x='225' y='572' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='261' y='572' fill='rgb(215,186,125)' xml:space='preserve'>w</text>
-<text x='369' y='572' fill='rgb(212,212,212)' xml:space='preserve'>wipe all keys                                                            │</text>
-<text x='225' y='590' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='243' y='590' fill='rgb(128,128,128)' xml:space='preserve'>Esc close · j/k scroll</text>
-<text x='1026' y='590' fill='rgb(212,212,212)' xml:space='preserve'>│</text>
-<text x='225' y='608' fill='rgb(212,212,212)' xml:space='preserve'>└────────────────────────────────────────────────────────────────────────────────────────┘</text>
+<rect x='228.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='44.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='243.00' y='50.00' fill='rgb(212,212,212)' textLength='72.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Commands</text>
+<rect x='324.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='327.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='333.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='336.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='342.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='345.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='351.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='354.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='360.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='363.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='369.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='372.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='378.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='381.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='387.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='390.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='396.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='399.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='405.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='408.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='414.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='417.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='423.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='426.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='432.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='435.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='441.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='444.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='450.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='453.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='459.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='462.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='468.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='471.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='477.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='480.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='486.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='489.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='495.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='498.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='504.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='507.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='513.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='516.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='522.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='525.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='531.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='534.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='540.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='543.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='549.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='552.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='558.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='561.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='567.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='570.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='576.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='579.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='585.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='588.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='594.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='597.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='603.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='606.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='612.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='615.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='621.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='624.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='630.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='633.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='639.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='642.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='648.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='651.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='657.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='660.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='666.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='669.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='675.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='678.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='684.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='687.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='693.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='696.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='702.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='705.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='711.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='714.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='720.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='723.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='729.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='732.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='738.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='741.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='747.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='750.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='756.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='759.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='765.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='768.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='774.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='777.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='783.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='786.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='792.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='795.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='801.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='804.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='810.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='813.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='819.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='822.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='828.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='831.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='837.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='840.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='846.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='849.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='855.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='858.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='864.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='867.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='873.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='876.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='882.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='885.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='891.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='894.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='900.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='903.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='909.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='912.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='918.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='921.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='927.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='930.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='936.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='939.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='945.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='948.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='954.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='957.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='963.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='966.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='972.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='975.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='981.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='984.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='990.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='993.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='999.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1002.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1008.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1011.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1017.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1020.75' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1026.00' y='44.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='44.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='54.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='62.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='243.00' y='68.00' fill='rgb(108,231,206)' font-weight='bold' textLength='90.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Navigation</text>
+<rect x='1029.75' y='54.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='62.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='72.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='80.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='86.00' fill='rgb(215,186,125)' textLength='72.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>↑↓ / j k</text>
+<text x='369.00' y='86.00' fill='rgb(212,212,212)' textLength='36.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>move</text>
+<rect x='1029.75' y='72.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='80.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='90.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='98.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='104.00' fill='rgb(215,186,125)' textLength='45.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Enter</text>
+<text x='369.00' y='104.00' fill='rgb(212,212,212)' textLength='63.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>actions</text>
+<rect x='1029.75' y='90.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='98.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='108.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='116.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='122.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>/</text>
+<text x='369.00' y='122.00' fill='rgb(212,212,212)' textLength='54.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>filter</text>
+<rect x='1029.75' y='108.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='116.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='126.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='134.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='140.00' fill='rgb(215,186,125)' textLength='45.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>S / R</text>
+<text x='369.00' y='140.00' fill='rgb(212,212,212)' textLength='126.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>sort / reverse</text>
+<rect x='1029.75' y='126.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='134.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='144.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='152.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='158.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>r</text>
+<text x='369.00' y='158.00' fill='rgb(212,212,212)' textLength='63.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>refresh</text>
+<rect x='1029.75' y='144.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='152.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='162.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='170.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='176.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>q</text>
+<text x='369.00' y='176.00' fill='rgb(212,212,212)' textLength='36.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>quit</text>
+<rect x='1029.75' y='162.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='170.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='180.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='188.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='180.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='188.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='198.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='206.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='243.00' y='212.00' fill='rgb(108,231,206)' font-weight='bold' textLength='126.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Volume actions</text>
+<rect x='1029.75' y='198.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='206.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='216.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='224.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='230.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>i</text>
+<text x='369.00' y='230.00' fill='rgb(212,212,212)' textLength='63.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>inspect</text>
+<rect x='1029.75' y='216.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='224.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='234.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='242.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='248.00' fill='rgb(215,186,125)' textLength='45.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>u / o</text>
+<text x='369.00' y='248.00' fill='rgb(212,212,212)' textLength='153.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>unlock (crypttab)</text>
+<rect x='1029.75' y='234.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='242.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='252.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='260.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='266.00' fill='rgb(215,186,125)' textLength='45.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>U / O</text>
+<text x='369.00' y='266.00' fill='rgb(212,212,212)' textLength='171.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>unlock with options</text>
+<rect x='1029.75' y='252.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='260.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='270.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='278.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='284.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>l</text>
+<text x='369.00' y='284.00' fill='rgb(212,212,212)' textLength='36.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>lock</text>
+<rect x='1029.75' y='270.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='278.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='288.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='296.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='302.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>K</text>
+<text x='369.00' y='302.00' fill='rgb(212,212,212)' textLength='99.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>manage keys</text>
+<rect x='1029.75' y='288.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='296.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='306.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='314.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='320.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>p</text>
+<text x='369.00' y='320.00' fill='rgb(212,212,212)' textLength='90.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>change key</text>
+<rect x='1029.75' y='306.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='314.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='324.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='332.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='338.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>b</text>
+<text x='369.00' y='338.00' fill='rgb(212,212,212)' textLength='117.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>backup header</text>
+<rect x='1029.75' y='324.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='332.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='342.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='350.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='342.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='350.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='360.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='368.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='243.00' y='374.00' fill='rgb(108,231,206)' font-weight='bold' textLength='126.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Global actions</text>
+<rect x='1029.75' y='360.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='368.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='378.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='386.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='392.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>c</text>
+<text x='369.00' y='392.00' fill='rgb(212,212,212)' textLength='135.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>crypttab editor</text>
+<rect x='1029.75' y='378.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='386.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='396.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='404.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='410.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>f</text>
+<text x='369.00' y='410.00' fill='rgb(212,212,212)' textLength='153.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>format new volume</text>
+<rect x='1029.75' y='396.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='404.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='414.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='422.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='428.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>,</text>
+<text x='369.00' y='428.00' fill='rgb(212,212,212)' textLength='72.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>settings</text>
+<rect x='1029.75' y='414.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='422.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='432.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='440.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='446.00' fill='rgb(215,186,125)' textLength='90.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>h / F1 / ?</text>
+<text x='369.00' y='446.00' fill='rgb(212,212,212)' textLength='81.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>this help</text>
+<rect x='1029.75' y='432.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='440.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='450.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='458.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='450.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='458.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='468.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='476.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='243.00' y='482.00' fill='rgb(108,231,206)' font-weight='bold' textLength='99.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Keys screen</text>
+<rect x='1029.75' y='468.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='476.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='486.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='494.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='500.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>a</text>
+<text x='369.00' y='500.00' fill='rgb(212,212,212)' textLength='63.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>add key</text>
+<rect x='1029.75' y='486.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='494.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='504.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='512.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='518.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>e</text>
+<text x='369.00' y='518.00' fill='rgb(212,212,212)' textLength='108.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>edit keyslot</text>
+<rect x='1029.75' y='504.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='512.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='522.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='530.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='536.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>r</text>
+<text x='369.00' y='536.00' fill='rgb(212,212,212)' textLength='90.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>remove key</text>
+<rect x='1029.75' y='522.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='530.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='540.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='548.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='554.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>b</text>
+<text x='369.00' y='554.00' fill='rgb(212,212,212)' textLength='117.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>backup header</text>
+<rect x='1029.75' y='540.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='548.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='558.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='566.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='261.00' y='572.00' fill='rgb(215,186,125)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>w</text>
+<text x='369.00' y='572.00' fill='rgb(212,212,212)' textLength='117.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>wipe all keys</text>
+<rect x='1029.75' y='558.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='566.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='576.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='584.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='243.00' y='590.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Esc close · j/k scroll</text>
+<rect x='1029.75' y='576.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='584.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='228.75' y='594.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<rect x='234.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='237.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='243.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='246.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='252.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='255.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='261.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='264.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='270.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='273.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='279.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='282.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='288.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='291.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='297.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='300.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='306.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='309.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='315.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='318.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='324.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='327.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='333.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='336.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='342.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='345.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='351.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='354.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='360.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='363.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='369.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='372.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='378.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='381.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='387.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='390.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='396.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='399.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='405.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='408.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='414.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='417.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='423.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='426.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='432.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='435.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='441.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='444.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='450.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='453.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='459.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='462.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='468.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='471.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='477.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='480.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='486.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='489.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='495.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='498.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='504.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='507.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='513.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='516.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='522.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='525.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='531.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='534.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='540.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='543.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='549.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='552.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='558.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='561.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='567.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='570.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='576.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='579.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='585.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='588.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='594.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='597.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='603.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='606.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='612.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='615.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='621.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='624.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='630.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='633.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='639.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='642.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='648.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='651.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='657.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='660.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='666.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='669.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='675.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='678.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='684.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='687.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='693.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='696.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='702.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='705.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='711.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='714.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='720.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='723.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='729.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='732.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='738.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='741.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='747.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='750.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='756.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='759.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='765.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='768.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='774.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='777.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='783.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='786.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='792.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='795.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='801.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='804.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='810.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='813.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='819.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='822.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='828.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='831.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='837.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='840.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='846.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='849.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='855.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='858.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='864.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='867.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='873.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='876.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='882.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='885.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='891.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='894.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='900.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='903.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='909.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='912.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='918.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='921.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='927.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='930.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='936.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='939.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='945.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='948.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='954.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='957.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='963.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='966.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='972.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='975.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='981.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='984.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='990.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='993.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='999.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1002.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1008.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1011.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1017.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1020.75' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1026.00' y='602.25' width='5.25' height='1.50' fill='rgb(212,212,212)'/>
+<rect x='1029.75' y='594.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 </g>
 </svg>

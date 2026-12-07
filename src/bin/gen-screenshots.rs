@@ -140,7 +140,7 @@ fn render_screen(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer 
     terminal.backend().buffer().clone()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Rgb(u8, u8, u8);
 
 fn color_to_rgb(color: Color, fg: bool) -> Rgb {
@@ -205,20 +205,204 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
 }
+
+// One terminal cell in SVG user units. Text runs are forced onto this grid
+// with textLength, and box-drawing characters are drawn as rectangles, so the
+// table borders line up regardless of the viewer's font.
+const CELL_W: f64 = 9.0;
+const CELL_H: f64 = 18.0;
+const FONT_SIZE: f64 = 14.0;
+const BASELINE: f64 = 14.0;
+
+fn single_char(symbol: &str) -> Option<char> {
+    let mut chars = symbol.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => Some(c),
+        _ => None,
+    }
+}
+
+/// Line segments of a box-drawing character, in cell-relative directions.
+#[derive(Clone, Copy, Default)]
+struct LineDirs {
+    left: bool,
+    right: bool,
+    up: bool,
+    down: bool,
+    heavy: bool,
+}
+
+fn box_dirs(c: char) -> Option<LineDirs> {
+    let light = |left, right, up, down| {
+        Some(LineDirs {
+            left,
+            right,
+            up,
+            down,
+            heavy: false,
+        })
+    };
+    let heavy = |left, right, up, down| {
+        Some(LineDirs {
+            left,
+            right,
+            up,
+            down,
+            heavy: true,
+        })
+    };
+    match c {
+        // light
+        '─' | '┄' | '┈' | '╌' | '╍' => light(true, true, false, false),
+        '│' | '┆' | '┊' | '╎' | '╏' => light(false, false, true, true),
+        '┌' => light(false, true, false, true),
+        '┐' => light(true, false, false, true),
+        '└' => light(false, true, true, false),
+        '┘' => light(true, false, true, false),
+        '├' => light(false, true, true, true),
+        '┤' => light(true, false, true, true),
+        '┬' => light(true, true, false, true),
+        '┴' => light(true, true, true, false),
+        '┼' => light(true, true, true, true),
+        // rounded
+        '╭' => light(false, true, false, true),
+        '╮' => light(true, false, false, true),
+        '╰' => light(false, true, true, false),
+        '╯' => light(true, false, true, false),
+        // heavy
+        '━' => heavy(true, true, false, false),
+        '┃' => heavy(false, false, true, true),
+        '┏' => heavy(false, true, false, true),
+        '┓' => heavy(true, false, false, true),
+        '┗' => heavy(false, true, true, false),
+        '┛' => heavy(true, false, true, false),
+        '┣' => heavy(false, true, true, true),
+        '┫' => heavy(true, false, true, true),
+        '┳' => heavy(true, true, false, true),
+        '┻' => heavy(true, true, true, false),
+        '╋' => heavy(true, true, true, true),
+        // double (drawn as single lines so they stay straight)
+        '═' => light(true, true, false, false),
+        '║' => light(false, false, true, true),
+        '╔' => light(false, true, false, true),
+        '╗' => light(true, false, false, true),
+        '╚' => light(false, true, true, false),
+        '╝' => light(true, false, true, false),
+        '╠' => light(false, true, true, true),
+        '╣' => light(true, false, true, true),
+        '╦' => light(true, true, false, true),
+        '╩' => light(true, true, true, false),
+        '╬' => light(true, true, true, true),
+        // half lines
+        '╴' => light(true, false, false, false),
+        '╵' => light(false, false, true, false),
+        '╶' => light(false, true, false, false),
+        '╷' => light(false, false, false, true),
+        '╸' => heavy(true, false, false, false),
+        '╹' => heavy(false, false, true, false),
+        '╺' => heavy(false, true, false, false),
+        '╻' => heavy(false, false, false, true),
+        _ => None,
+    }
+}
+
+/// Block-element coverage: (x, y, width, height, opacity) in cell fractions.
+fn block_shape(c: char) -> Option<(f64, f64, f64, f64, f64)> {
+    match c {
+        '█' => Some((0.0, 0.0, 1.0, 1.0, 1.0)),
+        '▀' => Some((0.0, 0.0, 1.0, 0.5, 1.0)),
+        '▄' => Some((0.0, 0.5, 1.0, 0.5, 1.0)),
+        '▌' => Some((0.0, 0.0, 0.5, 1.0, 1.0)),
+        '▐' => Some((0.5, 0.0, 0.5, 1.0, 1.0)),
+        '░' => Some((0.0, 0.0, 1.0, 1.0, 0.25)),
+        '▒' => Some((0.0, 0.0, 1.0, 1.0, 0.45)),
+        '▓' => Some((0.0, 0.0, 1.0, 1.0, 0.7)),
+        _ => None,
+    }
+}
+
+fn is_shape_char(c: char) -> bool {
+    box_dirs(c).is_some() || block_shape(c).is_some()
+}
+
+fn push_rect(out: &mut String, x: f64, y: f64, w: f64, h: f64, color: Rgb, opacity: f64) {
+    let alpha = if opacity < 1.0 {
+        format!(" fill-opacity='{opacity:.2}'")
+    } else {
+        String::new()
+    };
+    out.push_str(&format!(
+        "<rect x='{x:.2}' y='{y:.2}' width='{w:.2}' height='{h:.2}' fill='rgb({},{},{})'{alpha}/>\n",
+        color.0, color.1, color.2
+    ));
+}
+
+/// Draw box/block characters as geometry. Returns false for ordinary glyphs.
+fn draw_shape(out: &mut String, x: u16, y: u16, c: char, color: Rgb) -> bool {
+    let x0 = f64::from(x) * CELL_W;
+    let y0 = f64::from(y) * CELL_H;
+    if let Some((fx, fy, fw, fh, opacity)) = block_shape(c) {
+        push_rect(
+            out,
+            x0 + fx * CELL_W,
+            y0 + fy * CELL_H,
+            fw * CELL_W,
+            fh * CELL_H,
+            color,
+            opacity,
+        );
+        return true;
+    }
+    let Some(dirs) = box_dirs(c) else {
+        return false;
+    };
+    let cx = x0 + CELL_W / 2.0;
+    let cy = y0 + CELL_H / 2.0;
+    let thickness = if dirs.heavy { 2.6 } else { 1.5 };
+    let half = thickness / 2.0;
+    if dirs.left {
+        push_rect(out, x0, cy - half, cx + half - x0, thickness, color, 1.0);
+    }
+    if dirs.right {
+        push_rect(
+            out,
+            cx - half,
+            cy - half,
+            x0 + CELL_W - (cx - half),
+            thickness,
+            color,
+            1.0,
+        );
+    }
+    if dirs.up {
+        push_rect(out, cx - half, y0, thickness, cy + half - y0, color, 1.0);
+    }
+    if dirs.down {
+        push_rect(
+            out,
+            cx - half,
+            cy - half,
+            thickness,
+            y0 + CELL_H - (cy - half),
+            color,
+            1.0,
+        );
+    }
+    true
+}
+
 fn buffer_to_svg(buf: &ratatui::buffer::Buffer) -> String {
     let area = buf.area;
-    let cell_w = 9;
-    let cell_h = 18;
-    let width = area.width as usize * cell_w;
-    let height = area.height as usize * cell_h;
+    let width = f64::from(area.width) * CELL_W;
+    let height = f64::from(area.height) * CELL_H;
     let mut out = String::new();
     out.push_str(&format!(
         "<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='{height}' viewBox='0 0 {width} {height}'>\n"
     ));
+    out.push_str("<rect width='100%' height='100%' fill='rgb(30,30,30)'/>\n");
     out.push_str(&format!(
-        "<rect width='100%' height='100%' fill='rgb(30,30,30)'/>\n"
+        "<g font-family='DejaVu Sans Mono, monospace' font-size='{FONT_SIZE}'>\n"
     ));
-    out.push_str("<g font-family='DejaVu Sans Mono, monospace' font-size='14'>\n");
 
     // Background rectangles per cell (only non-default).
     for y in 0..area.height {
@@ -227,9 +411,9 @@ fn buffer_to_svg(buf: &ratatui::buffer::Buffer) -> String {
             let (_fg, bg) = cell_colors(cell);
             if bg.0 != 30 || bg.1 != 30 || bg.2 != 30 {
                 out.push_str(&format!(
-                    "<rect x='{}' y='{}' width='{cell_w}' height='{cell_h}' fill='rgb({},{},{})'/>\n",
-                    x as usize * cell_w,
-                    y as usize * cell_h,
+                    "<rect x='{:.2}' y='{:.2}' width='{CELL_W}' height='{CELL_H}' fill='rgb({},{},{})'/>\n",
+                    f64::from(x) * CELL_W,
+                    f64::from(y) * CELL_H,
                     bg.0,
                     bg.1,
                     bg.2
@@ -238,55 +422,49 @@ fn buffer_to_svg(buf: &ratatui::buffer::Buffer) -> String {
         }
     }
 
-    // Text runs.
+    // Foreground: box/block characters as geometry, everything else as text
+    // runs pinned to the cell grid.
     for y in 0..area.height {
         let mut x = 0u16;
         while x < area.width {
             let cell = &buf[(x, y)];
-            let sym = cell.symbol();
-            if sym == " " {
+            let (fg, bg) = cell_colors(cell);
+            let style = cell.modifier;
+            let symbol = cell.symbol();
+
+            if let Some(c) = single_char(symbol) {
+                if draw_shape(&mut out, x, y, c, fg) {
+                    x += 1;
+                    continue;
+                }
+            }
+            if symbol == " " {
                 x += 1;
                 continue;
             }
-            let (fg, _bg) = cell_colors(cell);
-            let style = cell.modifier;
+
+            let start = x;
             let mut text = String::new();
-            let start_x = x;
-            // Coalesce same-style run.
-            loop {
-                let c = &buf[(x, y)];
-                let (cfg, _cbg) = cell_colors(c);
-                if cfg.0 != fg.0 || cfg.1 != fg.1 || cfg.2 != fg.2 || c.modifier != style {
+            while x < area.width {
+                let next = &buf[(x, y)];
+                let (nfg, nbg) = cell_colors(next);
+                if nfg != fg || nbg != bg || next.modifier != style {
                     break;
                 }
-                let s = c.symbol();
-                text.push_str(s);
+                let next_symbol = next.symbol();
+                if single_char(next_symbol).is_some_and(is_shape_char) {
+                    break;
+                }
+                text.push_str(next_symbol);
                 x += 1;
-                if x >= area.width {
-                    break;
-                }
-                // stop coalescing at spaces followed by different style? keep simple
-                if s == " " {
-                    // peek ahead: if next is also space with same style keep going, else break
-                    if x < area.width {
-                        let next = &buf[(x, y)];
-                        let (nfg, _) = cell_colors(next);
-                        if nfg.0 == fg.0
-                            && nfg.1 == fg.1
-                            && nfg.2 == fg.2
-                            && next.modifier == style
-                            && next.symbol() == " "
-                        {
-                            continue;
-                        }
-                        // include trailing spaces? trim end
-                    }
-                }
             }
-            let trimmed = text.trim_end_matches(' ').to_string();
+
+            let trimmed = text.trim_end();
             if trimmed.is_empty() {
                 continue;
             }
+            let trimmed_cells = text.chars().count() - trimmed.chars().count();
+            let cells = usize::from(x - start) - trimmed_cells;
             let weight = if style.contains(Modifier::BOLD) {
                 " font-weight='bold'"
             } else {
@@ -298,13 +476,14 @@ fn buffer_to_svg(buf: &ratatui::buffer::Buffer) -> String {
                 ""
             };
             out.push_str(&format!(
-                "<text x='{}' y='{}' fill='rgb({},{},{})'{weight}{opacity} xml:space='preserve'>{}</text>\n",
-                start_x as usize * cell_w,
-                y as usize * cell_h + 14,
+                "<text x='{:.2}' y='{:.2}' fill='rgb({},{},{})'{weight}{opacity} textLength='{:.2}' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>{}</text>\n",
+                f64::from(start) * CELL_W,
+                f64::from(y) * CELL_H + BASELINE,
                 fg.0,
                 fg.1,
                 fg.2,
-                xml_escape(&trimmed)
+                cells as f64 * CELL_W,
+                xml_escape(trimmed)
             ));
         }
     }
