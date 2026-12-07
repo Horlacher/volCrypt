@@ -432,6 +432,24 @@ pub struct App<'a> {
     pub crypttab_path: PathBuf,
 }
 
+
+fn command_message_text(command: &str, output: &crate::backend::CommandOutput) -> String {
+    let body = if output.success {
+        output.stdout.trim()
+    } else {
+        let err = output.stderr.trim();
+        if err.is_empty() {
+            output.stdout.trim()
+        } else {
+            err
+        }
+    };
+    if body.is_empty() {
+        format!("$ {command}")
+    } else {
+        format!("$ {command}\n\n{body}")
+    }
+}
 impl<'a> App<'a> {
     pub fn new(ctx: &'a Context<'a>) -> Self {
         Self {
@@ -2031,17 +2049,13 @@ impl<'a> App<'a> {
         output: &crate::backend::CommandOutput,
     ) -> Result<Option<Screen>> {
         self.refresh();
-        if output.success {
-            Ok(Some(self.message(
-                format!("{title} ok"),
-                format!("{command}\n{}", output.stdout.trim()),
-            )))
+        let text = command_message_text(command, output);
+        let label = if output.success {
+            format!("{title} ok")
         } else {
-            Ok(Some(self.message(
-                format!("{title} failed"),
-                format!("{command}\n{}", output.stderr.trim()),
-            )))
-        }
+            format!("{title} failed")
+        };
+        Ok(Some(self.message(label, text)))
     }
 
     fn run_confirmed(&mut self, action: ConfirmAction, typed: &str) -> Result<Screen> {
@@ -2092,12 +2106,8 @@ impl<'a> App<'a> {
                 let output = plan.run(self.ctx.runner);
                 self.refresh();
                 Ok(self.message(
-                    if output.success {
-                        "wipe ok"
-                    } else {
-                        "wipe failed"
-                    },
-                    format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
+                    if output.success { "wipe ok" } else { "wipe failed" },
+                    command_message_text(&plan.shell_line(), &output),
                 ))
             }
             ConfirmAction::RestoreHeader { device, input } => {
@@ -2113,7 +2123,7 @@ impl<'a> App<'a> {
                     } else {
                         "restore failed"
                     },
-                    format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
+                    command_message_text(&plan.shell_line(), &output),
                 ))
             }
             ConfirmAction::RunPlan {
@@ -2137,7 +2147,7 @@ impl<'a> App<'a> {
                     } else {
                         format!("{title} failed")
                     },
-                    format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
+                    command_message_text(&plan.shell_line(), &output),
                 ))
             }
             ConfirmAction::Mount { target } => {
@@ -2148,12 +2158,8 @@ impl<'a> App<'a> {
                 let output = plan.run(self.ctx.runner);
                 self.refresh();
                 Ok(self.message(
-                    if output.success {
-                        "mount ok"
-                    } else {
-                        "mount failed"
-                    },
-                    format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
+                    if output.success { "mount ok" } else { "mount failed" },
+                    command_message_text(&plan.shell_line(), &output),
                 ))
             }
             ConfirmAction::Format { options } => {
@@ -2171,7 +2177,7 @@ impl<'a> App<'a> {
                 if !output.success {
                     return Ok(self.message(
                         "format failed",
-                        format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
+                        command_message_text(&plan.shell_line(), &output),
                     ));
                 }
                 let name = options

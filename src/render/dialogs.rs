@@ -326,14 +326,26 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
 fn render_message(frame: &mut Frame, app: &App, title: &str, text: &str) {
     let area = centered_area(frame.area(), 70, 45);
     frame.render_widget(Clear, area);
-    let lines = vec![
-        Line::from(text.to_string()),
-        Line::from(""),
-        Line::from(Span::styled(
-            " press any key to continue",
-            colored(app, Color::DarkGray),
-        )),
-    ];
+    let mut lines: Vec<Line> = text
+        .lines()
+        .map(|line| {
+            if line.starts_with("$ ") {
+                Line::from(Span::styled(line.to_string(), colored(app, Color::DarkGray)))
+            } else if line.starts_with("error:") {
+                Line::from(Span::styled(line.to_string(), colored(app, Color::Red)))
+            } else {
+                Line::from(line.to_string())
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        " press any key to continue",
+        colored(app, Color::DarkGray),
+    )));
     frame.render_widget(
         Paragraph::new(lines)
             .block(popup_block(title))
