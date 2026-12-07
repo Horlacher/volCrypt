@@ -1,0 +1,55 @@
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Rust target triple"
+        required: true
+        default: "x86_64-unknown-linux-gnu"
+      profile:
+        description: "Cargo profile (release or dev)"
+        required: true
+        default: "release"
+        type: choice
+        options:
+          - release
+          - dev
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ inputs.target }}-${{ inputs.profile }}
+
+      - name: Build
+        run: |
+          if [ "${{ inputs.profile }}" = "release" ]; then
+            cargo build --release --target "${{ inputs.target }}"
+            echo "BINARY_PATH=target/${{ inputs.target }}/release/volcrypt" >> "$GITHUB_ENV"
+          else
+            cargo build --target "${{ inputs.target }}"
+            echo "BINARY_PATH=target/${{ inputs.target }}/debug/volcrypt" >> "$GITHUB_ENV"
+          fi
+
+      - name: Artifact metadata
+        id: meta
+        run: echo "short_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: volcrypt-${{ steps.meta.outputs.short_sha }}-${{ inputs.target }}
+          path: ${{ env.BINARY_PATH }}
+          if-no-files-found: error
