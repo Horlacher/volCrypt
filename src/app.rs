@@ -41,6 +41,7 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
         app.filter = filter;
     }
     app.refresh();
+    maybe_show_unprivileged_empty_warning(&mut app, current_user_is_root());
     loop {
         guard
             .terminal
@@ -52,6 +53,30 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether the current effective user is root.
+fn current_user_is_root() -> bool {
+    // SAFETY: `geteuid` has no preconditions and does not mutate process state.
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// Show startup guidance when an unprivileged session has no visible data.
+fn maybe_show_unprivileged_empty_warning(app: &mut App<'_>, running_as_root: bool) {
+    if running_as_root || !app.devices.is_empty() || !matches!(app.screen, Screen::Main) {
+        return;
+    }
+
+    app.screen = Screen::Message {
+        title: "not running as root".into(),
+        text: concat!(
+            "No volumes or readable LUKS information could be found.\n\n",
+            "If you expected encrypted volumes or crypttab entries, you may need root or ",
+            "equivalent permissions.\nRe-run with `sudo volcrypt`, or check `--crypttab`."
+        )
+        .into(),
+        next: Some(Box::new(Screen::Main)),
+    };
 }
 
 struct TerminalGuard {
@@ -2933,6 +2958,39 @@ mod tests {
         app.screen = app.navigate(&current, Screen::Back);
         assert!(matches!(app.screen, Screen::Main));
         assert!(app.back_stack.is_empty());
+    }
+
+    #[test]
+    fn unprivileged_empty_tui_shows_privilege_hint() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+
+        maybe_show_unprivileged_empty_warning(&mut app, false);
+
+        let Screen::Message { title, text, .. } = app.screen else {
+            panic!("expected warning message");
+        };
+        assert_eq!(title, "not running as root");
+        assert!(text.contains("root or equivalent permissions"), "{text}");
+        assert!(text.contains("\nRe-run with `sudo volcrypt`"), "{text}");
+        assert!(text.contains("--crypttab"), "{text}");
+    }
+
+    #[test]
+    fn privilege_hint_requires_non_root_and_no_visible_info() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+
+        maybe_show_unprivileged_empty_warning(&mut app, true);
+        assert!(matches!(app.screen, Screen::Main));
+
+        app.devices = vec![test_device(None)];
+        maybe_show_unprivileged_empty_warning(&mut app, false);
+        assert!(matches!(app.screen, Screen::Main));
     }
 
     #[test]

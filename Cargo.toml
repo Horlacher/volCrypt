@@ -10,6 +10,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 crossterm = "0.28"
+libc = "0.2"
 ratatui = "0.29"
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
