@@ -20,6 +20,10 @@ keys, or edit the table — without retyping device paths every time.
 - **Safety first**: mutating commands are previewed with `--dry-run`; key add is
   verify → add → verify; remove/wipe/restore require explicit confirmation;
   crypttab edits are backed up before saving.
+- **Crypttab keyfiles**: key file `-` means no key file. The crypttab entry form
+  can optionally generate a random keyfile in `/etc/luks-keys`, add a verified
+  extra LUKS key slot authorized by an existing key, and link that keyfile; the
+  crypttab change still needs saving.
 - **Scripts stay**: the original `luksList`, `luksInspect`, `luksOpen`,
   `luksClose` shell scripts remain shipped and unchanged as the stable
   automation API.

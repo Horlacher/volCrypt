@@ -324,6 +324,16 @@ pub enum ConfirmAction {
         token: String,
         secrets: Vec<std::sync::Arc<SecretFile>>,
     },
+    CreateCrypttabKeyfile {
+        name: String,
+        device: String,
+        keyslot_device: String,
+        keyfile: PathBuf,
+        options: Vec<String>,
+        original: Option<String>,
+        existing_key: PathBuf,
+        secrets: Vec<std::sync::Arc<SecretFile>>,
+    },
     Wipe {
         device: String,
     },
@@ -1290,46 +1300,50 @@ impl<'a> App<'a> {
                 .find(name)
                 .cloned()
         });
-        Screen::Form(Form::new(
-            match &existing {
-                Some(entry) => format!("Edit {}", entry.name),
-                None => "Add crypttab entry".into(),
-            },
-            FormPurpose::CrypttabEntry {
-                original: existing.as_ref().map(|entry| entry.name.clone()),
-            },
-            vec![
-                FormField::text(
-                    "name",
-                    existing
-                        .as_ref()
-                        .map(|e| e.name.clone())
-                        .unwrap_or_default(),
-                ),
-                FormField::text(
-                    "device",
-                    existing
-                        .as_ref()
-                        .map(|e| e.device.clone())
-                        .unwrap_or_default(),
-                ),
-                FormField::text(
-                    "key file",
-                    existing
-                        .as_ref()
-                        .map(|e| e.keyfile.clone())
-                        .unwrap_or_else(|| "-".into()),
-                )
-                .with_browse(Browse::OpenFile),
-                FormField::text(
-                    "options",
-                    existing
-                        .as_ref()
-                        .map(|e| e.options.join(","))
-                        .unwrap_or_default(),
-                ),
-            ],
-        ))
+        Screen::Form(
+            Form::new(
+                match &existing {
+                    Some(entry) => format!("Edit {}", entry.name),
+                    None => "Add crypttab entry".into(),
+                },
+                FormPurpose::CrypttabEntry {
+                    original: existing.as_ref().map(|entry| entry.name.clone()),
+                },
+                vec![
+                    FormField::text(
+                        "name",
+                        existing
+                            .as_ref()
+                            .map(|e| e.name.clone())
+                            .unwrap_or_default(),
+                    ),
+                    FormField::text(
+                        "device",
+                        existing
+                            .as_ref()
+                            .map(|e| e.device.clone())
+                            .unwrap_or_default(),
+                    ),
+                    FormField::text(
+                        "key file",
+                        existing
+                            .as_ref()
+                            .map(|e| e.keyfile.clone())
+                            .unwrap_or_else(|| "-".into()),
+                    )
+                    .with_browse(Browse::OpenFile),
+                    FormField::text(
+                        "options",
+                        existing
+                            .as_ref()
+                            .map(|e| e.options.join(","))
+                            .unwrap_or_default(),
+                    ),
+                    crypttab_create_keyfile_field(),
+                ],
+            )
+            .with_note(CRYPTTAB_KEYFILE_NOTE),
+        )
     }
 
     /// Edit the crypttab entry of the selected volume, or create one prefilled
@@ -1338,22 +1352,26 @@ impl<'a> App<'a> {
         if let Some(entry) = &device.crypttab {
             return self.crypttab_form(Some(entry.name.clone()));
         }
-        Screen::Form(Form::new(
-            format!("Add crypttab entry for {}", device.name),
-            FormPurpose::CrypttabEntry { original: None },
-            vec![
-                FormField::text("name", device.name.clone()),
-                FormField::text(
-                    "device",
-                    device
-                        .device_path
-                        .clone()
-                        .unwrap_or_else(|| device.key.clone()),
-                ),
-                FormField::text("key file", "-").with_browse(Browse::OpenFile),
-                FormField::text("options", "luks"),
-            ],
-        ))
+        Screen::Form(
+            Form::new(
+                format!("Add crypttab entry for {}", device.name),
+                FormPurpose::CrypttabEntry { original: None },
+                vec![
+                    FormField::text("name", device.name.clone()),
+                    FormField::text(
+                        "device",
+                        device
+                            .device_path
+                            .clone()
+                            .unwrap_or_else(|| device.key.clone()),
+                    ),
+                    FormField::text("key file", "-").with_browse(Browse::OpenFile),
+                    FormField::text("options", "luks"),
+                    crypttab_create_keyfile_field(),
+                ],
+            )
+            .with_note(CRYPTTAB_KEYFILE_NOTE),
+        )
     }
 
     fn edit_crypttab(&self) -> Result<Option<Screen>> {
@@ -1584,24 +1602,9 @@ impl<'a> App<'a> {
                     .unwrap_or_else(|| form.fields.len().saturating_sub(1));
                 form.cursor = field_len(form);
             }
-            KeyCode::Left if focused_is_choice => {
-                if let Some(field) = form.fields.get_mut(form.focus) {
-                    field.cycle_choice(false);
-                }
-                sync_key_form(form);
-            }
-            KeyCode::Right if focused_is_choice => {
-                if let Some(field) = form.fields.get_mut(form.focus) {
-                    field.cycle_choice(true);
-                }
-                sync_key_form(form);
-            }
-            KeyCode::Char(' ') if focused_is_choice => {
-                if let Some(field) = form.fields.get_mut(form.focus) {
-                    field.cycle_choice(true);
-                }
-                sync_key_form(form);
-            }
+            KeyCode::Left if focused_is_choice => cycle_form_choice(form, false),
+            KeyCode::Right if focused_is_choice => cycle_form_choice(form, true),
+            KeyCode::Char(' ') if focused_is_choice => cycle_form_choice(form, true),
             KeyCode::Backspace if !focused_is_choice => edit_field(form, |chars, cursor| {
                 if *cursor > 0 {
                     chars.remove(*cursor - 1);
@@ -1978,6 +1981,109 @@ impl<'a> App<'a> {
                 }))
             }
             FormPurpose::CrypttabEntry { original } => {
+                let name = form.value(0).trim().to_string();
+                let device = form.value(1).trim().to_string();
+                let keyfile_raw = form.value(2).trim().to_string();
+                let options = crate::crypttab::parse_options(form.value(3));
+                let create_keyfile =
+                    form.value_by_label(CREATE_KEYFILE_LABEL).trim() == CREATE_KEYFILE_YES;
+
+                if create_keyfile {
+                    if name.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("name is required".into()),
+                            ..form
+                        })));
+                    }
+                    if device.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("device is required".into()),
+                            ..form
+                        })));
+                    }
+
+                    let keyfile = if keyfile_disabled(&keyfile_raw) {
+                        available_generated_keyfile_path(&name)
+                    } else {
+                        PathBuf::from(keyfile_raw)
+                    };
+                    let existing_source = form.value_by_label("existing source");
+                    let existing_file = form
+                        .value_by_label("existing key file path")
+                        .trim()
+                        .to_string();
+                    let existing_pass = form.value_by_label("existing passphrase").to_string();
+
+                    if (existing_source == SOURCE_PASSPHRASE && !existing_file.is_empty())
+                        || (existing_source == SOURCE_KEY_FILE && !existing_pass.is_empty())
+                    {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some(
+                                "provide either a passphrase or a key file, not both".into(),
+                            ),
+                            ..form
+                        })));
+                    }
+
+                    let mut secrets = Vec::new();
+                    let existing_key = if is_key_file_source(existing_source) {
+                        if existing_file.is_empty() {
+                            return Ok(Some(Screen::Form(Form {
+                                error: Some("existing key file path is required".into()),
+                                ..form
+                            })));
+                        }
+                        PathBuf::from(existing_file)
+                    } else {
+                        if existing_pass.is_empty() {
+                            return Ok(Some(Screen::Form(Form {
+                                error: Some("existing passphrase is required".into()),
+                                ..form
+                            })));
+                        }
+                        let secret =
+                            std::sync::Arc::new(SecretFile::create(existing_pass.as_bytes())?);
+                        let path = secret.path().to_path_buf();
+                        secrets.push(secret);
+                        path
+                    };
+
+                    let ctx = self.context();
+                    let keyslot_device =
+                        crate::crypttab::resolve_device_spec(ctx.runner, ctx.fs, &device);
+                    let source_description = if is_key_file_source(existing_source) {
+                        "existing key file"
+                    } else {
+                        "existing passphrase"
+                    };
+                    let confirmation_text = format!(
+                        "Generate random keyfile: {}\n\
+                         Add new LUKS key slot on: {}\n\
+                         Link crypttab key file for '{name}': {}\n\
+                         Authorize with: {source_description}\n\
+                         Type 'create keyfile' to confirm.",
+                        keyfile.display(),
+                        keyslot_device,
+                        keyfile.display(),
+                    );
+
+                    return Ok(Some(Screen::Confirm {
+                        title: "Create keyfile + key slot".into(),
+                        text: confirmation_text,
+                        typed: String::new(),
+                        action: ConfirmAction::CreateCrypttabKeyfile {
+                            name,
+                            device,
+                            keyslot_device,
+                            keyfile,
+                            options,
+                            original,
+                            existing_key,
+                            secrets,
+                        },
+                    }));
+                }
+
                 let mut doc = match CrypttabDocument::read(&self.crypttab_path) {
                     Ok(doc) => doc,
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -1997,10 +2103,10 @@ impl<'a> App<'a> {
                     doc.remove(original);
                 }
                 doc.upsert(crate::model::CrypttabEntry {
-                    name: form.value(0).trim().to_string(),
-                    device: form.value(1).trim().to_string(),
-                    keyfile: form.value(2).trim().to_string(),
-                    options: crate::crypttab::parse_options(form.value(3)),
+                    name,
+                    device,
+                    keyfile: keyfile_raw,
+                    options,
                 });
                 Ok(Some(Screen::Crypttab {
                     doc,
@@ -2157,6 +2263,78 @@ impl<'a> App<'a> {
                     command_message_text(&plan.shell_line(), &output),
                 ))
             }
+            ConfirmAction::CreateCrypttabKeyfile {
+                name,
+                device,
+                keyslot_device,
+                keyfile,
+                options,
+                original,
+                existing_key,
+                secrets,
+            } => {
+                if typed.trim() != "create keyfile" {
+                    return Ok(self.message(
+                        "create keyfile cancelled",
+                        "confirmation text did not match",
+                    ));
+                }
+                let _secrets = secrets;
+                if let Err(err) = actions::create_random_keyfile(&keyfile) {
+                    return Ok(self.message(
+                        "create keyfile failed",
+                        format!("generating keyfile {}: {err}", keyfile.display()),
+                    ));
+                }
+
+                let steps = actions::add_key_steps(&keyslot_device, &existing_key, &keyfile, None);
+                for step in steps {
+                    let output = step.plan.run(self.ctx.runner);
+                    if !output.success {
+                        let rendered = command_message_text(&step.plan.shell_line(), &output);
+                        return Ok(self.message(
+                            "create keyfile failed",
+                            format!(
+                                "step '{}' failed\n{rendered}\n\
+                                 Generated keyfile {} remains; no crypttab change was made. \
+                                 Check existing LUKS key slots before retrying.",
+                                step.label,
+                                keyfile.display(),
+                            ),
+                        ));
+                    }
+                }
+
+                let mut doc = match CrypttabDocument::read(&self.crypttab_path) {
+                    Ok(doc) => doc,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        CrypttabDocument::default()
+                    }
+                    Err(err) => {
+                        return Ok(self.message(
+                            "create keyfile failed",
+                            format!(
+                                "keyfile {} and LUKS key slot were created, but crypttab cannot be read: {err}; no crypttab change was made",
+                                keyfile.display(),
+                            ),
+                        ));
+                    }
+                };
+                if let Some(original) = &original {
+                    doc.remove(original);
+                }
+                doc.upsert(crate::model::CrypttabEntry {
+                    name,
+                    device,
+                    keyfile: keyfile.to_string_lossy().into_owned(),
+                    options,
+                });
+                Ok(Screen::Crypttab {
+                    doc,
+                    selected: 0,
+                    dirty: true,
+                })
+            }
             ConfirmAction::Mount { target } => {
                 if typed.trim() != "mount" {
                     return Ok(self.message("not mounted", "confirmation text did not match"));
@@ -2287,6 +2465,68 @@ fn edit_field(form: &mut Form, edit: impl FnOnce(&mut Vec<char>, &mut usize)) {
 const SOURCE_PASSPHRASE: &str = "passphrase";
 const SOURCE_KEY_FILE: &str = "key file";
 
+const CREATE_KEYFILE_LABEL: &str = "create keyfile";
+const CREATE_KEYFILE_NO: &str = "no";
+const CREATE_KEYFILE_YES: &str = "yes";
+const LUKS_KEYS_DIR: &str = "/etc/luks-keys";
+const CRYPTTAB_KEYFILE_NOTE: &str = concat!(
+    "Key file '-' means no key file. ",
+    "Choose create keyfile: yes to generate a random keyfile in /etc/luks-keys, ",
+    "add a LUKS key slot, and link it here."
+);
+
+fn crypttab_create_keyfile_field() -> FormField {
+    FormField::choice(
+        CREATE_KEYFILE_LABEL,
+        vec![CREATE_KEYFILE_NO.into(), CREATE_KEYFILE_YES.into()],
+        0,
+    )
+}
+
+fn safe_keyfile_stem(name: &str) -> String {
+    let stem: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if stem.is_empty() || stem == "." || stem == ".." {
+        "luks".into()
+    } else {
+        stem
+    }
+}
+
+fn generated_keyfile_path(name: &str) -> PathBuf {
+    PathBuf::from(LUKS_KEYS_DIR).join(format!("{}.key", safe_keyfile_stem(name)))
+}
+
+fn available_generated_keyfile_path(name: &str) -> PathBuf {
+    let first = generated_keyfile_path(name);
+    if !first.exists() {
+        return first;
+    }
+    let dir = PathBuf::from(LUKS_KEYS_DIR);
+    let stem = safe_keyfile_stem(name);
+    for number in 1..1000 {
+        let candidate = dir.join(format!("{stem}-{number}.key"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    first
+}
+
+fn keyfile_disabled(value: &str) -> bool {
+    let value = value.trim();
+    value.is_empty() || value == "-" || value == "none" || value == "NONE"
+}
+
 fn source_choice(label: impl Into<String>, selected: &str) -> FormField {
     let choices = vec![SOURCE_PASSPHRASE.to_string(), SOURCE_KEY_FILE.to_string()];
     let idx = if selected == SOURCE_KEY_FILE { 1 } else { 0 };
@@ -2340,11 +2580,42 @@ fn preserve_fields(new_fields: &mut [FormField], old_fields: &[FormField]) {
     }
 }
 
-/// Rebuild key/passphrase form fields based on source selections, preserving
+fn cycle_form_choice(form: &mut Form, forward: bool) {
+    let is_crypttab = matches!(&form.purpose, FormPurpose::CrypttabEntry { .. });
+    let focused_create_keyfile = form
+        .fields
+        .get(form.focus)
+        .is_some_and(|field| field.label == CREATE_KEYFILE_LABEL);
+    let was_create_keyfile = form.value_by_label(CREATE_KEYFILE_LABEL) == CREATE_KEYFILE_YES;
+    if let Some(field) = form.fields.get_mut(form.focus) {
+        field.cycle_choice(forward);
+    }
+    sync_key_form(form);
+    if is_crypttab
+        && focused_create_keyfile
+        && was_create_keyfile
+        && form.value_by_label(CREATE_KEYFILE_LABEL) != CREATE_KEYFILE_YES
+    {
+        if let Some(field) = form
+            .fields
+            .iter_mut()
+            .find(|field| field.label == "key file")
+        {
+            field.value = "-".into();
+        }
+    }
+    form.cursor = field_len(form);
+}
+
+/// Rebuild dynamic form fields based on source/option selections, preserving
 /// values for fields that remain present.
 pub fn sync_key_form(form: &mut Form) {
     let old = form.fields.clone();
     let mut fields: Vec<FormField> = Vec::new();
+    let crypttab_create_keyfile = old
+        .iter()
+        .find(|field| field.label == CREATE_KEYFILE_LABEL)
+        .is_some_and(|field| field.value == CREATE_KEYFILE_YES);
     match &form.purpose {
         FormPurpose::Unlock { .. } => {
             let source = old
@@ -2448,12 +2719,65 @@ pub fn sync_key_form(form: &mut Form) {
             let slot = preserved_value(&old, "slot (empty = auto)").unwrap_or_default();
             fields.push(FormField::text("slot (empty = auto)", slot));
         }
+        FormPurpose::CrypttabEntry { .. } => {
+            fields.push(FormField::text(
+                "name",
+                preserved_value(&old, "name").unwrap_or_default(),
+            ));
+            fields.push(FormField::text(
+                "device",
+                preserved_value(&old, "device").unwrap_or_default(),
+            ));
+            fields.push(
+                FormField::text(
+                    "key file",
+                    preserved_value(&old, "key file").unwrap_or_else(|| "-".into()),
+                )
+                .with_browse(Browse::OpenFile),
+            );
+            fields.push(FormField::text(
+                "options",
+                preserved_value(&old, "options").unwrap_or_default(),
+            ));
+            fields.push(crypttab_create_keyfile_field());
+            if crypttab_create_keyfile {
+                let existing_source = preserved_value(&old, "existing source")
+                    .unwrap_or_else(|| SOURCE_PASSPHRASE.to_string());
+                push_source_fields(
+                    &mut fields,
+                    "existing source",
+                    &existing_source,
+                    "existing passphrase",
+                    "existing key file path",
+                    Browse::OpenFile,
+                    false,
+                    "",
+                );
+            }
+        }
         _ => return,
     }
     preserve_fields(&mut fields, &old);
     // Keep focus on a field with the same label if possible; otherwise clamp.
     let focused_label = old.get(form.focus).map(|field| field.label.clone());
     form.fields = fields;
+    if matches!(&form.purpose, FormPurpose::CrypttabEntry { .. }) && crypttab_create_keyfile {
+        let name = form
+            .fields
+            .iter()
+            .find(|field| field.label == "name")
+            .map(|field| field.value.clone())
+            .unwrap_or_default();
+        if let Some(field) = form
+            .fields
+            .iter_mut()
+            .find(|field| field.label == "key file")
+        {
+            field.value = available_generated_keyfile_path(&name)
+                .to_string_lossy()
+                .into_owned();
+        }
+    }
     if let Some(label) = focused_label {
         if let Some(index) = form.fields.iter().position(|field| field.label == label) {
             form.focus = index;
@@ -2755,6 +3079,279 @@ mod tests {
             }
             other => panic!("unexpected screen: {other:?}"),
         }
+    }
+
+    #[test]
+    fn add_crypttab_entry_offers_optional_generated_keyfile_and_key_slot() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let app = App::new(&ctx);
+        let mut device = test_device(None);
+        device.name = "cryptroot".into();
+        device.device_path = Some("/dev/sda2".into());
+
+        let Screen::Form(mut form) = app.crypttab_form_for_device(&device) else {
+            panic!("expected form");
+        };
+        assert_eq!(form.value_by_label("key file"), "-");
+        assert_eq!(form.value_by_label(CREATE_KEYFILE_LABEL), CREATE_KEYFILE_NO);
+        assert!(form
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("-") && note.contains(LUKS_KEYS_DIR)));
+
+        form.focus = form
+            .fields
+            .iter()
+            .position(|field| field.label == CREATE_KEYFILE_LABEL)
+            .unwrap();
+        cycle_form_choice(&mut form, true);
+
+        assert_eq!(
+            form.value_by_label(CREATE_KEYFILE_LABEL),
+            CREATE_KEYFILE_YES
+        );
+        assert_eq!(
+            form.value_by_label("key file"),
+            available_generated_keyfile_path("cryptroot")
+                .to_string_lossy()
+                .as_ref()
+        );
+        assert_eq!(form.value_by_label("existing source"), SOURCE_PASSPHRASE);
+        assert!(form
+            .fields
+            .iter()
+            .any(|field| field.label == "existing passphrase"));
+
+        cycle_form_choice(&mut form, true);
+        assert_eq!(form.value_by_label(CREATE_KEYFILE_LABEL), CREATE_KEYFILE_NO);
+        assert_eq!(form.value_by_label("key file"), "-");
+    }
+
+    #[test]
+    fn generated_crypttab_keyfile_path_is_in_luks_keys_dir() {
+        let path = generated_keyfile_path("cryptroot");
+        assert_eq!(path, PathBuf::from(LUKS_KEYS_DIR).join("cryptroot.key"));
+        assert_eq!(safe_keyfile_stem("crypt root/.."), "crypt_root_..");
+    }
+
+    #[test]
+    fn submitting_create_keyfile_prepares_confirmation_without_mutating_yet() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+        let mut device = test_device(None);
+        device.name = "cryptroot".into();
+        device.device_path = Some("/dev/sda2".into());
+        let Screen::Form(mut form) = app.crypttab_form_for_device(&device) else {
+            panic!("expected form");
+        };
+
+        let create = form
+            .fields
+            .iter_mut()
+            .find(|field| field.label == CREATE_KEYFILE_LABEL)
+            .unwrap();
+        create.value = CREATE_KEYFILE_YES.into();
+        sync_key_form(&mut form);
+        let keyfile_value = form.value_by_label("key file").to_string();
+        let secret = form
+            .fields
+            .iter_mut()
+            .find(|field| field.label == "existing passphrase")
+            .unwrap();
+        secret.value = "old secret".into();
+        secret.secret = true;
+
+        let screen = app.submit_form(form).unwrap().unwrap();
+        let Screen::Confirm { action, text, .. } = screen else {
+            panic!("expected confirmation: {screen:?}");
+        };
+        assert!(text.contains("create keyfile"), "{text}");
+        let ConfirmAction::CreateCrypttabKeyfile {
+            name,
+            device,
+            keyslot_device,
+            keyfile,
+            secrets,
+            ..
+        } = action
+        else {
+            panic!("wrong action");
+        };
+        assert_eq!(name, "cryptroot");
+        assert_eq!(device, "/dev/sda2");
+        assert_eq!(keyslot_device, "/dev/sda2");
+        assert_eq!(keyfile.to_string_lossy(), keyfile_value);
+        assert!(keyfile.to_string_lossy().starts_with(LUKS_KEYS_DIR));
+        assert_eq!(secrets.len(), 1);
+        assert!(!keyfile.exists());
+        assert!(runner.calls_for("cryptsetup").is_empty());
+    }
+
+    #[test]
+    fn submitting_create_keyfile_requires_an_existing_key() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+        let mut form = match app.crypttab_form(None) {
+            Screen::Form(form) => form,
+            _ => panic!("expected form"),
+        };
+        form.fields[0].value = "cryptroot".into();
+        form.fields[1].value = "/dev/sda2".into();
+        let create = form
+            .fields
+            .iter_mut()
+            .find(|field| field.label == CREATE_KEYFILE_LABEL)
+            .unwrap();
+        create.value = CREATE_KEYFILE_YES.into();
+        sync_key_form(&mut form);
+
+        let screen = app.submit_form(form).unwrap().unwrap();
+        let Screen::Form(form) = screen else {
+            panic!("expected form error");
+        };
+        assert_eq!(
+            form.error.as_deref(),
+            Some("existing passphrase is required")
+        );
+    }
+
+    #[test]
+    fn confirmed_create_keyfile_adds_verified_key_slot_and_links_crypttab() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let runner = MockRunner::new();
+        runner.on_ok("cryptsetup", "");
+        let fs = FakeFs::new();
+        let dir = tempfile::tempdir().unwrap();
+        let crypttab_path = dir.path().join("crypttab");
+        std::fs::write(&crypttab_path, "# keep me\n").unwrap();
+        let ctx = Context::new(&runner, &fs).with_crypttab(crypttab_path);
+        let mut app = App::new(&ctx);
+        app.crypttab_path = ctx.crypttab_path.clone();
+        let keyfile = dir.path().join("cryptroot.key");
+        let existing_key = dir.path().join("existing.key");
+        std::fs::write(&existing_key, b"old").unwrap();
+
+        let screen = app
+            .run_confirmed(
+                ConfirmAction::CreateCrypttabKeyfile {
+                    name: "cryptroot".into(),
+                    device: "/dev/sda2".into(),
+                    keyslot_device: "/dev/sda2".into(),
+                    keyfile: keyfile.clone(),
+                    options: vec!["luks".into()],
+                    original: None,
+                    existing_key: existing_key.clone(),
+                    secrets: Vec::new(),
+                },
+                "create keyfile",
+            )
+            .unwrap();
+
+        let Screen::Crypttab { doc, dirty, .. } = screen else {
+            panic!("expected crypttab editor: {screen:?}");
+        };
+        assert!(dirty);
+        let entry = doc.find("cryptroot").expect("crypttab entry");
+        assert_eq!(entry.device, "/dev/sda2");
+        assert_eq!(entry.keyfile, keyfile.to_string_lossy());
+        assert_eq!(entry.options, ["luks"]);
+        assert!(doc.serialize().contains("# keep me"));
+
+        let keyfile_bytes = std::fs::read(&keyfile).unwrap();
+        assert_eq!(keyfile_bytes.len(), 64);
+        assert_eq!(
+            std::fs::metadata(&keyfile).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let calls = runner.calls_for("cryptsetup");
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!(
+            calls[0].args,
+            [
+                "open",
+                "--test-passphrase",
+                "--key-file",
+                existing_key.to_string_lossy().as_ref(),
+                "/dev/sda2",
+            ]
+        );
+        assert_eq!(
+            calls[1].args,
+            [
+                "luksAddKey",
+                "/dev/sda2",
+                keyfile.to_string_lossy().as_ref(),
+                "--key-file",
+                existing_key.to_string_lossy().as_ref(),
+            ]
+        );
+        assert_eq!(
+            calls[2].args,
+            [
+                "open",
+                "--test-passphrase",
+                "--key-file",
+                keyfile.to_string_lossy().as_ref(),
+                "/dev/sda2",
+            ]
+        );
+    }
+
+    #[test]
+    fn create_keyfile_requires_confirmation_and_reports_failed_key_slot() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+        let mut app = App::new(&ctx);
+        let keyfile = dir.path().join("cryptroot.key");
+        let existing_key = dir.path().join("existing.key");
+
+        let base_action = ConfirmAction::CreateCrypttabKeyfile {
+            name: "cryptroot".into(),
+            device: "/dev/sda2".into(),
+            keyslot_device: "/dev/sda2".into(),
+            keyfile: keyfile.clone(),
+            options: vec!["luks".into()],
+            original: None,
+            existing_key: existing_key.clone(),
+            secrets: Vec::new(),
+        };
+        let screen = app.run_confirmed(base_action.clone(), "nope").unwrap();
+        let Screen::Message { title, .. } = screen else {
+            panic!("expected message");
+        };
+        assert_eq!(title, "create keyfile cancelled");
+        assert!(!keyfile.exists());
+        assert!(runner.calls_for("cryptsetup").is_empty());
+
+        runner.on("cryptsetup", |args, _| {
+            if args.first().map(String::as_str) == Some("open")
+                && args.iter().any(|arg| arg.ends_with("existing.key"))
+            {
+                crate::backend::CommandOutput::fail(1, "no existing key")
+            } else {
+                crate::backend::CommandOutput::ok("")
+            }
+        });
+        let screen = app.run_confirmed(base_action, "create keyfile").unwrap();
+        let Screen::Message { title, text, .. } = screen else {
+            panic!("expected message");
+        };
+        assert_eq!(title, "create keyfile failed");
+        assert!(text.contains("verify existing key"), "{text}");
+        assert!(text.contains("no existing key"), "{text}");
+        assert!(keyfile.exists());
+        assert!(!dir.path().join("crypttab").exists());
+        assert_eq!(runner.calls_for("cryptsetup").len(), 1);
     }
 
     fn test_device(crypttab: Option<crate::model::CrypttabEntry>) -> Device {
