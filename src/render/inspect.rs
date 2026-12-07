@@ -336,7 +336,7 @@ fn render_inspect(
 
     let state_hint = match device.open {
         OpenState::Opened => "l lock",
-        _ => "u unlock",
+        _ => "u unlock · U options",
     };
     let mount_hint = if report.fstab.is_empty() {
         ""

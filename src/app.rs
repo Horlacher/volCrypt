@@ -652,6 +652,14 @@ impl<'a> App<'a> {
                     if report.device.open != OpenState::Opened =>
                 {
                     let key = report.device.key.clone();
+                    if let Some(new_screen) = self.unlock_default(key)? {
+                        screen = new_screen;
+                    }
+                }
+                KeyCode::Char('O') | KeyCode::Char('U')
+                    if report.device.open != OpenState::Opened =>
+                {
+                    let key = report.device.key.clone();
                     screen = self.unlock_form(key);
                 }
                 KeyCode::Char('l') if report.device.open == OpenState::Opened => {
