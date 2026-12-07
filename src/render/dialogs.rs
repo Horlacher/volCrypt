@@ -350,7 +350,8 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Volume actions",
         &[
             ("i", "inspect"),
-            ("u / o", "unlock"),
+            ("u / o", "unlock (crypttab)"),
+            ("U / O", "unlock with options"),
             ("l", "lock"),
             ("K", "manage keys"),
             ("p", "change key"),
@@ -370,7 +371,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Keys screen",
         &[
             ("a", "add key"),
-            ("c", "change key"),
+            ("e", "edit keyslot"),
             ("r", "remove key"),
             ("b", "backup header"),
             ("w", "wipe all keys"),

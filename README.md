@@ -84,6 +84,7 @@ for chroots and tests.
 | `Enter` | actions menu |
 | `i` | inspect |
 | `o` or `u` / `l` | unlock / lock |
+| `O` or `U` | unlock with options |
 | `K` | key slots |
 | `p` | change passphrase |
 | `b` | header backup |

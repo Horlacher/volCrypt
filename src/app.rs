@@ -329,6 +329,7 @@ pub enum Screen {
 pub enum ActionItem {
     Inspect,
     Unlock,
+    UnlockDialog,
     Lock,
     Keys,
     ChangePassphrase,
@@ -344,6 +345,7 @@ impl ActionItem {
         match self {
             ActionItem::Inspect => "Inspect",
             ActionItem::Unlock => "Unlock",
+            ActionItem::UnlockDialog => "Unlock with options",
             ActionItem::Lock => "Lock",
             ActionItem::Keys => "Manage keys",
             ActionItem::ChangePassphrase => "Change passphrase",
@@ -482,7 +484,14 @@ impl<'a> App<'a> {
         let header_valid = matches!(device.header, HeaderProbe::Valid(_));
         let mut items = vec![ActionItem::Inspect];
         if device.open != OpenState::Opened {
-            items.push(ActionItem::Unlock);
+            if device
+                .crypttab
+                .as_ref()
+                .is_some_and(|entry| entry.has_keyfile())
+            {
+                items.push(ActionItem::Unlock);
+            }
+            items.push(ActionItem::UnlockDialog);
         }
         if device.open == OpenState::Opened {
             items.push(ActionItem::Lock);
@@ -665,7 +674,7 @@ impl<'a> App<'a> {
                 KeyCode::Char('a') => {
                     screen = self.add_key_form(device.clone());
                 }
-                KeyCode::Char('c') => {
+                KeyCode::Char('e') => {
                     screen = self.change_key_form(device.clone());
                 }
                 KeyCode::Char('r') => {
@@ -907,8 +916,17 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('i') => return self.open_inspect(),
             KeyCode::Char('o') | KeyCode::Char('u') => {
-                if let Some(key) = self.selected_key() {
-                    return Ok(Some(self.unlock_form(key)));
+                if let Some(device) = self.selected_device() {
+                    if device.open != OpenState::Opened {
+                        return self.unlock_default(device.key.clone());
+                    }
+                }
+            }
+            KeyCode::Char('O') | KeyCode::Char('U') => {
+                if let Some(device) = self.selected_device() {
+                    if device.open != OpenState::Opened {
+                        return Ok(Some(self.unlock_form(device.key.clone())));
+                    }
                 }
             }
             KeyCode::Char('l') => {
@@ -976,7 +994,8 @@ impl<'a> App<'a> {
                 };
                 match item {
                     ActionItem::Inspect => self.open_inspect()?,
-                    ActionItem::Unlock => Some(self.unlock_form(key)),
+                    ActionItem::Unlock => self.unlock_default(key)?,
+                    ActionItem::UnlockDialog => Some(self.unlock_form(key)),
                     ActionItem::Lock => Some(self.lock_screen(key)),
                     ActionItem::Keys => Some(self.keys_screen(key)),
                     ActionItem::ChangePassphrase => Some(self.change_key_form(key)),
@@ -987,6 +1006,41 @@ impl<'a> App<'a> {
                 }
             }
         })
+    }
+
+    /// Unlock with the default action: crypttab entries with a key file open
+    /// directly, everything else falls back to the key/passphrase dialog.
+    fn unlock_default(&mut self, target: String) -> Result<Option<Screen>> {
+        let has_keyfile = crate::crypttab::find_by_name(&self.context().entries(), &target)
+            .is_some_and(|entry| entry.has_keyfile());
+        if has_keyfile {
+            self.quick_unlock(target)
+        } else {
+            Ok(Some(self.unlock_form(target)))
+        }
+    }
+
+    /// Open a crypttab volume using its configured key file and options,
+    /// without asking for anything.
+    fn quick_unlock(&mut self, target: String) -> Result<Option<Screen>> {
+        let plan = {
+            let ctx = self.context();
+            actions::plan_open(&ctx, &target, None)
+        };
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(err) => return Ok(Some(self.message("unlock failed", err.to_string()))),
+        };
+        let output = plan.run(self.ctx.runner);
+        self.refresh();
+        Ok(Some(self.message(
+            if output.success {
+                "unlock ok"
+            } else {
+                "unlock failed"
+            },
+            format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
+        )))
     }
 
     fn unlock_form(&self, target: String) -> Screen {
@@ -1129,7 +1183,7 @@ impl<'a> App<'a> {
 
     fn change_key_form(&self, device: String) -> Screen {
         Screen::Form(Form::new(
-            format!("Change key for {device}"),
+            format!("Edit keyslot in {device}"),
             FormPurpose::ChangeKey {
                 device: device.clone(),
             },
@@ -1703,11 +1757,11 @@ impl<'a> App<'a> {
                 };
                 let plan = actions::change_key_plan(&device, &current_key, &new_key, slot);
                 Ok(Some(Screen::Confirm {
-                    title: "Change key".into(),
+                    title: "Edit keyslot".into(),
                     text: format!("{}\nType 'change' to confirm.", plan.shell_line()),
                     typed: String::new(),
                     action: ConfirmAction::RunPlan {
-                        title: "change key".into(),
+                        title: "edit keyslot".into(),
                         plan,
                         token: "change".into(),
                         secrets,
@@ -2254,6 +2308,110 @@ mod tests {
             }
             other => panic!("unexpected screen: {other:?}"),
         }
+    }
+
+    fn test_device(crypttab: Option<crate::model::CrypttabEntry>) -> Device {
+        use crate::model::DeviceSource;
+        Device {
+            key: "data".into(),
+            name: "data".into(),
+            source: if crypttab.is_some() {
+                DeviceSource::Crypttab("data".into())
+            } else {
+                DeviceSource::Standalone
+            },
+            container: Some("/dev/sda1".into()),
+            device_path: Some("/dev/sda1".into()),
+            crypttab,
+            mapper: None,
+            open: OpenState::Closed,
+            header: HeaderProbe::Na,
+            uid: None,
+            backing: None,
+            fs: None,
+            mounts: Vec::new(),
+            lvm: Default::default(),
+        }
+    }
+
+    #[test]
+    fn quick_unlock_then_upper_u_opens_the_dialog() {
+        use crate::model::CrypttabEntry;
+
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", |args, _| {
+            if args.first().map(String::as_str) == Some("luksOpen") {
+                crate::backend::CommandOutput::ok("")
+            } else {
+                crate::backend::CommandOutput::fail(1, "")
+            }
+        });
+        let fs = FakeFs::new().with_exists("/dev/sda1");
+        let dir = tempfile::tempdir().unwrap();
+        let crypttab_path = dir.path().join("crypttab");
+        std::fs::write(&crypttab_path, "data\t/dev/sda1\t/keys/data.key\tluks\n").unwrap();
+        let ctx = Context::new(&runner, &fs).with_crypttab(crypttab_path);
+        let entry = CrypttabEntry {
+            name: "data".into(),
+            device: "/dev/sda1".into(),
+            keyfile: "/keys/data.key".into(),
+            options: vec!["luks".into()],
+        };
+        let mut app = App::new(&ctx);
+        app.devices = vec![test_device(Some(entry))];
+        assert_eq!(
+            app.action_items(),
+            vec![
+                ActionItem::Inspect,
+                ActionItem::Unlock,
+                ActionItem::UnlockDialog,
+                ActionItem::RestoreHeader,
+                ActionItem::EditCrypttab,
+                ActionItem::Wipe,
+            ]
+        );
+
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('u'),
+            crossterm::event::KeyModifiers::NONE,
+        ))
+        .unwrap();
+        assert!(
+            matches!(app.screen, Screen::Message { .. }),
+            "{:?}",
+            app.screen
+        );
+        assert!(runner.calls_for("cryptsetup").iter().any(|call| call
+            .args
+            .first()
+            .map(String::as_str)
+            == Some("luksOpen")));
+
+        app.screen = Screen::Main;
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('U'),
+            crossterm::event::KeyModifiers::SHIFT,
+        ))
+        .unwrap();
+        assert!(matches!(app.screen, Screen::Form(_)), "{:?}", app.screen);
+    }
+
+    #[test]
+    fn standalone_device_only_offers_the_unlock_dialog() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+        app.devices = vec![test_device(None)];
+        assert!(!app.action_items().contains(&ActionItem::Unlock));
+        assert!(app.action_items().contains(&ActionItem::UnlockDialog));
+
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('u'),
+            crossterm::event::KeyModifiers::NONE,
+        ))
+        .unwrap();
+        assert!(matches!(app.screen, Screen::Form(_)), "{:?}", app.screen);
     }
 
     #[test]
