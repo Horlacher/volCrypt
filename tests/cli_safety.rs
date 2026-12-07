@@ -46,6 +46,97 @@ fn dry_run_open_prints_command_without_running() {
 }
 
 #[test]
+fn dry_run_open_without_keyfile_does_not_read_a_passphrase() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, format!("data\t{}\t-\tluks\n", device.display())).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--crypttab",
+            crypttab.to_str().unwrap(),
+            "--dry-run",
+            "open",
+            "data",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("--key-file=-"));
+}
+
+#[test]
+fn dry_run_destructive_commands_preview_without_confirmation() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let bin = env!("CARGO_BIN_EXE_volcrypt");
+
+    let wipe = Command::new(bin)
+        .args([
+            "--dry-run",
+            "wipe",
+            device.to_str().unwrap(),
+            "--confirm",
+            "wrong",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        wipe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&wipe.stderr)
+    );
+    assert!(String::from_utf8_lossy(&wipe.stdout).contains("luksErase"));
+
+    let restore = Command::new(bin)
+        .args([
+            "--dry-run",
+            "restore-header",
+            device.to_str().unwrap(),
+            "--input",
+            "/tmp/x.bak",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        restore.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restore.stderr)
+    );
+    assert!(String::from_utf8_lossy(&restore.stdout).contains("luksHeaderRestore"));
+}
+
+#[test]
+fn dry_run_format_does_not_create_a_keyfile() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let keyfile = dir.path().join("new.key");
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--dry-run",
+            "format",
+            device.to_str().unwrap(),
+            "--create-keyfile",
+            keyfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!keyfile.exists(), "dry-run created the keyfile");
+}
+
+#[test]
 fn action_json_is_machine_readable() {
     let dir = tempfile::TempDir::new().unwrap();
     let device = dir.path().join("device.img");

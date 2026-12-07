@@ -273,7 +273,13 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             key_file,
             passphrase_stdin,
         } => {
-            let plan = plan_open_or_manual(ctx, name, key_file.as_deref(), *passphrase_stdin)?;
+            let plan = plan_open_or_manual(
+                ctx,
+                name,
+                key_file.as_deref(),
+                *passphrase_stdin,
+                cli.dry_run,
+            )?;
             execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::Close {
@@ -316,7 +322,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
         }
         Command::Wipe { device, confirm } => {
             let device = actions::resolve_target_device(ctx, device)?;
-            if !actions::confirm_token(confirm, &device) {
+            if !cli.dry_run && !actions::confirm_token(confirm, &device) {
                 bail!("confirmation '{confirm}' does not match the device path '{device}'");
             }
             let plan = actions::wipe_plan(&device);
@@ -358,17 +364,22 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             i_know_this_device,
             yes,
         } => {
-            if !*i_know_this_device {
+            if !cli.dry_run && !*i_know_this_device {
                 bail!("restoring a header requires --i-know-this-device");
             }
             let device = actions::resolve_target_device(ctx, device)?;
-            if !*yes {
-                if !std::io::stdin().is_terminal() {
+            if !cli.dry_run {
+                let typed = if std::io::stdin().is_terminal() {
+                    rpassword::prompt_password(format!(
+                        "Type the device path to confirm restore into {device}: "
+                    ))?
+                } else if *yes {
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    line
+                } else {
                     bail!("refusing to restore without --yes on a non-interactive stdin");
-                }
-                let typed = rpassword::prompt_password(format!(
-                    "Type the device path to confirm restore into {device}: "
-                ))?;
+                };
                 if typed.trim() != device {
                     bail!("device path read-back did not match");
                 }
@@ -411,7 +422,12 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             }
             options.key_file = key_file.clone();
             if let Some(path) = create_keyfile {
-                options.key_file = Some(actions::create_random_keyfile(path)?);
+                if cli.dry_run {
+                    eprintln!("would create a random key file at {}", path.display());
+                    options.key_file = Some(path.clone());
+                } else {
+                    options.key_file = Some(actions::create_random_keyfile(path)?);
+                }
             }
             if *run_benchmark {
                 let bench = run_benchmark_raw(ctx.runner)?;
@@ -448,35 +464,33 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             if !cli.json {
                 println!("# format plan");
             }
-            execute_or_preview(ctx.runner, &plan, !execute, cli.json)?;
-            if execute {
-                if let Some(name) = write_crypttab {
-                    let mut doc = if ctx.crypttab_path.exists() {
-                        CrypttabDocument::read(&ctx.crypttab_path)?
-                    } else {
-                        CrypttabDocument::default()
-                    };
-                    doc.upsert(crate::model::CrypttabEntry {
-                        name: name.clone(),
-                        device: options.device.clone(),
-                        keyfile: options
-                            .key_file
-                            .as_ref()
-                            .map(|path| path.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "-".into()),
-                        options: vec!["luks".into()],
-                    });
-                    let backup = doc.save_with_backup(&ctx.crypttab_path)?;
-                    if cli.json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&serde_json::json!({
-                                "crypttab_entry": name,
-                                "crypttab_path": ctx.crypttab_path,
-                                "backup": backup,
-                            }))?
-                        );
-                    } else {
+            if cli.json {
+                let output = execute.then(|| plan.run(ctx.runner));
+                let plan_json = plan_value(&plan, !execute, output.as_ref());
+                let crypttab_json = match (&output, write_crypttab) {
+                    (Some(output), Some(name)) if output.success => {
+                        Some(write_format_crypttab(ctx, name, &options)?.1)
+                    }
+                    _ => None,
+                };
+                let value = match crypttab_json {
+                    Some(crypttab) => serde_json::json!({
+                        "plan": plan_json,
+                        "crypttab": crypttab,
+                    }),
+                    None => plan_json,
+                };
+                println!("{}", serde_json::to_string_pretty(&value)?);
+                if let Some(output) = &output {
+                    if !output.success {
+                        bail!("command failed with status {:?}", output.code);
+                    }
+                }
+            } else {
+                execute_or_preview(ctx.runner, &plan, !execute, false)?;
+                if execute {
+                    if let Some(name) = write_crypttab {
+                        let (backup, _) = write_format_crypttab(ctx, name, &options)?;
                         if let Some(backup) = backup {
                             eprintln!(
                                 "backed up {} -> {}",
@@ -486,9 +500,9 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                         }
                         println!("wrote crypttab entry '{name}'");
                     }
+                } else {
+                    println!("(not executed; pass --yes to run)");
                 }
-            } else if !cli.json {
-                println!("(not executed; pass --yes to run)");
             }
         }
         Command::Benchmark => {
@@ -604,6 +618,7 @@ fn plan_open_or_manual(
     name: &str,
     key_file: Option<&Path>,
     passphrase_stdin: bool,
+    dry_run: bool,
 ) -> Result<CommandPlan> {
     let entries = ctx.entries();
     if let Some(entry) = crypttab::find_by_name(&entries, name) {
@@ -611,18 +626,22 @@ fn plan_open_or_manual(
         // devices should not ask for a passphrase.
         actions::ensure_open_target(ctx, &entry.name, &entry.device)?;
         if key_file.is_none() && !entry.has_keyfile() {
-            let passphrase =
-                read_passphrase(passphrase_stdin, &format!("Passphrase for {name}: "))?;
+            let passphrase = if dry_run {
+                Vec::new()
+            } else {
+                read_passphrase(passphrase_stdin, &format!("Passphrase for {name}: "))?
+            };
             return actions::plan_open_with_secret(ctx, name, None, Some(&passphrase));
         }
         return actions::plan_open(ctx, name, key_file);
     }
     actions::ensure_manual_open_target(ctx, name)?;
     let passphrase = if key_file.is_none() {
-        Some(read_passphrase(
-            passphrase_stdin,
-            &format!("Passphrase for {name}: "),
-        )?)
+        Some(if dry_run {
+            Vec::new()
+        } else {
+            read_passphrase(passphrase_stdin, &format!("Passphrase for {name}: "))?
+        })
     } else {
         None
     };
@@ -1137,6 +1156,35 @@ fn run_crypttab(ctx: &Context<'_>, command: &CrypttabCommand, cli: &Cli) -> Resu
         }
     }
     Ok(())
+}
+
+fn write_format_crypttab(
+    ctx: &Context<'_>,
+    name: &str,
+    options: &FormatOptions,
+) -> Result<(Option<PathBuf>, serde_json::Value)> {
+    let mut doc = if ctx.crypttab_path.exists() {
+        CrypttabDocument::read(&ctx.crypttab_path)?
+    } else {
+        CrypttabDocument::default()
+    };
+    doc.upsert(crate::model::CrypttabEntry {
+        name: name.to_string(),
+        device: options.device.clone(),
+        keyfile: options
+            .key_file
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "-".into()),
+        options: vec!["luks".into()],
+    });
+    let backup = doc.save_with_backup(&ctx.crypttab_path)?;
+    let value = serde_json::json!({
+        "crypttab_entry": name,
+        "crypttab_path": ctx.crypttab_path,
+        "backup": backup,
+    });
+    Ok((backup, value))
 }
 
 fn save_crypttab(ctx: &Context<'_>, doc: &CrypttabDocument, cli: &Cli) -> Result<()> {
