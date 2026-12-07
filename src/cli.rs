@@ -140,8 +140,9 @@ pub enum Command {
         target_seconds: f64,
         #[arg(long)]
         memory_kib: Option<u64>,
-        #[arg(long)]
-        time_cost: Option<u32>,
+        /// Argon2 target derivation time in milliseconds.
+        #[arg(long = "iter-time", value_name = "MS")]
+        iter_time: Option<u64>,
         #[arg(long)]
         threads: Option<u32>,
         #[arg(long)]
@@ -396,7 +397,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             benchmark: run_benchmark,
             target_seconds,
             memory_kib,
-            time_cost,
+            iter_time,
             threads,
             iterations,
             key_file,
@@ -410,6 +411,9 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             } else {
                 LuksVersion::Luks2
             };
+            if *luks1 && (memory_kib.is_some() || iter_time.is_some() || threads.is_some()) {
+                bail!("LUKS1 only supports PBKDF2; use --iterations instead");
+            }
             let mut options = FormatOptions::defaults(device.clone(), version);
             if let Some(cipher) = cipher {
                 options.cipher = cipher.clone();
@@ -436,17 +440,17 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                     version,
                     *target_seconds,
                     *memory_kib,
-                    *time_cost,
+                    *iter_time,
                     *threads,
                 );
             } else if let Some(iterations) = iterations {
                 options.pbkdf = FormatPbkdf::Pbkdf2 {
                     iterations: *iterations,
                 };
-            } else if memory_kib.is_some() || time_cost.is_some() || threads.is_some() {
+            } else if memory_kib.is_some() || iter_time.is_some() || threads.is_some() {
                 options.pbkdf = FormatPbkdf::Argon2id {
                     memory_kib: memory_kib.unwrap_or(1_048_576),
-                    time_cost: time_cost.unwrap_or(4),
+                    iter_time_ms: iter_time.unwrap_or(2000),
                     threads: threads.unwrap_or(4),
                 };
             }
@@ -567,7 +571,7 @@ fn recommend_from_benchmark(
     version: LuksVersion,
     target_seconds: f64,
     memory_kib: Option<u64>,
-    time_cost: Option<u32>,
+    iter_time: Option<u64>,
     threads: Option<u32>,
 ) -> FormatPbkdf {
     match version {
@@ -577,25 +581,18 @@ fn recommend_from_benchmark(
                 memory_kib: 1_048_576,
                 threads: 4,
             });
-            let mut rec =
-                benchmark::recommend_argon2id(&argon, target_seconds, memory_kib, threads);
-            if let benchmark::Recommendation::Argon2id {
-                memory_kib,
-                time_cost: t,
-                threads,
-                ..
-            } = &mut rec
-            {
-                if let Some(time_cost) = time_cost {
-                    *t = time_cost;
-                }
-                FormatPbkdf::Argon2id {
-                    memory_kib: *memory_kib,
-                    time_cost: *t,
-                    threads: *threads,
-                }
-            } else {
-                unreachable!()
+            match benchmark::recommend_argon2id(&argon, target_seconds, memory_kib, threads) {
+                benchmark::Recommendation::Argon2id {
+                    memory_kib,
+                    threads,
+                    estimated_secs,
+                    ..
+                } => FormatPbkdf::Argon2id {
+                    memory_kib,
+                    iter_time_ms: iter_time.unwrap_or_else(|| estimated_secs.max(1) * 1000),
+                    threads,
+                },
+                _ => unreachable!(),
             }
         }
         LuksVersion::Luks1 => {

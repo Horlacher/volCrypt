@@ -110,7 +110,8 @@ pub fn recommend_argon2id(
 ) -> Recommendation {
     let memory_kib = memory_override.unwrap_or(speed.memory_kib.max(64 * 1024));
     let threads = threads_override.unwrap_or(speed.threads.max(1));
-    let time_cost = ((target_secs * speed.iterations_per_sec).round() as u32).clamp(1, 64);
+    // cryptsetup refuses Argon2 time costs below 4.
+    let time_cost = ((target_secs * speed.iterations_per_sec).round() as u32).clamp(4, 64);
     let estimated = if speed.iterations_per_sec > 0.0 {
         (f64::from(time_cost) / speed.iterations_per_sec).round() as u64
     } else {
@@ -187,6 +188,19 @@ mod tests {
                 assert_eq!(time_cost, 18);
                 assert_eq!(estimated_secs, 6);
             }
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn argon2_time_cost_never_drops_below_cryptsetup_minimum() {
+        let speed = Argon2Speed {
+            iterations_per_sec: 3.0,
+            memory_kib: 1_048_576,
+            threads: 4,
+        };
+        match recommend_argon2id(&speed, 0.1, None, None) {
+            Recommendation::Argon2id { time_cost, .. } => assert_eq!(time_cost, 4),
             _ => panic!("wrong variant"),
         }
     }

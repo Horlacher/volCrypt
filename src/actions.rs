@@ -597,7 +597,8 @@ impl LuksVersion {
 pub enum FormatPbkdf {
     Argon2id {
         memory_kib: u64,
-        time_cost: u32,
+        /// Target time cryptsetup spends deriving the key, in milliseconds.
+        iter_time_ms: u64,
         threads: u32,
     },
     Pbkdf2 {
@@ -632,7 +633,7 @@ impl FormatOptions {
                 },
                 LuksVersion::Luks2 => FormatPbkdf::Argon2id {
                     memory_kib: 1_048_576,
-                    time_cost: 4,
+                    iter_time_ms: 2000,
                     threads: 4,
                 },
             },
@@ -668,7 +669,7 @@ pub fn format_plan(options: &FormatOptions) -> CommandPlan {
     match &options.pbkdf {
         FormatPbkdf::Argon2id {
             memory_kib,
-            time_cost,
+            iter_time_ms,
             threads,
         } => {
             args.extend([
@@ -676,8 +677,8 @@ pub fn format_plan(options: &FormatOptions) -> CommandPlan {
                 "argon2id".into(),
                 "--pbkdf-memory".into(),
                 memory_kib.to_string(),
-                "--pbkdf-time".into(),
-                time_cost.to_string(),
+                "--iter-time".into(),
+                iter_time_ms.to_string(),
                 "--pbkdf-parallel".into(),
                 threads.to_string(),
             ]);
@@ -743,7 +744,7 @@ mod tests {
         let mut options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
         options.pbkdf = FormatPbkdf::Argon2id {
             memory_kib: 1024,
-            time_cost: 4,
+            iter_time_ms: 1000,
             threads: 2,
         };
         let plan = format_plan(&options);
@@ -762,8 +763,8 @@ mod tests {
                 "argon2id",
                 "--pbkdf-memory",
                 "1024",
-                "--pbkdf-time",
-                "4",
+                "--iter-time",
+                "1000",
                 "--pbkdf-parallel",
                 "2",
                 "/dev/sda1",

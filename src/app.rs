@@ -1379,10 +1379,12 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('1') => {
                 state.version = LuksVersion::Luks1;
+                state.recommendation = None;
                 self.sync_format_options(state);
             }
             KeyCode::Char('2') => {
                 state.version = LuksVersion::Luks2;
+                state.recommendation = None;
                 self.sync_format_options(state);
             }
             KeyCode::Char('K') => {
@@ -1410,8 +1412,12 @@ impl<'a> App<'a> {
                 }
             }
             KeyCode::Char('t') => {
-                if let FormatPbkdf::Argon2id { time_cost, .. } = &mut state.options.pbkdf {
-                    *time_cost = if *time_cost >= 8 { 1 } else { *time_cost + 1 };
+                if let FormatPbkdf::Argon2id { iter_time_ms, .. } = &mut state.options.pbkdf {
+                    *iter_time_ms = if *iter_time_ms >= 5000 {
+                        500
+                    } else {
+                        *iter_time_ms + 500
+                    };
                 }
             }
             KeyCode::Char('i') => {
@@ -1485,27 +1491,31 @@ impl<'a> App<'a> {
     }
 
     fn sync_format_options(&self, state: &mut FormatState) {
+        let key_file = state.options.key_file.clone();
         let mut options = FormatOptions::defaults(state.options.device.clone(), state.version);
-        if let Some(rec) = &state.recommendation {
-            match rec {
-                benchmark::Recommendation::Argon2id {
+        options.key_file = key_file;
+        match (&state.recommendation, state.version) {
+            (
+                Some(benchmark::Recommendation::Argon2id {
                     memory_kib,
-                    time_cost,
                     threads,
+                    estimated_secs,
                     ..
-                } => {
-                    options.pbkdf = FormatPbkdf::Argon2id {
-                        memory_kib: *memory_kib,
-                        time_cost: *time_cost,
-                        threads: *threads,
-                    }
-                }
-                benchmark::Recommendation::Pbkdf2 { iterations, .. } => {
-                    options.pbkdf = FormatPbkdf::Pbkdf2 {
-                        iterations: *iterations,
-                    }
-                }
+                }),
+                LuksVersion::Luks2,
+            ) => {
+                options.pbkdf = FormatPbkdf::Argon2id {
+                    memory_kib: *memory_kib,
+                    iter_time_ms: (*estimated_secs).max(1) * 1000,
+                    threads: *threads,
+                };
             }
+            (Some(benchmark::Recommendation::Pbkdf2 { iterations, .. }), LuksVersion::Luks1) => {
+                options.pbkdf = FormatPbkdf::Pbkdf2 {
+                    iterations: *iterations,
+                };
+            }
+            _ => {}
         }
         state.options = options;
     }
@@ -2019,13 +2029,13 @@ fn apply_recommendation(
     match &recommendation {
         Some(benchmark::Recommendation::Argon2id {
             memory_kib,
-            time_cost,
             threads,
+            estimated_secs,
             ..
         }) => {
             state.options.pbkdf = FormatPbkdf::Argon2id {
                 memory_kib: *memory_kib,
-                time_cost: *time_cost,
+                iter_time_ms: (*estimated_secs).max(1) * 1000,
                 threads: *threads,
             };
         }
@@ -2147,6 +2157,45 @@ mod tests {
         );
         assert!(matches!(app.screen, Screen::Crypttab { .. }));
         assert_eq!(app.back_stack.len(), 1);
+    }
+
+    #[test]
+    fn switching_format_version_keeps_keyfile_and_ignores_stale_pbkdf() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let app = App::new(&ctx);
+        let mut state = FormatState {
+            partitions: vec!["/dev/sda1".into()],
+            selected: 0,
+            version: LuksVersion::Luks2,
+            options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
+            recommendation: Some(benchmark::Recommendation::Argon2id {
+                memory_kib: 1024,
+                time_cost: 4,
+                threads: 2,
+                estimated_secs: 2,
+                explanation: String::new(),
+            }),
+            benchmark: None,
+            warning: None,
+            error: None,
+        };
+        state.options.key_file = Some(PathBuf::from("/keys/data.key"));
+        app.sync_format_options(&mut state);
+        assert_eq!(
+            state.options.key_file,
+            Some(PathBuf::from("/keys/data.key"))
+        );
+        assert!(matches!(state.options.pbkdf, FormatPbkdf::Argon2id { .. }));
+
+        state.version = LuksVersion::Luks1;
+        app.sync_format_options(&mut state);
+        assert!(matches!(state.options.pbkdf, FormatPbkdf::Pbkdf2 { .. }));
+        assert_eq!(
+            state.options.key_file,
+            Some(PathBuf::from("/keys/data.key"))
+        );
     }
 
     #[test]
