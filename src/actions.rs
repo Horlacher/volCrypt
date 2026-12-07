@@ -347,9 +347,8 @@ fn resolve_open_mapping(ctx: &Context<'_>, target: &str, open: &[String]) -> Res
         }
         bail!("'{target}' is not open");
     }
-    let is_device_spec = target.contains('/')
-        || target.starts_with("UUID=")
-        || target.starts_with("LABEL=");
+    let is_device_spec =
+        target.contains('/') || target.starts_with("UUID=") || target.starts_with("LABEL=");
     if !is_device_spec {
         if open.iter().any(|name| name == target) {
             return Ok(target.to_string());

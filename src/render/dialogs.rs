@@ -487,21 +487,17 @@ fn render_message(frame: &mut Frame, app: &App, title: &str, text: &str) {
     let area = centered_area(frame.area(), 70, 45);
     frame.render_widget(Clear, area);
     let lower = title.to_lowercase();
-    let (icon, color) = if lower.contains("fail")
-        || lower.contains("error")
-        || lower.contains("permission")
-    {
-        ("✖ ", Color::Red)
-    } else if lower.contains("warn")
-        || lower.starts_with("not ")
-        || lower.contains("cancelled")
-    {
-        ("⚠ ", Color::Yellow)
-    } else if lower.contains("ok") || lower.contains("restored") {
-        ("✔ ", Color::Green)
-    } else {
-        ("", Color::Gray)
-    };
+    let (icon, color) =
+        if lower.contains("fail") || lower.contains("error") || lower.contains("permission") {
+            ("✖ ", Color::Red)
+        } else if lower.contains("warn") || lower.starts_with("not ") || lower.contains("cancelled")
+        {
+            ("⚠ ", Color::Yellow)
+        } else if lower.contains("ok") || lower.contains("restored") {
+            ("✔ ", Color::Green)
+        } else {
+            ("", Color::Gray)
+        };
 
     let block = Block::default()
         .title(Line::from(vec![
@@ -517,7 +513,10 @@ fn render_message(frame: &mut Frame, app: &App, title: &str, text: &str) {
         .lines()
         .map(|line| {
             if line.starts_with("$ ") {
-                Line::from(Span::styled(line.to_string(), colored(app, Color::DarkGray)))
+                Line::from(Span::styled(
+                    line.to_string(),
+                    colored(app, Color::DarkGray),
+                ))
             } else if icon == "✖ " {
                 Line::from(Span::styled(line.to_string(), colored(app, Color::Red)))
             } else if icon == "⚠ " {

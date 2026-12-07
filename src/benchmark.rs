@@ -25,7 +25,8 @@ pub struct CipherSpeed {
 }
 
 fn first_number(text: &str) -> Option<&str> {
-    text.split_whitespace().find(|token| token.parse::<f64>().is_ok())
+    text.split_whitespace()
+        .find(|token| token.parse::<f64>().is_ok())
 }
 
 fn number_before<'a>(line: &'a str, needle: &str) -> Option<&'a str> {
@@ -208,7 +209,10 @@ argon2id      5 iterations, 1048576 memory, 4 parallel threads (CPUs) for 256-bi
 
         assert_eq!(bench.ciphers.len(), 2);
         assert_eq!(bench.ciphers[0].name, "aes-cbc");
-        assert_eq!(bench.ciphers[0].throughput, "128b 1234.5 MiB/s 1200.5 MiB/s");
+        assert_eq!(
+            bench.ciphers[0].throughput,
+            "128b 1234.5 MiB/s 1200.5 MiB/s"
+        );
         assert_eq!(bench.ciphers[1].name, "serpent-cbc");
     }
 
