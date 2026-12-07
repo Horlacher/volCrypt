@@ -47,12 +47,21 @@ impl CommandPlan {
         let mut out = self.program.clone();
         for arg in &self.args {
             out.push(' ');
-            if arg.is_empty() || arg.chars().any(|c| c.is_whitespace() || "'\"$".contains(c)) {
+            let display = if arg == "--key-file=-" && self.stdin.is_some() {
+                "--key-file=(provided passphrase via stdin)"
+            } else {
+                arg.as_str()
+            };
+            if display.is_empty()
+                || display
+                    .chars()
+                    .any(|c| c.is_whitespace() || "'\"$()".contains(c))
+            {
                 out.push('\'');
-                out.push_str(&arg.replace('\'', "'\\''"));
+                out.push_str(&display.replace('\'', "'\\''"));
                 out.push('\'');
             } else {
-                out.push_str(arg);
+                out.push_str(display);
             }
         }
         out
@@ -298,6 +307,18 @@ pub fn plan_manual_open(
     passphrase: Option<&[u8]>,
 ) -> Result<CommandPlan> {
     let device = crypttab::resolve_device_spec(ctx.runner, ctx.fs, device_spec);
+    if device.starts_with("/dev/mapper/") {
+        let name = device
+            .strip_prefix("/dev/mapper/")
+            .unwrap_or(&device)
+            .to_string();
+        bail!("'{device}' is already a mapped device; use the mapping name '{name}'");
+    }
+    if (device_spec.starts_with("UUID=") || device_spec.starts_with("LABEL="))
+        && device == device_spec
+    {
+        bail!("device specifier '{device_spec}' did not resolve to a block device");
+    }
     let mapping = mapping_name(&device);
     ensure_open_target(ctx, &mapping, &device)?;
     let mut args = vec!["luksOpen".to_string(), device.clone(), mapping];

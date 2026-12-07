@@ -152,10 +152,9 @@ fn inspect_luks(
     if !dump.success {
         return (HeaderProbe::Invalid, None);
     }
-    let uuid = cryptsetup::luks_uuid(runner, device);
     let mut header = cryptsetup::parse_luks_dump(&dump.stdout).unwrap_or(LuksHeader {
         version: 0,
-        uuid: uuid.clone().unwrap_or_default(),
+        uuid: String::new(),
         label: None,
         cipher: None,
         key_size: None,
@@ -163,8 +162,15 @@ fn inspect_luks(
         keyslots: Vec::new(),
         tokens: Vec::new(),
     });
+    let uuid = if !header.uuid.is_empty() {
+        Some(header.uuid.clone())
+    } else {
+        cryptsetup::luks_uuid(runner, device)
+    };
     if let Some(uuid) = &uuid {
-        header.uuid = uuid.clone();
+        if header.uuid.is_empty() {
+            header.uuid = uuid.clone();
+        }
     }
     (HeaderProbe::Valid(header), uuid)
 }
@@ -194,40 +200,50 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
     }
 
     let parts = lsblk::list_partitions(ctx.runner, ctx.fs);
+    let probed = parallel_map(&parts, workers, |part| {
+        let (header, uuid) = inspect_luks(ctx.runner, ctx.fs, part);
+        match header {
+            HeaderProbe::Valid(_) => Some((part.clone(), header, uuid)),
+            _ => None,
+        }
+    });
+    let mut scanned: HashMap<String, (HeaderProbe, Option<String>)> = HashMap::new();
+    let mut scanned_order: Vec<(String, Option<String>)> = Vec::new();
+    for item in probed.into_iter().flatten() {
+        let (part, header, uuid) = item;
+        scanned_order.push((part.clone(), uuid.clone()));
+        scanned.insert(part, (header, uuid));
+    }
+
     let crypttab_uuids: Vec<String> = crypttab_entries
         .values()
         .filter_map(|mapped_device| {
-            let mapped_device = match mapped_device.strip_prefix("UUID=") {
-                Some(uuid) => format!("/dev/disk/by-uuid/{uuid}"),
-                None => mapped_device.clone(),
-            };
+            if let Some(uuid) = mapped_device.strip_prefix("UUID=") {
+                return Some(uuid.to_string());
+            }
+            if let Some((_, Some(uuid))) = scanned.get(mapped_device.as_str()) {
+                return Some(uuid.clone());
+            }
             ctx.fs
-                .is_block_device(&mapped_device)
-                .then(|| cryptsetup::luks_uuid(ctx.runner, &mapped_device))
+                .is_block_device(mapped_device)
+                .then(|| cryptsetup::luks_uuid(ctx.runner, mapped_device))
                 .flatten()
         })
         .collect();
-    let probed = parallel_map(&parts, workers, |part| {
-        if !ctx.fs.is_block_device(part) || !cryptsetup::luks_dump(ctx.runner, part).success {
-            return None;
-        }
-        Some((
-            part.clone(),
-            cryptsetup::luks_uuid(ctx.runner, part).unwrap_or_else(|| "unknown".into()),
-        ))
-    });
-    for (part, uuid) in probed.into_iter().flatten() {
-        if crypttab_uuids.contains(&uuid) {
+
+    for (part, uuid) in &scanned_order {
+        let uuid_value = uuid.clone().unwrap_or_else(|| "unknown".into());
+        if crypttab_uuids.contains(&uuid_value) {
             continue;
         }
 
         let mut mapper_name = open_names
             .iter()
-            .find(|name| name.contains(&uuid))
+            .find(|name| name.contains(&uuid_value))
             .cloned()
             .unwrap_or_default();
         if mapper_name.is_empty() {
-            mapper_name = bdev_to_mapper.get(&part).cloned().unwrap_or_default();
+            mapper_name = bdev_to_mapper.get(part).cloned().unwrap_or_default();
         }
         let key = if mapper_name.is_empty() {
             part.clone()
@@ -238,7 +254,7 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
             continue;
         }
         crypttab_entries.insert(key.clone(), "-".to_string());
-        device_paths.insert(key, part);
+        device_paths.insert(key, part.clone());
     }
 
     let mut devices = Vec::new();
@@ -283,7 +299,11 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
             }
         }
 
-        let (header, mut uid) = inspect_luks(ctx.runner, ctx.fs, &inspect);
+        let (header, mut uid) = scanned
+            .get(&inspect)
+            .cloned()
+            .or_else(|| scanned.get(&device_path).cloned())
+            .unwrap_or_else(|| inspect_luks(ctx.runner, ctx.fs, &inspect));
         if uid.is_none() {
             if let Some(uuid) = inspect.strip_prefix("/dev/disk/by-uuid/") {
                 uid = Some(uuid.to_string());

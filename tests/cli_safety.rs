@@ -67,7 +67,9 @@ fn dry_run_open_without_keyfile_does_not_read_a_passphrase() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("--key-file=-"));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("provided passphrase via stdin"));
+    assert!(!stdout.contains("--key-file=-"));
 }
 
 #[test]
