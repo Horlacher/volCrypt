@@ -168,19 +168,20 @@ fn header_backup_dir_is_private() {
         Path::new("/var/backups/disk-headers/root.bak")
     );
 
-    // An existing directory is re-restricted, not trusted.
+    // An existing directory is never chmodded; a non-private one is refused.
     std::fs::set_permissions(
         output.parent().unwrap(),
         std::fs::Permissions::from_mode(0o755),
     )
     .unwrap();
-    actions::prepare_header_dir(&output).unwrap();
+    let err = actions::prepare_header_dir(&output).unwrap_err();
+    assert!(err.to_string().contains("not private"), "{err}");
     let mode = std::fs::metadata(output.parent().unwrap())
         .unwrap()
         .permissions()
         .mode()
         & 0o777;
-    assert_eq!(mode, 0o700);
+    assert_eq!(mode, 0o755);
 
     // Backup files contain key material and must end up 0600.
     std::fs::write(&output, b"header").unwrap();

@@ -518,21 +518,30 @@ pub fn default_header_backup_path(name: &str) -> PathBuf {
 }
 
 pub fn prepare_header_dir(path: &Path) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
-            // An existing directory is not re-created, so check its mode too.
-            let mut perms = std::fs::metadata(parent)?.permissions();
-            perms.set_mode(0o700);
-            std::fs::set_permissions(parent, perms)
-                .with_context(|| format!("restricting {}", parent.display()))?;
-        }
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    if parent.as_os_str().is_empty() {
+        return Ok(());
     }
+    if parent.exists() {
+        // Never chmod a directory the user pointed us at. Refuse to write key
+        // material into one that is not already private.
+        let mode = std::fs::metadata(parent)?.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            bail!(
+                "{} is not private (mode {mode:04o}); choose a private directory or chmod it to 0700",
+                parent.display()
+            );
+        }
+        return Ok(());
+    }
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .with_context(|| format!("creating {}", parent.display()))?;
     Ok(())
 }
 
