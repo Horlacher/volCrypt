@@ -563,3 +563,48 @@ fn choice_field_renders_selector_without_text_cursor() {
         "text cursor shown on choice field:\n{text}"
     );
 }
+
+#[test]
+fn confirm_dialog_preserves_multiline_message() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Confirm {
+        title: "Lock cryptroot".into(),
+        text: "Active mounts:\n  /, /nix, /home\n\nType 'lazy' to lazy-unmount first, or 'force' to close anyway."
+            .into(),
+        typed: String::new(),
+        action: volcrypt::app::ConfirmAction::ForceClose {
+            mapping: "cryptroot".into(),
+            force: true,
+        },
+    };
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(!text.contains("/homeType"), "lines run together:\n{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    let header = lines
+        .iter()
+        .position(|line| line.contains("Active mounts:"))
+        .unwrap_or_else(|| panic!("missing header:\n{text}"));
+    assert!(
+        !lines[header].contains("Type 'lazy'"),
+        "instruction on header line:\n{text}"
+    );
+    assert!(
+        lines[header + 1].contains("/, /nix, /home"),
+        "mounts on next line:\n{text}"
+    );
+    // Blank separator line before the instruction.
+    let inner_blank = lines[header + 2].trim_matches(['│', ' ']);
+    assert!(inner_blank.is_empty(), "no blank separator:\n{text}");
+    assert!(
+        lines[header + 3].contains("Type 'lazy' to lazy-unmount first"),
+        "instruction line:\n{text}"
+    );
+}

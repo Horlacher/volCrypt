@@ -161,20 +161,24 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
 fn render_confirm(frame: &mut Frame, app: &App, title: &str, text: &str, typed: &str) {
     let area = centered_area(frame.area(), 70, 40);
     frame.render_widget(Clear, area);
-    let lines = vec![
-        Line::from(text.to_string()),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled("confirm: ", colored(app, Color::Yellow)),
-            Span::raw(typed.to_string()),
-            Span::styled("█", colored(app, Color::DarkGray)),
-        ]),
-        Line::from(""),
-        Line::from(Span::styled(
-            " Enter confirm · Esc cancel",
-            colored(app, Color::DarkGray),
-        )),
-    ];
+    let mut lines: Vec<Line> = text
+        .lines()
+        .map(|line| Line::from(line.to_string()))
+        .collect();
+    if lines.is_empty() {
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled("confirm: ", colored(app, Color::Yellow)),
+        Span::raw(typed.to_string()),
+        Span::styled("█", colored(app, Color::DarkGray)),
+    ]));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        " Enter confirm · Esc cancel",
+        colored(app, Color::DarkGray),
+    )));
     frame.render_widget(
         Paragraph::new(lines)
             .block(popup_block(title))

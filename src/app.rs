@@ -1144,7 +1144,7 @@ impl<'a> App<'a> {
         let force = !mounts.is_empty();
         let text = if force {
             format!(
-                "Active mounts: {}\nType 'lazy' to lazy-unmount first, or 'force' to close anyway.",
+                "Active mounts:\n  {}\n\nType 'lazy' to lazy-unmount first, or 'force' to close anyway.",
                 mounts.join(", ")
             )
         } else {
@@ -2490,6 +2490,25 @@ pub fn secret_from_input(input: &str) -> Result<SecretFile> {
 mod tests {
     use super::*;
     use crate::testkit::{FakeFs, MockRunner};
+
+    #[test]
+    fn lock_screen_formats_active_mounts_and_instruction() {
+        let runner = MockRunner::new();
+        runner.on_ok("findmnt", "/\n/nix\n/home\n");
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let app = App::new(&ctx);
+
+        let screen = app.lock_screen("cryptroot".into());
+        let Screen::Confirm { text, title, .. } = screen else {
+            panic!("expected confirm screen");
+        };
+        assert_eq!(title, "Lock cryptroot");
+        assert_eq!(
+            text,
+            "Active mounts:\n  /, /nix, /home\n\nType 'lazy' to lazy-unmount first, or 'force' to close anyway."
+        );
+    }
 
     #[test]
     fn navigation_stack_returns_to_the_parent_screen() {
