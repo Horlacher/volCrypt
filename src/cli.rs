@@ -89,7 +89,7 @@ pub enum Command {
     /// Erase all key slots (destructive).
     Wipe {
         device: String,
-        /// Type the resolved device path to confirm.
+        /// Type the device path (or the name you passed) to confirm.
         #[arg(long)]
         confirm: String,
     },
@@ -328,9 +328,15 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::Wipe { device, confirm } => {
+            let original = device.clone();
             let device = actions::resolve_target_device(ctx, device)?;
-            if !cli.dry_run && !actions::confirm_token(confirm, &device) {
-                bail!("confirmation '{confirm}' does not match the device path '{device}'");
+            if !cli.dry_run {
+                let typed = confirm.trim();
+                if typed != device && typed != original {
+                    bail!(
+                        "confirmation '{confirm}' does not match the device path '{device}'"
+                    );
+                }
             }
             let plan = actions::wipe_plan(&device);
             execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
@@ -833,6 +839,7 @@ fn execute_steps_or_preview(
         }
         let stderr = output.stderr.trim().to_string();
         let code = output.code;
+        let failed_label = step.label.clone();
         results.push((step.label.clone(), output));
         if !ok {
             if json {
@@ -841,10 +848,21 @@ fn execute_steps_or_preview(
                     serde_json::to_string_pretty(&steps_value(steps, false, Some(&results)))?
                 );
             }
-            if stderr.is_empty() {
-                bail!("step '{}' failed (status {:?})", step.label, code);
+            let completed: Vec<String> = results
+                .iter()
+                .filter(|(label, output)| output.success && label != &failed_label)
+                .map(|(label, _)| label.clone())
+                .collect();
+            let mut msg = if stderr.is_empty() {
+                format!("step '{failed_label}' failed (status {code:?})")
+            } else {
+                format!("step '{failed_label}' failed (status {code:?}): {stderr}")
+            };
+            if !completed.is_empty() {
+                msg.push_str(&format!("\ncompleted steps before failure: {}", completed.join(", ")));
+                msg.push_str("\nwarning: earlier steps may have changed the device; inspect before retrying");
             }
-            bail!("step '{}' failed (status {:?}): {}", step.label, code, stderr);
+            bail!("{msg}");
         }
     }
     if json {

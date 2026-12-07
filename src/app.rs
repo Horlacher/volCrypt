@@ -2185,9 +2185,28 @@ impl<'a> App<'a> {
                 let name = form.value_by_label("name").trim().to_string();
                 let device = form.value_by_label("device").trim().to_string();
                 let keyfile_raw = form.value_by_label("key file").trim().to_string();
-                let options = crate::crypttab::parse_options(form.value_by_label("options"));
+                let options_raw = form.value_by_label("options").trim().to_string();
                 let create_keyfile =
                     form.value_by_label(CREATE_KEYFILE_LABEL).trim() == CREATE_KEYFILE_YES;
+
+                if let Err(msg) = validate_crypttab_field("name", &name, false) {
+                    return Ok(Some(Screen::Form(Form { error: Some(msg), ..form })));
+                }
+                if let Err(msg) = validate_crypttab_field("device", &device, false) {
+                    return Ok(Some(Screen::Form(Form { error: Some(msg), ..form })));
+                }
+                if let Err(msg) = validate_crypttab_field("key file", &keyfile_raw, false) {
+                    return Ok(Some(Screen::Form(Form { error: Some(msg), ..form })));
+                }
+                let options = match parse_options_strict(&options_raw) {
+                    Ok(options) => options,
+                    Err(msg) => {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some(msg),
+                            ..form
+                        })));
+                    }
+                };
 
                 if create_keyfile {
                     if name.is_empty() {
@@ -2556,6 +2575,12 @@ impl<'a> App<'a> {
                 if typed.trim() != "FORMAT" {
                     return Ok(self.message("not formatted", "confirmation text did not match"));
                 }
+                if options.key_file.is_none() {
+                    return Ok(self.message(
+                        "format failed",
+                        "a key source is required (select or create a key file)",
+                    ));
+                }
                 if options.create_key_file {
                     if let Some(path) = &options.key_file {
                         actions::create_random_keyfile(path)?;
@@ -2599,9 +2624,44 @@ impl<'a> App<'a> {
     }
 }
 
+fn validate_crypttab_field(label: &str, value: &str, allow_empty: bool) -> Result<(), String> {
+    if value.is_empty() {
+        if allow_empty {
+            return Ok(());
+        }
+        return Err(format!("{label} is required"));
+    }
+    if value.chars().any(char::is_whitespace) {
+        return Err(format!("{label} must not contain whitespace"));
+    }
+    Ok(())
+}
+
+fn parse_options_strict(raw: &str) -> Result<Vec<String>, String> {
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut options = Vec::new();
+    for token in raw.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            return Err("options must not contain empty tokens".into());
+        }
+        if token.chars().any(char::is_whitespace) {
+            return Err(format!("option '{token}' must not contain whitespace"));
+        }
+        options.push(token.to_string());
+    }
+    Ok(options)
+}
+
 fn crypttab_warnings(ctx: &Context<'_>, doc: &CrypttabDocument) -> Vec<String> {
     let mut warnings = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for entry in doc.entries() {
+        if !seen.insert(entry.name.clone()) {
+            warnings.push(format!("{}: duplicate crypttab entry name", entry.name));
+        }
         if entry.device.starts_with("/dev/") && !ctx.fs.path_exists(&entry.device) {
             warnings.push(format!(
                 "{}: device {} is not present on this host",

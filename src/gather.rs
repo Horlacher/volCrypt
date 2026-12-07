@@ -241,13 +241,13 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             continue;
         }
 
-        let mut mapper_name = open_names
-            .iter()
-            .find(|name| name.contains(&uuid_value))
-            .cloned()
-            .unwrap_or_default();
+        let mut mapper_name = bdev_to_mapper.get(part).cloned().unwrap_or_default();
         if mapper_name.is_empty() {
-            mapper_name = bdev_to_mapper.get(part).cloned().unwrap_or_default();
+            mapper_name = open_names
+                .iter()
+                .find(|name| name.contains(&uuid_value))
+                .cloned()
+                .unwrap_or_default();
         }
         let key = if mapper_name.is_empty() {
             part.clone()
@@ -466,17 +466,11 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         target.to_string()
     };
     let mut mapping = if target_is_path {
-        entries
-            .iter()
-            .find(|entry| entry.device == *target)
-            .map(|entry| entry.name.clone())
-            .unwrap_or_else(|| {
-                resolved_target
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&resolved_target)
-                    .to_string()
-            })
+        resolved_target
+            .rsplit('/')
+            .next()
+            .unwrap_or(&resolved_target)
+            .to_string()
     } else {
         target.to_string()
     };

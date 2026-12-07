@@ -699,7 +699,7 @@ pub struct FormatOptions {
 impl FormatOptions {
     pub fn defaults(device: impl Into<String>, version: LuksVersion) -> Self {
         let (cipher, key_size) = match version {
-            LuksVersion::Luks1 => ("aes-cbc-essiv:sha256", 256),
+            LuksVersion::Luks1 => ("aes-xts-plain64", 512),
             LuksVersion::Luks2 => ("aes-xts-plain64", 512),
         };
         Self {
@@ -803,12 +803,29 @@ pub fn run_steps(
         let ok = output.success;
         let stderr = output.stderr.trim().to_string();
         let code = output.code;
+        let failed_label = step.label.clone();
         results.push((step.label.clone(), output));
         if !ok {
-            if stderr.is_empty() {
-                bail!("step '{}' failed (status {:?})", step.label, code);
+            let completed: Vec<String> = results
+                .iter()
+                .filter(|(label, output)| output.success && label != &failed_label)
+                .map(|(label, _)| label.clone())
+                .collect();
+            let mut msg = if stderr.is_empty() {
+                format!("step '{failed_label}' failed (status {code:?})")
+            } else {
+                format!("step '{failed_label}' failed (status {code:?}): {stderr}")
+            };
+            if !completed.is_empty() {
+                msg.push_str(&format!(
+                    "\ncompleted steps before failure: {}",
+                    completed.join(", ")
+                ));
+                msg.push_str(
+                    "\nwarning: earlier steps may have changed the device; inspect before retrying",
+                );
             }
-            bail!("step '{}' failed (status {:?}): {}", step.label, code, stderr);
+            bail!("{msg}");
         }
     }
     Ok(results)
@@ -874,7 +891,8 @@ mod tests {
         let options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks1);
         let plan = format_plan(&options);
         assert!(plan.args.contains(&"luks1".to_string()));
-        assert!(plan.args.contains(&"aes-cbc-essiv:sha256".to_string()));
+        assert!(plan.args.contains(&"aes-xts-plain64".to_string()));
+        assert!(plan.args.contains(&"512".to_string()));
         assert!(plan.args.contains(&"--pbkdf-force-iterations".to_string()));
     }
 

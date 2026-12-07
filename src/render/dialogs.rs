@@ -432,11 +432,34 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
         Line::from(""),
         Line::from(Span::styled(" partitions:", colored(app, Color::DarkGray))),
     ];
-    for (index, partition) in state.partitions.iter().enumerate().take(12) {
+    let total = state.partitions.len();
+    let window = 12usize.min(total);
+    let start = if total <= window {
+        0
+    } else {
+        let half = window / 2;
+        let max_start = total - window;
+        state.selected.saturating_sub(half).min(max_start)
+    };
+    if start > 0 {
+        lines.push(Line::from(Span::styled(
+            format!("  … {} more above", start),
+            colored(app, Color::DarkGray),
+        )));
+    }
+    for (offset, partition) in state.partitions.iter().skip(start).take(window).enumerate() {
+        let index = start + offset;
         lines.push(Line::from(format!(
             "  {} {}",
             if index == state.selected { "▶" } else { " " },
             partition
+        )));
+    }
+    let below = total.saturating_sub(start + window);
+    if below > 0 {
+        lines.push(Line::from(Span::styled(
+            format!("  … {below} more below"),
+            colored(app, Color::DarkGray),
         )));
     }
     if let Some(rec) = &state.recommendation {

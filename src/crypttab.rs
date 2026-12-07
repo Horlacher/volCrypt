@@ -336,18 +336,37 @@ impl CrypttabDocument {
     }
 
     /// Write with a timestamped backup of any existing file.
+    ///
+    /// The target is replaced atomically (temp file in the same directory,
+    /// fsync, rename, fsync directory) so a crash does not leave a truncated
+    /// crypttab. Existing mode and ownership are preserved when possible.
     pub fn save_with_backup(&self, path: &Path) -> std::io::Result<Option<std::path::PathBuf>> {
-        let backup = if path.exists() {
+        let existing_meta = std::fs::metadata(path).ok();
+        let backup = if existing_meta.is_some() {
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
+                .map(|d| d.as_nanos())
                 .unwrap_or(0);
             let file_name = path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("crypttab");
-            let backup = path.with_file_name(format!("{file_name}.{stamp}.bak"));
+            let mut backup = path.with_file_name(format!("{file_name}.{stamp}.bak"));
+            if backup.exists() {
+                for n in 1u32.. {
+                    let candidate = path.with_file_name(format!("{file_name}.{stamp}-{n}.bak"));
+                    if !candidate.exists() {
+                        backup = candidate;
+                        break;
+                    }
+                }
+            }
             std::fs::copy(path, &backup)?;
+            // Preserve backup permissions/ownership like the original.
+            if let Some(meta) = &existing_meta {
+                let _ = std::fs::set_permissions(&backup, meta.permissions());
+                preserve_ownership(&backup, meta);
+            }
             Some(backup)
         } else {
             None
@@ -357,9 +376,70 @@ impl CrypttabDocument {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        std::fs::write(path, self.serialize())?;
+        atomic_write(path, self.serialize().as_bytes(), existing_meta.as_ref())?;
         Ok(backup)
     }
+}
+
+fn preserve_ownership(path: &Path, meta: &std::fs::Metadata) {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return;
+    };
+    // Best-effort: preserving ownership may fail without privileges.
+    unsafe {
+        let _ = libc::chown(c_path.as_ptr(), meta.uid(), meta.gid());
+    }
+}
+
+fn atomic_write(
+    path: &Path,
+    contents: &[u8],
+    existing_meta: Option<&std::fs::Metadata>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("crypttab");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = parent.join(format!(".{file_name}.tmp-{}-{nanos}", std::process::id()));
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)?;
+    let result = (|| {
+        file.write_all(contents)?;
+        if let Some(meta) = existing_meta {
+            std::fs::set_permissions(&tmp_path, meta.permissions())?;
+            preserve_ownership(&tmp_path, meta);
+        } else {
+            // Default to readable for a new crypttab.
+            std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o644))?;
+        }
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -435,6 +515,61 @@ mod tests {
         assert!(name.ends_with(".bak"), "{name}");
         assert!(!name.starts_with("crypttab.crypttab"), "{name}");
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "old\n");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "new\t/dev/sda1\t-\tluks\n"
+        );
+    }
+
+    #[test]
+    fn save_backup_names_are_unique() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crypttab");
+        std::fs::write(&path, "v1\n").unwrap();
+        let doc1 = CrypttabDocument::parse("v2 /dev/sda1 - luks\n");
+        let b1 = doc1.save_with_backup(&path).unwrap().unwrap();
+        let doc2 = CrypttabDocument::parse("v3 /dev/sda1 - luks\n");
+        let b2 = doc2.save_with_backup(&path).unwrap().unwrap();
+        assert_ne!(b1, b2);
+        assert!(b1.exists());
+        assert!(b2.exists());
+        assert_eq!(std::fs::read_to_string(&b1).unwrap(), "v1\n");
+        assert_eq!(std::fs::read_to_string(&b2).unwrap(), "v2\t/dev/sda1\t-\tluks\n");
+    }
+
+    #[test]
+    fn save_failure_leaves_original_intact() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crypttab");
+        std::fs::write(&path, "original\n").unwrap();
+        let mut perms = std::fs::metadata(dir.path()).unwrap().permissions();
+        perms.set_mode(0o555);
+        std::fs::set_permissions(dir.path(), perms.clone()).unwrap();
+
+        let doc = CrypttabDocument::parse("new /dev/sda1 - luks\n");
+        let result = doc.save_with_backup(&path);
+
+        perms.set_mode(0o755);
+        std::fs::set_permissions(dir.path(), perms).unwrap();
+
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original\n");
+    }
+
+    #[test]
+    fn save_preserves_existing_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crypttab");
+        std::fs::write(&path, "old\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        let doc = CrypttabDocument::parse("new /dev/sda1 - luks\n");
+        doc.save_with_backup(&path).unwrap().unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
     }
 
     #[test]
