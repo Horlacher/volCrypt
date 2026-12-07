@@ -624,11 +624,11 @@ impl<'a> App<'a> {
                     _ => {}
                 }
             }
-            Screen::Form(form) => {
-                if let Some(new_screen) = self.handle_form_key(form, key)? {
-                    screen = new_screen;
-                }
-            }
+            Screen::Form(form) => match self.handle_form_key(form, key) {
+                Ok(Some(new_screen)) => screen = new_screen,
+                Ok(None) => {}
+                Err(err) => screen = self.message("action failed", err.to_string()),
+            },
             Screen::Confirm {
                 title,
                 text,
@@ -644,7 +644,10 @@ impl<'a> App<'a> {
                     let action = action.clone();
                     let typed = typed.clone();
                     let _ = (title, text);
-                    screen = self.run_confirmed(action, &typed)?;
+                    screen = match self.run_confirmed(action, &typed) {
+                        Ok(next) => next,
+                        Err(err) => self.message("action failed", err.to_string()),
+                    };
                 }
                 _ => {}
             },

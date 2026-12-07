@@ -71,6 +71,23 @@ fn manual_open_resolves_device_and_maps_basename() {
 }
 
 #[test]
+fn open_refuses_active_mappings_and_missing_devices() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1").with_mapper("data");
+    let ctx = context(&runner, &fs, &dir, "data\t/dev/sda1\t-\tluks\n");
+    let err = plan_open(&ctx, "data", None).unwrap_err();
+    assert!(err.to_string().contains("already open"), "{err}");
+
+    let fs = FakeFs::new();
+    let ctx = context(&runner, &fs, &dir, "data\t/dev/sda1\t-\tluks\n");
+    let err = plan_open(&ctx, "data", None).unwrap_err();
+    assert!(err.to_string().contains("does not exist"), "{err}");
+    let err = plan_manual_open(&ctx, "nope", None, Some(b"pw")).unwrap_err();
+    assert!(err.to_string().contains("does not exist"), "{err}");
+}
+
+#[test]
 fn close_refuses_active_mounts_unless_forced_or_lazy() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

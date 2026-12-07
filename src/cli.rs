@@ -590,8 +590,10 @@ fn plan_open_or_manual(
     passphrase_stdin: bool,
 ) -> Result<CommandPlan> {
     let entries = ctx.entries();
-    if crypttab::find_by_name(&entries, name).is_some() {
-        let entry = crypttab::find_by_name(&entries, name).unwrap();
+    if let Some(entry) = crypttab::find_by_name(&entries, name) {
+        // Validate before prompting: already-open mappings and missing
+        // devices should not ask for a passphrase.
+        actions::ensure_open_target(ctx, &entry.name, &entry.device)?;
         if key_file.is_none() && !entry.has_keyfile() {
             let passphrase =
                 read_passphrase(passphrase_stdin, &format!("Passphrase for {name}: "))?;
@@ -599,6 +601,7 @@ fn plan_open_or_manual(
         }
         return actions::plan_open(ctx, name, key_file);
     }
+    actions::ensure_manual_open_target(ctx, name)?;
     let passphrase = if key_file.is_none() {
         Some(read_passphrase(
             passphrase_stdin,

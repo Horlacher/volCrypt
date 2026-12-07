@@ -199,6 +199,55 @@ fn luks_open_args(
     (args, warnings)
 }
 
+/// Mapping name cryptsetup would create for a device path.
+pub fn mapping_name(device: &str) -> String {
+    device
+        .rsplit('/')
+        .next()
+        .unwrap_or(device)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Refuse to open an already-active mapping or a missing device, before any
+/// passphrase is requested. Returns the resolved device path.
+pub fn ensure_open_target(ctx: &Context<'_>, mapping: &str, device_spec: &str) -> Result<String> {
+    let open = crate::backend::dmsetup::open_mappings(ctx.runner);
+    if ctx.fs.is_mapper_present(mapping) || open.iter().any(|name| name == mapping) {
+        bail!("volume '{mapping}' is already open");
+    }
+    let device = crypttab::resolve_device_spec(ctx.runner, ctx.fs, device_spec);
+    if !ctx.fs.path_exists(&device) {
+        bail!("backing device '{device}' for '{mapping}' does not exist");
+    }
+    for name in &open {
+        if crate::backend::cryptsetup::status_device(ctx.runner, name).as_deref() == Some(&device) {
+            bail!("device '{device}' is already open as '{name}'");
+        }
+    }
+    Ok(device)
+}
+
+/// Validate a manual (non-crypttab) open target before prompting for a key.
+pub fn ensure_manual_open_target(ctx: &Context<'_>, device_spec: &str) -> Result<String> {
+    let device = crypttab::resolve_device_spec(ctx.runner, ctx.fs, device_spec);
+    ensure_open_target(ctx, &mapping_name(&device), &device)
+}
+
+fn append_note(plan: &mut CommandPlan, note: &str) {
+    plan.note = Some(match plan.note.take() {
+        Some(existing) => format!("{existing}\n{note}"),
+        None => note.to_string(),
+    });
+}
+
 /// Plan opening a crypttab-managed volume.
 pub fn plan_open(ctx: &Context<'_>, name: &str, key_file: Option<&Path>) -> Result<CommandPlan> {
     let entries = ctx.entries();
@@ -208,7 +257,7 @@ pub fn plan_open(ctx: &Context<'_>, name: &str, key_file: Option<&Path>) -> Resu
             ctx.crypttab_path.display()
         )
     })?;
-    let device = crypttab::resolve_device_spec(ctx.runner, ctx.fs, &entry.device);
+    let device = ensure_open_target(ctx, &entry.name, &entry.device)?;
     let (args, warnings) =
         luks_open_args(Some(entry), &device, &entry.name, key_file, &entry.options);
     let mut plan = CommandPlan::new("cryptsetup", args);
@@ -233,6 +282,10 @@ pub fn plan_open_with_secret(
     {
         plan.args.push("--key-file=-".into());
         plan.stdin = passphrase.map(|secret| secret.to_vec());
+        append_note(
+            &mut plan,
+            "opening with the provided passphrase (sent via stdin, not visible in the process list)",
+        );
     }
     Ok(plan)
 }
@@ -245,7 +298,8 @@ pub fn plan_manual_open(
     passphrase: Option<&[u8]>,
 ) -> Result<CommandPlan> {
     let device = crypttab::resolve_device_spec(ctx.runner, ctx.fs, device_spec);
-    let mapping = device.rsplit('/').next().unwrap_or(&device).to_string();
+    let mapping = mapping_name(&device);
+    ensure_open_target(ctx, &mapping, &device)?;
     let mut args = vec!["luksOpen".to_string(), device.clone(), mapping];
     if let Some(key_file) = key_file {
         args.push(format!("--key-file={}", key_file.display()));
@@ -255,7 +309,12 @@ pub fn plan_manual_open(
         bail!("no keyfile configured and no passphrase provided for {device}");
     };
     args.push("--key-file=-".into());
-    Ok(CommandPlan::new("cryptsetup", args).with_stdin(passphrase.to_vec()))
+    let mut plan = CommandPlan::new("cryptsetup", args).with_stdin(passphrase.to_vec());
+    append_note(
+        &mut plan,
+        "opening with the provided passphrase (sent via stdin, not visible in the process list)",
+    );
+    Ok(plan)
 }
 
 /// Plan closing an open mapping; refuses while mounts are active unless forced.
