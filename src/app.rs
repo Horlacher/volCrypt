@@ -100,6 +100,7 @@ pub fn is_modal(screen: &Screen) -> bool {
             | Screen::Message { .. }
             | Screen::Help { .. }
             | Screen::Settings { .. }
+            | Screen::Keys { .. }
     )
 }
 
@@ -336,7 +337,6 @@ pub enum ActionItem {
     Wipe,
     EditCrypttab,
     Format,
-    Settings,
 }
 
 impl ActionItem {
@@ -352,7 +352,6 @@ impl ActionItem {
             ActionItem::Wipe => "Wipe keys (destructive)",
             ActionItem::EditCrypttab => "Crypttab entry",
             ActionItem::Format => "Format new LUKS",
-            ActionItem::Settings => "Settings",
         }
     }
 }
@@ -478,7 +477,7 @@ impl<'a> App<'a> {
 
     pub fn action_items(&self) -> Vec<ActionItem> {
         let Some(device) = self.selected_device() else {
-            return vec![ActionItem::EditCrypttab, ActionItem::Settings];
+            return vec![ActionItem::EditCrypttab];
         };
         let header_valid = matches!(device.header, HeaderProbe::Valid(_));
         let mut items = vec![ActionItem::Inspect];
@@ -495,7 +494,6 @@ impl<'a> App<'a> {
         // Restore and wipe stay available for a damaged header: they are the
         // recovery path when the header cannot be read.
         items.extend([ActionItem::RestoreHeader, ActionItem::EditCrypttab]);
-        items.push(ActionItem::Settings);
         items.push(ActionItem::Wipe);
         items
     }
@@ -689,7 +687,7 @@ impl<'a> App<'a> {
                         screen = self.remove_key_form(device.clone(), slot);
                     }
                 }
-                KeyCode::Char('h') => {
+                KeyCode::Char('b') => {
                     screen = self.header_backup_form(device.clone());
                 }
                 KeyCode::Char('w') => {
@@ -930,7 +928,7 @@ impl<'a> App<'a> {
                     return Ok(Some(self.change_key_form(key)));
                 }
             }
-            KeyCode::Char('h') => {
+            KeyCode::Char('b') => {
                 if let Some(key) = self.selected_key() {
                     return Ok(Some(self.header_backup_form(key)));
                 }
@@ -938,7 +936,9 @@ impl<'a> App<'a> {
             KeyCode::Char('c') => return self.crypttab_screen(),
             KeyCode::Char('f') => return self.format_screen(),
             KeyCode::Char(',') => return Ok(Some(Screen::Settings { selected: 0 })),
-            KeyCode::F(1) | KeyCode::Char('?') => return Ok(Some(Screen::Help { scroll: 0 })),
+            KeyCode::F(1) | KeyCode::Char('h') | KeyCode::Char('?') => {
+                return Ok(Some(Screen::Help { scroll: 0 }));
+            }
             _ => {}
         }
         Ok(None)
@@ -970,7 +970,6 @@ impl<'a> App<'a> {
         Ok(match item {
             ActionItem::EditCrypttab => self.edit_crypttab()?,
             ActionItem::Format => self.format_screen()?,
-            ActionItem::Settings => Some(Screen::Settings { selected: 0 }),
             _ => {
                 let Some(key) = self.selected_key() else {
                     return Ok(None);
@@ -2255,6 +2254,20 @@ mod tests {
             }
             other => panic!("unexpected screen: {other:?}"),
         }
+    }
+
+    #[test]
+    fn h_opens_help() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('h'),
+            crossterm::event::KeyModifiers::NONE,
+        ))
+        .unwrap();
+        assert!(matches!(app.screen, Screen::Help { .. }));
     }
 
     #[test]

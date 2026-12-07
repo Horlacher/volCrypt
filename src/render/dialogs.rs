@@ -350,11 +350,11 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Volume actions",
         &[
             ("i", "inspect"),
-            ("o / u", "unlock"),
+            ("u / o", "unlock"),
             ("l", "lock"),
             ("K", "manage keys"),
             ("p", "change key"),
-            ("h", "backup header"),
+            ("b", "backup header"),
         ],
     ),
     (
@@ -363,7 +363,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("c", "crypttab editor"),
             ("f", "format new volume"),
             (",", "settings"),
-            ("F1 / ?", "this help"),
+            ("h / F1 / ?", "this help"),
         ],
     ),
     (
@@ -372,7 +372,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("a", "add key"),
             ("c", "change key"),
             ("r", "remove key"),
-            ("h", "backup header"),
+            ("b", "backup header"),
             ("w", "wipe all keys"),
         ],
     ),
@@ -421,7 +421,7 @@ fn render_help(frame: &mut Frame, app: &App, scroll: u16) {
 
 /// Exposed for tests: the main-table column labels in order.
 pub fn main_columns() -> [&'static str; 6] {
-    ["Device Path", "Status", "Mapping", "Ctab", "Header", "UID"]
+    ["Volume path", "Status", "Mapping", "Ctab", "Header", "UID"]
 }
 
 /// Exposed for tests: sort label.

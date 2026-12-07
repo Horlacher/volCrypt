@@ -1,6 +1,6 @@
 //! Main device table.
 
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Alignment, Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
@@ -15,7 +15,7 @@ pub fn render_main(frame: &mut Frame, app: &App) {
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(3),
-        Constraint::Length(4),
+        Constraint::Length(3),
     ])
     .split(area);
 
@@ -33,9 +33,21 @@ pub fn render_main(frame: &mut Frame, app: &App) {
         if app.sort_desc { "↓" } else { "↑" },
         filter
     );
+    let global_actions = " c crypttab · f format volume ";
+    let top = Layout::horizontal([
+        Constraint::Min(20),
+        Constraint::Length(global_actions.chars().count() as u16),
+    ])
+    .split(chunks[0]);
     frame.render_widget(
         Paragraph::new(title).style(Style::default().add_modifier(Modifier::BOLD)),
-        chunks[0],
+        top[0],
+    );
+    frame.render_widget(
+        Paragraph::new(global_actions)
+            .style(colored(app, Color::DarkGray))
+            .alignment(Alignment::Right),
+        top[1],
     );
 
     let indices = app.visible_indices();
@@ -76,7 +88,7 @@ pub fn render_main(frame: &mut Frame, app: &App) {
         ],
     )
     .header(
-        Row::new(["Device Path", "Status", "Mapping", "Ctab", "Header", "UID"])
+        Row::new(["Volume path", "Status", "Mapping", "Ctab", "Header", "UID"])
             .style(Style::default().add_modifier(Modifier::BOLD)),
     )
     .block(Block::default().borders(Borders::TOP))
@@ -86,23 +98,60 @@ pub fn render_main(frame: &mut Frame, app: &App) {
     let mut state = TableState::default().with_selected(Some(app.selected));
     frame.render_stateful_widget(table, chunks[1], &mut state);
 
-    let selected = app
-        .selected_device()
-        .map(|device| {
-            format!(
-                " {}  {}  {}",
-                device.name,
-                device.device_path.as_deref().unwrap_or("-"),
-                device.header.label()
-            )
-        })
-        .unwrap_or_else(|| " (no device)".into());
-    let help = [
-        " ↑↓ move · Enter actions · i inspect · o/u unlock · l lock · c crypttab · f format volume",
-        " / filter · S sort · r refresh · F1 help · q quit",
+    let (identity, mount_text, mount_style, state_action) = match app.selected_device() {
+        Some(device) => {
+            let identity = if device.name == "-" || device.name.is_empty() {
+                device
+                    .device_path
+                    .as_deref()
+                    .unwrap_or(&device.key)
+                    .to_string()
+            } else {
+                device.name.clone()
+            };
+            let (mount_text, mount_style) = match device.mounts.as_slice() {
+                [] => ("○ not mounted".to_string(), colored(app, Color::DarkGray)),
+                [only] => (format!("● {}", only.target), colored(app, Color::Green)),
+                [first, rest @ ..] => (
+                    format!("● {} (+{})", first.target, rest.len()),
+                    colored(app, Color::Green),
+                ),
+            };
+            let state_action = match device.open {
+                OpenState::Opened => "l lock",
+                OpenState::Closed | OpenState::Offline => "u unlock",
+            };
+            (identity, mount_text, mount_style, state_action)
+        }
+        None => (
+            "(no device)".to_string(),
+            String::new(),
+            Style::default(),
+            "",
+        ),
+    };
+    let mut device_line = vec![
+        Span::raw(" "),
+        Span::styled(identity, Style::default().add_modifier(Modifier::BOLD)),
     ];
-    let mut footer = vec![Line::from(selected)];
-    footer.extend(help.map(|line| Line::from(Span::styled(line, colored(app, Color::DarkGray)))));
+    if !mount_text.is_empty() {
+        device_line.push(Span::raw("  "));
+        device_line.push(Span::styled(mount_text, mount_style));
+    }
+    if !state_action.is_empty() {
+        device_line.push(Span::raw("   "));
+        device_line.push(Span::styled(
+            format!("Enter actions · i inspect · {state_action}"),
+            colored(app, Color::DarkGray),
+        ));
+    }
+    let footer = vec![
+        Line::from(device_line),
+        Line::from(Span::styled(
+            " ↑↓ move · / filter · S sort · r refresh · h help · q quit",
+            colored(app, Color::DarkGray),
+        )),
+    ];
     frame.render_widget(
         Paragraph::new(footer).block(Block::default().borders(Borders::TOP)),
         chunks[2],

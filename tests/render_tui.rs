@@ -99,12 +99,93 @@ fn main_table_has_all_columns() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    for column in ["Device Path", "Status", "Mapping", "Ctab", "Header", "UID"] {
+    for column in ["Volume path", "Status", "Mapping", "Ctab", "Header", "UID"] {
         assert!(text.contains(column), "missing column {column}:\n{text}");
     }
     assert!(text.contains("/dev/sda1"));
     assert!(text.contains("OPENED"));
     assert!(text.contains("1 volume"), "wrong volume count:\n{text}");
+}
+
+#[test]
+fn main_footer_shows_mountpoint_and_matching_state_action() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.mounts = vec![MountPoint {
+        target: "/mnt/data".into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: Some("rw".into()),
+        label: None,
+        df: None,
+    }];
+    app.devices = vec![device];
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("data  ● /mnt/data"), "{text}");
+    assert!(text.contains("l lock"), "{text}");
+    assert!(!text.contains("u unlock"), "{text}");
+    assert!(text.contains("h help"), "{text}");
+
+    app.devices[0].open = OpenState::Closed;
+    app.devices[0].mounts.clear();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("○ not mounted"), "{text}");
+    assert!(text.contains("u unlock"), "{text}");
+    assert!(!text.contains("l lock"), "{text}");
+}
+
+#[test]
+fn keys_screen_renders_as_a_dialog() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+    app.back_stack = vec![Screen::Main];
+    app.screen = Screen::Keys {
+        device: "/dev/sda1".into(),
+        header: Some(LuksHeader {
+            version: 2,
+            uuid: "LUKS-UUID".into(),
+            label: None,
+            cipher: None,
+            key_size: None,
+            pbkdf: None,
+            keyslots: Vec::new(),
+            tokens: Vec::new(),
+        }),
+        selected: 0,
+        backup_exists: true,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("Key slots"), "{text}");
+    assert!(text.contains("/dev/sda1"), "{text}");
+    assert!(text.contains("header backup: present"), "{text}");
+    assert!(
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .any(|cell| cell.modifier.contains(Modifier::DIM)),
+        "main screen behind the keys dialog is not dimmed"
+    );
 }
 
 #[test]
@@ -261,6 +342,10 @@ fn actions_menu_is_context_sensitive() {
         !text.contains("Format new LUKS"),
         "format is a global action"
     );
+    assert!(
+        !text.contains("Settings"),
+        "settings is a global action, not a device action"
+    );
     assert_eq!(app.action_items().last(), Some(&ActionItem::Wipe));
 }
 
@@ -375,7 +460,7 @@ fn help_overlay_lists_commands() {
         "manage keys",
         "format new volume",
         "wipe all keys",
-        "F1 / ?",
+        "h / F1 / ?",
         "Esc close",
     ] {
         assert!(text.contains(needle), "missing {needle}:\n{text}");

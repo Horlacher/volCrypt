@@ -95,7 +95,7 @@ fn render_inspect(
     };
     lines.push(field(
         app,
-        "Mount",
+        "Mountpoint",
         &mount_text,
         Some(if device.mounts.is_empty() {
             Color::DarkGray
@@ -336,7 +336,7 @@ fn render_inspect(
 
     let state_hint = match device.open {
         OpenState::Opened => "l lock",
-        _ => "o/u unlock",
+        _ => "u unlock",
     };
     let mount_hint = if report.fstab.is_empty() {
         ""
@@ -375,31 +375,43 @@ fn render_keys(
     selected: usize,
     backup_exists: bool,
 ) {
-    let area = frame.area();
+    let area = centered_area(frame.area(), 86, 72);
+    frame.render_widget(Clear, area);
+    let block = Block::default().title(" Key slots ").borders(Borders::ALL);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
     let chunks = Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(3),
-        Constraint::Length(2),
+        Constraint::Length(1),
     ])
-    .split(area);
+    .split(inner);
     let backup_path =
         crate::actions::default_header_backup_path(device.rsplit('/').next().unwrap_or(device));
     let backup_note = if backup_exists {
         "header backup: present".to_string()
     } else {
         format!(
-            "WARNING: no header backup at {} - press h to back it up",
+            "WARNING: no header backup at {} - press b to back it up",
             backup_path.display()
         )
     };
     frame.render_widget(
-        Paragraph::new(format!(" Key slots: {device}\n {backup_note}"))
-            .style(if backup_exists {
-                colored(app, Color::DarkGray)
-            } else {
-                colored(app, Color::Yellow)
-            })
-            .block(Block::default().borders(Borders::BOTTOM)),
+        Paragraph::new(vec![
+            Line::from(Span::styled(
+                format!(" {device}"),
+                Style::default().add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                format!(" {backup_note}"),
+                if backup_exists {
+                    colored(app, Color::DarkGray)
+                } else {
+                    colored(app, Color::Yellow)
+                },
+            )),
+        ])
+        .wrap(Wrap { trim: false }),
         chunks[0],
     );
     let rows: Vec<Row> = header
@@ -440,9 +452,8 @@ fn render_keys(
     let mut state = TableState::default().with_selected(Some(selected));
     frame.render_stateful_widget(table, chunks[1], &mut state);
     frame.render_widget(
-        Paragraph::new(" a add · c change · r remove · h backup header · w wipe all · Esc back")
-            .style(colored(app, Color::DarkGray))
-            .block(Block::default().borders(Borders::TOP)),
+        Paragraph::new(" a add · c change · r remove · b backup header · w wipe all · Esc back")
+            .style(colored(app, Color::DarkGray)),
         chunks[2],
     );
 }
