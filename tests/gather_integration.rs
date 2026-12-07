@@ -151,7 +151,7 @@ impl Fixture {
 fn gather(fixture: &mut Fixture) -> Vec<Device> {
     let (_dir, crypttab, runner, fs) = fixture.build();
     let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
-    gather_devices(&ctx)
+    gather_devices(&ctx).unwrap()
 }
 
 fn row<'a>(devices: &'a [Device], name: &str) -> &'a Device {
@@ -285,7 +285,7 @@ fn size_uses_batched_scan_for_open_and_closed_and_dash_source_for_offline() {
     fx.status.insert("open".into(), "/dev/sda2".into());
     let (_dir, crypttab, runner, fs) = fx.build();
     let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
-    let devices = gather_devices(&ctx);
+    let devices = gather_devices(&ctx).unwrap();
 
     assert_eq!(
         row(&devices, "closed")
@@ -400,13 +400,15 @@ fn worker_count_does_not_change_results() {
             .with_crypttab(crypttab.clone())
             .with_workers(1),
         1,
-    );
+    )
+    .unwrap();
     let four = volcrypt::gather::gather_devices_workers(
         &Context::new(&runner, &fs)
             .with_crypttab(crypttab)
             .with_workers(4),
         4,
-    );
+    )
+    .unwrap();
     assert_eq!(one, four);
 }
 

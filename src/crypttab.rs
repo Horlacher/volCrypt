@@ -33,10 +33,15 @@ pub fn parse_line(line: &str) -> Option<CrypttabEntry> {
 }
 
 /// Read all entries from a crypttab file (missing file => empty list).
-pub fn load_entries(path: &Path) -> Vec<CrypttabEntry> {
-    std::fs::read_to_string(path)
-        .map(|text| text.lines().filter_map(parse_line).collect())
-        .unwrap_or_default()
+///
+/// I/O and parse/read errors (permission denied, invalid UTF-8, etc.) are
+/// propagated; only a missing file is treated as "no entries".
+pub fn load_entries(path: &Path) -> std::io::Result<Vec<CrypttabEntry>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text.lines().filter_map(parse_line).collect()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err),
+    }
 }
 
 /// Exact (word-boundary) lookup by mapping name.

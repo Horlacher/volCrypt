@@ -597,8 +597,24 @@ impl<'a> App<'a> {
     }
 
     pub fn refresh(&mut self) {
-        self.devices = gather::gather_devices_workers(&self.context(), self.settings.worker_count);
-        self.clamp_selection();
+        let ctx = self.context();
+        match gather::gather_devices_workers(&ctx, self.settings.worker_count) {
+            Ok(devices) => {
+                self.devices = devices;
+                self.clamp_selection();
+            }
+            Err(err) => {
+                self.devices.clear();
+                self.clamp_selection();
+                if matches!(self.screen, Screen::Main) {
+                    self.screen = Screen::Message {
+                        title: "refresh failed".into(),
+                        text: err.to_string(),
+                        next: Some(Box::new(Screen::Main)),
+                    };
+                }
+            }
+        }
     }
 
     fn clamp_selection(&mut self) {
@@ -950,12 +966,12 @@ impl<'a> App<'a> {
                 }
                 KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
                 KeyCode::Char('a') => {
-                    screen = self.crypttab_form(None);
+                    screen = self.crypttab_form(None)?;
                 }
                 KeyCode::Char('e') | KeyCode::Enter => {
                     let name = doc.entries().get(*selected).map(|entry| entry.name.clone());
                     if let Some(name) = name {
-                        screen = self.crypttab_form(Some(name));
+                        screen = self.crypttab_form(Some(name))?;
                     }
                 }
                 KeyCode::Char('d') => {
@@ -1229,7 +1245,7 @@ impl<'a> App<'a> {
     /// Unlock with the default action: crypttab entries with a key file open
     /// directly, everything else falls back to the key/passphrase dialog.
     fn unlock_default(&mut self, target: String) -> Result<Option<Screen>> {
-        let has_keyfile = crate::crypttab::find_by_name(&self.context().entries(), &target)
+        let has_keyfile = crate::crypttab::find_by_name(&self.context().entries()?, &target)
             .is_some_and(|entry| entry.has_keyfile());
         if has_keyfile {
             self.quick_unlock(target)
@@ -1415,14 +1431,22 @@ impl<'a> App<'a> {
         )
     }
 
-    fn crypttab_form(&self, name: Option<String>) -> Screen {
-        let existing = name.as_deref().and_then(|name| {
-            CrypttabDocument::read(&self.crypttab_path)
-                .ok()?
-                .find(name)
-                .cloned()
-        });
-        Screen::Form(Form::new(
+    fn crypttab_form(&self, name: Option<String>) -> Result<Screen> {
+        let existing = match name.as_deref() {
+            Some(name) => {
+                let doc = CrypttabDocument::read(&self.crypttab_path).map_err(|err| {
+                    anyhow::anyhow!("reading {}: {err}", self.crypttab_path.display())
+                })?;
+                Some(doc.find(name).cloned().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "crypttab entry '{name}' not found in {}",
+                        self.crypttab_path.display()
+                    )
+                })?)
+            }
+            None => None,
+        };
+        Ok(Screen::Form(Form::new(
             match &existing {
                 Some(entry) => format!("Edit {}", entry.name),
                 None => "Add crypttab entry".into(),
@@ -1462,16 +1486,16 @@ impl<'a> App<'a> {
                         .unwrap_or_default(),
                 ),
             ],
-        ))
+        )))
     }
 
     /// Edit the crypttab entry of the selected volume, or create one prefilled
     /// from the volume when it is not in crypttab yet.
-    fn crypttab_form_for_device(&self, device: &Device) -> Screen {
+    fn crypttab_form_for_device(&self, device: &Device) -> Result<Screen> {
         if let Some(entry) = &device.crypttab {
             return self.crypttab_form(Some(entry.name.clone()));
         }
-        Screen::Form(Form::new(
+        Ok(Screen::Form(Form::new(
             format!("Add crypttab entry for {}", device.name),
             FormPurpose::CrypttabEntry { original: None },
             vec![
@@ -1487,12 +1511,12 @@ impl<'a> App<'a> {
                 FormField::text("key file", "-").with_browse(Browse::OpenFile),
                 FormField::text("options", "luks"),
             ],
-        ))
+        )))
     }
 
     fn edit_crypttab(&self) -> Result<Option<Screen>> {
         match self.selected_device() {
-            Some(device) => Ok(Some(self.crypttab_form_for_device(device))),
+            Some(device) => Ok(Some(self.crypttab_form_for_device(device)?)),
             None => self.crypttab_screen(),
         }
     }
@@ -1632,6 +1656,8 @@ impl<'a> App<'a> {
             KeyCode::Enter => {
                 if state.options.device.is_empty() {
                     state.error = Some("select a partition first".into());
+                } else if state.options.key_file.is_none() {
+                    state.error = Some("a key source is required: press K to create a key file".into());
                 } else {
                     return Ok(Some(Screen::Confirm {
                         title: "Format device".into(),
@@ -1794,7 +1820,7 @@ impl<'a> App<'a> {
                     })));
                 }
                 let in_crypttab =
-                    crate::crypttab::find_by_name(&self.ctx.entries(), &target).is_some();
+                    crate::crypttab::find_by_name(&self.ctx.entries()?, &target).is_some();
                 let plan = if source == SOURCE_KEY_FILE {
                     if key_file.is_empty() {
                         return Ok(Some(Screen::Form(Form {
@@ -3311,7 +3337,7 @@ mod tests {
         device.name = "cryptroot".into();
         device.device_path = Some("/dev/sda2".into());
 
-        let Screen::Form(mut form) = app.crypttab_form_for_device(&device) else {
+        let Screen::Form(mut form) = app.crypttab_form_for_device(&device).unwrap() else {
             panic!("expected form");
         };
         assert_eq!(form.value_by_label("key file"), "-");
@@ -3372,7 +3398,7 @@ mod tests {
         let mut device = test_device(None);
         device.name = "cryptroot".into();
         device.device_path = Some("/dev/sda2".into());
-        let Screen::Form(mut form) = app.crypttab_form_for_device(&device) else {
+        let Screen::Form(mut form) = app.crypttab_form_for_device(&device).unwrap() else {
             panic!("expected form");
         };
 
@@ -3424,7 +3450,7 @@ mod tests {
         let fs = FakeFs::new();
         let ctx = Context::new(&runner, &fs);
         let mut app = App::new(&ctx);
-        let mut form = match app.crypttab_form(None) {
+        let mut form = match app.crypttab_form(None).unwrap() {
             Screen::Form(form) => form,
             _ => panic!("expected form"),
         };

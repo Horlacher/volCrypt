@@ -89,7 +89,7 @@ pub enum Command {
     /// Erase all key slots (destructive).
     Wipe {
         device: String,
-        /// Type the mapping/device name to confirm.
+        /// Type the resolved device path to confirm.
         #[arg(long)]
         confirm: String,
     },
@@ -243,7 +243,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
     let color = use_color(cli.no_color, cli.json);
     match command {
         Command::List => {
-            let devices = gather::gather_devices(ctx);
+            let devices = gather::gather_devices(ctx)?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&devices)?);
             } else {
@@ -251,7 +251,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             }
         }
         Command::Status { target: None } => {
-            let devices = gather::gather_devices(ctx);
+            let devices = gather::gather_devices(ctx)?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&devices)?);
             } else {
@@ -439,6 +439,9 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                     options.key_file = Some(actions::create_random_keyfile(path)?);
                 }
             }
+            if !*passphrase_stdin && options.key_file.is_none() {
+                bail!("format requires a key source: pass --key-file, --create-keyfile, or --passphrase-stdin");
+            }
             if *run_benchmark {
                 let bench = run_benchmark_raw(ctx.runner)?;
                 options.pbkdf = recommend_from_benchmark(
@@ -481,6 +484,24 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                     (Some(output), Some(name)) if output.success => {
                         Some(write_format_crypttab(ctx, name, &options)?.1)
                     }
+                    (None, Some(name)) if !execute => {
+                        let entry = crate::model::CrypttabEntry {
+                            name: name.to_string(),
+                            device: options.device.clone(),
+                            keyfile: options
+                                .key_file
+                                .as_ref()
+                                .map(|path| path.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "-".into()),
+                            options: vec!["luks".into()],
+                        };
+                        Some(serde_json::json!({
+                            "dry_run": true,
+                            "path": ctx.crypttab_path.display().to_string(),
+                            "would_backup": ctx.crypttab_path.exists(),
+                            "entry": entry,
+                        }))
+                    }
                     _ => None,
                 };
                 let value = match crypttab_json {
@@ -511,6 +532,25 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                         println!("wrote crypttab entry '{name}'");
                     }
                 } else {
+                    if let Some(name) = write_crypttab {
+                        let entry = crate::model::CrypttabEntry {
+                            name: name.to_string(),
+                            device: options.device.clone(),
+                            keyfile: options
+                                .key_file
+                                .as_ref()
+                                .map(|path| path.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "-".into()),
+                            options: vec!["luks".into()],
+                        };
+                        let mut preview_doc = crate::crypttab::CrypttabDocument::default();
+                        preview_doc.upsert(entry);
+                        println!("# crypttab (dry-run, not written)");
+                        print!("{}", preview_doc.serialize());
+                        if ctx.crypttab_path.exists() {
+                            println!("# would back up {} before writing", ctx.crypttab_path.display());
+                        }
+                    }
                     println!("(not executed; pass --yes to run)");
                 }
             }
@@ -623,7 +663,7 @@ fn plan_open_or_manual(
     passphrase_stdin: bool,
     dry_run: bool,
 ) -> Result<CommandPlan> {
-    let entries = ctx.entries();
+    let entries = ctx.entries()?;
     if let Some(entry) = crypttab::find_by_name(&entries, name) {
         // Validate before prompting: already-open mappings and missing
         // devices should not ask for a passphrase.
@@ -654,6 +694,11 @@ fn plan_open_or_manual(
 fn read_passphrase(stdin_only: bool, prompt: &str) -> Result<Vec<u8>> {
     if !stdin_only && std::io::stdin().is_terminal() {
         return Ok(rpassword::prompt_password(prompt)?.into_bytes());
+    }
+    if stdin_only && std::io::stdin().is_terminal() {
+        bail!(
+            "--passphrase-stdin expects the passphrase on stdin; pipe it (e.g. printf '%s' '...' | volcrypt ... --passphrase-stdin) or omit --passphrase-stdin for an interactive prompt"
+        );
     }
     let mut buffer = Vec::new();
     std::io::stdin().read_to_end(&mut buffer)?;
@@ -771,7 +816,37 @@ fn execute_steps_or_preview(
         }
         return Ok(());
     }
-    let results = actions::run_steps(runner, steps)?;
+    let mut results: Vec<(String, crate::backend::CommandOutput)> = Vec::new();
+    for step in steps {
+        if !json {
+            println!("{}", step.plan.shell_line());
+        }
+        let output = step.plan.run(runner);
+        let ok = output.success;
+        if !json {
+            if !output.stdout.trim().is_empty() {
+                print!("{}", output.stdout);
+            }
+            if !output.stderr.trim().is_empty() {
+                eprint!("{}", output.stderr);
+            }
+        }
+        let stderr = output.stderr.trim().to_string();
+        let code = output.code;
+        results.push((step.label.clone(), output));
+        if !ok {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&steps_value(steps, false, Some(&results)))?
+                );
+            }
+            if stderr.is_empty() {
+                bail!("step '{}' failed (status {:?})", step.label, code);
+            }
+            bail!("step '{}' failed (status {:?}): {}", step.label, code, stderr);
+        }
+    }
     if json {
         println!(
             "{}",

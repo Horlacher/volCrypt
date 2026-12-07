@@ -47,8 +47,10 @@ impl<'a> Context<'a> {
         self
     }
 
-    pub fn entries(&self) -> Vec<CrypttabEntry> {
-        crypttab::load_entries(&self.crypttab_path)
+    pub fn entries(&self) -> Result<Vec<CrypttabEntry>> {
+        crypttab::load_entries(&self.crypttab_path).map_err(|err| {
+            anyhow::anyhow!("reading {}: {err}", self.crypttab_path.display())
+        })
     }
 }
 
@@ -176,13 +178,13 @@ fn inspect_luks(
 }
 
 /// Merge crypttab entries and the disk scan into one deduplicated device list.
-pub fn gather_devices(ctx: &Context<'_>) -> Vec<Device> {
+pub fn gather_devices(ctx: &Context<'_>) -> Result<Vec<Device>> {
     gather_devices_workers(ctx, ctx.workers)
 }
 
 /// Like [`gather_devices`], with an explicit probe worker count.
-pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> {
-    let entries = ctx.entries();
+pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<Device>> {
+    let entries = ctx.entries()?;
     let open_names = dmsetup::open_mappings(ctx.runner);
 
     let mut bdev_to_mapper: HashMap<String, String> = HashMap::new();
@@ -384,7 +386,7 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Vec<Device> 
         row.warnings = compute_warnings_with_keyfile(&row, keyfile_missing);
         devices.push(row);
     }
-    devices
+    Ok(devices)
 }
 
 fn keyfile_info(runner: &dyn CommandRunner, fs: &dyn FsProbe, path: &str) -> KeyfileInfo {
@@ -417,7 +419,7 @@ fn keyfile_info(runner: &dyn CommandRunner, fs: &dyn FsProbe, path: &str) -> Key
 
 /// Detailed probe for one target (mapping name, device path, mapper path).
 pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> {
-    let entries = ctx.entries();
+    let entries = ctx.entries()?;
     let open_names = dmsetup::open_mappings(ctx.runner);
     let index = build_device_index(ctx.runner, ctx.fs, &open_names);
 
@@ -495,11 +497,15 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
     let mut keyfile: Option<String> = None;
     let mut options: Vec<String> = Vec::new();
 
-    if let Some(entry) = crypttab::find_by_name(&entries, &mapping) {
-        device = Some(resolve_device_spec(ctx.runner, ctx.fs, &entry.device));
-        keyfile = Some(entry.keyfile.clone());
-        options = entry.options.clone();
-        in_crypttab = true;
+    // Name-based binding is only valid when the user passed a mapping name.
+    // Path/spec targets must bind by device identity to avoid basename collisions.
+    if !target_is_path {
+        if let Some(entry) = crypttab::find_by_name(&entries, &mapping) {
+            device = Some(resolve_device_spec(ctx.runner, ctx.fs, &entry.device));
+            keyfile = Some(entry.keyfile.clone());
+            options = entry.options.clone();
+            in_crypttab = true;
+        }
     }
 
     if !in_crypttab {

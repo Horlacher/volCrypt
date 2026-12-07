@@ -57,7 +57,7 @@ fn parses_status_fixture() {
 #[test]
 fn parses_crypttab_fixture_and_resolves_exact_names() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crypttab.sample");
-    let entries = load_entries(&path);
+    let entries = load_entries(&path).unwrap();
     assert_eq!(entries.len(), 3);
     let data = find_by_name(&entries, "data").unwrap();
     assert_eq!(data.keyfile, "/etc/keys/data.key");

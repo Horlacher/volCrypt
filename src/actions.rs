@@ -225,6 +225,14 @@ pub fn mapping_name(device: &str) -> String {
         .collect()
 }
 
+fn validated_mapping_name(device: &str) -> Result<String> {
+    let name = mapping_name(device);
+    if name.is_empty() || !name.chars().any(|c| c.is_ascii_alphanumeric()) {
+        bail!("cannot derive a valid mapping name from '{device}'");
+    }
+    Ok(name)
+}
+
 /// Refuse to open an already-active mapping or a missing device, before any
 /// passphrase is requested. Returns the resolved device path.
 pub fn ensure_open_target(ctx: &Context<'_>, mapping: &str, device_spec: &str) -> Result<String> {
@@ -247,7 +255,8 @@ pub fn ensure_open_target(ctx: &Context<'_>, mapping: &str, device_spec: &str) -
 /// Validate a manual (non-crypttab) open target before prompting for a key.
 pub fn ensure_manual_open_target(ctx: &Context<'_>, device_spec: &str) -> Result<String> {
     let device = crypttab::resolve_device_spec(ctx.runner, ctx.fs, device_spec);
-    ensure_open_target(ctx, &mapping_name(&device), &device)
+    let mapping = validated_mapping_name(&device)?;
+    ensure_open_target(ctx, &mapping, &device)
 }
 
 fn append_note(plan: &mut CommandPlan, note: &str) {
@@ -259,7 +268,7 @@ fn append_note(plan: &mut CommandPlan, note: &str) {
 
 /// Plan opening a crypttab-managed volume.
 pub fn plan_open(ctx: &Context<'_>, name: &str, key_file: Option<&Path>) -> Result<CommandPlan> {
-    let entries = ctx.entries();
+    let entries = ctx.entries()?;
     let entry = crypttab::find_by_name(&entries, name).with_context(|| {
         format!(
             "mapping '{name}' not found in {}",
@@ -289,12 +298,15 @@ pub fn plan_open_with_secret(
         && passphrase.is_some()
         && !plan.args.iter().any(|arg| arg.starts_with("--key-file"))
     {
+        let secret = passphrase.unwrap_or_default();
         plan.args.push("--key-file=-".into());
-        plan.stdin = passphrase.map(|secret| secret.to_vec());
-        append_note(
-            &mut plan,
-            "opening with the provided passphrase (sent via stdin, not visible in the process list)",
-        );
+        plan.stdin = Some(secret.to_vec());
+        let note = if secret.is_empty() {
+            "would read passphrase from stdin at execution time (--key-file=-)"
+        } else {
+            "opening with the provided passphrase (sent via stdin, not visible in the process list)"
+        };
+        append_note(&mut plan, note);
     }
     Ok(plan)
 }
@@ -319,7 +331,7 @@ pub fn plan_manual_open(
     {
         bail!("device specifier '{device_spec}' did not resolve to a block device");
     }
-    let mapping = mapping_name(&device);
+    let mapping = validated_mapping_name(&device)?;
     ensure_open_target(ctx, &mapping, &device)?;
     let mut args = vec!["luksOpen".to_string(), device.clone(), mapping];
     if let Some(key_file) = key_file {
@@ -331,10 +343,12 @@ pub fn plan_manual_open(
     };
     args.push("--key-file=-".into());
     let mut plan = CommandPlan::new("cryptsetup", args).with_stdin(passphrase.to_vec());
-    append_note(
-        &mut plan,
-        "opening with the provided passphrase (sent via stdin, not visible in the process list)",
-    );
+    let note = if passphrase.is_empty() {
+        "would read passphrase from stdin at execution time (--key-file=-)"
+    } else {
+        "opening with the provided passphrase (sent via stdin, not visible in the process list)"
+    };
+    append_note(&mut plan, note);
     Ok(plan)
 }
 
@@ -354,7 +368,7 @@ fn resolve_open_mapping(ctx: &Context<'_>, target: &str, open: &[String]) -> Res
             return Ok(target.to_string());
         }
     }
-    let entries = ctx.entries();
+    let entries = ctx.entries()?;
     let device = if let Some(entry) = crypttab::find_by_name(&entries, target) {
         crypttab::resolve_device_spec(ctx.runner, ctx.fs, &entry.device)
     } else if is_device_spec {
@@ -408,7 +422,7 @@ pub fn plan_close(
 
 /// Resolve a CLI target (mapping name, device path, UUID=/LABEL=) to a device.
 pub fn resolve_target_device(ctx: &Context<'_>, target: &str) -> Result<String> {
-    let entries = ctx.entries();
+    let entries = ctx.entries()?;
     if let Some(entry) = crypttab::find_by_name(&entries, target) {
         return Ok(crypttab::resolve_device_spec(
             ctx.runner,
@@ -715,10 +729,12 @@ pub fn format_plan_with_passphrase(options: &FormatOptions, passphrase: &[u8]) -
     plan.args.push("--key-file=-".into());
     plan.args.push(device);
     plan.stdin = Some(passphrase.to_vec());
-    plan.note = Some(
+    plan.note = Some(if passphrase.is_empty() {
+        "would read passphrase from stdin at execution time (--key-file=-)".into()
+    } else {
         "formatting with the provided passphrase (sent via stdin, not visible in the process list)"
-            .into(),
-    );
+            .into()
+    });
     plan
 }
 
@@ -785,9 +801,14 @@ pub fn run_steps(
     for step in steps {
         let output = step.plan.run(runner);
         let ok = output.success;
+        let stderr = output.stderr.trim().to_string();
+        let code = output.code;
         results.push((step.label.clone(), output));
         if !ok {
-            bail!("step '{}' failed", step.label);
+            if stderr.is_empty() {
+                bail!("step '{}' failed (status {:?})", step.label, code);
+            }
+            bail!("step '{}' failed (status {:?}): {}", step.label, code, stderr);
         }
     }
     Ok(results)
