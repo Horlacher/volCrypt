@@ -104,16 +104,24 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
     for (index, field) in form.fields.iter().enumerate() {
         let focused = index == form.focus;
         let marker = if focused { "▶ " } else { "  " };
-        let mut chars: Vec<char> = if field.secret {
-            "•".repeat(field.value.chars().count()).chars().collect()
+        let value = if field.is_choice() {
+            if focused {
+                format!("◀ {} ▶  (space/←→ to change)", field.value)
+            } else {
+                format!("  {}  ", field.value)
+            }
         } else {
-            field.value.chars().collect()
+            let mut chars: Vec<char> = if field.secret {
+                "•".repeat(field.value.chars().count()).chars().collect()
+            } else {
+                field.value.chars().collect()
+            };
+            if focused {
+                let cursor = form.cursor.min(chars.len());
+                chars.insert(cursor, '█');
+            }
+            chars.into_iter().collect()
         };
-        if focused {
-            let cursor = form.cursor.min(chars.len());
-            chars.insert(cursor, '█');
-        }
-        let value: String = chars.into_iter().collect();
         lines.push(Line::from(vec![
             Span::styled(
                 format!("{marker}{:<label_width$} ", field.label),

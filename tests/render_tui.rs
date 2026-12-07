@@ -298,6 +298,7 @@ fn secret_form_fields_are_masked() {
             label: "passphrase".into(),
             value: "hunter2".into(),
             secret: true,
+                choices: None,
         }],
         focus: 0,
         purpose: FormPurpose::Unlock {
@@ -481,6 +482,7 @@ fn smaller_dialog_does_not_keep_old_dialog_text() {
                 label: format!("field {index}"),
                 value: String::new(),
                 secret: false,
+                    choices: None,
             })
             .collect(),
         focus: 0,

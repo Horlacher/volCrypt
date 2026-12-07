@@ -181,6 +181,56 @@ pub struct FormField {
     pub label: String,
     pub value: String,
     pub secret: bool,
+    /// When set, the field cycles through these choices instead of accepting free text.
+    pub choices: Option<Vec<String>>,
+}
+
+impl FormField {
+    pub fn text(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            value: value.into(),
+            secret: false,
+            choices: None,
+        }
+    }
+    pub fn secret(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            value: String::new(),
+            secret: true,
+            choices: None,
+        }
+    }
+    pub fn choice(label: impl Into<String>, choices: Vec<String>, selected: usize) -> Self {
+        let value = choices.get(selected).cloned().unwrap_or_default();
+        Self {
+            label: label.into(),
+            value,
+            secret: false,
+            choices: Some(choices),
+        }
+    }
+    pub fn is_choice(&self) -> bool {
+        self.choices.is_some()
+    }
+    pub fn cycle_choice(&mut self, forward: bool) {
+        let Some(choices) = &self.choices else {
+            return;
+        };
+        if choices.is_empty() {
+            return;
+        }
+        let current = choices.iter().position(|c| c == &self.value).unwrap_or(0);
+        let next = if forward {
+            (current + 1) % choices.len()
+        } else if current == 0 {
+            choices.len() - 1
+        } else {
+            current - 1
+        };
+        self.value = choices[next].clone();
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -235,6 +285,14 @@ impl Form {
     fn value(&self, index: usize) -> &str {
         self.fields
             .get(index)
+            .map(|field| field.value.as_str())
+            .unwrap_or("")
+    }
+
+    fn value_by_label(&self, label: &str) -> &str {
+        self.fields
+            .iter()
+            .find(|field| field.label == label)
             .map(|field| field.value.as_str())
             .unwrap_or("")
     }
@@ -810,6 +868,7 @@ impl<'a> App<'a> {
                                 label: "path".into(),
                                 value: self.crypttab_path.to_string_lossy().into_owned(),
                                 secret: false,
+                                choices: None,
                             }],
                         ));
                     }
@@ -838,6 +897,7 @@ impl<'a> App<'a> {
                             label: "path".into(),
                             value: self.crypttab_path.to_string_lossy().into_owned(),
                             secret: false,
+                            choices: None,
                         }],
                     ));
                 }
@@ -1044,24 +1104,13 @@ impl<'a> App<'a> {
     }
 
     fn unlock_form(&self, target: String) -> Screen {
-        Screen::Form(Form::new(
+        let mut form = Form::new(
             format!("Unlock {target}"),
-            FormPurpose::Unlock {
-                target: target.clone(),
-            },
-            vec![
-                FormField {
-                    label: "key file (empty = passphrase)".into(),
-                    value: String::new(),
-                    secret: false,
-                },
-                FormField {
-                    label: "passphrase".into(),
-                    value: String::new(),
-                    secret: true,
-                },
-            ],
-        ))
+            FormPurpose::Unlock { target },
+            Vec::new(),
+        );
+        sync_key_form(&mut form);
+        Screen::Form(form)
     }
 
     fn lock_screen(&self, mapping: String) -> Screen {
@@ -1124,102 +1173,33 @@ impl<'a> App<'a> {
     }
 
     fn add_key_form(&self, device: String) -> Screen {
-        Screen::Form(Form::new(
+        let mut form = Form::new(
             format!("Add key to {device}"),
-            FormPurpose::AddKey {
-                device: device.clone(),
-            },
-            vec![
-                FormField {
-                    label: "existing key file".into(),
-                    value: String::new(),
-                    secret: false,
-                },
-                FormField {
-                    label: "new key file (empty = passphrase)".into(),
-                    value: String::new(),
-                    secret: false,
-                },
-                FormField {
-                    label: "new passphrase".into(),
-                    value: String::new(),
-                    secret: true,
-                },
-                FormField {
-                    label: "repeat new passphrase".into(),
-                    value: String::new(),
-                    secret: true,
-                },
-                FormField {
-                    label: "slot (empty = next)".into(),
-                    value: String::new(),
-                    secret: false,
-                },
-            ],
-        ))
+            FormPurpose::AddKey { device },
+            Vec::new(),
+        );
+        sync_key_form(&mut form);
+        Screen::Form(form)
     }
 
     fn remove_key_form(&self, device: String, slot: u32) -> Screen {
-        Screen::Form(Form::new(
+        let mut form = Form::new(
             format!("Remove slot {slot} from {device}"),
-            FormPurpose::RemoveKey {
-                device: device.clone(),
-                slot,
-            },
-            vec![
-                FormField {
-                    label: "key file (empty = passphrase)".into(),
-                    value: String::new(),
-                    secret: false,
-                },
-                FormField {
-                    label: "passphrase".into(),
-                    value: String::new(),
-                    secret: true,
-                },
-            ],
-        ))
+            FormPurpose::RemoveKey { device, slot },
+            Vec::new(),
+        );
+        sync_key_form(&mut form);
+        Screen::Form(form)
     }
 
     fn change_key_form(&self, device: String) -> Screen {
-        Screen::Form(Form::new(
+        let mut form = Form::new(
             format!("Edit keyslot in {device}"),
-            FormPurpose::ChangeKey {
-                device: device.clone(),
-            },
-            vec![
-                FormField {
-                    label: "current key file (empty = passphrase)".into(),
-                    value: String::new(),
-                    secret: false,
-                },
-                FormField {
-                    label: "current passphrase".into(),
-                    value: String::new(),
-                    secret: true,
-                },
-                FormField {
-                    label: "new key file (empty = passphrase)".into(),
-                    value: String::new(),
-                    secret: false,
-                },
-                FormField {
-                    label: "new passphrase".into(),
-                    value: String::new(),
-                    secret: true,
-                },
-                FormField {
-                    label: "repeat new passphrase".into(),
-                    value: String::new(),
-                    secret: true,
-                },
-                FormField {
-                    label: "slot (empty = auto)".into(),
-                    value: String::new(),
-                    secret: false,
-                },
-            ],
-        ))
+            FormPurpose::ChangeKey { device },
+            Vec::new(),
+        );
+        sync_key_form(&mut form);
+        Screen::Form(form)
     }
 
     fn header_backup_form(&self, device: String) -> Screen {
@@ -1235,6 +1215,7 @@ impl<'a> App<'a> {
                     .to_string_lossy()
                     .into_owned(),
                 secret: false,
+                choices: None,
             }],
         ))
     }
@@ -1250,11 +1231,13 @@ impl<'a> App<'a> {
                     label: "backup path".into(),
                     value: String::new(),
                     secret: false,
+                    choices: None,
                 },
                 FormField {
                     label: "type the device path to confirm".into(),
                     value: String::new(),
                     secret: false,
+                    choices: None,
                 },
             ],
         ))
@@ -1271,6 +1254,7 @@ impl<'a> App<'a> {
                     label: "type the device path to confirm".into(),
                     value: String::new(),
                     secret: false,
+                    choices: None,
                 }],
             )
             .with_note(
@@ -1304,6 +1288,7 @@ impl<'a> App<'a> {
                         .map(|e| e.name.clone())
                         .unwrap_or_default(),
                     secret: false,
+                    choices: None,
                 },
                 FormField {
                     label: "device".into(),
@@ -1312,6 +1297,7 @@ impl<'a> App<'a> {
                         .map(|e| e.device.clone())
                         .unwrap_or_default(),
                     secret: false,
+                    choices: None,
                 },
                 FormField {
                     label: "key file".into(),
@@ -1320,6 +1306,7 @@ impl<'a> App<'a> {
                         .map(|e| e.keyfile.clone())
                         .unwrap_or_else(|| "-".into()),
                     secret: false,
+                    choices: None,
                 },
                 FormField {
                     label: "options".into(),
@@ -1328,6 +1315,7 @@ impl<'a> App<'a> {
                         .map(|e| e.options.join(","))
                         .unwrap_or_default(),
                     secret: false,
+                    choices: None,
                 },
             ],
         ))
@@ -1347,6 +1335,7 @@ impl<'a> App<'a> {
                     label: "name".into(),
                     value: device.name.clone(),
                     secret: false,
+                    choices: None,
                 },
                 FormField {
                     label: "device".into(),
@@ -1355,16 +1344,19 @@ impl<'a> App<'a> {
                         .clone()
                         .unwrap_or_else(|| device.key.clone()),
                     secret: false,
+                    choices: None,
                 },
                 FormField {
                     label: "key file".into(),
                     value: "-".into(),
                     secret: false,
+                    choices: None,
                 },
                 FormField {
                     label: "options".into(),
                     value: "luks".into(),
                     secret: false,
+                    choices: None,
                 },
             ],
         ))
@@ -1452,6 +1444,7 @@ impl<'a> App<'a> {
                         label: "keyfile path".into(),
                         value: format!("/etc/luks-keys/{name}.key"),
                         secret: false,
+                        choices: None,
                     }],
                 ))));
             }
@@ -1575,6 +1568,10 @@ impl<'a> App<'a> {
     }
 
     fn handle_form_key(&mut self, form: &mut Form, key: KeyEvent) -> Result<Option<Screen>> {
+        let focused_is_choice = form
+            .fields
+            .get(form.focus)
+            .is_some_and(|field| field.is_choice());
         match key.code {
             KeyCode::Esc => return Ok(Some(Screen::Back)),
             KeyCode::Tab | KeyCode::Down => {
@@ -1588,13 +1585,31 @@ impl<'a> App<'a> {
                     .unwrap_or_else(|| form.fields.len().saturating_sub(1));
                 form.cursor = field_len(form);
             }
-            KeyCode::Backspace => edit_field(form, |chars, cursor| {
+            KeyCode::Left if focused_is_choice => {
+                if let Some(field) = form.fields.get_mut(form.focus) {
+                    field.cycle_choice(false);
+                }
+                sync_key_form(form);
+            }
+            KeyCode::Right if focused_is_choice => {
+                if let Some(field) = form.fields.get_mut(form.focus) {
+                    field.cycle_choice(true);
+                }
+                sync_key_form(form);
+            }
+            KeyCode::Char(' ') if focused_is_choice => {
+                if let Some(field) = form.fields.get_mut(form.focus) {
+                    field.cycle_choice(true);
+                }
+                sync_key_form(form);
+            }
+            KeyCode::Backspace if !focused_is_choice => edit_field(form, |chars, cursor| {
                 if *cursor > 0 {
                     chars.remove(*cursor - 1);
                     *cursor -= 1;
                 }
             }),
-            KeyCode::Delete => edit_field(form, |chars, cursor| {
+            KeyCode::Delete if !focused_is_choice => edit_field(form, |chars, cursor| {
                 if *cursor < chars.len() {
                     chars.remove(*cursor);
                 }
@@ -1603,7 +1618,7 @@ impl<'a> App<'a> {
             KeyCode::Right => form.cursor = (form.cursor + 1).min(field_len(form)),
             KeyCode::Home => form.cursor = 0,
             KeyCode::End => form.cursor = field_len(form),
-            KeyCode::Char(c) => edit_field(form, |chars, cursor| {
+            KeyCode::Char(c) if !focused_is_choice => edit_field(form, |chars, cursor| {
                 chars.insert(*cursor, c);
                 *cursor += 1;
             }),
@@ -1619,25 +1634,53 @@ impl<'a> App<'a> {
     fn submit_form(&mut self, form: Form) -> Result<Option<Screen>> {
         match form.purpose.clone() {
             FormPurpose::Unlock { target } => {
-                let key_file = form.value(0).trim();
-                let passphrase = form.value(1).as_bytes().to_vec();
+                let source = form.value_by_label("source");
+                let key_file = form.value_by_label("key file path").trim().to_string();
+                let passphrase = form.value_by_label("passphrase").to_string();
+                if (source == SOURCE_PASSPHRASE && !key_file.is_empty())
+                    || (source == SOURCE_KEY_FILE && !passphrase.is_empty())
+                {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some("provide either a passphrase or a key file, not both".into()),
+                        ..form
+                    })));
+                }
                 let in_crypttab =
                     crate::crypttab::find_by_name(&self.ctx.entries(), &target).is_some();
-                let plan = if in_crypttab {
+                let plan = if source == SOURCE_KEY_FILE {
                     if key_file.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("key file path is required".into()),
+                            ..form
+                        })));
+                    }
+                    if in_crypttab {
+                        actions::plan_open(
+                            self.ctx,
+                            &target,
+                            Some(std::path::Path::new(&key_file)),
+                        )?
+                    } else {
+                        actions::plan_manual_open(
+                            self.ctx,
+                            &target,
+                            Some(std::path::Path::new(&key_file)),
+                            None,
+                        )?
+                    }
+                } else {
+                    if passphrase.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("passphrase is required".into()),
+                            ..form
+                        })));
+                    }
+                    let passphrase = passphrase.as_bytes().to_vec();
+                    if in_crypttab {
                         actions::plan_open_with_secret(self.ctx, &target, None, Some(&passphrase))?
                     } else {
-                        actions::plan_open(self.ctx, &target, Some(std::path::Path::new(key_file)))?
+                        actions::plan_manual_open(self.ctx, &target, None, Some(&passphrase))?
                     }
-                } else if key_file.is_empty() {
-                    actions::plan_manual_open(self.ctx, &target, None, Some(&passphrase))?
-                } else {
-                    actions::plan_manual_open(
-                        self.ctx,
-                        &target,
-                        Some(std::path::Path::new(key_file)),
-                        None,
-                    )?
                 };
                 Ok(Some(Screen::Confirm {
                     title: "Unlock".into(),
@@ -1652,55 +1695,111 @@ impl<'a> App<'a> {
                 }))
             }
             FormPurpose::AddKey { device } => {
-                let existing = PathBuf::from(form.value(0));
-                if existing.as_os_str().is_empty() {
+                let existing_source = form.value_by_label("existing source");
+                let new_source = form.value_by_label("new source");
+                let existing_file = form
+                    .value_by_label("existing key file path")
+                    .trim()
+                    .to_string();
+                let existing_pass = form.value_by_label("existing passphrase").to_string();
+                let new_file = form.value_by_label("new key file path").trim().to_string();
+                let new_pass = form.value_by_label("new passphrase").to_string();
+                let repeat = form.value_by_label("repeat new passphrase").to_string();
+                let slot = form
+                    .value_by_label("slot (empty = next)")
+                    .trim()
+                    .parse()
+                    .ok();
+
+                if (existing_source == SOURCE_PASSPHRASE && !existing_file.is_empty())
+                    || (existing_source == SOURCE_KEY_FILE && !existing_pass.is_empty())
+                    || (new_source == SOURCE_PASSPHRASE && !new_file.is_empty())
+                    || (new_source == SOURCE_KEY_FILE && !new_pass.is_empty())
+                {
                     return Ok(Some(Screen::Form(Form {
-                        error: Some("existing key file is required".into()),
+                        error: Some("provide either a passphrase or a key file, not both".into()),
                         ..form
                     })));
                 }
-                let new_file = form.value(1);
-                let passphrase = form.value(2);
-                let repeat = form.value(3);
-                let slot = form.value(4).trim().parse().ok();
+
                 let mut new_secret = None;
-                let new_key = if !new_file.is_empty() {
-                    PathBuf::from(new_file)
-                } else {
-                    if passphrase.is_empty() {
+                let mut existing_secret = None;
+                let existing = if existing_source == SOURCE_KEY_FILE {
+                    if existing_file.is_empty() {
                         return Ok(Some(Screen::Form(Form {
-                            error: Some("provide a new key file or passphrase".into()),
+                            error: Some("existing key file path is required".into()),
                             ..form
                         })));
                     }
-                    if let Err(error) = validate_new_passphrase(passphrase, repeat) {
+                    PathBuf::from(existing_file)
+                } else {
+                    if existing_pass.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("existing passphrase is required".into()),
+                            ..form
+                        })));
+                    }
+                    let secret = SecretFile::create(existing_pass.as_bytes())?;
+                    let path = secret.path().to_path_buf();
+                    existing_secret = Some(secret);
+                    path
+                };
+
+                let new_key = if new_source == SOURCE_KEY_FILE {
+                    if new_file.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("new key file path is required".into()),
+                            ..form
+                        })));
+                    }
+                    PathBuf::from(new_file)
+                } else {
+                    if let Err(error) = validate_new_passphrase(&new_pass, &repeat) {
                         return Ok(Some(Screen::Form(Form {
                             error: Some(error.into()),
                             ..form
                         })));
                     }
-                    let secret = SecretFile::create(passphrase.as_bytes())?;
+                    let secret = SecretFile::create(new_pass.as_bytes())?;
                     let path = secret.path().to_path_buf();
                     new_secret = Some(secret);
                     path
                 };
+
                 let steps = actions::add_key_steps(&device, &existing, &new_key, slot);
                 let screen = self.run_steps_screen("add key", &steps);
                 drop(new_secret);
+                drop(existing_secret);
                 Ok(Some(screen))
             }
             FormPurpose::RemoveKey { device, slot } => {
-                let key_file = form.value(0).trim();
-                let passphrase = form.value(1);
-                let mut secrets = Vec::new();
-                let key = if !key_file.is_empty() {
-                    PathBuf::from(key_file)
-                } else if passphrase.is_empty() {
+                let source = form.value_by_label("source");
+                let key_file = form.value_by_label("key file path").trim().to_string();
+                let passphrase = form.value_by_label("passphrase").to_string();
+                if (source == SOURCE_PASSPHRASE && !key_file.is_empty())
+                    || (source == SOURCE_KEY_FILE && !passphrase.is_empty())
+                {
                     return Ok(Some(Screen::Form(Form {
-                        error: Some("provide a key file or passphrase for the slot".into()),
+                        error: Some("provide either a passphrase or a key file, not both".into()),
                         ..form
                     })));
+                }
+                let mut secrets = Vec::new();
+                let key = if source == SOURCE_KEY_FILE {
+                    if key_file.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("key file path is required".into()),
+                            ..form
+                        })));
+                    }
+                    PathBuf::from(key_file)
                 } else {
+                    if passphrase.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("passphrase is required".into()),
+                            ..form
+                        })));
+                    }
                     let secret = std::sync::Arc::new(SecretFile::create(passphrase.as_bytes())?);
                     let path = secret.path().to_path_buf();
                     secrets.push(secret);
@@ -1720,31 +1819,64 @@ impl<'a> App<'a> {
                 }))
             }
             FormPurpose::ChangeKey { device } => {
-                let current_file = form.value(0).trim();
-                let current_pass = form.value(1);
-                let new_file = form.value(2).trim();
-                let new_pass = form.value(3);
-                let repeat = form.value(4);
-                let slot = form.value(5).trim().parse().ok();
+                let current_source = form.value_by_label("current source");
+                let new_source = form.value_by_label("new source");
+                let current_file = form
+                    .value_by_label("current key file path")
+                    .trim()
+                    .to_string();
+                let current_pass = form.value_by_label("current passphrase").to_string();
+                let new_file = form.value_by_label("new key file path").trim().to_string();
+                let new_pass = form.value_by_label("new passphrase").to_string();
+                let repeat = form.value_by_label("repeat new passphrase").to_string();
+                let slot = form
+                    .value_by_label("slot (empty = auto)")
+                    .trim()
+                    .parse()
+                    .ok();
 
-                let mut secrets = Vec::new();
-                let current_key = if !current_file.is_empty() {
-                    PathBuf::from(current_file)
-                } else if current_pass.is_empty() {
+                if (current_source == SOURCE_PASSPHRASE && !current_file.is_empty())
+                    || (current_source == SOURCE_KEY_FILE && !current_pass.is_empty())
+                    || (new_source == SOURCE_PASSPHRASE && !new_file.is_empty())
+                    || (new_source == SOURCE_KEY_FILE && !new_pass.is_empty())
+                {
                     return Ok(Some(Screen::Form(Form {
-                        error: Some("provide the current key file or passphrase".into()),
+                        error: Some("provide either a passphrase or a key file, not both".into()),
                         ..form
                     })));
+                }
+
+                let mut secrets = Vec::new();
+                let current_key = if current_source == SOURCE_KEY_FILE {
+                    if current_file.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("current key file path is required".into()),
+                            ..form
+                        })));
+                    }
+                    PathBuf::from(current_file)
                 } else {
+                    if current_pass.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("current passphrase is required".into()),
+                            ..form
+                        })));
+                    }
                     let secret = std::sync::Arc::new(SecretFile::create(current_pass.as_bytes())?);
                     let path = secret.path().to_path_buf();
                     secrets.push(secret);
                     path
                 };
-                let new_key = if !new_file.is_empty() {
+                let new_key = if new_source == SOURCE_KEY_FILE {
+                    if new_file.is_empty() {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some("new key file path is required".into()),
+                            ..form
+                        })));
+                    }
                     PathBuf::from(new_file)
                 } else {
-                    if let Err(error) = validate_new_passphrase(new_pass, repeat) {
+                    if let Err(error) = validate_new_passphrase(&new_pass, &repeat) {
                         return Ok(Some(Screen::Form(Form {
                             error: Some(error.into()),
                             ..form
@@ -2048,11 +2180,13 @@ impl<'a> App<'a> {
                             label: "name".into(),
                             value: name,
                             secret: false,
+                            choices: None,
                         },
                         FormField {
                             label: "device".into(),
                             value: options.device.clone(),
                             secret: false,
+                            choices: None,
                         },
                         FormField {
                             label: "key file".into(),
@@ -2062,11 +2196,13 @@ impl<'a> App<'a> {
                                 .map(|path| path.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| "-".into()),
                             secret: false,
+                            choices: None,
                         },
                         FormField {
                             label: "options".into(),
                             value: "luks".into(),
                             secret: false,
+                            choices: None,
                         },
                     ],
                 )))
@@ -2137,6 +2273,184 @@ fn edit_field(form: &mut Form, edit: impl FnOnce(&mut Vec<char>, &mut usize)) {
         field.value = chars.into_iter().collect();
     }
     form.cursor = cursor;
+}
+
+const SOURCE_PASSPHRASE: &str = "passphrase";
+const SOURCE_KEY_FILE: &str = "key file";
+
+fn source_choice(label: impl Into<String>, selected: &str) -> FormField {
+    let choices = vec![SOURCE_PASSPHRASE.to_string(), SOURCE_KEY_FILE.to_string()];
+    let idx = if selected == SOURCE_KEY_FILE { 1 } else { 0 };
+    FormField::choice(label, choices, idx)
+}
+
+fn is_key_file_source(value: &str) -> bool {
+    value == SOURCE_KEY_FILE
+}
+
+fn push_source_fields(
+    fields: &mut Vec<FormField>,
+    source_label: &str,
+    source: &str,
+    pass_label: &str,
+    file_label: &str,
+    include_repeat: bool,
+    repeat_label: &str,
+) {
+    fields.push(source_choice(source_label, source));
+    if is_key_file_source(source) {
+        fields.push(FormField::text(file_label, ""));
+    } else {
+        fields.push(FormField::secret(pass_label));
+        if include_repeat {
+            fields.push(FormField::secret(repeat_label));
+        }
+    }
+}
+
+fn preserved_value(old: &[FormField], label: &str) -> Option<String> {
+    old.iter()
+        .find(|field| field.label == label)
+        .map(|field| field.value.clone())
+}
+
+fn preserve_fields(new_fields: &mut [FormField], old_fields: &[FormField]) {
+    for field in new_fields.iter_mut() {
+        if let Some(value) = preserved_value(old_fields, &field.label) {
+            // For choice fields, only keep if still a valid choice.
+            if let Some(choices) = &field.choices {
+                if choices.iter().any(|choice| choice == &value) {
+                    field.value = value;
+                }
+            } else {
+                field.value = value;
+            }
+        }
+    }
+}
+
+/// Rebuild key/passphrase form fields based on source selections, preserving
+/// values for fields that remain present.
+pub fn sync_key_form(form: &mut Form) {
+    let old = form.fields.clone();
+    let mut fields: Vec<FormField> = Vec::new();
+    match &form.purpose {
+        FormPurpose::Unlock { .. } => {
+            let source = old
+                .iter()
+                .find(|field| field.label == "source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            push_source_fields(
+                &mut fields,
+                "source",
+                source,
+                "passphrase",
+                "key file path",
+                false,
+                "",
+            );
+        }
+        FormPurpose::AddKey { .. } => {
+            let existing_source = old
+                .iter()
+                .find(|field| field.label == "existing source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_KEY_FILE);
+            let new_source = old
+                .iter()
+                .find(|field| field.label == "new source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            push_source_fields(
+                &mut fields,
+                "existing source",
+                existing_source,
+                "existing passphrase",
+                "existing key file path",
+                false,
+                "",
+            );
+            push_source_fields(
+                &mut fields,
+                "new source",
+                new_source,
+                "new passphrase",
+                "new key file path",
+                true,
+                "repeat new passphrase",
+            );
+            let slot = preserved_value(&old, "slot (empty = next)").unwrap_or_default();
+            fields.push(FormField::text("slot (empty = next)", slot));
+        }
+        FormPurpose::RemoveKey { .. } => {
+            let source = old
+                .iter()
+                .find(|field| field.label == "source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            push_source_fields(
+                &mut fields,
+                "source",
+                source,
+                "passphrase",
+                "key file path",
+                false,
+                "",
+            );
+        }
+        FormPurpose::ChangeKey { .. } => {
+            let current_source = old
+                .iter()
+                .find(|field| field.label == "current source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            let new_source = old
+                .iter()
+                .find(|field| field.label == "new source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            push_source_fields(
+                &mut fields,
+                "current source",
+                current_source,
+                "current passphrase",
+                "current key file path",
+                false,
+                "",
+            );
+            push_source_fields(
+                &mut fields,
+                "new source",
+                new_source,
+                "new passphrase",
+                "new key file path",
+                true,
+                "repeat new passphrase",
+            );
+            let slot = preserved_value(&old, "slot (empty = auto)").unwrap_or_default();
+            fields.push(FormField::text("slot (empty = auto)", slot));
+        }
+        _ => return,
+    }
+    preserve_fields(&mut fields, &old);
+    // Keep focus on a field with the same label if possible; otherwise clamp.
+    let focused_label = old.get(form.focus).map(|field| field.label.clone());
+    form.fields = fields;
+    if let Some(label) = focused_label {
+        if let Some(index) = form.fields.iter().position(|field| field.label == label) {
+            form.focus = index;
+        } else {
+            form.focus = form.focus.min(form.fields.len().saturating_sub(1));
+        }
+    } else {
+        form.focus = 0;
+    }
+    form.cursor = form
+        .fields
+        .get(form.focus)
+        .map(|field| field.value.chars().count())
+        .unwrap_or(0);
 }
 
 /// Client-side validation shared by passphrase change/add-key forms.
@@ -2297,6 +2611,7 @@ mod tests {
                 label: "keyfile path".into(),
                 value: path.to_string_lossy().into_owned(),
                 secret: false,
+                choices: None,
             }],
         );
         let next = app.submit_form(form).unwrap().unwrap();
@@ -2426,6 +2741,143 @@ mod tests {
         ))
         .unwrap();
         assert!(matches!(app.screen, Screen::Help { .. }));
+    }
+
+    #[test]
+    fn key_forms_expose_explicit_source_selection() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let app = App::new(&ctx);
+
+        let Screen::Form(form) = app.add_key_form("/dev/sda1".into()) else {
+            panic!("expected form");
+        };
+        assert_eq!(form.value_by_label("existing source"), "key file");
+        assert!(form
+            .fields
+            .iter()
+            .any(|f| f.label == "existing key file path"));
+        assert!(!form.fields.iter().any(|f| f.label == "existing passphrase"));
+        assert!(!form
+            .fields
+            .iter()
+            .any(|f| f.label == "repeat existing passphrase"));
+        assert_eq!(form.value_by_label("new source"), "passphrase");
+        assert!(form.fields.iter().any(|f| f.label == "new passphrase"));
+        assert!(form
+            .fields
+            .iter()
+            .any(|f| f.label == "repeat new passphrase"));
+        assert!(!form.fields.iter().any(|f| f.label == "new key file path"));
+
+        let Screen::Form(form) = app.remove_key_form("/dev/sda1".into(), 2) else {
+            panic!("expected form");
+        };
+        assert_eq!(form.value_by_label("source"), "passphrase");
+        assert!(form.fields.iter().any(|f| f.label == "passphrase"));
+        assert!(!form.fields.iter().any(|f| f.label == "key file path"));
+        assert!(!form.fields.iter().any(|f| f.label == "repeat passphrase"));
+
+        let Screen::Form(mut form) = app.change_key_form("/dev/sda1".into()) else {
+            panic!("expected form");
+        };
+        assert_eq!(form.value_by_label("current source"), "passphrase");
+        assert!(form.fields.iter().any(|f| f.label == "current passphrase"));
+        assert!(!form
+            .fields
+            .iter()
+            .any(|f| f.label == "repeat current passphrase"));
+        assert_eq!(form.value_by_label("new source"), "passphrase");
+        assert!(form.fields.iter().any(|f| f.label == "new passphrase"));
+        assert!(form
+            .fields
+            .iter()
+            .any(|f| f.label == "repeat new passphrase"));
+
+        if let Some(field) = form
+            .fields
+            .iter_mut()
+            .find(|field| field.label == "current source")
+        {
+            field.value = "key file".into();
+        }
+        sync_key_form(&mut form);
+        assert!(form
+            .fields
+            .iter()
+            .any(|f| f.label == "current key file path"));
+        assert!(!form.fields.iter().any(|f| f.label == "current passphrase"));
+    }
+
+    #[test]
+    fn key_form_rejects_mixed_or_missing_source_input() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+
+        let mut form = Form::new(
+            "remove",
+            FormPurpose::RemoveKey {
+                device: "/dev/sda1".into(),
+                slot: 1,
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut form);
+        let next = app.submit_form(form).unwrap().unwrap();
+        let Screen::Form(form) = next else {
+            panic!("expected form")
+        };
+        assert_eq!(form.error.as_deref(), Some("passphrase is required"));
+
+        let form = Form::new(
+            "remove",
+            FormPurpose::RemoveKey {
+                device: "/dev/sda1".into(),
+                slot: 1,
+            },
+            vec![
+                FormField::choice("source", vec!["passphrase".into(), "key file".into()], 0),
+                FormField::secret("passphrase"),
+                FormField::text("key file path", "/tmp/key"),
+            ],
+        );
+        let next = app.submit_form(form).unwrap().unwrap();
+        let Screen::Form(form) = next else {
+            panic!("expected form")
+        };
+        assert_eq!(
+            form.error.as_deref(),
+            Some("provide either a passphrase or a key file, not both")
+        );
+
+        let mut form = Form::new(
+            "add",
+            FormPurpose::AddKey {
+                device: "/dev/sda1".into(),
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut form);
+        if let Some(field) = form
+            .fields
+            .iter_mut()
+            .find(|f| f.label == "existing source")
+        {
+            field.value = "passphrase".into();
+        }
+        sync_key_form(&mut form);
+        assert!(form.fields.iter().any(|f| f.label == "existing passphrase"));
+        let next = app.submit_form(form).unwrap().unwrap();
+        let Screen::Form(form) = next else {
+            panic!("expected form")
+        };
+        assert_eq!(
+            form.error.as_deref(),
+            Some("existing passphrase is required")
+        );
     }
 
     #[test]
