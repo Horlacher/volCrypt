@@ -188,7 +188,7 @@ fn render_inspect(
     lines.push(section(app, "LUKS header"));
     match &device.header {
         HeaderProbe::Valid(header) => {
-            lines.push(field(app, "Header", "VALID", Some(Color::Green)));
+            lines.push(field(app, "Header", "✔ VALID", Some(Color::Green)));
             lines.push(field(app, "Version", &header.version.to_string(), None));
             if let Some(cipher) = &header.cipher {
                 lines.push(field(app, "Cipher", cipher, None));
@@ -225,8 +225,8 @@ fn render_inspect(
                 None,
             ));
         }
-        HeaderProbe::Invalid => lines.push(field(app, "Header", "INVALID", Some(Color::Red))),
-        HeaderProbe::Na => lines.push(field(app, "Header", "N/A", Some(Color::Yellow))),
+        HeaderProbe::Invalid => lines.push(field(app, "Header", "✖ INVALID", Some(Color::Red))),
+        HeaderProbe::Na => lines.push(field(app, "Header", "⚠ N/A", Some(Color::Yellow))),
     }
 
     if let Some(mode) = &report.open_mode {

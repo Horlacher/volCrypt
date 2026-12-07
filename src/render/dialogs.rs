@@ -142,7 +142,7 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
     }
     if let Some(error) = &form.error {
         lines.push(Line::from(Span::styled(
-            error.clone(),
+            format!("✖ {error}"),
             colored(app, Color::Red),
         )));
     }
@@ -421,13 +421,13 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
     }
     if let Some(warning) = &state.warning {
         lines.push(Line::from(Span::styled(
-            format!(" warning: {warning}"),
+            format!(" ⚠ warning: {warning}"),
             colored(app, Color::Yellow),
         )));
     }
     if let Some(error) = &state.error {
         lines.push(Line::from(Span::styled(
-            format!(" error: {error}"),
+            format!(" ✖ error: {error}"),
             colored(app, Color::Red),
         )));
     }
@@ -456,13 +456,42 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
 fn render_message(frame: &mut Frame, app: &App, title: &str, text: &str) {
     let area = centered_area(frame.area(), 70, 45);
     frame.render_widget(Clear, area);
+    let lower = title.to_lowercase();
+    let (icon, color) = if lower.contains("fail")
+        || lower.contains("error")
+        || lower.contains("permission")
+    {
+        ("✖ ", Color::Red)
+    } else if lower.contains("warn")
+        || lower.starts_with("not ")
+        || lower.contains("cancelled")
+    {
+        ("⚠ ", Color::Yellow)
+    } else if lower.contains("ok") || lower.contains("restored") {
+        ("✔ ", Color::Green)
+    } else {
+        ("", Color::Gray)
+    };
+
+    let block = Block::default()
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(icon, colored(app, color)),
+            Span::styled(title.to_string(), colored(app, color)),
+            Span::raw(" "),
+        ]))
+        .borders(Borders::ALL)
+        .border_style(colored(app, color));
+
     let mut lines: Vec<Line> = text
         .lines()
         .map(|line| {
             if line.starts_with("$ ") {
                 Line::from(Span::styled(line.to_string(), colored(app, Color::DarkGray)))
-            } else if line.starts_with("error:") {
+            } else if icon == "✖ " {
                 Line::from(Span::styled(line.to_string(), colored(app, Color::Red)))
+            } else if icon == "⚠ " {
+                Line::from(Span::styled(line.to_string(), colored(app, Color::Yellow)))
             } else {
                 Line::from(line.to_string())
             }
@@ -478,7 +507,7 @@ fn render_message(frame: &mut Frame, app: &App, title: &str, text: &str) {
     )));
     frame.render_widget(
         Paragraph::new(lines)
-            .block(popup_block(title))
+            .block(block)
             .wrap(Wrap { trim: false }),
         area,
     );
@@ -532,7 +561,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("↑↓ / Tab", "field or list item"),
             ("Enter", "submit / select"),
-            ("Ctrl-O / F2", "browse for a path"),
+            ("F2 / Ctrl-O", "browse for a path"),
             ("Esc", "cancel / back"),
         ],
     ),
