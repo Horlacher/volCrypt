@@ -186,6 +186,7 @@ fn rendered_field_hint(form: &crate::app::Form, field_label: &str) -> Option<Str
 
     match field_label {
         "key file" => Some("Key file '-' means *no* key file.".into()),
+        "existing source" => Some("Required to authorize adding the new key slot.".into()),
         "create keyfile" => {
             let name = form
                 .fields

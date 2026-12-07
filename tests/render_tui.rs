@@ -924,6 +924,62 @@ fn crypttab_keyfile_and_create_keyfile_have_yellow_per_field_hints() {
 }
 
 #[test]
+fn existing_source_explains_key_slot_authorization() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.settings.color = true;
+    app.screen = Screen::Form(Form {
+        title: "Add crypttab entry for cryptroot".into(),
+        purpose: FormPurpose::CrypttabEntry { original: None },
+        fields: vec![
+            FormField::text("name", "cryptroot"),
+            FormField::text("device", "/dev/sda2"),
+            FormField::choice("create keyfile", vec!["no".into(), "yes".into()], 1),
+            FormField::text("key file", "/etc/luks-keys/cryptroot.key"),
+            FormField::text("options", "luks"),
+            FormField::choice(
+                "existing source",
+                vec!["passphrase".into(), "key file".into()],
+                0,
+            ),
+            FormField::secret("existing passphrase"),
+        ],
+        focus: 0,
+        error: None,
+        note: None,
+        cursor: 0,
+        picker: None,
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let lines: Vec<&str> = text.lines().collect();
+    let source_position = lines
+        .iter()
+        .position(|line| line.contains("existing source"))
+        .unwrap_or_else(|| panic!("missing existing source:\n{text}"));
+    let hint = lines[source_position + 1];
+    assert!(
+        hint.contains("Required to authorize adding the new key slot."),
+        "{text}"
+    );
+
+    let buffer = terminal.backend().buffer();
+    let hint_row = source_position + 1;
+    let first_text_cell = (0..buffer.area.width)
+        .filter_map(|x| buffer.cell((x, hint_row as u16)))
+        .find(|cell| cell.symbol() != " " && cell.symbol() != "│")
+        .expect("hint has rendered cells");
+    assert_eq!(first_text_cell.fg, Color::Yellow);
+}
+
+#[test]
 fn confirm_dialog_preserves_multiline_message() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
