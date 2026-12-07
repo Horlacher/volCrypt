@@ -425,8 +425,40 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         || target.starts_with("LABEL=")
         || target.starts_with("PARTUUID=")
         || target.starts_with("PARTLABEL=");
-    let target_is_path = target.contains('/') || is_spec || ctx.fs.is_block_device(target);
-    let resolved_target = if is_spec {
+    let bare_prefix = !is_spec
+        && !target.contains('/')
+        && !ctx.fs.is_block_device(target)
+        && crypttab::find_by_name(&entries, target).is_none()
+        && !ctx.fs.is_mapper_present(target);
+    let prefix_target = if bare_prefix {
+        match crypttab::resolve_uuid_prefix(ctx.runner, target) {
+            crypttab::UuidLookup::Unique(path) => Some(path),
+            crypttab::UuidLookup::Ambiguous(paths) => bail!(
+                "UUID prefix '{target}' is ambiguous: {}",
+                paths.join(", ")
+            ),
+            crypttab::UuidLookup::NotFound => None,
+        }
+    } else {
+        None
+    };
+    let target_is_path = target.contains('/')
+        || is_spec
+        || ctx.fs.is_block_device(target)
+        || prefix_target.is_some();
+    let resolved_target = if let Some(path) = prefix_target {
+        path
+    } else if let Some(prefix) = target.strip_prefix("UUID=") {
+        if let crypttab::UuidLookup::Ambiguous(paths) =
+            crypttab::resolve_uuid_prefix(ctx.runner, prefix)
+        {
+            bail!(
+                "UUID prefix '{prefix}' is ambiguous: {}",
+                paths.join(", ")
+            );
+        }
+        resolve_device_spec(ctx.runner, ctx.fs, target)
+    } else if is_spec {
         resolve_device_spec(ctx.runner, ctx.fs, target)
     } else {
         target.to_string()

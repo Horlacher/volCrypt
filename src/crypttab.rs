@@ -94,8 +94,44 @@ pub fn resolve_device_spec(runner: &dyn CommandRunner, fs: &dyn FsProbe, spec: &
     spec.to_string()
 }
 
+/// Outcome of resolving a UUID (or UUID prefix) through `lsblk`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UuidLookup {
+    /// No device has a matching UUID.
+    NotFound,
+    /// Exactly one UUID matched; this is its device node.
+    Unique(String),
+    /// Several UUIDs share the prefix; resolving would be unsafe.
+    Ambiguous(Vec<String>),
+}
+
+/// Resolve a UUID or unique UUID prefix to a device node through `lsblk`.
+///
+/// A full UUID match always wins. Otherwise the prefix must identify exactly
+/// one UUID; a shared prefix is reported as [`UuidLookup::Ambiguous`].
+pub fn resolve_uuid_prefix(runner: &dyn CommandRunner, prefix: &str) -> UuidLookup {
+    classify_uuid_matches(prefix, &lsblk_matches(runner, "UUID", prefix, true))
+}
+
 /// Last-resort specifier lookup through `lsblk` (text, then JSON fallback).
 fn lsblk_lookup(runner: &dyn CommandRunner, kind: &str, value: &str) -> Option<String> {
+    match classify_uuid_matches(value, &lsblk_matches(runner, kind, value, kind == "UUID")) {
+        UuidLookup::Unique(path) => Some(path),
+        UuidLookup::NotFound | UuidLookup::Ambiguous(_) => None,
+    }
+}
+
+fn lsblk_matches(
+    runner: &dyn CommandRunner,
+    kind: &str,
+    value: &str,
+    allow_prefix: bool,
+) -> Vec<(String, String)> {
+    if value.is_empty() {
+        return Vec::new();
+    }
+
+    let mut matches = Vec::new();
     let columns = format!("NAME,{kind}");
     let text = runner.run("lsblk", &["-rno", &columns, "-d"]);
     if text.success {
@@ -103,37 +139,98 @@ fn lsblk_lookup(runner: &dyn CommandRunner, kind: &str, value: &str) -> Option<S
             let mut fields = line.split_whitespace();
             let name = fields.next().unwrap_or("");
             let found = fields.next().unwrap_or("");
-            if !name.is_empty() && found == value {
-                return Some(format!("/dev/{name}"));
+            if !name.is_empty() {
+                push_match(
+                    &mut matches,
+                    found,
+                    format!("/dev/{name}"),
+                    value,
+                    allow_prefix,
+                );
             }
         }
+    }
+
+    if matches.iter().any(|(found, _)| found == value) {
+        return matches;
     }
 
     let json = runner.run("lsblk", &["--json"]);
     if !json.success {
-        return None;
+        return matches;
     }
-    let parsed: serde_json::Value = serde_json::from_str(&json.stdout).ok()?;
+    let Ok(parsed) = serde_json::from_str(&json.stdout) else {
+        return matches;
+    };
     let key = kind.to_ascii_lowercase();
-    find_in_lsblk_json(&parsed, &key, value)
+    collect_lsblk_json(&parsed, &key, value, allow_prefix, &mut matches);
+    matches
 }
 
-fn find_in_lsblk_json(node: &serde_json::Value, key: &str, value: &str) -> Option<String> {
-    if let Some(found) = node.get(key).and_then(|v| v.as_str()) {
-        if found == value {
-            if let Some(name) = node.get("name").and_then(|v| v.as_str()) {
-                return Some(format!("/dev/{name}"));
-            }
-        }
+fn push_match(
+    matches: &mut Vec<(String, String)>,
+    found: &str,
+    path: String,
+    value: &str,
+    allow_prefix: bool,
+) {
+    let matched = found == value || (allow_prefix && found.starts_with(value));
+    if matched
+        && !matches
+            .iter()
+            .any(|(uuid, existing)| uuid == found && *existing == path)
+    {
+        matches.push((found.to_string(), path));
+    }
+}
+
+fn collect_lsblk_json(
+    node: &serde_json::Value,
+    key: &str,
+    value: &str,
+    allow_prefix: bool,
+    matches: &mut Vec<(String, String)>,
+) {
+    if let (Some(found), Some(name)) = (
+        node.get(key).and_then(|v| v.as_str()),
+        node.get("name").and_then(|v| v.as_str()),
+    ) {
+        push_match(matches, found, format!("/dev/{name}"), value, allow_prefix);
     }
     if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
         for child in children {
-            if let Some(found) = find_in_lsblk_json(child, key, value) {
-                return Some(found);
-            }
+            collect_lsblk_json(child, key, value, allow_prefix, matches);
         }
     }
-    None
+    if let Some(devices) = node.get("blockdevices").and_then(|v| v.as_array()) {
+        for device in devices {
+            collect_lsblk_json(device, key, value, allow_prefix, matches);
+        }
+    }
+}
+
+fn classify_uuid_matches(value: &str, matches: &[(String, String)]) -> UuidLookup {
+    if let Some((_, path)) = matches.iter().find(|(found, _)| found == value) {
+        return UuidLookup::Unique(path.clone());
+    }
+
+    let mut uuids: Vec<&str> = matches.iter().map(|(found, _)| found.as_str()).collect();
+    uuids.sort_unstable();
+    uuids.dedup();
+    match uuids.as_slice() {
+        [] => UuidLookup::NotFound,
+        [uuid] => matches
+            .iter()
+            .find(|(found, _)| found == uuid)
+            .map(|(_, path)| UuidLookup::Unique(path.clone()))
+            .unwrap_or(UuidLookup::NotFound),
+        _ => {
+            let mut paths: Vec<String> = matches.iter().map(|(_, path)| path.clone()).collect();
+            paths.sort();
+            paths.dedup();
+            UuidLookup::Ambiguous(paths)
+        }
+    }
 }
 
 /// One line of a crypttab document.
@@ -369,6 +466,80 @@ mod tests {
         assert_eq!(
             resolve_device_spec(&runner, &fs, "UUID=missing"),
             "UUID=missing".to_string()
+        );
+    }
+
+    fn lsblk_uuid_runner(lines: &str) -> MockRunner {
+        let lines = lines.to_string();
+        let runner = MockRunner::new();
+        runner.on("lsblk", move |args, _| {
+            if args.iter().any(|arg| arg.as_str() == "NAME,UUID") {
+                crate::backend::CommandOutput::ok(lines.clone())
+            } else {
+                crate::backend::CommandOutput::fail(1, "")
+            }
+        });
+        runner
+    }
+
+    #[test]
+    fn resolves_unique_uuid_prefix_via_lsblk() {
+        let runner = lsblk_uuid_runner(
+            "sda1 f1e2a3b4-c5d6-4789-a012-3456789abcde\n\
+             sda2 98765432-10fe-dcba-9876-543210fedcba\n",
+        );
+        let fs = FakeFs::new();
+        assert_eq!(
+            resolve_device_spec(&runner, &fs, "UUID=f1e2a3b4"),
+            "/dev/sda1".to_string()
+        );
+        assert_eq!(
+            resolve_uuid_prefix(&runner, "98765432"),
+            UuidLookup::Unique("/dev/sda2".into())
+        );
+    }
+
+    #[test]
+    fn ambiguous_uuid_prefix_is_not_resolved() {
+        let runner = lsblk_uuid_runner(
+            "sda1 abcd1111-0000-0000-0000-000000000000\n\
+             sda2 abcd2222-0000-0000-0000-000000000000\n",
+        );
+        let fs = FakeFs::new();
+        assert_eq!(
+            resolve_device_spec(&runner, &fs, "UUID=abcd"),
+            "UUID=abcd".to_string()
+        );
+        assert_eq!(
+            resolve_uuid_prefix(&runner, "abcd"),
+            UuidLookup::Ambiguous(vec!["/dev/sda1".into(), "/dev/sda2".into()])
+        );
+    }
+
+    #[test]
+    fn full_uuid_match_wins_over_a_shorter_prefix() {
+        let runner = lsblk_uuid_runner("sda1 abcd\nsda2 abcdef\n");
+        assert_eq!(
+            resolve_uuid_prefix(&runner, "abcd"),
+            UuidLookup::Unique("/dev/sda1".into())
+        );
+    }
+
+    #[test]
+    fn uuid_prefix_falls_back_to_lsblk_json() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|arg| arg.as_str() == "--json") {
+                crate::backend::CommandOutput::ok(
+                    r#"{"blockdevices":[{"name":"sda","children":[{"name":"sda1","uuid":"deadbeef-1111"}]}]}"#,
+                )
+            } else {
+                crate::backend::CommandOutput::ok("")
+            }
+        });
+        assert_eq!(
+            resolve_uuid_prefix(&runner, "deadbeef"),
+            UuidLookup::Unique("/dev/sda1".into())
         );
     }
 }

@@ -21,6 +21,7 @@ struct World {
     mappers: Vec<String>,
     links: HashMap<String, String>,
     fields: HashMap<(String, String), String>,
+    uuid_listing: Vec<(String, String)>,
     mounts: HashMap<String, Vec<String>>,
     mount_fields: HashMap<(String, String), String>,
     df: String,
@@ -87,12 +88,25 @@ impl World {
         });
 
         let fields = self.fields.clone();
+        let uuid_listing = self.uuid_listing.clone();
         runner.on("lsblk", move |args, _| {
             if args.iter().any(|arg| arg == "NAME,TYPE") {
                 return CommandOutput::ok("");
             }
             if args.iter().any(|arg| arg == "NAME,TYPE,FSTYPE,UUID,PKNAME") {
                 return CommandOutput::ok("");
+            }
+            if args.iter().any(|arg| arg == "NAME,UUID") {
+                return CommandOutput::ok(
+                    uuid_listing
+                        .iter()
+                        .map(|(name, uuid)| format!("{name} {uuid}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+            }
+            if args.iter().any(|arg| arg == "--json") {
+                return CommandOutput::fail(1, "");
             }
             let field = args.get(1).map(String::as_str).unwrap_or("");
             let dev = args.get(3).map(String::as_str).unwrap_or("");
@@ -331,6 +345,44 @@ fn btrfs_subvolumes_share_df() {
         report.device.mounts[0].df.as_ref().unwrap().used,
         report.device.mounts[1].df.as_ref().unwrap().used
     );
+}
+
+#[test]
+fn inspect_resolves_unique_uuid_prefix() {
+    let world = World {
+        luks: HashMap::from([("/dev/sda2".into(), "ROOT-UUID-7".into())]),
+        dump: Some(LUKS2.into()),
+        block: vec!["/dev/sda2".into()],
+        uuid_listing: vec![("sda2".into(), "ROOT-UUID-7".into())],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+
+    let report = inspect_target(&ctx, "ROOT-UUID").unwrap();
+    assert_eq!(report.device.device_path.as_deref(), Some("/dev/sda2"));
+    assert!(matches!(report.device.header, HeaderProbe::Valid(_)));
+
+    let report = inspect_target(&ctx, "UUID=ROOT-UUID").unwrap();
+    assert_eq!(report.device.device_path.as_deref(), Some("/dev/sda2"));
+}
+
+#[test]
+fn inspect_rejects_ambiguous_uuid_prefix() {
+    let world = World {
+        uuid_listing: vec![
+            ("sda2".into(), "ROOT-UUID-7".into()),
+            ("sda3".into(), "ROOT-UUID-8".into()),
+        ],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+
+    let err = inspect_target(&ctx, "ROOT-UUID").unwrap_err();
+    assert!(err.to_string().contains("ambiguous"), "{err}");
+    let err = inspect_target(&ctx, "UUID=ROOT-UUID").unwrap_err();
+    assert!(err.to_string().contains("ambiguous"), "{err}");
 }
 
 #[test]

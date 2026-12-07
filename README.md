@@ -58,8 +58,9 @@ sudo volcrypt open cryptroot
 # preview without running
 sudo volcrypt --dry-run close cryptroot
 
-# inspect a mapping, device path or UUID= specifier
+# inspect a mapping, device path or UUID (unique UUID prefixes work too)
 sudo volcrypt inspect UUID=1234-abcd
+sudo volcrypt inspect 1234-abcd
 
 # key maintenance
 sudo volcrypt add-key /dev/sda1 --existing-key-file old.key --new-key-file new.key
