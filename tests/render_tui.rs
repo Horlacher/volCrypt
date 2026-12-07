@@ -633,7 +633,7 @@ fn browsable_field_shows_the_picker_hint() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    assert!(text.contains("Ctrl-O browse"), "{text}");
+    assert!(text.contains("F2 browse"), "{text}");
 }
 
 #[test]

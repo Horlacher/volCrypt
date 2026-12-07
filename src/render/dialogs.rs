@@ -152,12 +152,12 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
         .is_some_and(|field| field.browse != Browse::None);
     let hint = if form.fields.len() > 1 {
         if can_browse {
-            " Tab/↑↓ field · Enter submit · Ctrl-O browse · Esc cancel"
+            " Tab/↑↓ field · Enter submit · F2 browse · Esc cancel"
         } else {
             " Tab/↑↓ field · Enter submit · Esc cancel"
         }
     } else if can_browse {
-        " Enter submit · Ctrl-O browse · Esc cancel"
+        " Enter submit · F2 browse · Esc cancel"
     } else {
         " Enter submit · Esc cancel"
     };

@@ -98,7 +98,7 @@ for chroots and tests.
 | `q` | quit |
 
 Path fields in dialogs (key files, header backup/restore, crypttab path) open a
-built-in file browser with `Ctrl-O` (or `F2`) — no external file manager needed.
+built-in file browser with `F2` (or `Ctrl-O`) — no external file manager needed.
 
 ## Safety model
 
