@@ -148,6 +148,9 @@ pub enum Command {
         iterations: Option<u64>,
         #[arg(long)]
         key_file: Option<PathBuf>,
+        /// Read the LUKS passphrase from stdin instead of a key file.
+        #[arg(long)]
+        passphrase_stdin: bool,
         /// Create a random 0600 keyfile at this path and use it.
         #[arg(long)]
         create_keyfile: Option<PathBuf>,
@@ -386,6 +389,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             threads,
             iterations,
             key_file,
+            passphrase_stdin,
             create_keyfile,
             write_crypttab,
             yes,
@@ -401,6 +405,9 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             }
             if let Some(key_size) = key_size {
                 options.key_size = *key_size;
+            }
+            if *passphrase_stdin && (key_file.is_some() || create_keyfile.is_some()) {
+                bail!("--passphrase-stdin cannot be combined with --key-file or --create-keyfile");
             }
             options.key_file = key_file.clone();
             if let Some(path) = create_keyfile {
@@ -427,7 +434,16 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                     threads: threads.unwrap_or(4),
                 };
             }
-            let plan = actions::format_plan(&options);
+            let plan = if *passphrase_stdin {
+                let passphrase = if cli.dry_run {
+                    Vec::new()
+                } else {
+                    read_passphrase(true, "LUKS passphrase: ")?
+                };
+                actions::format_plan_with_passphrase(&options, &passphrase)
+            } else {
+                actions::format_plan(&options)
+            };
             let execute = *yes && !cli.dry_run;
             if !cli.json {
                 println!("# format plan");

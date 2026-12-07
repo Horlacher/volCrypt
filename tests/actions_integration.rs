@@ -194,9 +194,10 @@ fn destructive_actions_require_confirmation_tokens() {
     assert!(confirm_token("cryptroot", "cryptroot"));
     assert!(!confirm_token("cryptroot", "crypt"));
     let plan = actions::wipe_plan("/dev/sda1");
-    assert_eq!(plan.args, ["luksErase", "/dev/sda1"]);
+    assert_eq!(plan.args, ["luksErase", "--batch-mode", "/dev/sda1"]);
     let restore = actions::header_restore_plan("/dev/sda1", Path::new("/tmp/root.bak"));
     assert_eq!(restore.args[0], "luksHeaderRestore");
+    assert!(restore.args.contains(&"--batch-mode".to_string()));
 }
 
 #[test]
@@ -232,9 +233,10 @@ fn counts_enabled_slots_for_last_slot_guard() {
 #[test]
 fn key_plans_include_slot_and_key_files() {
     let remove = remove_key_plan("/dev/sda1", Path::new("/keys/old"), 3);
-    assert_eq!(remove.args[0], "luksRemoveKey");
-    assert!(remove.args.contains(&"--key-slot".to_string()));
+    assert_eq!(remove.args[0], "luksKillSlot");
     assert!(remove.args.contains(&"3".to_string()));
+    assert!(remove.args.contains(&"--key-file".to_string()));
+    assert!(remove.args.contains(&"/keys/old".to_string()));
 
     let change = change_key_plan(
         "/dev/sda1",

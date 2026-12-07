@@ -447,18 +447,25 @@ pub fn remove_key_plan(device: &str, key_file: &Path, slot: u32) -> CommandPlan 
     CommandPlan::new(
         "cryptsetup",
         vec![
-            "luksRemoveKey".into(),
+            "luksKillSlot".into(),
             device.to_string(),
-            key_file.to_string_lossy().into_owned(),
-            "--key-slot".into(),
             slot.to_string(),
+            "--key-file".into(),
+            key_file.to_string_lossy().into_owned(),
         ],
     )
 }
 
 pub fn wipe_plan(device: &str) -> CommandPlan {
-    CommandPlan::new("cryptsetup", vec!["luksErase".into(), device.to_string()])
-        .with_note("DESTRUCTIVE: erases all key slots")
+    CommandPlan::new(
+        "cryptsetup",
+        vec![
+            "luksErase".into(),
+            "--batch-mode".into(),
+            device.to_string(),
+        ],
+    )
+    .with_note("DESTRUCTIVE: erases all key slots")
 }
 
 pub fn confirm_token(expected: &str, typed: &str) -> bool {
@@ -562,6 +569,7 @@ pub fn header_restore_plan(device: &str, input: &Path) -> CommandPlan {
         "cryptsetup",
         vec![
             "luksHeaderRestore".into(),
+            "--batch-mode".into(),
             device.to_string(),
             "--header-backup-file".into(),
             input.to_string_lossy().into_owned(),
@@ -633,9 +641,23 @@ impl FormatOptions {
     }
 }
 
+pub fn format_plan_with_passphrase(options: &FormatOptions, passphrase: &[u8]) -> CommandPlan {
+    let mut plan = format_plan(options);
+    let device = plan.args.pop().expect("format plan ends with the device");
+    plan.args.push("--key-file=-".into());
+    plan.args.push(device);
+    plan.stdin = Some(passphrase.to_vec());
+    plan.note = Some(
+        "formatting with the provided passphrase (sent via stdin, not visible in the process list)"
+            .into(),
+    );
+    plan
+}
+
 pub fn format_plan(options: &FormatOptions) -> CommandPlan {
     let mut args = vec![
         "luksFormat".into(),
+        "--batch-mode".into(),
         "--type".into(),
         options.version.label().into(),
         "--cipher".into(),
@@ -729,6 +751,7 @@ mod tests {
             plan.args,
             [
                 "luksFormat",
+                "--batch-mode",
                 "--type",
                 "luks2",
                 "--cipher",
@@ -755,6 +778,17 @@ mod tests {
         assert!(plan.args.contains(&"luks1".to_string()));
         assert!(plan.args.contains(&"aes-cbc-essiv:sha256".to_string()));
         assert!(plan.args.contains(&"--pbkdf-force-iterations".to_string()));
+    }
+
+    #[test]
+    fn format_with_passphrase_uses_stdin() {
+        let options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+        let plan = format_plan_with_passphrase(&options, b"hunter2");
+        assert_eq!(plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
+        assert_eq!(plan.args.last().map(String::as_str), Some("/dev/sda1"));
+        assert!(plan.args.contains(&"--key-file=-".to_string()));
+        assert!(plan.args.contains(&"--batch-mode".to_string()));
+        assert!(!plan.shell_line().contains("hunter2"));
     }
 
     #[test]
