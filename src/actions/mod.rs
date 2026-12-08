@@ -1,0 +1,527 @@
+//! Action planning: every mutating operation is built as an explicit
+//! [`CommandPlan`] first, so it can be previewed (`--dry-run`), tested, and only
+//! then executed.
+
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context as _, Result};
+
+use crate::backend::{CommandOutput, CommandRunner};
+
+pub use crate::crypttab::parse_crypttab_mode;
+
+mod close;
+mod format;
+mod header;
+mod keys;
+mod label;
+mod open;
+
+pub use close::*;
+pub use format::*;
+pub use header::*;
+pub use keys::*;
+pub use label::*;
+pub use open::*;
+
+/// One fully-resolved external command.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CommandPlan {
+    pub program: String,
+    pub args: Vec<String>,
+    pub stdin: Option<Vec<u8>>,
+    pub note: Option<String>,
+}
+
+impl std::fmt::Debug for CommandPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandPlan")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("stdin", &self.stdin.as_ref().map(|_| "<redacted>"))
+            .field("note", &self.note)
+            .finish()
+    }
+}
+
+impl CommandPlan {
+    pub fn new(program: impl Into<String>, args: Vec<String>) -> Self {
+        Self {
+            program: program.into(),
+            args,
+            stdin: None,
+            note: None,
+        }
+    }
+
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    pub fn with_stdin(mut self, stdin: Vec<u8>) -> Self {
+        self.stdin = Some(stdin);
+        self
+    }
+
+    /// Human-readable command line (shell-quoted where needed).
+    pub fn shell_line(&self) -> String {
+        let mut out = self.program.clone();
+        for arg in &self.args {
+            out.push(' ');
+            let display = if self.stdin.is_some() {
+                match arg.as_str() {
+                    "--key-file=-" => {
+                        if self.stdin.as_ref().is_some_and(|stdin| !stdin.is_empty()) {
+                            "--key-file=(provided passphrase via stdin)"
+                        } else {
+                            "--key-file=(would read passphrase from stdin)"
+                        }
+                    }
+                    "-" => "- (new key provided via stdin)",
+                    _ => arg.as_str(),
+                }
+            } else {
+                arg.as_str()
+            };
+            if shell_line_arg_safe(display) {
+                out.push_str(display);
+            } else {
+                out.push_str(&shell_single_quote(display));
+            }
+        }
+        out
+    }
+
+    pub fn run(&self, runner: &dyn CommandRunner) -> CommandOutput {
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        match &self.stdin {
+            Some(stdin) => runner.run_with_stdin(&self.program, &args, stdin),
+            None => runner.run(&self.program, &args),
+        }
+    }
+}
+
+/// Conservative POSIX-shell-safe unquoted argument set.
+fn shell_line_arg_safe(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte))
+}
+
+fn shell_single_quote(value: &str) -> String {
+    let mut out = String::from("'");
+    for ch in value.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// A named step in a workflow (e.g. verify -> add -> verify).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanStep {
+    pub label: String,
+    pub plan: CommandPlan,
+}
+
+fn secret_base_dir() -> PathBuf {
+    let is_root = unsafe { libc::geteuid() == 0 };
+    if is_root {
+        // Inherited XDG_RUNTIME_DIR / TMPDIR must not redirect root secrets.
+        return PathBuf::from("/tmp");
+    }
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// Temporary 0600 file holding a passphrase, removed on drop.
+#[derive(Debug)]
+pub struct SecretFile {
+    path: PathBuf,
+    dir: Option<PathBuf>,
+}
+
+impl SecretFile {
+    pub fn create(secret: &[u8]) -> Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!("volcrypt-secret-{}-{nanos}-{counter}", std::process::id());
+        let base = secret_base_dir();
+        let dir = base.join(format!("volcrypt-{}-{nanos}-{counter}", std::process::id()));
+        std::fs::create_dir(&dir)
+            .with_context(|| format!("creating secret directory {}", dir.display()))?;
+        let path = dir.join(name);
+        let result = (|| -> Result<()> {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .with_context(|| format!("creating secret file {}", path.display()))?;
+            file.write_all(secret)?;
+            file.flush()?;
+            Ok(())
+        })();
+        if let Err(err) = result {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_dir(&dir);
+            return Err(err);
+        }
+        Ok(Self {
+            path,
+            dir: Some(dir),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for SecretFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+fn append_note(plan: &mut CommandPlan, note: &str) {
+    plan.note = Some(match plan.note.take() {
+        Some(existing) => format!("{existing}\n{note}"),
+        None => note.to_string(),
+    });
+}
+
+/// Run a list of steps, stopping at the first failure.
+pub fn run_steps(
+    runner: &dyn CommandRunner,
+    steps: &[PlanStep],
+) -> Result<Vec<(String, CommandOutput)>> {
+    let mut results = Vec::new();
+    for step in steps {
+        let output = step.plan.run(runner);
+        let ok = output.success;
+        let stderr = output.stderr.trim().to_string();
+        let code = output.code;
+        let failed_label = step.label.clone();
+        results.push((step.label.clone(), output));
+        if !ok {
+            let completed: Vec<String> = results
+                .iter()
+                .filter(|(label, output)| output.success && label != &failed_label)
+                .map(|(label, _)| label.clone())
+                .collect();
+            let mut msg = if stderr.is_empty() {
+                format!("step '{failed_label}' failed (status {code:?})")
+            } else {
+                format!("step '{failed_label}' failed (status {code:?}): {stderr}")
+            };
+            if !completed.is_empty() {
+                msg.push_str(&format!(
+                    "\ncompleted steps before failure: {}",
+                    completed.join(", ")
+                ));
+                msg.push_str(
+                    "\nwarning: earlier steps may have changed the device; inspect before retrying",
+                );
+            }
+            bail!("{msg}");
+        }
+    }
+    Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translates_crypttab_options() {
+        let options = [
+            "luks",
+            "discard",
+            "key-slot=1",
+            "read-only",
+            "noauto",
+            "tpm2-device=auto",
+            "bogus",
+        ]
+        .map(str::to_string);
+        let (args, warnings) = cryptsetup_args_for_options(&options);
+        assert_eq!(args, ["--allow-discards", "--key-slot=1", "--readonly"]);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("bogus"));
+    }
+
+    #[test]
+    fn format_plan_luks2_argon2id() {
+        let mut options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+        options.pbkdf = FormatPbkdf::Argon2id {
+            memory_kib: 1024,
+            iter_time_ms: 1000,
+            threads: 2,
+        };
+        let plan = format_plan(&options);
+        assert_eq!(
+            plan.args,
+            [
+                "luksFormat",
+                "--batch-mode",
+                "--type",
+                "luks2",
+                "--cipher",
+                "aes-xts-plain64",
+                "--key-size",
+                "512",
+                "--pbkdf",
+                "argon2id",
+                "--pbkdf-memory",
+                "1024",
+                "--iter-time",
+                "1000",
+                "--pbkdf-parallel",
+                "2",
+                "/dev/sda1",
+            ]
+        );
+    }
+
+    #[test]
+    fn format_plan_luks1_pbkdf2() {
+        let options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks1);
+        let plan = format_plan(&options);
+        assert!(plan.args.contains(&"luks1".to_string()));
+        assert!(plan.args.contains(&"aes-xts-plain64".to_string()));
+        assert!(plan.args.contains(&"512".to_string()));
+        assert!(plan.args.contains(&"--pbkdf-force-iterations".to_string()));
+    }
+
+    #[test]
+    fn format_with_passphrase_uses_stdin() {
+        let options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+        let plan = format_plan_with_passphrase(&options, b"hunter2");
+        assert_eq!(plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
+        assert_eq!(plan.args.last().map(String::as_str), Some("/dev/sda1"));
+        assert!(plan.args.contains(&"--key-file=-".to_string()));
+        assert!(plan.args.contains(&"--batch-mode".to_string()));
+        assert!(!plan.shell_line().contains("hunter2"));
+    }
+
+    #[test]
+    fn secret_file_is_0600_and_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let secret = SecretFile::create(b"hunter2").unwrap();
+        let path = secret.path().to_path_buf();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(secret);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn add_key_workflow_verifies_then_adds_then_verifies() {
+        let steps = add_key_steps(
+            "/dev/sda1",
+            Path::new("/old.key"),
+            Path::new("/new.key"),
+            Some(2),
+        );
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].plan.args[0], "open");
+        assert!(steps[0]
+            .plan
+            .args
+            .contains(&"--test-passphrase".to_string()));
+        assert_eq!(steps[1].plan.args[0], "luksAddKey");
+        assert!(steps[1].plan.args.contains(&"--key-slot".to_string()));
+        assert_eq!(steps[2].label, "verify new key");
+    }
+
+    #[test]
+    fn add_key_with_new_secret_uses_positional_stdin_and_verifies_new_key() {
+        let steps =
+            add_key_steps_with_new_secret("/dev/sda1", Path::new("/old.key"), b"hunter2", Some(2));
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].plan.args[3], "/old.key");
+        assert_eq!(steps[0].plan.stdin, None);
+        assert_eq!(steps[1].plan.args[2], "-");
+        assert_eq!(steps[1].plan.args[4], "/old.key");
+        assert_eq!(steps[1].plan.args[6], "2");
+        assert_eq!(steps[1].plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
+        assert_eq!(steps[2].plan.args[2], "--key-file=-");
+        assert_eq!(steps[2].plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
+        assert!(!steps[1].plan.shell_line().contains("hunter2"));
+        assert!(!steps[2].plan.shell_line().contains("hunter2"));
+    }
+
+    #[test]
+    fn change_key_with_new_secret_keeps_old_key_as_a_path() {
+        let plan = change_key_plan_with_new_secret(
+            "/dev/sda1",
+            Path::new("/old.key"),
+            b"hunter2",
+            Some(1),
+        );
+        assert_eq!(
+            plan.args,
+            [
+                "luksChangeKey",
+                "/dev/sda1",
+                "-",
+                "--key-file",
+                "/old.key",
+                "--key-slot",
+                "1",
+            ]
+        );
+        assert_eq!(plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
+        assert!(!plan.shell_line().contains("hunter2"));
+        assert!(plan.shell_line().contains("new key provided via stdin"));
+    }
+
+    #[test]
+    fn shell_line_redacts_bare_dash_only_with_stdin() {
+        let mut plan = CommandPlan::new("cryptsetup", vec!["-".into()]);
+        assert!(plan.shell_line().contains(" -"));
+        plan.stdin = Some(b"pw".to_vec());
+        assert!(!plan.shell_line().contains(" -"));
+    }
+
+    #[test]
+    fn confirm_token_requires_exact_text() {
+        assert!(confirm_token("cryptroot", "cryptroot\n"));
+        assert!(!confirm_token("cryptroot", "crypt"));
+    }
+
+    #[test]
+    fn wipe_confirm_accepts_device_path_or_original_name() {
+        assert!(confirm_token_matches(
+            "/dev/sda2",
+            &["/dev/sda2", "cryptroot"]
+        ));
+        assert!(confirm_token_matches(
+            "cryptroot",
+            &["/dev/sda2", "cryptroot"]
+        ));
+        assert!(confirm_token_matches(
+            "cryptroot\n",
+            &["/dev/sda2", "cryptroot"]
+        ));
+        assert!(!confirm_token_matches("wrong", &["/dev/sda2", "cryptroot"]));
+    }
+
+    #[test]
+    fn label_plan_sets_only_the_requested_fields() {
+        let label_only = label_plan("/dev/sda1", &LabelChange::new(Some("backup"), None)).unwrap();
+        assert_eq!(
+            label_only.args,
+            ["config", "--label", "backup", "/dev/sda1"]
+        );
+
+        let subsystem_only =
+            label_plan("/dev/sda1", &LabelChange::new(None, Some("cryptsetup"))).unwrap();
+        assert_eq!(
+            subsystem_only.args,
+            ["config", "--subsystem", "cryptsetup", "/dev/sda1"]
+        );
+
+        let both = label_plan(
+            "/dev/sda1",
+            &LabelChange::new(Some("backup"), Some("cryptsetup")),
+        )
+        .unwrap();
+        assert_eq!(
+            both.args,
+            [
+                "config",
+                "--label",
+                "backup",
+                "--subsystem",
+                "cryptsetup",
+                "/dev/sda1",
+            ]
+        );
+    }
+
+    #[test]
+    fn label_plan_clears_with_an_empty_value_and_uses_the_container() {
+        let plan = label_plan(
+            "/dev/sda1",
+            &LabelChange::new(Some(""), Some("")).only_changed(Some("old"), Some("crypt")),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.args,
+            ["config", "--label", "", "--subsystem", "", "/dev/sda1"]
+        );
+        assert!(plan.shell_line().contains("--label ''"));
+    }
+
+    #[test]
+    fn label_change_drops_values_that_already_match() {
+        let change = LabelChange::new(Some("same"), Some("other")).only_changed(Some("same"), None);
+        assert_eq!(change.label, None);
+        assert_eq!(change.subsystem.as_deref(), Some("other"));
+        assert!(!change.is_empty());
+        assert!(LabelChange::new(Some("same"), None)
+            .only_changed(Some("same"), None)
+            .is_empty());
+        assert!(label_plan("/dev/sda1", &LabelChange::default()).is_err());
+    }
+
+    #[test]
+    fn label_validation_uses_bytes_and_rejects_control_characters() {
+        assert!(validate_label_value("label", "plain ascii").is_ok());
+        assert!(validate_label_value("label", "").is_ok());
+        assert!(validate_label_value("label", &"a".repeat(48)).is_ok());
+        assert!(validate_label_value("label", &"a".repeat(49)).is_err());
+        // 24 two-byte characters are 48 bytes, 25 are 50.
+        assert!(validate_label_value("label", &"é".repeat(24)).is_ok());
+        assert!(validate_label_value("label", &"é".repeat(25)).is_err());
+        assert!(validate_label_value("label", "line\nbreak").is_err());
+    }
+
+    #[test]
+    fn format_plan_writes_luks2_label_and_subsystem_only_when_set() {
+        let mut options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+        options.label = Some("backup".into());
+        options.subsystem = Some("cryptsetup".into());
+        let plan = format_plan(&options);
+        let args = &plan.args;
+        let label = args.iter().position(|arg| arg == "--label").unwrap();
+        assert_eq!(args[label + 1], "backup");
+        let subsystem = args.iter().position(|arg| arg == "--subsystem").unwrap();
+        assert_eq!(args[subsystem + 1], "cryptsetup");
+        assert_eq!(args.last().map(String::as_str), Some("/dev/sda1"));
+
+        options.label = Some(String::new());
+        options.subsystem = None;
+        let plan = format_plan(&options);
+        assert!(!plan.args.iter().any(|arg| arg == "--label"));
+
+        let mut luks1 = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks1);
+        luks1.label = Some("ignored".into());
+        let plan = format_plan(&luks1);
+        assert!(!plan.args.iter().any(|arg| arg == "--label"));
+    }
+}

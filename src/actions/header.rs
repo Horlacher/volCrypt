@@ -1,0 +1,257 @@
+//! Header backup/restore + private directory helpers.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context as _, Result};
+
+use crate::backend::{CommandOutput, CommandRunner};
+
+use super::CommandPlan;
+
+pub fn default_header_backup_path(name: &str) -> PathBuf {
+    PathBuf::from("/var/backups/disk-headers").join(format!("{name}.bak"))
+}
+
+pub fn prepare_header_dir(path: &Path) -> Result<()> {
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    prepare_private_directory(parent)
+}
+
+/// Require/create a private directory owned by the current user.
+pub fn prepare_private_directory(dir: &Path) -> Result<()> {
+    reject_symlinked_ancestors(dir)?;
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                bail!(
+                    "{} is a symlink; choose a real private directory",
+                    dir.display()
+                );
+            }
+            if !meta.is_dir() {
+                bail!("{} is not a directory", dir.display());
+            }
+            // Never chmod a directory the user pointed us at. Refuse to write key
+            // material into one that is not already private.
+            let mode = meta.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                bail!(
+                    "{} is not private (mode {mode:04o}); choose a private directory or chmod it to 0700",
+                    dir.display()
+                );
+            }
+            check_directory_owner(dir, &meta)?;
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .with_context(|| format!("creating {}", dir.display()))?;
+            let meta = std::fs::symlink_metadata(dir)?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                bail!("{} is not a real directory", dir.display());
+            }
+            let mut perms = meta.permissions();
+            perms.set_mode(0o700);
+            std::fs::set_permissions(dir, perms)?;
+            check_directory_owner(dir, &std::fs::symlink_metadata(dir)?)?;
+            Ok(())
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn reject_symlinked_ancestors(dir: &Path) -> Result<()> {
+    let mut ancestors = Vec::new();
+    let mut current = Some(dir);
+    while let Some(path) = current {
+        ancestors.push(path);
+        current = path.parent();
+    }
+    for path in ancestors.into_iter().rev() {
+        if path.as_os_str().is_empty() {
+            continue;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                bail!("{} has a symlinked directory component", dir.display());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn directory_owner_allows(owner_uid: u32, euid: u32) -> bool {
+    owner_uid == euid
+}
+
+fn check_directory_owner(dir: &Path, meta: &std::fs::Metadata) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let euid = unsafe { libc::geteuid() };
+    if !directory_owner_allows(meta.uid(), euid) {
+        bail!(
+            "{} is owned by uid {}, not current uid {}; choose a directory you own",
+            dir.display(),
+            meta.uid(),
+            euid
+        );
+    }
+    Ok(())
+}
+
+/// A header backup contains key material: keep it root-only.
+pub fn restrict_header_backup(path: &Path) -> Result<()> {
+    let symlink_meta =
+        std::fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    if symlink_meta.file_type().is_symlink() {
+        bail!(
+            "refusing to restrict symlinked header backup {}",
+            path.display()
+        );
+    }
+    let mut perms = std::fs::metadata(path)
+        .with_context(|| format!("reading {}", path.display()))?
+        .permissions();
+    perms.set_mode(0o600);
+    std::fs::set_permissions(path, perms)
+        .with_context(|| format!("restricting {}", path.display()))?;
+    Ok(())
+}
+
+/// Pre-create a header backup file as 0600 so cryptsetup does not create it
+/// with a permissive umask.
+pub fn precreate_header_backup(path: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if std::fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        bail!("refusing symlinked header backup {}", path.display());
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(file) => {
+            drop(file);
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => {
+            return Err(err).with_context(|| format!("pre-creating {}", path.display()));
+        }
+    }
+    restrict_header_backup(path)
+}
+
+/// Run `cryptsetup luksHeaderBackup` to a private temporary file and rename it
+/// over `output` only after the command succeeds, preserving any old backup on
+/// failure.
+pub fn run_header_backup(
+    runner: &dyn CommandRunner,
+    device: &str,
+    output: &Path,
+) -> Result<CommandOutput> {
+    if std::fs::symlink_metadata(output)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        bail!(
+            "refusing symlinked header backup output {}; choose a regular file path",
+            output.display()
+        );
+    }
+    let temp = temporary_header_backup_path(output);
+    create_private_empty_file(&temp)?;
+    let plan = header_backup_plan(device, &temp);
+    let command_output = plan.run(runner);
+    if !command_output.success {
+        let _ = std::fs::remove_file(&temp);
+        return Ok(command_output);
+    }
+    if let Err(err) = restrict_header_backup(&temp).and_then(|_| {
+        std::fs::rename(&temp, output)
+            .with_context(|| format!("moving header backup into {}", output.display()))
+    }) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err);
+    }
+    Ok(command_output)
+}
+
+fn create_private_empty_file(path: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("creating temporary header backup {}", path.display()))?;
+    drop(file);
+    restrict_header_backup(path)
+}
+
+fn temporary_header_backup_path(output: &Path) -> PathBuf {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let counter = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file_name = output
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("header-backup");
+    let temp_name = format!(
+        ".{file_name}.volcrypt-{}-{nanos}-{counter}.tmp",
+        std::process::id()
+    );
+    output.with_file_name(temp_name)
+}
+
+pub fn header_backup_plan(device: &str, output: &Path) -> CommandPlan {
+    CommandPlan::new(
+        "cryptsetup",
+        vec![
+            "luksHeaderBackup".into(),
+            device.to_string(),
+            "--header-backup-file".into(),
+            output.to_string_lossy().into_owned(),
+        ],
+    )
+}
+
+pub fn header_restore_plan(device: &str, input: &Path) -> CommandPlan {
+    CommandPlan::new(
+        "cryptsetup",
+        vec![
+            "luksHeaderRestore".into(),
+            "--batch-mode".into(),
+            device.to_string(),
+            "--header-backup-file".into(),
+            input.to_string_lossy().into_owned(),
+        ],
+    )
+    .with_note("DESTRUCTIVE: replaces the on-disk LUKS header")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_owner_check_allows_current_uid_and_rejects_other_uid() {
+        assert!(directory_owner_allows(0, 0));
+        assert!(directory_owner_allows(1000, 1000));
+        assert!(!directory_owner_allows(1000, 0));
+        assert!(!directory_owner_allows(0, 1000));
+    }
+}

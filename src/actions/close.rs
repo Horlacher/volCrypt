@@ -1,0 +1,113 @@
+//! Closing and mounting volumes.
+
+use anyhow::{bail, Result};
+
+use crate::backend::findmnt_df;
+use crate::crypttab;
+use crate::gather::Context;
+
+use super::{CommandPlan, PlanStep};
+
+/// Resolve a close target (mapping name, mapper path, device path, UUID=/LABEL=
+/// or crypttab name) to the name of the currently open mapping.
+fn resolve_open_mapping(ctx: &Context<'_>, target: &str, open: &[String]) -> Result<String> {
+    if let Some(name) = target.strip_prefix("/dev/mapper/") {
+        if open.iter().any(|open| open == name) {
+            return Ok(name.to_string());
+        }
+        bail!("'{target}' is not open");
+    }
+    let is_device_spec = target.contains('/')
+        || target.starts_with("UUID=")
+        || target.starts_with("LABEL=")
+        || target.starts_with("PARTUUID=")
+        || target.starts_with("PARTLABEL=");
+    if !is_device_spec && open.iter().any(|name| name == target) {
+        return Ok(target.to_string());
+    }
+    let entries = ctx.entries()?;
+    let device = if let Some(entry) = crypttab::find_by_name(&entries, target) {
+        crypttab::resolve_device_spec(ctx.runner, ctx.fs, &entry.device)
+    } else if is_device_spec {
+        crypttab::resolve_device_spec(ctx.runner, ctx.fs, target)
+    } else {
+        bail!("'{target}' is not open");
+    };
+    let device = ctx.fs.resolve_link(&device).unwrap_or(device);
+    for name in open {
+        if let Some(backing) = crate::backend::cryptsetup::status_device(ctx.runner, name) {
+            let backing = ctx.fs.resolve_link(&backing).unwrap_or(backing);
+            if backing == device {
+                return Ok(name.clone());
+            }
+        }
+    }
+    bail!("'{target}' is not open")
+}
+
+/// Plan closing an open mapping; refuses while mounts are active unless forced.
+pub fn plan_close(
+    ctx: &Context<'_>,
+    target: &str,
+    force: bool,
+    lazy_unmount: bool,
+) -> Result<(Vec<PlanStep>, Vec<String>)> {
+    let open = crate::backend::dmsetup::open_mappings(ctx.runner);
+    let mapping = resolve_open_mapping(ctx, target, &open)?;
+    let mounts = findmnt_df::mount_targets(ctx.runner, &format!("/dev/mapper/{mapping}"));
+    if !mounts.is_empty() && !force && !lazy_unmount {
+        bail!(
+            "'{mapping}' still has active mounts: {}\nUse --lazy-unmount or --force.",
+            mounts.join(", ")
+        );
+    }
+    let mut steps = Vec::new();
+    if lazy_unmount && !mounts.is_empty() {
+        for mount in &mounts {
+            steps.push(PlanStep {
+                label: format!("lazy-unmount {mount}"),
+                plan: CommandPlan::new("umount", vec!["-l".into(), mount.clone()]),
+            });
+        }
+    }
+    steps.push(PlanStep {
+        label: format!("close {mapping}"),
+        plan: CommandPlan::new("cryptsetup", vec!["luksClose".into(), mapping.to_string()]),
+    });
+    Ok((steps, mounts))
+}
+
+/// Resolve a CLI target (mapping name, device path, UUID=/LABEL=) to a device.
+pub fn resolve_target_device(ctx: &Context<'_>, target: &str) -> Result<String> {
+    let entries = ctx.entries()?;
+    if let Some(entry) = crypttab::find_by_name(&entries, target) {
+        return Ok(crypttab::resolve_device_spec(
+            ctx.runner,
+            ctx.fs,
+            &entry.device,
+        ));
+    }
+    if target.contains('/')
+        || target.starts_with("UUID=")
+        || target.starts_with("LABEL=")
+        || target.starts_with("PARTUUID=")
+        || target.starts_with("PARTLABEL=")
+    {
+        return Ok(crypttab::resolve_device_spec(ctx.runner, ctx.fs, target));
+    }
+    if ctx.fs.is_mapper_present(target) {
+        if let Some(device) = crate::backend::cryptsetup::status_device(ctx.runner, target) {
+            return Ok(device);
+        }
+        return Ok(format!("/dev/mapper/{target}"));
+    }
+    bail!(
+        "'{target}' is neither in {} nor a device path",
+        ctx.crypttab_path.display()
+    )
+}
+
+/// Mount an fstab target (uses the existing fstab entry, if any).
+pub fn mount_plan(target: &str) -> CommandPlan {
+    CommandPlan::new("mount", vec![target.to_string()])
+}
