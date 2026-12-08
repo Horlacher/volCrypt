@@ -3,7 +3,120 @@
 use std::path::Path;
 
 use crate::backend::{CommandRunner, FsProbe};
-use crate::model::CrypttabEntry;
+use crate::model::{CrypttabEntry, VolumeFormat};
+
+/// Activation mode declared by a crypttab options field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OpenKind {
+    #[default]
+    Luks,
+    Plain,
+    Bitlk,
+    Tcrypt,
+}
+
+impl OpenKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            OpenKind::Luks => "luks",
+            OpenKind::Plain => "plain",
+            OpenKind::Bitlk => "bitlk",
+            OpenKind::Tcrypt => "tcrypt",
+        }
+    }
+
+    /// Format hint for header detection; LUKS is always probed.
+    pub fn format_hint(self) -> VolumeFormat {
+        match self {
+            OpenKind::Luks => VolumeFormat::Unknown,
+            OpenKind::Plain => VolumeFormat::Plain,
+            OpenKind::Bitlk => VolumeFormat::Bitlk,
+            OpenKind::Tcrypt => VolumeFormat::Tcrypt,
+        }
+    }
+
+    pub fn from_status_type(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "plain" => OpenKind::Plain,
+            "bitlk" => OpenKind::Bitlk,
+            "tcrypt" => OpenKind::Tcrypt,
+            _ => OpenKind::Luks,
+        }
+    }
+}
+
+/// A crypttab options field reduced to an activation mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CrypttabMode {
+    pub kind: OpenKind,
+    /// A mode selector was present (as opposed to the LUKS default).
+    pub explicit: bool,
+    pub tcrypt_hidden: bool,
+    pub tcrypt_system: bool,
+    pub veracrypt: bool,
+    /// `swap`/`tmp=` normally use an ephemeral random key.
+    pub random_key: bool,
+    /// Options that are not mode selectors.
+    pub extra_args: Vec<String>,
+}
+
+impl CrypttabMode {
+    pub fn format_hint(&self) -> VolumeFormat {
+        self.kind.format_hint()
+    }
+}
+
+/// Reduce crypttab options to the activation mode and its flags.
+pub fn parse_crypttab_mode(options: &[String]) -> CrypttabMode {
+    let mut mode = CrypttabMode::default();
+    for option in options {
+        let opt = option.as_str();
+        match opt {
+            "plain" | "swap" => {
+                mode.kind = OpenKind::Plain;
+                mode.explicit = true;
+                mode.random_key |= opt == "swap";
+            }
+            "bitlk" => {
+                mode.kind = OpenKind::Bitlk;
+                mode.explicit = true;
+            }
+            "tcrypt" => {
+                mode.kind = OpenKind::Tcrypt;
+                mode.explicit = true;
+            }
+            "tcrypt-hidden" => {
+                mode.kind = OpenKind::Tcrypt;
+                mode.explicit = true;
+                mode.tcrypt_hidden = true;
+            }
+            "tcrypt-system" => {
+                mode.kind = OpenKind::Tcrypt;
+                mode.explicit = true;
+                mode.tcrypt_system = true;
+            }
+            "tcrypt-veracrypt" => {
+                mode.kind = OpenKind::Tcrypt;
+                mode.explicit = true;
+                mode.veracrypt = true;
+            }
+            _ if opt.starts_with("veracrypt") => {
+                mode.kind = OpenKind::Tcrypt;
+                mode.explicit = true;
+                mode.veracrypt = true;
+                mode.tcrypt_hidden |= opt.contains("hidden");
+                mode.tcrypt_system |= opt.contains("system");
+            }
+            _ if opt.starts_with("tmp=") => {
+                mode.kind = OpenKind::Plain;
+                mode.explicit = true;
+                mode.random_key = true;
+            }
+            _ => mode.extra_args.push(option.clone()),
+        }
+    }
+    mode
+}
 
 /// Parse the options field (comma- and whitespace-separated).
 pub fn parse_options(raw: &str) -> Vec<String> {

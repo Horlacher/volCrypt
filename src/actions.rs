@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _, Result};
 
-use crate::backend::{findmnt_df, CommandOutput, CommandRunner};
-use crate::crypttab;
+use crate::backend::{cryptsetup, findmnt_df, CommandOutput, CommandRunner};
+use crate::crypttab::{self, CrypttabMode, OpenKind};
 use crate::gather::Context;
-use crate::model::CrypttabEntry;
+use crate::model::{CrypttabEntry, HeaderProbe, VolumeFormat};
+
+pub use crate::crypttab::parse_crypttab_mode;
 
 /// One fully-resolved external command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,9 +145,16 @@ impl Drop for SecretFile {
 
 /// Translate crypttab options into cryptsetup arguments.
 pub fn cryptsetup_args_for_options(options: &[String]) -> (Vec<String>, Vec<String>) {
+    let mode = parse_crypttab_mode(options);
+    cryptsetup_args_for_mode(&mode)
+}
+
+/// Translate the non-mode crypttab options into cryptsetup arguments.
+pub fn cryptsetup_args_for_mode(mode: &CrypttabMode) -> (Vec<String>, Vec<String>) {
     let mut args = Vec::new();
     let mut warnings = Vec::new();
-    for option in options {
+    let plain = mode.kind == OpenKind::Plain;
+    for option in &mode.extra_args {
         let opt = option.as_str();
         match opt {
             "" | "-" => {}
@@ -156,6 +165,19 @@ pub fn cryptsetup_args_for_options(options: &[String]) -> (Vec<String>, Vec<Stri
             | "submit-from-crypt-cpus"
             | "no-read-workqueue"
             | "no-write-workqueue" => args.push(format!("--{opt}")),
+            _ if plain && opt.starts_with("cipher=") => {
+                args.push(format!("--cipher={}", &opt["cipher=".len()..]));
+            }
+            _ if plain && opt.starts_with("size=") => {
+                args.push(format!("--key-size={}", &opt["size=".len()..]));
+            }
+            _ if plain
+                && (opt.starts_with("offset=")
+                    || opt.starts_with("skip=")
+                    || opt.starts_with("hash=")) =>
+            {
+                args.push(format!("--{opt}"));
+            }
             _ if opt.starts_with("key-slot=")
                 || opt.starts_with("timeout=")
                 || opt.starts_with("tries=")
@@ -165,17 +187,6 @@ pub fn cryptsetup_args_for_options(options: &[String]) -> (Vec<String>, Vec<Stri
                 || opt.starts_with("sector-size=") =>
             {
                 args.push(format!("--{opt}"));
-            }
-            "plain" | "swap" | "bitlk" => warnings.push(format!(
-                "only LUKS devices are supported; ignoring mode option: {opt}"
-            )),
-            _ if opt.starts_with("tcrypt")
-                || opt.starts_with("veracrypt")
-                || opt.starts_with("tmp=") =>
-            {
-                warnings.push(format!(
-                    "only LUKS devices are supported; ignoring mode option: {opt}"
-                ));
             }
             "luks" | "noauto" | "nofail" | "noearly" | "late" | "_netdev" | "verify"
             | "keyfile-erase" => {}
@@ -197,18 +208,57 @@ pub fn cryptsetup_args_for_options(options: &[String]) -> (Vec<String>, Vec<Stri
     (args, warnings)
 }
 
-fn luks_open_args(
+/// Choose how to activate a volume from crypttab mode plus header detection.
+pub fn resolve_open_kind(mode: &CrypttabMode, probe: &HeaderProbe) -> OpenKind {
+    if mode.explicit {
+        return mode.kind;
+    }
+    match probe.format() {
+        VolumeFormat::Bitlk => OpenKind::Bitlk,
+        VolumeFormat::Tcrypt => OpenKind::Tcrypt,
+        VolumeFormat::Plain => OpenKind::Plain,
+        _ => OpenKind::Luks,
+    }
+}
+
+/// Build the `cryptsetup` open argv for one volume.
+///
+/// LUKS keeps the historical `luksOpen <device> <mapping>` form; every other
+/// format uses `open --type <kind>`.
+pub fn open_args(
     entry: Option<&CrypttabEntry>,
     device: &str,
     mapping: &str,
     key_file: Option<&Path>,
     extra_options: &[String],
+    kind: OpenKind,
 ) -> (Vec<String>, Vec<String>) {
-    let mut args = vec![
-        "luksOpen".to_string(),
-        device.to_string(),
-        mapping.to_string(),
-    ];
+    let mut args = match kind {
+        OpenKind::Luks => vec![
+            "luksOpen".to_string(),
+            device.to_string(),
+            mapping.to_string(),
+        ],
+        kind => vec![
+            "open".to_string(),
+            "--type".to_string(),
+            kind.label().to_string(),
+            device.to_string(),
+            mapping.to_string(),
+        ],
+    };
+    let mode = parse_crypttab_mode(extra_options);
+    if kind == OpenKind::Tcrypt {
+        if mode.tcrypt_hidden {
+            args.push("--tcrypt-hidden".into());
+        }
+        if mode.tcrypt_system {
+            args.push("--tcrypt-system".into());
+        }
+        if mode.veracrypt {
+            args.push("--tcrypt-veracrypt".into());
+        }
+    }
     let keyfile = key_file
         .map(|path| path.to_string_lossy().into_owned())
         .or_else(|| {
@@ -219,8 +269,14 @@ fn luks_open_args(
     if let Some(keyfile) = keyfile {
         args.push(format!("--key-file={keyfile}"));
     }
-    let (mut option_args, warnings) = cryptsetup_args_for_options(extra_options);
+    let (mut option_args, mut warnings) = cryptsetup_args_for_mode(&mode);
     args.append(&mut option_args);
+    if mode.random_key {
+        warnings.push(
+            "crypttab swap/tmp mode normally uses an ephemeral random key; volcrypt requires a supplied key"
+                .into(),
+        );
+    }
     (args, warnings)
 }
 
@@ -284,6 +340,16 @@ fn append_note(plan: &mut CommandPlan, note: &str) {
 
 /// Plan opening a crypttab-managed volume.
 pub fn plan_open(ctx: &Context<'_>, name: &str, key_file: Option<&Path>) -> Result<CommandPlan> {
+    plan_open_typed(ctx, name, key_file, None)
+}
+
+/// [`plan_open`] with an optional format override (CLI `--type`).
+pub fn plan_open_typed(
+    ctx: &Context<'_>,
+    name: &str,
+    key_file: Option<&Path>,
+    kind_override: Option<OpenKind>,
+) -> Result<CommandPlan> {
     let entries = ctx.entries()?;
     let entry = crypttab::find_by_name(&entries, name).with_context(|| {
         format!(
@@ -292,13 +358,28 @@ pub fn plan_open(ctx: &Context<'_>, name: &str, key_file: Option<&Path>) -> Resu
         )
     })?;
     let device = ensure_open_target(ctx, &entry.name, &entry.device)?;
-    let (args, warnings) =
-        luks_open_args(Some(entry), &device, &entry.name, key_file, &entry.options);
+    let mode = parse_crypttab_mode(&entry.options);
+    let probe = cryptsetup::detect_format(ctx.runner, ctx.fs, &device, Some(mode.format_hint()));
+    let kind = kind_override.unwrap_or_else(|| resolve_open_kind(&mode, &probe));
+    let (args, warnings) = open_args(
+        Some(entry),
+        &device,
+        &entry.name,
+        key_file,
+        &entry.options,
+        kind,
+    );
     let mut plan = CommandPlan::new("cryptsetup", args);
     if !warnings.is_empty() {
         plan.note = Some(warnings.join("\n"));
     }
     Ok(plan)
+}
+
+fn plan_is_plain(plan: &CommandPlan) -> bool {
+    plan.args
+        .windows(2)
+        .any(|pair| pair[0] == "--type" && pair[1] == "plain")
 }
 
 /// Plan opening a crypttab-managed volume, optionally feeding a passphrase on
@@ -309,11 +390,23 @@ pub fn plan_open_with_secret(
     key_file: Option<&Path>,
     passphrase: Option<&[u8]>,
 ) -> Result<CommandPlan> {
-    let mut plan = plan_open(ctx, name, key_file)?;
-    if key_file.is_none()
-        && passphrase.is_some()
-        && !plan.args.iter().any(|arg| arg.starts_with("--key-file"))
-    {
+    plan_open_with_secret_typed(ctx, name, key_file, passphrase, None)
+}
+
+/// [`plan_open_with_secret`] with an optional format override (CLI `--type`).
+pub fn plan_open_with_secret_typed(
+    ctx: &Context<'_>,
+    name: &str,
+    key_file: Option<&Path>,
+    passphrase: Option<&[u8]>,
+    kind_override: Option<OpenKind>,
+) -> Result<CommandPlan> {
+    let mut plan = plan_open_typed(ctx, name, key_file, kind_override)?;
+    let has_key = plan.args.iter().any(|arg| arg.starts_with("--key-file"));
+    if plan_is_plain(&plan) && !has_key && passphrase.is_none() {
+        bail!("plain volume '{name}' requires a key (passphrase or key file)");
+    }
+    if key_file.is_none() && passphrase.is_some() && !has_key {
         let secret = passphrase.unwrap_or_default();
         plan.args.push("--key-file=-".into());
         plan.stdin = Some(secret.to_vec());
@@ -334,6 +427,17 @@ pub fn plan_manual_open(
     key_file: Option<&Path>,
     passphrase: Option<&[u8]>,
 ) -> Result<CommandPlan> {
+    plan_manual_open_typed(ctx, device_spec, key_file, passphrase, None)
+}
+
+/// [`plan_manual_open`] with an optional format override (CLI `--type`).
+pub fn plan_manual_open_typed(
+    ctx: &Context<'_>,
+    device_spec: &str,
+    key_file: Option<&Path>,
+    passphrase: Option<&[u8]>,
+    kind_override: Option<OpenKind>,
+) -> Result<CommandPlan> {
     let device = crypttab::resolve_device_spec(ctx.runner, ctx.fs, device_spec);
     if device.starts_with("/dev/mapper/") {
         let name = device
@@ -349,16 +453,29 @@ pub fn plan_manual_open(
     }
     let mapping = validated_mapping_name(&device)?;
     ensure_open_target(ctx, &mapping, &device)?;
-    let mut args = vec!["luksOpen".to_string(), device.clone(), mapping];
-    if let Some(key_file) = key_file {
-        args.push(format!("--key-file={}", key_file.display()));
-        return Ok(CommandPlan::new("cryptsetup", args));
+    let probe = cryptsetup::detect_format(
+        ctx.runner,
+        ctx.fs,
+        &device,
+        kind_override.map(|kind| kind.format_hint()),
+    );
+    let kind = kind_override.unwrap_or_else(|| resolve_open_kind(&CrypttabMode::default(), &probe));
+    let (args, _warnings) = open_args(None, &device, &mapping, key_file, &[], kind);
+    let mut plan = CommandPlan::new("cryptsetup", args);
+    let has_key = plan.args.iter().any(|arg| arg.starts_with("--key-file"));
+    if kind == OpenKind::Plain && !has_key && passphrase.is_none() {
+        bail!("plain volume {device} requires a key (passphrase or key file)");
     }
     let Some(passphrase) = passphrase else {
+        if has_key {
+            return Ok(plan);
+        }
         bail!("no keyfile configured and no passphrase provided for {device}");
     };
-    args.push("--key-file=-".into());
-    let mut plan = CommandPlan::new("cryptsetup", args).with_stdin(passphrase.to_vec());
+    if !has_key {
+        plan.args.push("--key-file=-".into());
+    }
+    plan.stdin = Some(passphrase.to_vec());
     let note = if passphrase.is_empty() {
         "would read passphrase from stdin at execution time (--key-file=-)"
     } else {

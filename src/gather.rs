@@ -10,7 +10,7 @@ use crate::backend::{cryptsetup, dmsetup, findmnt_df, lsblk, lvm, CommandRunner,
 use crate::crypttab::{self, resolve_device_spec};
 use crate::model::{
     compute_warnings_with_keyfile, CrypttabEntry, Device, DeviceSource, FsInfo, HeaderProbe,
-    InspectReport, KeyfileInfo, LsblkInfo, LuksHeader, LvmInfo, MountPoint, OpenMode, OpenState,
+    InspectReport, KeyfileInfo, LsblkInfo, LvmInfo, MountPoint, OpenMode, OpenState, VolumeFormat,
 };
 
 /// Shared access to the outside world plus the configured crypttab path.
@@ -150,41 +150,49 @@ where
         .collect()
 }
 
-/// Probe a path (block device gate, dump success -> VALID, block but no dump
-/// -> INVALID, else N/A).
-fn inspect_luks(
+/// Probe a path for a volume header and a stable identifier.
+///
+/// `hint` comes from crypttab or an active mapping; it lets plain/TrueCrypt
+/// (which have no readable header before opening) be classified without
+/// guessing.
+fn probe_volume(
     runner: &dyn CommandRunner,
     fs: &dyn FsProbe,
     device: &str,
+    hint: Option<VolumeFormat>,
 ) -> (HeaderProbe, Option<String>) {
     if !fs.is_block_device(device) {
         return (HeaderProbe::Na, None);
     }
-    let dump = cryptsetup::luks_dump(runner, device);
-    if !dump.success {
-        return (HeaderProbe::Invalid, None);
-    }
-    let mut header = cryptsetup::parse_luks_dump(&dump.stdout).unwrap_or(LuksHeader {
-        version: 0,
-        uuid: String::new(),
-        label: None,
-        cipher: None,
-        key_size: None,
-        pbkdf: None,
-        keyslots: Vec::new(),
-        tokens: Vec::new(),
-    });
-    let uuid = if !header.uuid.is_empty() {
-        Some(header.uuid.clone())
-    } else {
-        cryptsetup::luks_uuid(runner, device)
-    };
-    if let Some(uuid) = &uuid {
-        if header.uuid.is_empty() {
-            header.uuid = uuid.clone();
+    let header = cryptsetup::detect_format(runner, fs, device, hint);
+    let uuid = match &header {
+        HeaderProbe::Valid(header) => {
+            if !header.uuid.is_empty() {
+                Some(header.uuid.clone())
+            } else {
+                cryptsetup::luks_uuid(runner, device)
+            }
         }
+        HeaderProbe::Bitlk(header) => header.guid.clone().filter(|guid| !guid.is_empty()),
+        _ => None,
+    };
+    (header, uuid)
+}
+
+/// Format declared by a crypttab entry, if any.
+fn crypttab_format_hint(entry: Option<&CrypttabEntry>) -> Option<VolumeFormat> {
+    entry.map(|entry| crypttab::parse_crypttab_mode(&entry.options).format_hint())
+}
+
+/// Combine a crypttab/status hint with the parsed header.
+fn device_format(hint: Option<VolumeFormat>, header: &HeaderProbe) -> VolumeFormat {
+    if header.is_luks() {
+        return header.format();
     }
-    (HeaderProbe::Valid(header), uuid)
+    match hint {
+        Some(format) if !format.is_luks() && format != VolumeFormat::Unknown => format,
+        _ => header.format(),
+    }
 }
 
 /// Merge crypttab entries and the disk scan into one deduplicated device list.
@@ -215,9 +223,9 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
     let parts = partition_scan.partitions;
     let partition_sizes = partition_scan.sizes;
     let probed = parallel_map(&parts, workers, |part| {
-        let (header, uuid) = inspect_luks(ctx.runner, ctx.fs, part);
+        let (header, uuid) = probe_volume(ctx.runner, ctx.fs, part, None);
         match header {
-            HeaderProbe::Valid(_) => Some((part.clone(), header, uuid)),
+            HeaderProbe::Valid(_) | HeaderProbe::Bitlk(_) => Some((part.clone(), header, uuid)),
             _ => None,
         }
     });
@@ -313,11 +321,16 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             }
         }
 
+        let entry_hint = entries
+            .iter()
+            .find(|entry| entry.name == mapping)
+            .and_then(|entry| crypttab_format_hint(Some(entry)));
         let (header, mut uid) = scanned
             .get(&inspect)
             .cloned()
             .or_else(|| scanned.get(&device_path).cloned())
-            .unwrap_or_else(|| inspect_luks(ctx.runner, ctx.fs, &inspect));
+            .unwrap_or_else(|| probe_volume(ctx.runner, ctx.fs, &inspect, entry_hint));
+        let format = device_format(entry_hint, &header);
         if uid.is_none() {
             if let Some(uuid) = inspect.strip_prefix("/dev/disk/by-uuid/") {
                 uid = Some(uuid.to_string());
@@ -386,6 +399,7 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             mapper: (open == OpenState::Opened).then_some(mapping),
             open,
             header,
+            format,
             uid,
             backing,
             fs: None,
@@ -826,12 +840,26 @@ fn build_inspect_report(
         device_hint,
     } = state;
     let probe_dev = container;
+    let status = if open == OpenState::Opened {
+        cryptsetup::status(ctx.runner, &mapping)
+    } else {
+        cryptsetup::CryptsetupStatus::default()
+    };
+    let entry = entries.iter().find(|entry| entry.name == mapping);
+    let mut hint = crypttab_format_hint(entry);
+    if let Some(type_) = &status.r#type {
+        let active = VolumeFormat::from_status_type(type_);
+        if active != VolumeFormat::Unknown {
+            hint = Some(active);
+        }
+    }
     let header = match &probe_dev {
         Some(device) if ctx.fs.path_exists(device) => {
-            cryptsetup::probe_header(ctx.runner, ctx.fs, device)
+            cryptsetup::detect_format(ctx.runner, ctx.fs, device, hint)
         }
         _ => HeaderProbe::Na,
     };
+    let format = device_format(hint, &header);
 
     let backing_device = match &device {
         Some(device) if ctx.fs.is_block_device(device) => Some(device.clone()),
@@ -865,7 +893,6 @@ fn build_inspect_report(
     };
 
     let open_mode: Option<OpenMode> = if open == OpenState::Opened {
-        let status = cryptsetup::status(ctx.runner, &mapping);
         let mode = status.open_mode();
         (mode.cipher.is_some()
             || mode.key_size.is_some()
@@ -901,10 +928,11 @@ fn build_inspect_report(
         },
         container: probe_dev,
         device_path: device.clone(),
-        crypttab: entries.iter().find(|entry| entry.name == mapping).cloned(),
+        crypttab: entry.cloned(),
         mapper: (open == OpenState::Opened).then_some(mapping.clone()),
         open,
         header,
+        format,
         uid: None,
         backing,
         fs,
@@ -919,12 +947,12 @@ fn build_inspect_report(
         open_mode,
         fstab: Vec::new(),
     };
-    report.device.uid = report
-        .device
-        .header
-        .header()
-        .map(|header| header.uuid.clone())
-        .filter(|uuid| !uuid.is_empty());
+    report.device.uid = match &report.device.header {
+        HeaderProbe::Valid(header) => Some(header.uuid.clone()),
+        HeaderProbe::Bitlk(header) => header.guid.clone(),
+        _ => None,
+    }
+    .filter(|uuid| !uuid.is_empty());
     report.device.warnings = compute_warnings_with_keyfile(&report.device, keyfile_missing);
     let fstab_entries = findmnt_df::read_fstab(&ctx.fstab_path.to_string_lossy());
     report.fstab = findmnt_df::related_fstab(
