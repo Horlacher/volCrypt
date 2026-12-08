@@ -31,11 +31,8 @@ pub fn render_main(frame: &mut Frame, app: &App) {
         .unwrap_or_default();
     let count = app.devices.len();
     let title = format!(
-        " volcrypt  {count} volume{}  sort: {}{}  {} ",
+        " volcrypt  {count} volume{}  {filter} ",
         if count == 1 { "" } else { "s" },
-        app.sort.label(),
-        if app.sort_desc { "↓" } else { "↑" },
-        filter
     );
     let global_actions = " c crypttab · f format volume ";
     let top = Layout::horizontal([
