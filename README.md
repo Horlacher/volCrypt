@@ -193,7 +193,7 @@ rendering.
 Layout:
 
 ```
-src/            Rust TUI + CLI (app/, backend/, cli/, render/, gather.rs, crypttab.rs, actions.rs)
+src/            Rust TUI + CLI (app/, backend/, cli/, render/, gather/, crypttab.rs, actions/)
 tests/          Rust unit/integration tests and fixtures
 flake.nix       package + dev shell
 ```
