@@ -578,9 +578,9 @@ impl<'a> App<'a> {
             KeyCode::Char('l') => {
                 if let Some(device) = self.selected_device() {
                     if device.open == OpenState::Opened {
-                        return Ok(Some(
-                            self.lock_screen(device.mapper.clone().unwrap_or_else(|| device.key.clone())),
-                        ));
+                        return Ok(Some(self.lock_screen(
+                            device.mapper.clone().unwrap_or_else(|| device.key.clone()),
+                        )));
                     }
                 }
             }
@@ -668,11 +668,13 @@ impl<'a> App<'a> {
                     ActionItem::Inspect => self.open_inspect()?,
                     ActionItem::Unlock => self.unlock_default(key)?,
                     ActionItem::UnlockDialog => Some(self.unlock_form(key)),
-                    ActionItem::Lock => Some(self.lock_screen(
-                        self.selected_device()
-                            .and_then(|device| device.mapper.clone())
-                            .unwrap_or(key),
-                    )),
+                    ActionItem::Lock => Some(
+                        self.lock_screen(
+                            self.selected_device()
+                                .and_then(|device| device.mapper.clone())
+                                .unwrap_or(key),
+                        ),
+                    ),
                     ActionItem::Keys => Some(self.keys_screen(key)),
                     ActionItem::ChangePassphrase => Some(self.change_key_form(key)),
                     ActionItem::BackupHeader => Some(self.header_backup_form(key)),
