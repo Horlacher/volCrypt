@@ -2,6 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Whether a crypttab keyfile field means "no keyfile".
+pub fn is_disabled_keyfile(value: &str) -> bool {
+    value.is_empty() || value == "-" || value.eq_ignore_ascii_case("none")
+}
+
 /// One `/etc/crypttab` entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrypttabEntry {
@@ -17,7 +22,7 @@ pub struct CrypttabEntry {
 
 impl CrypttabEntry {
     pub fn has_keyfile(&self) -> bool {
-        !self.keyfile.is_empty() && self.keyfile != "-" && self.keyfile != "none"
+        !is_disabled_keyfile(&self.keyfile)
     }
 }
 

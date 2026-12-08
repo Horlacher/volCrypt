@@ -403,15 +403,29 @@ impl CrypttabDocument {
 
     /// Insert or replace an entry (keeps its position when replacing).
     pub fn upsert(&mut self, entry: CrypttabEntry) {
-        for line in &mut self.lines {
-            if let CrypttabLine::Entry(existing) = line {
-                if existing.name == entry.name {
-                    *existing = entry;
-                    return;
+        let name = entry.name.clone();
+        let mut replacement = Some(entry);
+        let mut inserted = false;
+        let mut lines = Vec::with_capacity(self.lines.len());
+        for line in self.lines.drain(..) {
+            match line {
+                CrypttabLine::Entry(existing) if existing.name == name => {
+                    if !inserted {
+                        if let Some(entry) = replacement.take() {
+                            lines.push(CrypttabLine::Entry(entry));
+                        }
+                        inserted = true;
+                    }
                 }
+                other => lines.push(other),
             }
         }
-        self.lines.push(CrypttabLine::Entry(entry));
+        if !inserted {
+            if let Some(entry) = replacement {
+                lines.push(CrypttabLine::Entry(entry));
+            }
+        }
+        self.lines = lines;
     }
 
     pub fn remove(&mut self, name: &str) -> bool {

@@ -16,12 +16,23 @@ use crate::model::{CrypttabEntry, HeaderProbe, VolumeFormat};
 pub use crate::crypttab::parse_crypttab_mode;
 
 /// One fully-resolved external command.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CommandPlan {
     pub program: String,
     pub args: Vec<String>,
     pub stdin: Option<Vec<u8>>,
     pub note: Option<String>,
+}
+
+impl std::fmt::Debug for CommandPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandPlan")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("stdin", &self.stdin.as_ref().map(|_| "<redacted>"))
+            .field("note", &self.note)
+            .finish()
+    }
 }
 
 impl CommandPlan {
@@ -51,23 +62,23 @@ impl CommandPlan {
             out.push(' ');
             let display = if self.stdin.is_some() {
                 match arg.as_str() {
-                    "--key-file=-" => "--key-file=(provided passphrase via stdin)",
+                    "--key-file=-" => {
+                        if self.stdin.as_ref().is_some_and(|stdin| !stdin.is_empty()) {
+                            "--key-file=(provided passphrase via stdin)"
+                        } else {
+                            "--key-file=(would read passphrase from stdin)"
+                        }
+                    }
                     "-" => "- (new key provided via stdin)",
                     _ => arg.as_str(),
                 }
             } else {
                 arg.as_str()
             };
-            if display.is_empty()
-                || display
-                    .chars()
-                    .any(|c| c.is_whitespace() || "'\"$()".contains(c))
-            {
-                out.push('\'');
-                out.push_str(&display.replace('\'', "'\\''"));
-                out.push('\'');
-            } else {
+            if shell_line_arg_safe(display) {
                 out.push_str(display);
+            } else {
+                out.push_str(&shell_single_quote(display));
             }
         }
         out
@@ -80,6 +91,27 @@ impl CommandPlan {
             None => runner.run(&self.program, &args),
         }
     }
+}
+
+/// Conservative POSIX-shell-safe unquoted argument set.
+fn shell_line_arg_safe(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte))
+}
+
+fn shell_single_quote(value: &str) -> String {
+    let mut out = String::from("'");
+    for ch in value.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 /// A named step in a workflow (e.g. verify -> add -> verify).

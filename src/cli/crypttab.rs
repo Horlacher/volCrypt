@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use anyhow::{bail, Result};
 
 use crate::actions::FormatOptions;
-use crate::crypttab::{self, CrypttabDocument};
+use crate::app::parse_options_strict;
+use crate::crypttab::CrypttabDocument;
 use crate::gather::Context;
 
 use super::{Cli, CrypttabCommand};
@@ -40,11 +41,15 @@ pub(super) fn run_crypttab(ctx: &Context<'_>, command: &CrypttabCommand, cli: &C
             keyfile,
             options,
         } => {
+            validate_crypttab_field("name", name)?;
+            validate_crypttab_field("device", device)?;
+            validate_crypttab_field("keyfile", keyfile)?;
+            let options = parse_options_strict(options).map_err(|err| anyhow::anyhow!(err))?;
             doc.upsert(crate::model::CrypttabEntry {
                 name: name.clone(),
                 device: device.clone(),
                 keyfile: keyfile.clone(),
-                options: crypttab::parse_options(options),
+                options,
             });
             save_crypttab(ctx, &doc, cli)?;
         }
@@ -68,14 +73,18 @@ pub(super) fn write_format_crypttab(
     } else {
         CrypttabDocument::default()
     };
+    let keyfile = options
+        .key_file
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "-".into());
+    validate_crypttab_field("name", name)?;
+    validate_crypttab_field("device", &options.device)?;
+    validate_crypttab_field("keyfile", &keyfile)?;
     doc.upsert(crate::model::CrypttabEntry {
         name: name.to_string(),
         device: options.device.clone(),
-        keyfile: options
-            .key_file
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "-".into()),
+        keyfile,
         options: vec!["luks".into()],
     });
     let backup = doc.save_with_backup(&ctx.crypttab_path)?;
@@ -87,7 +96,12 @@ pub(super) fn write_format_crypttab(
     Ok((backup, value))
 }
 
-pub(super) fn save_crypttab(ctx: &Context<'_>, doc: &CrypttabDocument, cli: &Cli) -> Result<()> {
+pub(super) fn validate_crypttab_field(label: &str, value: &str) -> Result<()> {
+    crate::app::validate_crypttab_field(label, value, false).map_err(|err| anyhow::anyhow!(err))?;
+    Ok(())
+}
+
+fn save_crypttab(ctx: &Context<'_>, doc: &CrypttabDocument, cli: &Cli) -> Result<()> {
     if cli.dry_run {
         if cli.json {
             println!("{}", serde_json::to_string_pretty(&doc.entries())?);

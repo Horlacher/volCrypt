@@ -952,7 +952,7 @@ fn build_inspect_report(
     );
 
     let keyfile = keyfile
-        .filter(|path| !path.is_empty() && path != "-" && path != "none")
+        .filter(|path| !crate::model::is_disabled_keyfile(path))
         .map(|path| keyfile_info(ctx.runner, ctx.fs, &path));
     let keyfile_missing = keyfile.as_ref().map(|keyfile| !keyfile.exists);
 

@@ -359,6 +359,7 @@ fn render_confirm(
     let area = centered_area(frame.area(), 70, 40);
     frame.render_widget(Clear, area);
     let destructive = action.is_destructive();
+    let requires_token = action.requires_token();
     let title_style = if destructive {
         colored(app, Color::Red).add_modifier(Modifier::BOLD)
     } else {
@@ -377,21 +378,27 @@ fn render_confirm(
         lines.push(Line::from(""));
     }
     lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::styled(
-            "confirm: ",
-            if destructive {
-                colored(app, Color::Red)
-            } else {
-                colored(app, Color::Yellow)
-            },
-        ),
-        Span::raw(typed.to_string()),
-        Span::styled("█", colored(app, Color::DarkGray)),
-    ]));
+    if requires_token {
+        lines.push(Line::from(vec![
+            Span::styled(
+                "confirm: ",
+                if destructive {
+                    colored(app, Color::Red)
+                } else {
+                    colored(app, Color::Yellow)
+                },
+            ),
+            Span::raw(typed.to_string()),
+            Span::styled("█", colored(app, Color::DarkGray)),
+        ]));
+    }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        " Enter confirm · Esc cancel",
+        if requires_token {
+            " Enter confirm · Esc cancel"
+        } else {
+            " Enter to confirm · Esc cancel"
+        },
         colored(app, Color::DarkGray),
     )));
     frame.render_widget(
@@ -433,7 +440,7 @@ fn render_crypttab(
         .entries()
         .iter()
         .map(|entry| {
-            let keyfile_style = if entry.keyfile.is_empty() || entry.keyfile == "-" {
+            let keyfile_style = if crate::model::is_disabled_keyfile(&entry.keyfile) {
                 colored(app, Color::DarkGray)
             } else if app.ctx.fs.path_exists(&entry.keyfile) {
                 colored(app, Color::Green)

@@ -87,7 +87,7 @@ fn shrink(widths: &mut [usize], index: usize, minimum: usize, deficit: &mut usiz
 
 /// Truncate from the end to `max_width` display cells, appending `…`.
 pub fn truncate_end(text: &str, max_width: usize) -> String {
-    if text.chars().count() <= max_width {
+    if display_width(text) <= max_width {
         return text.to_string();
     }
     if max_width == 0 {
@@ -96,15 +96,14 @@ pub fn truncate_end(text: &str, max_width: usize) -> String {
     if max_width == 1 {
         return ELLIPSIS.to_string();
     }
-    let mut out: String = text.chars().take(max_width - 1).collect();
+    let mut out = take_start_cells(text, max_width - 1);
     out.push(ELLIPSIS);
     out
 }
 
 /// Middle-clip to `max_width` display cells with `…`.
 pub fn truncate_middle(text: &str, max_width: usize) -> String {
-    let len = text.chars().count();
-    if len <= max_width {
+    if display_width(text) <= max_width {
         return text.to_string();
     }
     if max_width == 0 {
@@ -116,14 +115,13 @@ pub fn truncate_middle(text: &str, max_width: usize) -> String {
     let keep = max_width - 1;
     let head = keep / 2;
     let tail = keep - head;
-    let tail_start = len - tail;
-    let head_part: String = text.chars().take(head).collect();
-    let tail_part: String = text.chars().skip(tail_start).collect();
+    let head_part = take_start_cells(text, head);
+    let tail_part = take_end_cells(text, tail);
     format!("{head_part}{ELLIPSIS}{tail_part}")
 }
 
 pub fn pad_right(text: &str, width: usize) -> String {
-    let len = text.chars().count();
+    let len = display_width(text);
     let mut out = text.to_string();
     if len < width {
         out.push_str(&" ".repeat(width - len));
@@ -132,12 +130,50 @@ pub fn pad_right(text: &str, width: usize) -> String {
 }
 
 pub fn pad_left(text: &str, width: usize) -> String {
-    let len = text.chars().count();
+    let len = display_width(text);
     if len < width {
         format!("{}{}", " ".repeat(width - len), text)
     } else {
         text.to_string()
     }
+}
+
+fn display_width(text: &str) -> usize {
+    unicode_width::UnicodeWidthStr::width(text)
+}
+
+fn char_width(ch: char) -> usize {
+    unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)
+}
+
+fn take_start_cells(text: &str, cells: usize) -> String {
+    if cells == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut width = 0;
+    for ch in text.chars() {
+        let ch_width = char_width(ch);
+        if width + ch_width > cells {
+            break;
+        }
+        out.push(ch);
+        width += ch_width;
+    }
+    out
+}
+
+fn take_end_cells(text: &str, cells: usize) -> String {
+    if cells == 0 || text.is_empty() {
+        return String::new();
+    }
+    for (index, _) in text.char_indices() {
+        let suffix = &text[index..];
+        if display_width(suffix) <= cells {
+            return suffix.to_string();
+        }
+    }
+    String::new()
 }
 
 /// UUID for a table cell: the full value when it fits, otherwise as much of
@@ -152,10 +188,10 @@ pub fn uuid_display(uuid: Option<&str>, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
     }
-    if uuid.chars().count() <= max_width {
+    if display_width(uuid) <= max_width {
         return uuid.to_string();
     }
-    let mut out: String = uuid.chars().take(max_width - 1).collect();
+    let mut out = take_start_cells(uuid, max_width - 1);
     out.push(ELLIPSIS);
     out
 }
@@ -168,7 +204,7 @@ pub fn uuid_display_with_peers(uuid: Option<&str>, max_width: usize, peers: &[&s
     if max_width == 0 {
         return String::new();
     }
-    if uuid.chars().count() <= max_width {
+    if display_width(uuid) <= max_width {
         return uuid.to_string();
     }
     let max_prefix = max_width - 1;
@@ -177,7 +213,7 @@ pub fn uuid_display_with_peers(uuid: Option<&str>, max_width: usize, peers: &[&s
     } else {
         shortest_unique_prefix_len(uuid, max_prefix, peers)
     };
-    let mut out: String = uuid.chars().take(prefix_len).collect();
+    let mut out = take_start_cells(uuid, prefix_len);
     out.push(ELLIPSIS);
     out
 }
@@ -222,8 +258,8 @@ fn shortest_unique_prefix_len(uuid: &str, max_prefix: usize, peers: &[&str]) -> 
 }
 
 fn shares_prefix(left: &str, right: &str, len: usize) -> bool {
-    let left_prefix: String = left.chars().take(len).collect();
-    let right_prefix: String = right.chars().take(len).collect();
+    let left_prefix = take_start_cells(left, len);
+    let right_prefix = take_start_cells(right, len);
     left_prefix == right_prefix
 }
 

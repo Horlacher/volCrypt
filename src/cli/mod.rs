@@ -31,8 +31,8 @@ pub use render::{print_inspect, render_device_table};
     about = "Manage crypttab volumes (TUI by default, scriptable subcommands)"
 )]
 pub struct Cli {
-    /// Alternate crypttab file (also honors $CRYPTTAB).
-    #[arg(long, global = true, value_name = "PATH", env = "CRYPTTAB")]
+    /// Alternate crypttab file (also honors $CRYPTTAB when not running as root).
+    #[arg(long, global = true, value_name = "PATH")]
     pub crypttab: Option<PathBuf>,
     /// Emit JSON (no color).
     #[arg(long, global = true)]
@@ -263,6 +263,15 @@ fn use_color(no_color: bool, json: bool) -> bool {
     !no_color && !json && std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal()
 }
 
+fn current_user_is_root() -> bool {
+    // SAFETY: `geteuid` has no preconditions and does not mutate process state.
+    unsafe { libc::geteuid() == 0 }
+}
+
+fn crypttab_env_is_used(cli_crypttab: bool, is_root: bool, env_crypttab: bool) -> bool {
+    cli_crypttab || (!is_root && env_crypttab)
+}
+
 pub fn run(cli: Cli) -> Result<()> {
     let runner = crate::backend::SystemRunner;
     let fs = RealFs;
@@ -282,7 +291,11 @@ pub fn run(cli: Cli) -> Result<()> {
                 &ctx,
                 crate::app::AppOptions {
                     no_color: cli.no_color,
-                    explicit_crypttab: cli.crypttab.is_some(),
+                    explicit_crypttab: crypttab_env_is_used(
+                        cli.crypttab.is_some(),
+                        current_user_is_root(),
+                        std::env::var_os("CRYPTTAB").is_some(),
+                    ),
                 },
             )
         }

@@ -905,12 +905,12 @@ impl<'a> App<'a> {
                 FormPurpose::Wipe {
                     device: device.clone(),
                 },
-                vec![FormField::text("type the device path to confirm", "")],
+                vec![FormField::text("type the device name to confirm", "")],
             )
             .with_note(
                 "This erases every key slot: all passphrases and key files stop working. \
                  The encrypted data stays on disk but becomes unreadable unless you have a \
-                 header backup. Back up the header first (h on the keys screen).",
+                 header backup. Back up the header first (b on the keys screen).",
             ),
         )
     }
@@ -1102,11 +1102,13 @@ impl<'a> App<'a> {
             KeyCode::Char('1') => {
                 state.version = LuksVersion::Luks1;
                 state.recommendation = None;
+                state.error = None;
                 self.sync_format_options(state);
             }
             KeyCode::Char('2') => {
                 state.version = LuksVersion::Luks2;
                 state.recommendation = None;
+                state.error = None;
                 self.sync_format_options(state);
             }
             KeyCode::Char('K') => {

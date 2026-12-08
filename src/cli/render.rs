@@ -279,7 +279,8 @@ fn print_inspect_preamble(report: &InspectReport, color: bool) {
                     color,
                     YELLOW,
                     &format!(
-                        "{} - group/other bits set; should be 0600 or 0400",
+                        "{} - {} - group/other bits set; should be 0600 or 0400",
+                        keyfile.path,
                         keyfile.perms.as_deref().unwrap_or("?")
                     ),
                 )

@@ -203,6 +203,9 @@ pub fn validate_crypttab_field(label: &str, value: &str, allow_empty: bool) -> R
     if value.chars().any(char::is_whitespace) {
         return Err(format!("{label} must not contain whitespace"));
     }
+    if value.chars().any(char::is_control) {
+        return Err(format!("{label} must not contain control characters"));
+    }
     Ok(())
 }
 
@@ -218,6 +221,11 @@ pub fn parse_options_strict(raw: &str) -> Result<Vec<String>, String> {
         }
         if token.chars().any(char::is_whitespace) {
             return Err(format!("option '{token}' must not contain whitespace"));
+        }
+        if token.chars().any(char::is_control) {
+            return Err(format!(
+                "option '{token}' must not contain control characters"
+            ));
         }
         options.push(token.to_string());
     }
@@ -337,8 +345,7 @@ pub fn available_generated_keyfile_path(name: &str) -> PathBuf {
 }
 
 pub fn keyfile_disabled(value: &str) -> bool {
-    let value = value.trim();
-    value.is_empty() || value == "-" || value == "none" || value == "NONE"
+    crate::model::is_disabled_keyfile(value.trim())
 }
 
 pub fn source_choice(label: impl Into<String>, selected: &str) -> FormField {
