@@ -5,13 +5,19 @@ use std::cmp::Ordering;
 /// Main list columns, in display order (TUI + CLI).
 pub const MAIN_COLUMNS: [&str; 7] = ["Name", "Ctab", "State", "Warn", "Size", "Device", "UUID"];
 
-pub const UUID_FULL_WIDTH: usize = 9;
+/// Width of a canonical UUID (`8-4-4-4-12`).
+pub const UUID_FULL_WIDTH: usize = 36;
 pub const UUID_MIN_WIDTH: usize = 5;
-pub const UUID_PREFIX_LEN: usize = 8;
 pub const ELLIPSIS: char = '…';
 
-/// Fixed leading columns; `Device` absorbs spare width.
-const BASE_WIDTHS: [usize; 6] = [14, 5, 8, 5, 8, 20];
+/// Comfortable base widths for Name, Ctab, State, Warn, Size and Device.
+const BASE_WIDTHS: [usize; 6] = [20, 5, 8, 5, 8, 20];
+
+/// Spare width past a full UUID is only used to make names and device paths
+/// readable; beyond this the table stays compact instead of stretching a
+/// column into a large empty gap before the next one.
+const NAME_MAX_WIDTH: usize = 36;
+const DEVICE_MAX_WIDTH: usize = 28;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableLayout {
@@ -30,49 +36,51 @@ impl TableLayout {
 }
 
 /// Responsive layout; `UUID` is last and shrinks/hides before other columns.
+///
+/// The UUID grows from a short unique prefix up to its full length before any
+/// other column receives spare width, so the table stays compact instead of
+/// pushing the UUID to the far right.
 pub fn responsive_layout(total_width: usize) -> TableLayout {
     let mut widths = BASE_WIDTHS.to_vec();
     let sum_other: usize = widths.iter().sum();
-    let base_total = sum_other + widths.len() + UUID_FULL_WIDTH;
-
-    if total_width >= base_total {
-        let extra = total_width - base_total;
-        let device_index = 5;
-        widths[device_index] += extra;
-        return TableLayout {
-            widths,
-            uuid_width: Some(UUID_FULL_WIDTH),
-        };
-    }
-
-    // Find a shorter UUID only if all other preferred columns still fit.
+    // One separator between each pair of columns while the UUID is visible.
     let uuid_space = total_width.saturating_sub(sum_other + widths.len());
-    if (UUID_MIN_WIDTH..UUID_FULL_WIDTH).contains(&uuid_space) {
+
+    if uuid_space >= UUID_MIN_WIDTH {
+        let uuid_width = uuid_space.min(UUID_FULL_WIDTH);
+        grow(&mut widths, uuid_space - uuid_width);
         return TableLayout {
             widths,
-            uuid_width: Some(uuid_space),
-        };
-    }
-    if uuid_space >= UUID_FULL_WIDTH {
-        // Unreachable for total_width < base_total, kept for clarity.
-        return TableLayout {
-            widths,
-            uuid_width: Some(UUID_FULL_WIDTH),
+            uuid_width: Some(uuid_width),
         };
     }
 
-    // UUID hidden: shrink other columns only as needed, starting with Device.
-    let mut deficit = (sum_other + (widths.len() - 1)).saturating_sub(total_width);
-    shrink(&mut widths, 5, 8, &mut deficit); // Device
-    shrink(&mut widths, 0, 4, &mut deficit); // Name
-    shrink(&mut widths, 4, 4, &mut deficit); // Size
-    shrink(&mut widths, 2, 7, &mut deficit); // State
-    shrink(&mut widths, 1, 4, &mut deficit); // Ctab
-    shrink(&mut widths, 3, 4, &mut deficit); // Warn
+    // UUID hidden: six columns, five separators.
+    let sum_without_uuid = sum_other + widths.len() - 1;
+    if total_width >= sum_without_uuid {
+        grow(&mut widths, total_width - sum_without_uuid);
+    } else {
+        let mut deficit = sum_without_uuid - total_width;
+        shrink(&mut widths, 5, 8, &mut deficit); // Device
+        shrink(&mut widths, 0, 4, &mut deficit); // Name
+        shrink(&mut widths, 4, 4, &mut deficit); // Size
+        shrink(&mut widths, 2, 7, &mut deficit); // State
+        shrink(&mut widths, 1, 4, &mut deficit); // Ctab
+        shrink(&mut widths, 3, 4, &mut deficit); // Warn
+    }
 
     TableLayout {
         widths,
         uuid_width: None,
+    }
+}
+
+fn grow(widths: &mut [usize], mut extra: usize) {
+    for (index, maximum) in [(0, NAME_MAX_WIDTH), (5, DEVICE_MAX_WIDTH)] {
+        let room = maximum.saturating_sub(widths[index]);
+        let added = room.min(extra);
+        widths[index] += added;
+        extra -= added;
     }
 }
 
@@ -137,7 +145,8 @@ pub fn pad_left(text: &str, width: usize) -> String {
     }
 }
 
-/// Shortened UUID: `8-char prefix + …`, or `(width-1)-char prefix + …`.
+/// UUID for a table cell: the full value when it fits, otherwise as much of
+/// the prefix as `max_width` allows followed by `…`.
 ///
 /// Returns `-` when no UUID is known. The caller omits the column entirely
 /// when `max_width` is below [`UUID_MIN_WIDTH`].
@@ -148,17 +157,15 @@ pub fn uuid_display(uuid: Option<&str>, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
     }
-    let prefix_len = if max_width >= UUID_FULL_WIDTH {
-        UUID_PREFIX_LEN
-    } else {
-        max_width.saturating_sub(1)
-    };
-    let mut out: String = uuid.chars().take(prefix_len).collect();
+    if uuid.chars().count() <= max_width {
+        return uuid.to_string();
+    }
+    let mut out: String = uuid.chars().take(max_width - 1).collect();
     out.push(ELLIPSIS);
     out
 }
 
-/// Shortened UUID, choosing a unique prefix when it fits in narrowed output.
+/// UUID for a table cell, choosing a unique prefix when the value is clipped.
 pub fn uuid_display_with_peers(uuid: Option<&str>, max_width: usize, peers: &[&str]) -> String {
     let Some(uuid) = uuid.filter(|uuid| !uuid.is_empty()) else {
         return "-".to_string();
@@ -166,15 +173,11 @@ pub fn uuid_display_with_peers(uuid: Option<&str>, max_width: usize, peers: &[&s
     if max_width == 0 {
         return String::new();
     }
-    let max_prefix = if max_width >= UUID_FULL_WIDTH {
-        UUID_PREFIX_LEN
-    } else {
-        max_width.saturating_sub(1)
-    };
-    let prefix_len = if max_width >= UUID_FULL_WIDTH
-        || max_prefix == 0
-        || prefix_is_unique(uuid, max_prefix, peers)
-    {
+    if uuid.chars().count() <= max_width {
+        return uuid.to_string();
+    }
+    let max_prefix = max_width - 1;
+    let prefix_len = if max_prefix == 0 || prefix_is_unique(uuid, max_prefix, peers) {
         max_prefix
     } else {
         shortest_unique_prefix_len(uuid, max_prefix, peers)
@@ -182,6 +185,25 @@ pub fn uuid_display_with_peers(uuid: Option<&str>, max_width: usize, peers: &[&s
     let mut out: String = uuid.chars().take(prefix_len).collect();
     out.push(ELLIPSIS);
     out
+}
+
+/// Normalize a human-readable size to one decimal place (`1T` -> `1.0T`),
+/// so the unit letters line up in a right-aligned column.
+pub fn format_size(size: &str) -> String {
+    let size = size.trim();
+    let number_end = size
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(size.len());
+    if number_end == 0 {
+        return size.to_string();
+    }
+    let Ok(value) = size[..number_end].parse::<f64>() else {
+        return size.to_string();
+    };
+    if !value.is_finite() {
+        return size.to_string();
+    }
+    format!("{value:.1}{}", &size[number_end..])
 }
 
 fn prefix_is_unique(uuid: &str, len: usize, peers: &[&str]) -> bool {
@@ -299,12 +321,35 @@ mod tests {
     }
 
     #[test]
-    fn uuid_is_prefix_plus_ellipsis_and_responsive() {
+    fn uuid_expands_to_full_length_and_is_prefix_plus_ellipsis_when_narrow() {
         let uuid = "3f2a9c1d-1234-5678-9abc-def012345678";
-        assert_eq!(uuid_display(Some(uuid), 9), "3f2a9c1d…");
+        assert_eq!(uuid_display(Some(uuid), 36), uuid);
+        assert_eq!(uuid_display(Some(uuid), 20), "3f2a9c1d-1234-5678-…");
         assert_eq!(uuid_display(Some(uuid), 8), "3f2a9c1…");
         assert_eq!(uuid_display(Some(uuid), 5), "3f2a…");
         assert_eq!(uuid_display(None, 9), "-");
+    }
+
+    #[test]
+    fn sizes_are_normalized_to_one_decimal() {
+        assert_eq!(format_size("1T"), "1.0T");
+        assert_eq!(format_size("512M"), "512.0M");
+        assert_eq!(format_size("494.0G"), "494.0G");
+        assert_eq!(format_size("931.51G"), "931.5G");
+        assert_eq!(format_size("-"), "-");
+        assert_eq!(format_size(""), "");
+    }
+
+    #[test]
+    fn layout_expands_uuid_before_other_columns() {
+        assert_eq!(responsive_layout(77).uuid_width, Some(5));
+        assert_eq!(responsive_layout(76).uuid_width, None);
+        assert_eq!(responsive_layout(100).uuid_width, Some(28));
+        assert_eq!(responsive_layout(108).uuid_width, Some(36));
+        let wide = responsive_layout(120);
+        assert_eq!(wide.uuid_width, Some(36));
+        assert!(wide.widths[0] > responsive_layout(108).widths[0]);
+        assert_eq!(wide.widths[5], responsive_layout(108).widths[5]);
     }
 
     #[test]

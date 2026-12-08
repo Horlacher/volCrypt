@@ -61,8 +61,11 @@ fn long_device_and_full_uuid_do_not_shift_columns_and_rule_matches() {
         );
     }
     assert!(rendered.contains('…'), "{rendered}");
-    assert!(rendered.contains("3f2a9c1d…"), "{rendered}");
-    assert!(!rendered.contains("3f2a9c1d-1234"), "{rendered}");
+    assert!(
+        rendered.contains("3f2a9c1d-1234-5678-9abc-def…"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("def012345678"), "{rendered}");
     assert!(!rendered.contains(&"x".repeat(60)), "{rendered}");
     assert!(!rendered.contains("not printed in list"), "{rendered}");
     assert!(rendered.contains("WARN"), "{rendered}");
@@ -104,19 +107,17 @@ fn column_order_and_default_mapping_order_match_tui() {
 #[test]
 fn uuid_shrinks_then_hides_at_narrow_widths_without_bare_prefixes() {
     let row = device("data", "/dev/sda1", "3f2a9c1d-1234-5678-9abc-def012345678");
-    let full = render_device_table(std::slice::from_ref(&row), false, 80);
-    assert!(full.contains("3f2a9c1d…"), "{full}");
-    let narrowed = render_device_table(std::slice::from_ref(&row), false, 74);
-    assert!(narrowed.contains("3f2a9c1…"), "{narrowed}");
-    let hidden = render_device_table(std::slice::from_ref(&row), false, 69);
+    let shortened = render_device_table(std::slice::from_ref(&row), false, 80);
+    assert!(shortened.contains("3f2a9c1…"), "{shortened}");
+    let hidden = render_device_table(std::slice::from_ref(&row), false, 74);
     assert!(!hidden.contains("UUID"), "{hidden}");
     assert!(!hidden.contains("3f2a9c1"), "{hidden}");
 
     // No emitted prefix is ever truncated without its visual cue.
-    for rendered in [full, narrowed, hidden] {
+    for rendered in [shortened, hidden] {
         if rendered.contains("3f2a9c1") {
             assert!(
-                rendered.contains("3f2a9c1…") || rendered.contains("3f2a9c1d…"),
+                rendered.contains("3f2a9c1…"),
                 "bare truncated UUID:\n{rendered}"
             );
         }
@@ -124,13 +125,18 @@ fn uuid_shrinks_then_hides_at_narrow_widths_without_bare_prefixes() {
 }
 
 #[test]
-fn responsive_layout_matches_uuid_cells_and_extra_width_goes_to_device() {
-    let full = responsive_layout(75);
-    assert_eq!(full.uuid_width, Some(9));
-    let narrowed = responsive_layout(74);
-    assert_eq!(narrowed.uuid_width, Some(8));
-    assert_eq!(narrowed.widths, full.widths);
-    let hidden = responsive_layout(69);
-    assert!(hidden.uuid_width.is_none());
-    assert!(responsive_layout(120).widths[5] > full.widths[5]);
+fn responsive_layout_expands_uuid_before_other_columns() {
+    assert_eq!(responsive_layout(77).uuid_width, Some(5));
+    assert!(responsive_layout(76).uuid_width.is_none());
+    assert_eq!(responsive_layout(100).uuid_width, Some(28));
+    let full = responsive_layout(108);
+    assert_eq!(full.uuid_width, Some(36));
+
+    let wide = responsive_layout(120);
+    assert_eq!(wide.uuid_width, Some(36));
+    assert!(
+        wide.widths[0] > full.widths[0],
+        "name should absorb spare width"
+    );
+    assert_eq!(wide.widths[5], full.widths[5], "device stays compact");
 }

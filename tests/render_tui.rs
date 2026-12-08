@@ -136,17 +136,19 @@ fn main_table_shortens_uuid_and_responsive_width_never_hard_clips() {
         render_to_text(&terminal)
     };
 
-    let full = render_at(80);
-    assert!(full.contains("3f2a9c1d…"), "{full}");
-    assert!(!full.contains("3f2a9c1d-1234"), "{full}");
+    let full = render_at(140);
+    assert!(
+        full.contains("3f2a9c1d-1234-5678-9abc-def012345678"),
+        "{full}"
+    );
 
-    let narrowed = render_at(76);
-    assert!(narrowed.contains("3f2a9c1…"), "{narrowed}");
+    let narrowed = render_at(80);
+    assert!(narrowed.contains("3f2a9…"), "{narrowed}");
     assert!(narrowed.contains("UUID"), "{narrowed}");
 
-    let hidden = render_at(71);
+    let hidden = render_at(76);
     assert!(!hidden.contains("UUID"), "{hidden}");
-    assert!(!hidden.contains("3f2a9c1"), "{hidden}");
+    assert!(!hidden.contains("3f2a"), "{hidden}");
     for column in ["Name", "Ctab", "State", "Warn", "Size", "Device"] {
         assert!(hidden.contains(column), "missing {column}:\n{hidden}");
     }

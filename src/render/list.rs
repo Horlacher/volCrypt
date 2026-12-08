@@ -10,7 +10,8 @@ use crate::app::{App, SortColumn};
 use crate::model::{OpenState, Severity, WarningIndicator};
 use crate::render::colored;
 use crate::render::table::{
-    responsive_layout, truncate_end, truncate_middle, uuid_display_with_peers, MAIN_COLUMNS,
+    format_size, responsive_layout, truncate_end, truncate_middle, uuid_display_with_peers,
+    MAIN_COLUMNS,
 };
 
 pub fn render_main(frame: &mut Frame, app: &App) {
@@ -85,19 +86,21 @@ pub fn render_main(frame: &mut Frame, app: &App) {
                 WarningIndicator::Assessed(Severity::Warn) => colored(app, Color::Yellow),
                 WarningIndicator::Assessed(Severity::Error) => colored(app, Color::Red),
             };
-            let size = device
-                .backing
-                .as_ref()
-                .and_then(|backing| backing.size.as_deref())
-                .filter(|size| !size.is_empty())
-                .unwrap_or("-");
+            let size = format_size(
+                device
+                    .backing
+                    .as_ref()
+                    .and_then(|backing| backing.size.as_deref())
+                    .filter(|size| !size.is_empty())
+                    .unwrap_or("-"),
+            );
             let mut cells = vec![
                 Cell::from(truncate_end(&device.name, name_width)),
                 Cell::from(if device.in_crypttab() { "YES" } else { "NO" }),
                 Cell::from(truncate_end(device.open.label(), state_width)).style(state_style),
                 Cell::from(truncate_end(warning.label(), warn_width)).style(warning_style),
                 Cell::from(
-                    ratatui::text::Line::from(truncate_end(size, size_width))
+                    ratatui::text::Line::from(truncate_end(&size, size_width))
                         .alignment(ratatui::layout::Alignment::Right),
                 ),
                 Cell::from(truncate_middle(

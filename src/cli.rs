@@ -922,14 +922,14 @@ fn print_device_table(devices: &[Device], crypttab: &Path, color: bool) {
     println!("  Ctab:  YES (green) / NO (grey); filter `/yes` matches in-crypttab rows");
     println!("  Warn:  OK / WARN / ERROR; findings are listed in Inspect");
     println!("  Size:  container size; `-` when the backing device is absent");
-    println!("  UUID:  shortened with `…`; full value in inspect / --json");
+    println!("  UUID:  expands with width, shortened with `…` when tight; full value in inspect / --json");
 }
 
 /// Render the shared main table. Width is in terminal cells; output has no ANSI
 /// when `color` is false. `COLUMNS` or terminal width controls UUID shrinking.
 pub fn render_device_table(devices: &[Device], color: bool, total_width: usize) -> String {
     use crate::render::table::{
-        pad_left, pad_right, responsive_layout, truncate_end, truncate_middle,
+        format_size, pad_left, pad_right, responsive_layout, truncate_end, truncate_middle,
         uuid_display_with_peers, MAIN_COLUMNS,
     };
 
@@ -1008,7 +1008,7 @@ pub fn render_device_table(devices: &[Device], color: bool, total_width: usize) 
             .and_then(|backing| backing.size.as_deref())
             .filter(|size| !size.is_empty())
             .unwrap_or("-");
-        let size_cell = pad_left(&truncate_end(size, size_width), size_width);
+        let size_cell = pad_left(&truncate_end(&format_size(size), size_width), size_width);
 
         let device_raw =
             truncate_middle(device.device_path.as_deref().unwrap_or("-"), device_width);
