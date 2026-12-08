@@ -35,6 +35,12 @@ pub(super) fn run_format(
     yes: &bool,
 ) -> Result<()> {
     let execute = *yes && !cli.dry_run;
+    if let Some(name) = write_crypttab {
+        super::crypttab::validate_crypttab_field("name", name)?;
+    }
+    if write_crypttab.is_some() {
+        super::crypttab::validate_crypttab_field("device", device)?;
+    }
     let version = if *luks1 {
         LuksVersion::Luks1
     } else {
@@ -74,6 +80,16 @@ pub(super) fn run_format(
         .is_some_and(|path| path.as_os_str() == "-")
     {
         bail!("--key-file - is not supported; use --passphrase-stdin");
+    }
+    if write_crypttab.is_some() {
+        let keyfile = if let Some(path) = key_file {
+            path.to_string_lossy().into_owned()
+        } else if let Some(path) = create_keyfile {
+            path.to_string_lossy().into_owned()
+        } else {
+            "-".into()
+        };
+        super::crypttab::validate_crypttab_field("keyfile", &keyfile)?;
     }
     options.key_file = key_file.clone();
     if let Some(path) = create_keyfile {

@@ -190,7 +190,7 @@ fn bug16_wipe_form_points_to_real_backup_key_and_confirmation() {
     assert!(form
         .fields
         .iter()
-        .any(|field| field.label == "type the device name to confirm"));
+        .any(|field| field.label == "type the device name or path to confirm"));
 }
 
 #[test]
@@ -1103,4 +1103,62 @@ fn bug35_format_non_execution_messages_cover_all_flag_combinations_and_json() {
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["dry_run"], true);
     assert_eq!(value["executed"], false);
+}
+
+#[test]
+fn bug05_format_write_crypttab_rejects_injection_before_preview_or_mutation() {
+    let dir = TempDir::new().unwrap();
+    let device = dir.path().join("device.img");
+    let keyfile = dir.path().join("key");
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&device, b"").unwrap();
+    std::fs::write(&keyfile, b"key").unwrap();
+
+    let output = run_volcrypt(&[
+        "--dry-run",
+        "--crypttab",
+        crypttab.to_str().unwrap(),
+        "format",
+        device.to_str().unwrap(),
+        "--key-file",
+        keyfile.to_str().unwrap(),
+        "--write-crypttab",
+        "evil\nother",
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("name"), "{stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("other\t"), "{stdout}");
+    assert!(!crypttab.exists());
+
+    let output = run_volcrypt(&[
+        "--dry-run",
+        "format",
+        "my disk",
+        "--key-file",
+        keyfile.to_str().unwrap(),
+        "--write-crypttab",
+        "data",
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("device"), "{stderr}");
+}
+
+#[test]
+fn bug05_format_write_crypttab_rejects_invalid_keyfile_field() {
+    let dir = TempDir::new().unwrap();
+    let output = run_volcrypt(&[
+        "--dry-run",
+        "format",
+        dir.path().join("device.img").to_str().unwrap(),
+        "--key-file",
+        "key\nname",
+        "--write-crypttab",
+        "data",
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("keyfile"), "{stderr}");
 }

@@ -913,7 +913,10 @@ impl<'a> App<'a> {
                 FormPurpose::Wipe {
                     device: device.clone(),
                 },
-                vec![FormField::text("type the device name to confirm", "")],
+                vec![FormField::text(
+                    "type the device name or path to confirm",
+                    "",
+                )],
             )
             .with_note(
                 "This erases every key slot: all passphrases and key files stop working. \
@@ -1801,7 +1804,17 @@ impl<'a> App<'a> {
     }
 
     pub(super) fn submit_wipe(&mut self, form: Form, device: String) -> Result<Option<Screen>> {
-        if form.value(0).trim() != device {
+        let typed = form.value(0).trim();
+        let mut accepted = vec![device.clone()];
+        if let Some(row) = self.devices.iter().find(|row| row.key == device) {
+            if let Some(container) = &row.container {
+                accepted.push(container.clone());
+            }
+            if let Some(device_path) = &row.device_path {
+                accepted.push(device_path.clone());
+            }
+        }
+        if !accepted.iter().any(|accepted| accepted == typed) {
             return Ok(Some(Screen::Form(Form {
                 error: Some("confirmation text did not match".into()),
                 ..form
