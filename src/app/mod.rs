@@ -538,11 +538,13 @@ impl<'a> App<'a> {
                     return true;
                 }
                 let in_crypttab = if device.in_crypttab() { "YES" } else { "NO" };
-                let size = device
-                    .backing
-                    .as_ref()
-                    .and_then(|backing| backing.size.as_deref())
-                    .unwrap_or("-");
+                let size = crate::render::table::format_size(
+                    device
+                        .backing
+                        .as_ref()
+                        .and_then(|backing| backing.size.as_deref())
+                        .unwrap_or("-"),
+                );
                 let haystack = format!(
                     "{} {} {} {} {} {} {} {} {}",
                     device.name,
