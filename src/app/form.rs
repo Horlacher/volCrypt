@@ -1,5 +1,5 @@
-use crate::picker::{Browse, Picker};
 use super::FormatState;
+use crate::picker::{Browse, Picker};
 
 #[derive(Clone)]
 pub struct FormField {

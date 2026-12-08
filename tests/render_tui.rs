@@ -1023,3 +1023,33 @@ fn confirm_dialog_preserves_multiline_message() {
         "instruction line:\n{text}"
     );
 }
+
+#[test]
+fn format_wizard_shows_selected_partition_beyond_first_window() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let partitions: Vec<String> = (1..=20).map(|n| format!("/dev/disk{n:02}")).collect();
+    app.screen = Screen::Format(volcrypt::app::FormatState {
+        partitions: partitions.clone(),
+        selected: 15,
+        version: volcrypt::actions::LuksVersion::Luks2,
+        options: volcrypt::actions::FormatOptions::defaults(
+            "/dev/disk16",
+            volcrypt::actions::LuksVersion::Luks2,
+        ),
+        recommendation: None,
+        benchmark: None,
+        warning: None,
+        error: None,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("▶ /dev/disk16"), "selected partition should be visible:\n{text}");
+    assert!(!text.contains("/dev/disk01"), "top of long list should be scrolled out:\n{text}");
+}

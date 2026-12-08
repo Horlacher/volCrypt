@@ -378,10 +378,8 @@ fn resolve_open_mapping(ctx: &Context<'_>, target: &str, open: &[String]) -> Res
     }
     let is_device_spec =
         target.contains('/') || target.starts_with("UUID=") || target.starts_with("LABEL=");
-    if !is_device_spec {
-        if open.iter().any(|name| name == target) {
-            return Ok(target.to_string());
-        }
+    if !is_device_spec && open.iter().any(|name| name == target) {
+        return Ok(target.to_string());
     }
     let entries = ctx.entries()?;
     let device = if let Some(entry) = crypttab::find_by_name(&entries, target) {
@@ -554,6 +552,11 @@ pub fn wipe_plan(device: &str) -> CommandPlan {
 
 pub fn confirm_token(expected: &str, typed: &str) -> bool {
     typed.trim() == expected
+}
+
+pub fn confirm_token_matches(typed: &str, accepted: &[&str]) -> bool {
+    let typed = typed.trim();
+    accepted.iter().any(|value| *value == typed)
 }
 
 pub fn change_key_plan(
@@ -958,5 +961,19 @@ mod tests {
     fn confirm_token_requires_exact_text() {
         assert!(confirm_token("cryptroot", "cryptroot\n"));
         assert!(!confirm_token("cryptroot", "crypt"));
+    }
+
+    #[test]
+    fn wipe_confirm_accepts_device_path_or_original_name() {
+        assert!(confirm_token_matches(
+            "/dev/sda2",
+            &["/dev/sda2", "cryptroot"]
+        ));
+        assert!(confirm_token_matches(
+            "cryptroot",
+            &["/dev/sda2", "cryptroot"]
+        ));
+        assert!(confirm_token_matches("cryptroot\n", &["/dev/sda2", "cryptroot"]));
+        assert!(!confirm_token_matches("wrong", &["/dev/sda2", "cryptroot"]));
     }
 }

@@ -117,12 +117,13 @@ fn crypttab_context<'a>(runner: &'a MockRunner, fs: &'a FakeFs, dir: &TempDir) -
 fn run_plan(app: &App<'_>) -> (String, CommandPlan, String, Vec<Arc<SecretFile>>) {
     match &app.screen {
         Screen::Confirm {
-            action: ConfirmAction::RunPlan {
-                title,
-                plan,
-                token,
-                secrets,
-            },
+            action:
+                ConfirmAction::RunPlan {
+                    title,
+                    plan,
+                    token,
+                    secrets,
+                },
             ..
         } => (title.clone(), plan.clone(), token.clone(), secrets.clone()),
         other => panic!("expected a run-plan confirmation, got {other:?}"),

@@ -1482,7 +1482,8 @@ impl<'a> App<'a> {
                 if state.options.device.is_empty() {
                     state.error = Some("select a partition first".into());
                 } else if state.options.key_file.is_none() {
-                    state.error = Some("a key source is required: press K to create a key file".into());
+                    state.error =
+                        Some("a key source is required: press K to create a key file".into());
                 } else {
                     return Ok(Some(Screen::Confirm {
                         title: "Format device".into(),
@@ -2015,13 +2016,22 @@ impl<'a> App<'a> {
                     form.value_by_label(CREATE_KEYFILE_LABEL).trim() == CREATE_KEYFILE_YES;
 
                 if let Err(msg) = validate_crypttab_field("name", &name, false) {
-                    return Ok(Some(Screen::Form(Form { error: Some(msg), ..form })));
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some(msg),
+                        ..form
+                    })));
                 }
                 if let Err(msg) = validate_crypttab_field("device", &device, false) {
-                    return Ok(Some(Screen::Form(Form { error: Some(msg), ..form })));
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some(msg),
+                        ..form
+                    })));
                 }
                 if let Err(msg) = validate_crypttab_field("key file", &keyfile_raw, false) {
-                    return Ok(Some(Screen::Form(Form { error: Some(msg), ..form })));
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some(msg),
+                        ..form
+                    })));
                 }
                 let options = match parse_options_strict(&options_raw) {
                     Ok(options) => options,

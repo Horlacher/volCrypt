@@ -48,9 +48,8 @@ impl<'a> Context<'a> {
     }
 
     pub fn entries(&self) -> Result<Vec<CrypttabEntry>> {
-        crypttab::load_entries(&self.crypttab_path).map_err(|err| {
-            anyhow::anyhow!("reading {}: {err}", self.crypttab_path.display())
-        })
+        crypttab::load_entries(&self.crypttab_path)
+            .map_err(|err| anyhow::anyhow!("reading {}: {err}", self.crypttab_path.display()))
     }
 }
 
@@ -72,10 +71,7 @@ pub struct DeviceIndex {
     pub mapper_to_dev: HashMap<String, String>,
 }
 
-pub fn build_device_index(
-    runner: &dyn CommandRunner,
-    open_names: &[String],
-) -> DeviceIndex {
+pub fn build_device_index(runner: &dyn CommandRunner, open_names: &[String]) -> DeviceIndex {
     let mut index = DeviceIndex::default();
     for name in open_names {
         if let Some(device) = cryptsetup::status_device(runner, name) {
@@ -438,10 +434,9 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
     let prefix_target = if bare_prefix {
         match crypttab::resolve_uuid_prefix(ctx.runner, target) {
             crypttab::UuidLookup::Unique(path) => Some(path),
-            crypttab::UuidLookup::Ambiguous(paths) => bail!(
-                "UUID prefix '{target}' is ambiguous: {}",
-                paths.join(", ")
-            ),
+            crypttab::UuidLookup::Ambiguous(paths) => {
+                bail!("UUID prefix '{target}' is ambiguous: {}", paths.join(", "))
+            }
             crypttab::UuidLookup::NotFound => None,
         }
     } else {
@@ -457,10 +452,7 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         if let crypttab::UuidLookup::Ambiguous(paths) =
             crypttab::resolve_uuid_prefix(ctx.runner, prefix)
         {
-            bail!(
-                "UUID prefix '{prefix}' is ambiguous: {}",
-                paths.join(", ")
-            );
+            bail!("UUID prefix '{prefix}' is ambiguous: {}", paths.join(", "));
         }
         resolve_device_spec(ctx.runner, ctx.fs, target)
     } else if is_spec {
@@ -704,4 +696,22 @@ pub fn probe_container(ctx: &Context<'_>, device: &str) -> HeaderProbe {
 /// Path helper used by callers that want an absolute crypttab path.
 pub fn absolute(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parallel_map;
+
+    #[test]
+    fn parallel_map_preserves_order_under_contention() {
+        let items: Vec<usize> = (0..128).collect();
+        let out = parallel_map(&items, 8, |n| {
+            if n % 9 == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            n * 10
+        });
+        let expected: Vec<usize> = items.iter().map(|n| n * 10).collect();
+        assert_eq!(out, expected);
+    }
 }

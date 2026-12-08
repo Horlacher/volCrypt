@@ -269,14 +269,13 @@ impl Picker {
         match key.code {
             KeyCode::Esc | KeyCode::Tab => self.name_focus = false,
             KeyCode::Enter => return self.confirm_name(),
-            KeyCode::Backspace => {
-                if self.name_cursor > 0 {
-                    let mut chars: Vec<char> = self.name.chars().collect();
-                    chars.remove(self.name_cursor - 1);
-                    self.name = chars.into_iter().collect();
-                    self.name_cursor -= 1;
-                }
+            KeyCode::Backspace if self.name_cursor > 0 => {
+                let mut chars: Vec<char> = self.name.chars().collect();
+                chars.remove(self.name_cursor - 1);
+                self.name = chars.into_iter().collect();
+                self.name_cursor -= 1;
             }
+            KeyCode::Backspace => {}
             KeyCode::Delete => {
                 let mut chars: Vec<char> = self.name.chars().collect();
                 if self.name_cursor < chars.len() {

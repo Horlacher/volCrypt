@@ -403,4 +403,15 @@ LUKS2 header:
         let ro = parse_status("  mode:    read-only\n");
         assert!(ro.open_mode().read_only);
     }
+
+    #[test]
+    fn parses_truncated_or_garbage_luks_dump_without_panicking() {
+        let truncated = "LUKS header information\nVersion:        2\n";
+        let header = parse_luks_dump(truncated).expect("minimal versioned header should parse");
+        assert_eq!(header.version, 2);
+        assert!(header.keyslots.is_empty());
+
+        let garbage = "not a luks dump at all";
+        assert!(parse_luks_dump(garbage).is_none());
+    }
 }

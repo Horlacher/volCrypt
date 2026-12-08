@@ -401,7 +401,10 @@ fn atomic_write(
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -534,7 +537,10 @@ mod tests {
         assert!(b1.exists());
         assert!(b2.exists());
         assert_eq!(std::fs::read_to_string(&b1).unwrap(), "v1\n");
-        assert_eq!(std::fs::read_to_string(&b2).unwrap(), "v2\t/dev/sda1\t-\tluks\n");
+        assert_eq!(
+            std::fs::read_to_string(&b2).unwrap(),
+            "v2\t/dev/sda1\t-\tluks\n"
+        );
     }
 
     #[test]

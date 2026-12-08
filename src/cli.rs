@@ -330,13 +330,8 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
         Command::Wipe { device, confirm } => {
             let original = device.clone();
             let device = actions::resolve_target_device(ctx, device)?;
-            if !cli.dry_run {
-                let typed = confirm.trim();
-                if typed != device && typed != original {
-                    bail!(
-                        "confirmation '{confirm}' does not match the device path '{device}'"
-                    );
-                }
+            if !cli.dry_run && !actions::confirm_token_matches(confirm, &[&device, &original]) {
+                bail!("confirmation '{confirm}' does not match the device path '{device}'");
             }
             let plan = actions::wipe_plan(&device);
             execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
@@ -554,7 +549,10 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                         println!("# crypttab (dry-run, not written)");
                         print!("{}", preview_doc.serialize());
                         if ctx.crypttab_path.exists() {
-                            println!("# would back up {} before writing", ctx.crypttab_path.display());
+                            println!(
+                                "# would back up {} before writing",
+                                ctx.crypttab_path.display()
+                            );
                         }
                     }
                     println!("(not executed; pass --yes to run)");
@@ -859,8 +857,13 @@ fn execute_steps_or_preview(
                 format!("step '{failed_label}' failed (status {code:?}): {stderr}")
             };
             if !completed.is_empty() {
-                msg.push_str(&format!("\ncompleted steps before failure: {}", completed.join(", ")));
-                msg.push_str("\nwarning: earlier steps may have changed the device; inspect before retrying");
+                msg.push_str(&format!(
+                    "\ncompleted steps before failure: {}",
+                    completed.join(", ")
+                ));
+                msg.push_str(
+                    "\nwarning: earlier steps may have changed the device; inspect before retrying",
+                );
             }
             bail!("{msg}");
         }
