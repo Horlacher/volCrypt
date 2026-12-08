@@ -349,10 +349,18 @@ impl ActionItem {
             ActionItem::Keys => "Manage keys",
             ActionItem::ChangePassphrase => "Change passphrase",
             ActionItem::BackupHeader => "Backup header",
-            ActionItem::RestoreHeader => "Restore header",
+            ActionItem::RestoreHeader => "Restore header (destructive)",
             ActionItem::Wipe => "Wipe keys (destructive)",
             ActionItem::EditCrypttab => "Crypttab entry",
         }
+    }
+
+    /// Whether acting on this item can destroy data or lock the user out.
+    ///
+    /// `Format` is a global action (`f`) rather than an actions-menu entry, so
+    /// its destructive marking lives on [`ConfirmAction`].
+    pub fn is_destructive(self) -> bool {
+        matches!(self, ActionItem::RestoreHeader | ActionItem::Wipe)
     }
 }
 

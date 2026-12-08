@@ -1,8 +1,7 @@
-
 use super::*;
-use crossterm::event::{KeyCode, KeyModifiers};
 use crate::actions::{FormatOptions, FormatPbkdf, LuksVersion};
 use crate::testkit::{FakeFs, MockRunner};
+use crossterm::event::{KeyCode, KeyModifiers};
 
 #[test]
 fn lock_screen_formats_active_mounts_and_instruction() {
@@ -21,6 +20,82 @@ fn lock_screen_formats_active_mounts_and_instruction() {
             text,
             "Active mounts:\n  /, /nix, /home\n\nType 'lazy' to lazy-unmount first, or 'force' to close anyway."
         );
+}
+
+#[test]
+fn destructive_classification_covers_data_loss_actions_only() {
+    assert_eq!(
+        ActionItem::RestoreHeader.label(),
+        "Restore header (destructive)"
+    );
+    assert_eq!(ActionItem::Wipe.label(), "Wipe keys (destructive)");
+    assert_eq!(ActionItem::Inspect.label(), "Inspect");
+    assert!(ActionItem::Wipe.is_destructive());
+    assert!(ActionItem::RestoreHeader.is_destructive());
+    for item in [
+        ActionItem::Inspect,
+        ActionItem::Unlock,
+        ActionItem::UnlockDialog,
+        ActionItem::Lock,
+        ActionItem::Keys,
+        ActionItem::ChangePassphrase,
+        ActionItem::BackupHeader,
+        ActionItem::EditCrypttab,
+    ] {
+        assert!(!item.is_destructive(), "{item:?}");
+    }
+
+    assert!(ConfirmAction::Wipe {
+        device: "/dev/sda1".into()
+    }
+    .is_destructive());
+    assert!(ConfirmAction::RestoreHeader {
+        device: "/dev/sda1".into(),
+        input: "/tmp/header.bak".into(),
+    }
+    .is_destructive());
+    assert!(ConfirmAction::Format {
+        options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
+    }
+    .is_destructive());
+    assert!(ConfirmAction::RunPlan {
+        title: "remove key".into(),
+        plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
+        token: "remove".into(),
+        secrets: Vec::new(),
+    }
+    .is_destructive());
+    assert!(!ConfirmAction::Mount {
+        target: "/mnt".into()
+    }
+    .is_destructive());
+    assert!(!ConfirmAction::ForceClose {
+        mapping: "cryptroot".into(),
+        force: true,
+    }
+    .is_destructive());
+    assert!(!ConfirmAction::RunPlan {
+        title: "change".into(),
+        plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
+        token: "change".into(),
+        secrets: Vec::new(),
+    }
+    .is_destructive());
+}
+
+#[test]
+fn restore_header_form_warns_before_overwriting_the_header() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let Screen::Form(form) = app.header_restore_form("/dev/sda1".into()) else {
+        panic!("expected restore form");
+    };
+    let note = form.note.expect("restore warning note");
+    assert!(note.contains("overwrites"), "{note}");
+    assert!(note.contains("unreadable"), "{note}");
 }
 
 #[test]

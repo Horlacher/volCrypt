@@ -330,6 +330,8 @@ fn keys_screen_renders_as_a_dialog() {
     assert!(text.contains("Key slots"), "{text}");
     assert!(text.contains("/dev/sda1"), "{text}");
     assert!(text.contains("header backup: present"), "{text}");
+    assert!(text.contains("r remove (destructive)"), "{text}");
+    assert!(text.contains("w wipe all (destructive)"), "{text}");
     assert!(
         terminal
             .backend()
@@ -554,6 +556,45 @@ fn actions_menu_is_context_sensitive() {
 }
 
 #[test]
+fn destructive_actions_are_marked_even_without_color() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+    app.screen = Screen::Actions { selected: 0 };
+    app.settings.color = true;
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let buffer = terminal.backend().buffer();
+    for needle in ["Restore header (destructive)", "Wipe keys (destructive)"] {
+        let (row, line) = text
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle}:\n{text}"));
+        let column = line.find(needle).unwrap();
+        assert_eq!(
+            buffer.cell((column as u16, row as u16)).unwrap().fg,
+            Color::Red,
+            "{needle} is not red:\n{text}"
+        );
+    }
+
+    app.settings.color = false;
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("Restore header (destructive)"), "{text}");
+    assert!(text.contains("Wipe keys (destructive)"), "{text}");
+}
+
+#[test]
 fn crypttab_editor_shows_entries_and_dirty_marker() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
@@ -663,7 +704,8 @@ fn help_overlay_lists_commands() {
         "Commands",
         "manage keys",
         "format new volume",
-        "wipe all keys",
+        "remove key (destructive)",
+        "wipe all keys (destructive)",
         "h / F1 / ?",
         "Esc close",
     ] {
@@ -1021,6 +1063,70 @@ fn confirm_dialog_preserves_multiline_message() {
     assert!(
         lines[header + 3].contains("Type 'lazy' to lazy-unmount first"),
         "instruction line:\n{text}"
+    );
+}
+
+#[test]
+fn confirm_dialog_styles_destructive_actions_from_the_action() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.settings.color = true;
+    app.screen = Screen::Confirm {
+        title: "Restore header".into(),
+        text: "Restore /tmp/header.bak into /dev/sda1?\nType 'RESTORE' to confirm.".into(),
+        typed: String::new(),
+        action: volcrypt::app::ConfirmAction::RestoreHeader {
+            device: "/dev/sda1".into(),
+            input: "/tmp/header.bak".into(),
+        },
+    };
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let buffer = terminal.backend().buffer();
+    let row = text
+        .lines()
+        .position(|line| line.contains("Restore header"))
+        .unwrap_or_else(|| panic!("missing title:\n{text}"));
+    let column = text
+        .lines()
+        .nth(row)
+        .unwrap()
+        .find("Restore header")
+        .unwrap();
+    assert_eq!(
+        buffer.cell((column as u16, row as u16)).unwrap().fg,
+        Color::Red,
+        "destructive confirmation title is not red:\n{text}"
+    );
+
+    app.screen = Screen::Confirm {
+        title: "Mount".into(),
+        text: "mount /mnt\nType 'mount' to confirm.".into(),
+        typed: String::new(),
+        action: volcrypt::app::ConfirmAction::Mount {
+            target: "/mnt".into(),
+        },
+    };
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let buffer = terminal.backend().buffer();
+    let row = text
+        .lines()
+        .position(|line| line.contains("Mount"))
+        .unwrap_or_else(|| panic!("missing title:\n{text}"));
+    let column = text.lines().nth(row).unwrap().find("Mount").unwrap();
+    assert_ne!(
+        buffer.cell((column as u16, row as u16)).unwrap().fg,
+        Color::Red,
+        "non-destructive confirmation is marked destructive:\n{text}"
     );
 }
 

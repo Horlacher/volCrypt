@@ -124,7 +124,7 @@ pub enum Command {
         #[command(subcommand)]
         command: CrypttabCommand,
     },
-    /// Format a device as LUKS.
+    /// Format a device as LUKS (destructive).
     Format {
         device: String,
         #[arg(long)]

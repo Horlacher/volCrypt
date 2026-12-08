@@ -10,7 +10,7 @@ use ratatui::widgets::{
 use ratatui::Frame;
 
 use crate::actions;
-use crate::app::{ActionItem, App, Screen, SortColumn};
+use crate::app::{App, ConfirmAction, Screen, SortColumn};
 use crate::picker::Browse;
 use crate::render::{centered_area, colored};
 
@@ -19,8 +19,11 @@ pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
         Screen::Actions { selected } => render_actions(frame, app, *selected),
         Screen::Form(form) => render_form(frame, app, form),
         Screen::Confirm {
-            title, text, typed, ..
-        } => render_confirm(frame, app, title, text, typed),
+            title,
+            text,
+            typed,
+            action,
+        } => render_confirm(frame, app, title, text, typed, action),
         Screen::Crypttab {
             doc,
             selected,
@@ -51,7 +54,7 @@ fn render_actions(frame: &mut Frame, app: &App, selected: usize) {
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let style = if matches!(item, ActionItem::Wipe) {
+            let style = if item.is_destructive() {
                 colored(app, Color::Red)
             } else {
                 Style::default()
@@ -314,9 +317,27 @@ fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {
     }
 }
 
-fn render_confirm(frame: &mut Frame, app: &App, title: &str, text: &str, typed: &str) {
+fn render_confirm(
+    frame: &mut Frame,
+    app: &App,
+    title: &str,
+    text: &str,
+    typed: &str,
+    action: &ConfirmAction,
+) {
     let area = centered_area(frame.area(), 70, 40);
     frame.render_widget(Clear, area);
+    let destructive = action.is_destructive();
+    let title_style = if destructive {
+        colored(app, Color::Red).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+    };
+    let border_style = if destructive {
+        colored(app, Color::Red)
+    } else {
+        Style::default()
+    };
     let mut lines: Vec<Line> = text
         .lines()
         .map(|line| Line::from(line.to_string()))
@@ -326,7 +347,14 @@ fn render_confirm(frame: &mut Frame, app: &App, title: &str, text: &str, typed: 
     }
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
-        Span::styled("confirm: ", colored(app, Color::Yellow)),
+        Span::styled(
+            "confirm: ",
+            if destructive {
+                colored(app, Color::Red)
+            } else {
+                colored(app, Color::Yellow)
+            },
+        ),
         Span::raw(typed.to_string()),
         Span::styled("█", colored(app, Color::DarkGray)),
     ]));
@@ -337,7 +365,12 @@ fn render_confirm(frame: &mut Frame, app: &App, title: &str, text: &str, typed: 
     )));
     frame.render_widget(
         Paragraph::new(lines)
-            .block(popup_block(title))
+            .block(
+                Block::default()
+                    .title(Line::from(Span::styled(format!(" {title} "), title_style)))
+                    .borders(Borders::ALL)
+                    .border_style(border_style),
+            )
             .wrap(Wrap { trim: false }),
         area,
     );
@@ -603,9 +636,9 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("a", "add key"),
             ("e", "edit keyslot"),
-            ("r", "remove key"),
+            ("r", "remove key (destructive)"),
             ("b", "backup header"),
-            ("w", "wipe all keys"),
+            ("w", "wipe all keys (destructive)"),
         ],
     ),
     (
@@ -633,9 +666,20 @@ fn render_help(frame: &mut Frame, app: &App, scroll: u16) {
             colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
         )));
         for &(key, desc) in entries {
+            let destructive = desc.contains("(destructive)");
+            let key_style = if destructive {
+                colored(app, Color::Red)
+            } else {
+                colored(app, Color::Yellow)
+            };
+            let desc_style = if destructive {
+                colored(app, Color::Red)
+            } else {
+                Style::default()
+            };
             lines.push(Line::from(vec![
-                Span::styled(format!("   {:<12}", key), colored(app, Color::Yellow)),
-                Span::raw(desc),
+                Span::styled(format!("   {:<12}", key), key_style),
+                Span::styled(desc.to_string(), desc_style),
             ]));
         }
         lines.push(Line::from(""));

@@ -672,16 +672,23 @@ impl<'a> App<'a> {
     }
 
     pub(super) fn header_restore_form(&self, device: String) -> Screen {
-        Screen::Form(Form::new(
-            format!("Restore header of {device}"),
-            FormPurpose::HeaderRestore {
-                device: device.clone(),
-            },
-            vec![
-                FormField::text("backup path", "").with_browse(Browse::OpenFile),
-                FormField::text("type the device path to confirm", ""),
-            ],
-        ))
+        Screen::Form(
+            Form::new(
+                format!("Restore header of {device}"),
+                FormPurpose::HeaderRestore {
+                    device: device.clone(),
+                },
+                vec![
+                    FormField::text("backup path", "").with_browse(Browse::OpenFile),
+                    FormField::text("type the device path to confirm", ""),
+                ],
+            )
+            .with_note(
+                "This overwrites the on-disk LUKS header with the backup. A wrong or damaged \
+                 backup can make the volume unreadable. Back up the current header first \
+                 (b on the keys screen).",
+            ),
+        )
     }
 
     pub(super) fn wipe_form(&self, device: String) -> Screen {

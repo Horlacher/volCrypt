@@ -405,7 +405,7 @@ fn render_keys(
     let chunks = Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(3),
-        Constraint::Length(1),
+        Constraint::Length(2),
     ])
     .split(inner);
     let backup_path =
@@ -474,10 +474,17 @@ fn render_keys(
     let mut state = TableState::default().with_selected(Some(selected));
     frame.render_stateful_widget(table, chunks[1], &mut state);
     frame.render_widget(
-        Paragraph::new(
-            " a add · e edit · t test · r remove · b backup header · w wipe all · Esc back",
-        )
-        .style(colored(app, Color::DarkGray)),
+        Paragraph::new(vec![
+            Line::from(Span::styled(
+                " a add · e edit · t test · b backup header · Esc back",
+                colored(app, Color::DarkGray),
+            )),
+            Line::from(vec![
+                Span::styled(" r remove (destructive)", colored(app, Color::Red)),
+                Span::styled(" · ", colored(app, Color::DarkGray)),
+                Span::styled("w wipe all (destructive)", colored(app, Color::Red)),
+            ]),
+        ]),
         chunks[2],
     );
 }

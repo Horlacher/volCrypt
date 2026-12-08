@@ -139,6 +139,20 @@ fn dry_run_format_does_not_create_a_keyfile() {
 }
 
 #[test]
+fn help_marks_format_destructive() {
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Format a device as LUKS (destructive)"),
+        "format is not marked destructive in --help:\n{stdout}"
+    );
+}
+
+#[test]
 fn action_json_is_machine_readable() {
     let dir = tempfile::TempDir::new().unwrap();
     let device = dir.path().join("device.img");

@@ -38,3 +38,17 @@ pub enum ConfirmAction {
         options: FormatOptions,
     },
 }
+
+impl ConfirmAction {
+    /// Whether confirming this action can destroy data or lock the user out.
+    pub fn is_destructive(&self) -> bool {
+        match self {
+            ConfirmAction::Wipe { .. }
+            | ConfirmAction::RestoreHeader { .. }
+            | ConfirmAction::Format { .. } => true,
+            // Removing a key slot can lock the user out when it is the wrong one.
+            ConfirmAction::RunPlan { token, .. } => token == "remove",
+            _ => false,
+        }
+    }
+}
