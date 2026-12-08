@@ -963,12 +963,10 @@ pub fn default_header_backup_path(name: &str) -> PathBuf {
 }
 
 pub fn prepare_header_dir(path: &Path) -> Result<()> {
-    let Some(parent) = path.parent() else {
-        return Ok(());
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
     };
-    if parent.as_os_str().is_empty() {
-        return Ok(());
-    }
     prepare_private_directory(parent)
 }
 
@@ -1111,6 +1109,15 @@ pub fn run_header_backup(
     device: &str,
     output: &Path,
 ) -> Result<CommandOutput> {
+    if std::fs::symlink_metadata(output)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        bail!(
+            "refusing symlinked header backup output {}; choose a regular file path",
+            output.display()
+        );
+    }
     let temp = temporary_header_backup_path(output);
     create_private_empty_file(&temp)?;
     let plan = header_backup_plan(device, &temp);

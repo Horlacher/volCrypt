@@ -557,3 +557,40 @@ fn inspect_populates_fstab_refs_from_configured_fstab() {
     assert_eq!(report.fstab[0].spec, "UUID=DATA-UUID");
     assert_eq!(report.fstab[0].target, "/mnt/data");
 }
+
+#[test]
+fn inspect_fstab_matches_inner_filesystem_uuid_in_addition_to_luks_uuid() {
+    let world = World {
+        crypttab: "data /dev/sda1 - luks\n".into(),
+        open: vec!["data".into()],
+        mappers: vec!["data".into()],
+        block: vec!["/dev/sda1".into()],
+        luks: HashMap::from([("/dev/sda1".to_string(), "LUKS-UUID".to_string())]),
+        ..Default::default()
+    };
+    let built = world.build();
+    let runner = built.runner;
+    let fs = built.fs;
+    let fstab = built._dir.path().join("fstab");
+    std::fs::write(&fstab, "UUID=FS-UUID-1234 /mnt/data ext4 defaults 0 2\n").unwrap();
+    runner.on("lsblk", |args, _| {
+        let field = args.get(1).map(String::as_str).unwrap_or("");
+        match field {
+            "FSTYPE" => CommandOutput::ok("ext4\n"),
+            "UUID" => CommandOutput::ok("FS-UUID-1234\n"),
+            "LABEL" => CommandOutput::ok(""),
+            _ => CommandOutput::ok(""),
+        }
+    });
+    let ctx = Context::new(&runner, &fs)
+        .with_crypttab(&built.crypttab)
+        .with_fstab(fstab);
+    let report = inspect_target(&ctx, "data").unwrap();
+    assert!(
+        report
+            .fstab
+            .iter()
+            .any(|entry| entry.spec == "UUID=FS-UUID-1234" && entry.target == "/mnt/data"),
+        "{report:#?}"
+    );
+}

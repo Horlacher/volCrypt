@@ -35,6 +35,17 @@ pub(super) fn run_format(
     yes: &bool,
 ) -> Result<()> {
     let execute = *yes && !cli.dry_run;
+    if iterations.is_some() && (memory_kib.is_some() || iter_time.is_some() || threads.is_some()) {
+        bail!(
+            "--iterations (PBKDF2) cannot be combined with --memory-kib, --iter-time, or --threads (Argon2id); choose one PBKDF selector"
+        );
+    }
+    if *run_benchmark && iterations.is_some() {
+        bail!("--benchmark cannot be combined with --iterations; choose one PBKDF selector");
+    }
+    if execute && write_crypttab.is_some() {
+        crate::crypttab::CrypttabDocument::check_writable(&ctx.crypttab_path)?;
+    }
     if let Some(name) = write_crypttab {
         super::crypttab::validate_crypttab_field("name", name)?;
     }

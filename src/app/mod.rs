@@ -617,6 +617,18 @@ impl<'a> App<'a> {
         if std::mem::discriminant(previous) == std::mem::discriminant(&next) {
             return next;
         }
+        // A completed format confirmation must not remain underneath the
+        // optional post-format crypttab form and be re-entered with Enter.
+        if matches!(
+            previous,
+            Screen::Confirm {
+                action: ConfirmAction::Format { .. },
+                ..
+            }
+        ) && matches!(next, Screen::Form(_))
+        {
+            return next;
+        }
         // Leaving a modal for a full-screen view replaces its parent, e.g.
         // submitting the crypttab entry form lands back on the editor.
         if is_modal(previous) && !is_modal(&next) {

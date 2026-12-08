@@ -401,6 +401,21 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             }
         }
 
+        let mut mapper_name = open_names.contains(&mapping).then(|| mapping.clone());
+        if mapper_name.is_none() && in_crypttab {
+            let mut candidate_keys = vec![device.clone(), device_path.clone(), inspect.clone()];
+            candidate_keys.dedup();
+            for key in candidate_keys {
+                if let Some(actual_mapper) = bdev_to_mapper.get(&key).cloned() {
+                    mapper_name = Some(actual_mapper);
+                    break;
+                }
+            }
+        }
+        if mapper_name.is_some() {
+            open = OpenState::Opened;
+        }
+
         let entry_hint = entries
             .iter()
             .find(|entry| entry.name == mapping)
@@ -447,12 +462,13 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             None
         };
         let container = (!inspect.is_empty() && inspect != "-").then(|| inspect.clone());
+        let mount_mapper = mapper_name.clone().unwrap_or_else(|| mapping.clone());
         let mounts = if open == OpenState::Opened {
-            findmnt_df::mount_targets(ctx.runner, &format!("/dev/mapper/{mapping}"))
+            findmnt_df::mount_targets(ctx.runner, &format!("/dev/mapper/{mount_mapper}"))
                 .into_iter()
                 .map(|target| MountPoint {
                     target,
-                    source: format!("/dev/mapper/{mapping}"),
+                    source: format!("/dev/mapper/{mount_mapper}"),
                     fstype: None,
                     options: None,
                     label: None,
@@ -497,7 +513,7 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             container,
             device_path,
             crypttab,
-            mapper: (open == OpenState::Opened).then_some(mapping),
+            mapper: (open == OpenState::Opened).then_some(mount_mapper),
             open,
             header,
             format,
@@ -1059,20 +1075,36 @@ fn build_inspect_report(
     report.device.warnings =
         compute_warnings_with_keyfile_status(&report.device, keyfile_missing, keyfile_insecure);
     let fstab_entries = findmnt_df::read_fstab(&ctx.fstab_path.to_string_lossy());
-    report.fstab = findmnt_df::related_fstab(
+    let mut related_fstab = findmnt_df::related_fstab(
         &fstab_entries,
         device.as_deref(),
         report.device.uid.as_deref(),
         Some(mapping.as_str()),
-    )
-    .into_iter()
-    .map(|entry| crate::model::FstabRef {
-        spec: entry.spec.clone(),
-        target: entry.target.clone(),
-        fstype: entry.fstype.clone(),
-        options: entry.options.clone(),
-    })
-    .collect();
+    );
+    if let Some(fs_uuid) = report
+        .device
+        .fs
+        .as_ref()
+        .and_then(|fs| fs.uuid.as_deref())
+        .filter(|uuid| !uuid.is_empty())
+    {
+        let filesystem_matches =
+            findmnt_df::related_fstab(&fstab_entries, None, Some(fs_uuid), None);
+        for entry in filesystem_matches {
+            if !related_fstab.contains(&entry) {
+                related_fstab.push(entry);
+            }
+        }
+    }
+    report.fstab = related_fstab
+        .into_iter()
+        .map(|entry| crate::model::FstabRef {
+            spec: entry.spec.clone(),
+            target: entry.target.clone(),
+            fstype: entry.fstype.clone(),
+            options: entry.options.clone(),
+        })
+        .collect();
     report
 }
 

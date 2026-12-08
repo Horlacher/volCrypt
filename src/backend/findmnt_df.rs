@@ -181,10 +181,7 @@ fn unescape_fstab(value: &str) -> String {
             decoded = decoded * 8 + u32::from(byte - b'0');
             octal_len += 1;
         }
-        if octal_len == 0 {
-            out.push(bytes[index]);
-            index += 1;
-        } else if decoded <= u8::MAX as u32 {
+        if octal_len == 3 && decoded <= u8::MAX as u32 {
             out.push(decoded as u8);
             index += 1 + octal_len;
         } else {

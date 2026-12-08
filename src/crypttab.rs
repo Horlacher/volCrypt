@@ -538,6 +538,44 @@ impl CrypttabDocument {
         Ok(backup)
     }
 
+    /// Check that a crypttab target can be read and its directory written
+    /// without changing the document.
+    pub fn check_writable(path: &Path) -> std::io::Result<()> {
+        let path = resolve_crypttab_path(path)?;
+        if path.exists() {
+            let _ = CrypttabDocument::read(&path)?;
+            let file = std::fs::OpenOptions::new().append(true).open(&path)?;
+            drop(file);
+        }
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut existing_dir = parent.to_path_buf();
+        while !existing_dir.exists() {
+            if !existing_dir.pop() {
+                existing_dir = PathBuf::from(".");
+                break;
+            }
+        }
+        if existing_dir.as_os_str().is_empty() {
+            existing_dir = PathBuf::from(".");
+        }
+        let probe = existing_dir.join(format!(".volcrypt-write-check-{}", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(file) => {
+                drop(file);
+                let _ = std::fs::remove_file(&probe);
+            }
+            Err(err) => return Err(err),
+        }
+        Ok(())
+    }
+
     /// Locked read-modify-write transaction for one crypttab document.
     pub fn update<F>(path: &Path, change: F) -> std::io::Result<Option<std::path::PathBuf>>
     where

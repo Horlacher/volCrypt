@@ -50,6 +50,8 @@ pub struct Picker {
     pub name_cursor: usize,
     /// Save mode: whether keystrokes edit the name instead of the list.
     pub name_focus: bool,
+    /// Save mode: directory the selected file will be written into.
+    pub save_dir: Option<PathBuf>,
     pub error: Option<String>,
 }
 
@@ -74,6 +76,7 @@ impl Picker {
                     .unwrap_or_default(),
             )
         };
+        let requested_cwd = cwd.clone();
         let cwd = existing_ancestor(cwd, fs);
         let preselect_name = name.clone();
         let mut picker = Self {
@@ -91,6 +94,7 @@ impl Picker {
             },
             name_cursor: 0,
             name_focus: false,
+            save_dir: (mode == Browse::SaveFile).then_some(requested_cwd),
             error: None,
         };
         picker.name_cursor = picker.name.chars().count();
@@ -214,6 +218,9 @@ impl Picker {
     fn go_parent(&mut self, fs: &dyn FsProbe) {
         if let Some(parent) = self.cwd.parent() {
             self.cwd = parent.to_path_buf();
+            if self.mode == Browse::SaveFile {
+                self.save_dir = Some(self.cwd.clone());
+            }
             self.selected = 0;
             self.reload(fs);
         }
@@ -228,6 +235,9 @@ impl Picker {
                 self.go_parent(fs);
             } else {
                 self.cwd = self.cwd.join(&entry.name);
+                if self.mode == Browse::SaveFile {
+                    self.save_dir = Some(self.cwd.clone());
+                }
                 self.selected = 0;
                 self.reload(fs);
             }
@@ -307,7 +317,8 @@ impl Picker {
             self.name_focus = true;
             return PickerOutcome::None;
         }
-        PickerOutcome::Selected(self.cwd.join(self.name.trim()))
+        let output_dir = self.save_dir.clone().unwrap_or_else(|| self.cwd.clone());
+        PickerOutcome::Selected(output_dir.join(self.name.trim()))
     }
 }
 

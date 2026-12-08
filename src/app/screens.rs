@@ -169,7 +169,8 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('l') if report.device.open == OpenState::Opened => {
                 let key = report.device.key.clone();
-                next = Some(self.lock_screen(key));
+                let mapping = report.device.mapper.clone().unwrap_or(key);
+                next = Some(self.lock_screen(mapping));
             }
             KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
             KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
@@ -577,7 +578,9 @@ impl<'a> App<'a> {
             KeyCode::Char('l') => {
                 if let Some(device) = self.selected_device() {
                     if device.open == OpenState::Opened {
-                        return Ok(Some(self.lock_screen(device.key.clone())));
+                        return Ok(Some(
+                            self.lock_screen(device.mapper.clone().unwrap_or_else(|| device.key.clone())),
+                        ));
                     }
                 }
             }
@@ -665,7 +668,11 @@ impl<'a> App<'a> {
                     ActionItem::Inspect => self.open_inspect()?,
                     ActionItem::Unlock => self.unlock_default(key)?,
                     ActionItem::UnlockDialog => Some(self.unlock_form(key)),
-                    ActionItem::Lock => Some(self.lock_screen(key)),
+                    ActionItem::Lock => Some(self.lock_screen(
+                        self.selected_device()
+                            .and_then(|device| device.mapper.clone())
+                            .unwrap_or(key),
+                    )),
                     ActionItem::Keys => Some(self.keys_screen(key)),
                     ActionItem::ChangePassphrase => Some(self.change_key_form(key)),
                     ActionItem::BackupHeader => Some(self.header_backup_form(key)),
@@ -681,7 +688,11 @@ impl<'a> App<'a> {
     /// Unlock with the default action: crypttab entries with a key file open
     /// directly, everything else falls back to the key/passphrase dialog.
     pub(super) fn unlock_default(&mut self, target: String) -> Result<Option<Screen>> {
-        let has_keyfile = crate::crypttab::find_by_name(&self.ctx.entries()?, &target)
+        let entries = match self.ctx.entries() {
+            Ok(entries) => entries,
+            Err(err) => return Ok(Some(self.message("unlock failed", err.to_string()))),
+        };
+        let has_keyfile = crate::crypttab::find_by_name(&entries, &target)
             .is_some_and(|entry| entry.has_keyfile());
         if has_keyfile {
             self.quick_unlock(target)
@@ -1283,15 +1294,10 @@ impl<'a> App<'a> {
     }
 
     pub(super) fn sync_format_options(&self, state: &mut FormatState) {
-        let key_file = state.options.key_file.clone();
-        let label = state.options.label.clone();
-        let subsystem = state.options.subsystem.clone();
-        let mut options = FormatOptions::defaults(state.options.device.clone(), state.version);
-        options.key_file = key_file;
-        if state.version == LuksVersion::Luks2 {
-            options.label = label;
-            options.subsystem = subsystem;
-        }
+        let mut options = state.options.clone();
+        let reset = FormatOptions::defaults(state.options.device.clone(), state.version);
+        options.version = state.version;
+        options.pbkdf = reset.pbkdf.clone();
         match (&state.recommendation, state.version) {
             (
                 Some(benchmark::Recommendation::Argon2id {
@@ -1786,7 +1792,17 @@ impl<'a> App<'a> {
         device: String,
     ) -> Result<Option<Screen>> {
         let input = PathBuf::from(form.value(0));
-        if form.value(1).trim() != device {
+        let typed = form.value(1).trim();
+        let mut accepted = vec![device.clone()];
+        if let Some(row) = self.devices.iter().find(|row| row.key == device) {
+            if let Some(container) = &row.container {
+                accepted.push(container.clone());
+            }
+            if let Some(device_path) = &row.device_path {
+                accepted.push(device_path.clone());
+            }
+        }
+        if !accepted.iter().any(|accepted| accepted == typed) {
             return Ok(Some(Screen::Form(Form {
                 error: Some("device path read-back did not match".into()),
                 ..form

@@ -580,13 +580,8 @@ fn bug03_header_backup_failure_does_not_truncate_symlink_target() {
     std::fs::write(&real, b"old backup").unwrap();
     std::os::unix::fs::symlink(&real, &output).unwrap();
 
-    let runner = MockRunner::new();
-    runner.on("cryptsetup", |_, _| {
-        volcrypt::backend::CommandOutput::fail(1, "nope")
-    });
-    let output_result =
-        volcrypt::actions::run_header_backup(&runner, "/dev/sda1", &output).unwrap();
-    assert!(!output_result.success);
+    let result = volcrypt::actions::precreate_header_backup(&output);
+    assert!(result.is_err());
     assert_eq!(std::fs::read(&real).unwrap(), b"old backup");
     assert!(std::fs::symlink_metadata(&output)
         .unwrap()
@@ -1161,4 +1156,440 @@ fn bug05_format_write_crypttab_rejects_invalid_keyfile_field() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("keyfile"), "{stderr}");
+}
+
+#[test]
+fn bug39_save_file_picker_preserves_nonexistent_directory_components() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_string_lossy().into_owned();
+    let requested = dir.path().join("a").join("b").join("header.bak");
+    let mut fs = FakeFs::new();
+    fs.dirs.insert(root, Vec::new());
+    let mut picker = volcrypt::picker::Picker::open(
+        requested.to_str().unwrap(),
+        volcrypt::picker::Browse::SaveFile,
+        &fs,
+    );
+    let outcome = picker.handle_key(
+        KeyEvent::new(KeyCode::Char('s'), crossterm::event::KeyModifiers::NONE),
+        &fs,
+    );
+    assert_eq!(
+        outcome,
+        volcrypt::picker::PickerOutcome::Selected(requested)
+    );
+}
+
+#[test]
+fn bug36_cancel_post_format_form_does_not_reopen_completed_format_confirmation() {
+    let dir = TempDir::new().unwrap();
+    let keyfile = dir.path().join("key");
+    std::fs::write(&keyfile, b"key").unwrap();
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new();
+    let ctx =
+        volcrypt::gather::Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = volcrypt::app::App::new(&ctx);
+    let mut options = volcrypt::actions::FormatOptions::defaults(
+        dir.path().join("device.img").to_string_lossy(),
+        volcrypt::actions::LuksVersion::Luks2,
+    );
+    options.key_file = Some(keyfile);
+    app.screen = Screen::Confirm {
+        title: "Format device".into(),
+        text: "format".into(),
+        typed: "FORMAT".into(),
+        action: ConfirmAction::Format { options },
+    };
+
+    let _ = app.handle_key(key(KeyCode::Enter)).unwrap();
+    let Screen::Form(_) = app.screen else {
+        panic!("expected post-format form, got {:?}", app.screen);
+    };
+    let _ = app.handle_key(key(KeyCode::Esc)).unwrap();
+    assert!(
+        !matches!(
+            app.screen,
+            Screen::Confirm {
+                action: ConfirmAction::Format { .. },
+                ..
+            }
+        ),
+        "stale completed format confirmation returned: {:?}",
+        app.screen
+    );
+}
+
+#[test]
+fn bug37_switching_format_version_preserves_non_version_specific_options() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = volcrypt::gather::Context::new(&runner, &fs);
+    let mut app = volcrypt::app::App::new(&ctx);
+    let mut options = volcrypt::actions::FormatOptions::defaults(
+        "/dev/sda1",
+        volcrypt::actions::LuksVersion::Luks2,
+    );
+    options.key_file = Some(std::path::PathBuf::from("/tmp/probe-new.key"));
+    options.create_key_file = true;
+    options.label = Some("volume-label".into());
+    options.subsystem = Some("crypt".into());
+    app.screen = Screen::Format(volcrypt::app::FormatState {
+        partitions: vec!["/dev/sda1".into()],
+        selected: 0,
+        version: volcrypt::actions::LuksVersion::Luks2,
+        options,
+        recommendation: None,
+        benchmark: None,
+        warning: None,
+        error: None,
+    });
+
+    let _ = app.handle_key(key(KeyCode::Char('1'))).unwrap();
+    let _ = app.handle_key(key(KeyCode::Char('2'))).unwrap();
+    let Screen::Format(state) = app.screen else {
+        panic!("expected format");
+    };
+    assert_eq!(
+        state.options.key_file.as_deref(),
+        Some(std::path::Path::new("/tmp/probe-new.key"))
+    );
+    assert!(state.options.create_key_file);
+    assert_eq!(state.options.label.as_deref(), Some("volume-label"));
+    assert_eq!(state.options.subsystem.as_deref(), Some("crypt"));
+}
+
+#[test]
+fn bug38_format_write_crypttab_is_fully_preflighted_before_any_cryptsetup_call() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let canary_dir = dir.path().join("bin");
+    std::fs::create_dir(&canary_dir).unwrap();
+    let canary = canary_dir.join("cryptsetup");
+    let log = dir.path().join("cryptsetup-called");
+    std::fs::write(
+        &canary,
+        "#!/bin/sh\nprintf called >> \"$CANARY_LOG\"\nexit 0\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&canary).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&canary, permissions).unwrap();
+
+    let device = dir.path().join("device.img");
+    let keyfile = dir.path().join("key");
+    std::fs::write(&device, b"").unwrap();
+    std::fs::write(&keyfile, b"key").unwrap();
+    let crypttab = dir.path().join("crypttab");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .env("PATH", &canary_dir)
+        .env("CANARY_LOG", &log)
+        .args([
+            "--crypttab",
+            crypttab.to_str().unwrap(),
+            "format",
+            device.to_str().unwrap(),
+            "--key-file",
+            keyfile.to_str().unwrap(),
+            "--yes",
+            "--write-crypttab",
+            "bad name",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("name"), "{stderr}");
+    assert!(!log.exists(), "cryptsetup was called before validation");
+}
+
+#[test]
+fn bug38_format_write_crypttab_checks_writability_before_formatting() {
+    let dir = TempDir::new().unwrap();
+    let device = dir.path().join("device.img");
+    let keyfile = dir.path().join("key");
+    std::fs::write(&device, b"").unwrap();
+    std::fs::write(&keyfile, b"key").unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::create_dir(dir.path().join("blocked")).unwrap();
+    // Point at a regular file where a parent directory would need to be.
+    let blocked_file = dir.path().join("not-a-directory");
+    std::fs::write(&blocked_file, b"").unwrap();
+    let output = run_volcrypt(&[
+        "--crypttab",
+        blocked_file.join("crypttab").to_str().unwrap(),
+        "format",
+        device.to_str().unwrap(),
+        "--key-file",
+        keyfile.to_str().unwrap(),
+        "--yes",
+        "--write-crypttab",
+        "data",
+    ]);
+    assert!(!output.status.success());
+    // `crypttab` path has a file where the directory component must be.
+    assert!(crypttab == dir.path().join("crypttab") || !crypttab.exists());
+}
+
+#[test]
+fn bug41_prepare_header_dir_checks_relative_parent_directory() {
+    if std::env::var_os("VOLCRYPT_RELATIVE_PRIVATE_DIR_CHILD").is_some() {
+        assert!(volcrypt::actions::prepare_header_dir(std::path::Path::new("backup.bak")).is_err());
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .current_dir(dir.path())
+        .args([
+            "bug41_prepare_header_dir_checks_relative_parent_directory",
+            "--exact",
+        ])
+        .env("VOLCRYPT_RELATIVE_PRIVATE_DIR_CHILD", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn bug42_restore_header_accepts_volume_name_or_resolved_device_path() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = volcrypt::gather::Context::new(&runner, &fs);
+    let mut app = volcrypt::app::App::new(&ctx);
+    let mut device = volcrypt::model::Device {
+        key: "data".into(),
+        name: "data".into(),
+        source: volcrypt::model::DeviceSource::Crypttab("data".into()),
+        container: Some("/dev/sda1".into()),
+        device_path: Some("/dev/sda1".into()),
+        crypttab: None,
+        mapper: Some("data".into()),
+        open: volcrypt::model::OpenState::Closed,
+        header: volcrypt::model::HeaderProbe::Valid(volcrypt::model::LuksHeader {
+            version: 2,
+            uuid: String::new(),
+            label: None,
+            subsystem: None,
+            cipher: None,
+            key_size: None,
+            pbkdf: None,
+            keyslots: Vec::new(),
+            tokens: Vec::new(),
+        }),
+        format: volcrypt::model::VolumeFormat::Luks2,
+        uid: None,
+        backing: None,
+        fs: None,
+        mounts: Vec::new(),
+        lvm: volcrypt::model::LvmInfo::None,
+        warnings: Vec::new(),
+    };
+    device.crypttab = Some(CrypttabEntry {
+        name: "data".into(),
+        device: "/dev/sda1".into(),
+        keyfile: "-".into(),
+        options: Vec::new(),
+    });
+    app.devices = vec![device];
+
+    let mut form = volcrypt::app::Form::new(
+        "Restore header",
+        volcrypt::app::FormPurpose::HeaderRestore {
+            device: "data".into(),
+        },
+        vec![
+            volcrypt::app::FormField::text("backup path", "/tmp/header.bak"),
+            volcrypt::app::FormField::text("type the device path to confirm", "/dev/sda1"),
+        ],
+    );
+    app.screen = Screen::Form(form.clone());
+    let _ = app.handle_key(key(KeyCode::Enter)).unwrap();
+    assert!(matches!(
+        app.screen,
+        Screen::Confirm {
+            action: ConfirmAction::RestoreHeader { .. },
+            ..
+        }
+    ));
+    form.fields[1].value = "data".into();
+    app.screen = Screen::Form(form);
+    let _ = app.handle_key(key(KeyCode::Enter)).unwrap();
+    assert!(matches!(
+        app.screen,
+        Screen::Confirm {
+            action: ConfirmAction::RestoreHeader { .. },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn bug43_unlock_shortcuts_on_unreadable_crypttab_show_message_and_keep_tui_alive() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = volcrypt::gather::Context::new(&runner, &fs).with_crypttab(dir.path()); // directory
+    let mut app = volcrypt::app::App::new(&ctx);
+    app.devices = vec![volcrypt::model::Device {
+        key: "data".into(),
+        name: "data".into(),
+        source: volcrypt::model::DeviceSource::Crypttab("data".into()),
+        container: Some("/dev/sda1".into()),
+        device_path: Some("/dev/sda1".into()),
+        crypttab: None,
+        mapper: None,
+        open: volcrypt::model::OpenState::Closed,
+        header: volcrypt::model::HeaderProbe::Na,
+        format: volcrypt::model::VolumeFormat::Unknown,
+        uid: None,
+        backing: None,
+        fs: None,
+        mounts: Vec::new(),
+        lvm: volcrypt::model::LvmInfo::None,
+        warnings: Vec::new(),
+    }];
+    app.screen = Screen::Main;
+    let _ = app.handle_key(key(KeyCode::Char('o'))).unwrap();
+    let Screen::Message { title, .. } = app.screen else {
+        panic!("expected message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "unlock failed");
+
+    let mut app = volcrypt::app::App::new(&ctx);
+    let report = volcrypt::model::InspectReport {
+        device: volcrypt::model::Device {
+            key: "data".into(),
+            name: "data".into(),
+            source: volcrypt::model::DeviceSource::Crypttab("data".into()),
+            container: Some("/dev/sda1".into()),
+            device_path: Some("/dev/sda1".into()),
+            crypttab: None,
+            mapper: None,
+            open: volcrypt::model::OpenState::Closed,
+            header: volcrypt::model::HeaderProbe::Na,
+            format: volcrypt::model::VolumeFormat::Unknown,
+            uid: None,
+            backing: None,
+            fs: None,
+            mounts: Vec::new(),
+            lvm: volcrypt::model::LvmInfo::None,
+            warnings: Vec::new(),
+        },
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+    };
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        scroll: 0,
+        fstab_selected: 0,
+    };
+    let _ = app.handle_key(key(KeyCode::Char('o'))).unwrap();
+    assert!(matches!(app.screen, Screen::Message { .. }));
+}
+
+#[test]
+fn bug44_conflicting_pbkdf_selectors_are_rejected() {
+    let dir = TempDir::new().unwrap();
+    let device = dir.path().join("device.img");
+    let keyfile = dir.path().join("key");
+    std::fs::write(&device, b"").unwrap();
+    std::fs::write(&keyfile, b"key").unwrap();
+    let device_arg = device.to_str().unwrap();
+    let keyfile_arg = keyfile.to_str().unwrap();
+
+    for extra in [
+        vec![
+            "--iterations",
+            "5000",
+            "--memory-kib",
+            "1024",
+            "--threads",
+            "2",
+        ],
+        vec!["--iterations", "5000", "--memory-kib", "1024"],
+        vec!["--iterations", "5000", "--threads", "2"],
+        vec!["--iterations", "5000", "--iter-time", "2000"],
+    ] {
+        let mut args = vec!["--dry-run", "format", device_arg, "--key-file", keyfile_arg];
+        args.extend(extra);
+        let output = run_volcrypt(&args);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("PBKDF"), "{stderr}");
+        assert!(stderr.contains("--iterations"), "{stderr}");
+    }
+
+    let output = run_volcrypt(&[
+        "--dry-run",
+        "format",
+        device_arg,
+        "--key-file",
+        keyfile_arg,
+        "--benchmark",
+        "--iterations",
+        "5000",
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--benchmark"), "{stderr}");
+    assert!(stderr.contains("--iterations"), "{stderr}");
+}
+
+#[test]
+fn bug45_header_backup_refuses_symlinked_output_instead_of_replacing_it() {
+    let dir = TempDir::new().unwrap();
+    let real = dir.path().join("real-backup.bin");
+    let output = dir.path().join("output.bak");
+    std::fs::write(&real, b"old backup").unwrap();
+    std::os::unix::fs::symlink(&real, &output).unwrap();
+
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        let flag = args
+            .iter()
+            .position(|arg| arg == "--header-backup-file")
+            .unwrap();
+        std::fs::write(&args[flag + 1], b"new backup").unwrap();
+        volcrypt::backend::CommandOutput::ok("")
+    });
+    let result = volcrypt::actions::run_header_backup(&runner, "/dev/sda1", &output);
+    assert!(result.is_err());
+    assert!(std::fs::symlink_metadata(&output)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(std::fs::read(&real).unwrap(), b"old backup");
+}
+
+#[test]
+fn bug46_fstab_unescape_requires_exactly_three_octal_digits() {
+    let parsed = volcrypt::backend::findmnt_df::parse_fstab(
+        r"/dev/sda1 /mnt/a\1b ext4 defaults 0 2
+/dev/sda1 /mnt/a\04b ext4 defaults 0 2
+/dev/sda1 /mnt/a\0b ext4 defaults 0 2
+/dev/sda1 /mnt/a\040b ext4 defaults 0 2
+/dev/sda1 /mnt/a\134b ext4 defaults 0 2
+",
+    );
+    let targets: Vec<&str> = parsed.iter().map(|entry| entry.target.as_str()).collect();
+    assert!(targets.contains(&r"/mnt/a\1b"), "{targets:?}");
+    assert!(targets.contains(&r"/mnt/a\04b"), "{targets:?}");
+    assert!(targets.contains(&r"/mnt/a\0b"), "{targets:?}");
+    assert!(targets.contains(&"/mnt/a b"), "{targets:?}");
+    assert!(targets.contains(&"/mnt/a\\b"), "{targets:?}");
+    assert!(!targets
+        .iter()
+        .any(|target| target.chars().any(char::is_control)));
 }

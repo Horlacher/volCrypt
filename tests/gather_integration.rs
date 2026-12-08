@@ -575,3 +575,25 @@ fn scenario_uuid_without_by_uuid_symlink_resolves_and_does_not_duplicate() {
     assert!(devices[0].container.as_deref() == Some("/dev/sda1"));
     assert_ne!(devices[0].header, HeaderProbe::Na);
 }
+
+#[test]
+fn crypttab_volume_open_under_different_mapper_name_shows_actual_open_mapping() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "data\t/dev/sda1\t-\tluks\n".into();
+    fx.block = vec!["/dev/sda1".into()];
+    fx.luks = HashMap::from([("/dev/sda1".to_string(), "DATA".to_string())]);
+    fx.open = vec!["luks-abc".into()];
+    fx.status = HashMap::from([("luks-abc".to_string(), "/dev/sda1".to_string())]);
+    fx.mounts
+        .insert("/dev/mapper/luks-abc".into(), vec!["/mnt/data".into()]);
+    let (_dir, crypttab, runner, fs) = fx.build();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    let devices = volcrypt::gather::gather_devices(&ctx).unwrap();
+    let data = row(&devices, "data");
+    assert_eq!(devices.len(), 1, "{devices:#?}");
+    assert_eq!(data.open, OpenState::Opened);
+    assert_eq!(data.mapper.as_deref(), Some("luks-abc"));
+    assert_eq!(data.mounts.len(), 1);
+    assert_eq!(data.mounts[0].source, "/dev/mapper/luks-abc");
+    assert_eq!(data.mounts[0].target, "/mnt/data");
+}
