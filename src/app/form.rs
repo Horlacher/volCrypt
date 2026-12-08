@@ -1,5 +1,10 @@
+use std::path::PathBuf;
+
 use super::FormatState;
+use crate::actions::{FormatPbkdf, SecretFile};
+use crate::benchmark;
 use crate::picker::{Browse, Picker};
+use anyhow::bail;
 
 #[derive(Clone)]
 pub struct FormField {
@@ -217,4 +222,419 @@ pub fn parse_options_strict(raw: &str) -> Result<Vec<String>, String> {
         options.push(token.to_string());
     }
     Ok(options)
+}
+
+pub const SOURCE_PASSPHRASE: &str = "passphrase";
+pub const SOURCE_KEY_FILE: &str = "key file";
+pub const CREATE_KEYFILE_LABEL: &str = "create keyfile";
+pub const CREATE_KEYFILE_NO: &str = "no";
+pub const CREATE_KEYFILE_YES: &str = "yes";
+pub const VOLUME_KEYS_DIR: &str = "/etc/volume-keys";
+
+pub fn field_len(form: &Form) -> usize {
+    form.fields
+        .get(form.focus)
+        .map(|field| field.value.chars().count())
+        .unwrap_or(0)
+}
+
+pub fn edit_field(form: &mut Form, edit: impl FnOnce(&mut Vec<char>, &mut usize)) {
+    let focus = form.focus;
+    let mut cursor = form.cursor;
+    if let Some(field) = form.fields.get_mut(focus) {
+        let mut chars: Vec<char> = field.value.chars().collect();
+        cursor = cursor.min(chars.len());
+        edit(&mut chars, &mut cursor);
+        field.value = chars.into_iter().collect();
+    }
+    form.cursor = cursor;
+}
+
+pub fn crypttab_create_keyfile_field() -> FormField {
+    FormField::choice(
+        CREATE_KEYFILE_LABEL,
+        vec![CREATE_KEYFILE_NO.into(), CREATE_KEYFILE_YES.into()],
+        0,
+    )
+}
+
+pub fn safe_keyfile_stem(name: &str) -> String {
+    let stem: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if stem.is_empty() || stem == "." || stem == ".." {
+        "volume".into()
+    } else {
+        stem
+    }
+}
+
+pub fn crypttab_name_from_label(label: &str) -> Option<String> {
+    let mut name = String::new();
+    let mut last_dash = false;
+    for ch in label.chars() {
+        let mapped = if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' {
+            ch
+        } else {
+            '-'
+        };
+        if mapped == '-' {
+            if last_dash {
+                continue;
+            }
+            last_dash = true;
+        } else {
+            last_dash = false;
+        }
+        name.push(mapped);
+    }
+    let mut capped: String = name.trim_matches('-').chars().take(64).collect();
+    while capped.ends_with('-') {
+        capped.pop();
+    }
+    (!capped.is_empty()).then_some(capped)
+}
+
+pub fn unique_crypttab_name(base: &str, used: impl Fn(&str) -> bool) -> String {
+    if !used(base) {
+        return base.to_string();
+    }
+    for suffix in 2..1000 {
+        let candidate = format!("{base}-{suffix}");
+        if !used(&candidate) {
+            return candidate;
+        }
+    }
+    base.to_string()
+}
+
+pub fn generated_keyfile_path(name: &str) -> PathBuf {
+    PathBuf::from(VOLUME_KEYS_DIR).join(format!("{}.key", safe_keyfile_stem(name)))
+}
+
+pub fn available_generated_keyfile_path(name: &str) -> PathBuf {
+    let first = generated_keyfile_path(name);
+    if !first.exists() {
+        return first;
+    }
+    let dir = PathBuf::from(VOLUME_KEYS_DIR);
+    let stem = safe_keyfile_stem(name);
+    for number in 1..1000 {
+        let candidate = dir.join(format!("{stem}-{number}.key"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    first
+}
+
+pub fn keyfile_disabled(value: &str) -> bool {
+    let value = value.trim();
+    value.is_empty() || value == "-" || value == "none" || value == "NONE"
+}
+
+pub fn source_choice(label: impl Into<String>, selected: &str) -> FormField {
+    let choices = vec![SOURCE_PASSPHRASE.to_string(), SOURCE_KEY_FILE.to_string()];
+    let idx = if selected == SOURCE_KEY_FILE { 1 } else { 0 };
+    FormField::choice(label, choices, idx)
+}
+
+pub fn is_key_file_source(value: &str) -> bool {
+    value == SOURCE_KEY_FILE
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn push_source_fields(
+    fields: &mut Vec<FormField>,
+    source_label: &str,
+    source: &str,
+    pass_label: &str,
+    file_label: &str,
+    file_browse: Browse,
+    include_repeat: bool,
+    repeat_label: &str,
+) {
+    fields.push(source_choice(source_label, source));
+    if is_key_file_source(source) {
+        fields.push(FormField::text(file_label, "").with_browse(file_browse));
+    } else {
+        fields.push(FormField::secret(pass_label));
+        if include_repeat {
+            fields.push(FormField::secret(repeat_label));
+        }
+    }
+}
+
+pub fn preserved_value(old: &[FormField], label: &str) -> Option<String> {
+    old.iter()
+        .find(|field| field.label == label)
+        .map(|field| field.value.clone())
+}
+
+pub fn preserve_fields(new_fields: &mut [FormField], old_fields: &[FormField]) {
+    for field in new_fields.iter_mut() {
+        if let Some(value) = preserved_value(old_fields, &field.label) {
+            // For choice fields, only keep if still a valid choice.
+            if let Some(choices) = &field.choices {
+                if choices.iter().any(|choice| choice == &value) {
+                    field.value = value;
+                }
+            } else {
+                field.value = value;
+            }
+        }
+    }
+}
+
+pub fn sync_key_form(form: &mut Form) {
+    let old = form.fields.clone();
+    let mut fields: Vec<FormField> = Vec::new();
+    let crypttab_create_keyfile = old
+        .iter()
+        .find(|field| field.label == CREATE_KEYFILE_LABEL)
+        .is_some_and(|field| field.value == CREATE_KEYFILE_YES);
+    match &form.purpose {
+        FormPurpose::Unlock { .. } => {
+            let source = old
+                .iter()
+                .find(|field| field.label == "source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            push_source_fields(
+                &mut fields,
+                "source",
+                source,
+                "passphrase",
+                "key file path",
+                Browse::OpenFile,
+                false,
+                "",
+            );
+        }
+        FormPurpose::AddKey { .. } => {
+            let existing_source = old
+                .iter()
+                .find(|field| field.label == "existing source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_KEY_FILE);
+            let new_source = old
+                .iter()
+                .find(|field| field.label == "new source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            push_source_fields(
+                &mut fields,
+                "existing source",
+                existing_source,
+                "existing passphrase",
+                "existing key file path",
+                Browse::OpenFile,
+                false,
+                "",
+            );
+            push_source_fields(
+                &mut fields,
+                "new source",
+                new_source,
+                "new passphrase",
+                "new key file path",
+                Browse::SaveFile,
+                true,
+                "repeat new passphrase",
+            );
+            let slot = preserved_value(&old, "slot (empty = next)").unwrap_or_default();
+            fields.push(FormField::text("slot (empty = next)", slot));
+        }
+        FormPurpose::RemoveKey { .. } => {
+            let source = old
+                .iter()
+                .find(|field| field.label == "source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            push_source_fields(
+                &mut fields,
+                "source",
+                source,
+                "passphrase",
+                "key file path",
+                Browse::OpenFile,
+                false,
+                "",
+            );
+        }
+        FormPurpose::ChangeKey { .. } => {
+            let current_source = old
+                .iter()
+                .find(|field| field.label == "current source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            let new_source = old
+                .iter()
+                .find(|field| field.label == "new source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            push_source_fields(
+                &mut fields,
+                "current source",
+                current_source,
+                "current passphrase",
+                "current key file path",
+                Browse::OpenFile,
+                false,
+                "",
+            );
+            push_source_fields(
+                &mut fields,
+                "new source",
+                new_source,
+                "new passphrase",
+                "new key file path",
+                Browse::SaveFile,
+                true,
+                "repeat new passphrase",
+            );
+            let slot = preserved_value(&old, "slot (empty = auto)").unwrap_or_default();
+            fields.push(FormField::text("slot (empty = auto)", slot));
+        }
+        FormPurpose::TestKey { .. } => {
+            let source = old
+                .iter()
+                .find(|field| field.label == "source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            push_source_fields(
+                &mut fields,
+                "source",
+                source,
+                "passphrase",
+                "key file path",
+                Browse::OpenFile,
+                false,
+                "",
+            );
+        }
+        FormPurpose::CrypttabEntry { .. } => {
+            fields.push(FormField::text(
+                "name",
+                preserved_value(&old, "name").unwrap_or_default(),
+            ));
+            fields.push(FormField::text(
+                "device",
+                preserved_value(&old, "device").unwrap_or_default(),
+            ));
+            fields.push(crypttab_create_keyfile_field());
+            fields.push(
+                FormField::text(
+                    "key file",
+                    preserved_value(&old, "key file").unwrap_or_else(|| "-".into()),
+                )
+                .with_browse(Browse::OpenFile),
+            );
+            fields.push(FormField::text(
+                "options",
+                preserved_value(&old, "options").unwrap_or_default(),
+            ));
+            if crypttab_create_keyfile {
+                let existing_source = preserved_value(&old, "existing source")
+                    .unwrap_or_else(|| SOURCE_PASSPHRASE.to_string());
+                push_source_fields(
+                    &mut fields,
+                    "existing source",
+                    &existing_source,
+                    "existing passphrase",
+                    "existing key file path",
+                    Browse::OpenFile,
+                    false,
+                    "",
+                );
+            }
+        }
+        _ => return,
+    }
+    preserve_fields(&mut fields, &old);
+    // Keep focus on a field with the same label if possible; otherwise clamp.
+    let focused_label = old.get(form.focus).map(|field| field.label.clone());
+    form.fields = fields;
+    if matches!(&form.purpose, FormPurpose::CrypttabEntry { .. }) && crypttab_create_keyfile {
+        let name = form
+            .fields
+            .iter()
+            .find(|field| field.label == "name")
+            .map(|field| field.value.clone())
+            .unwrap_or_default();
+        if let Some(field) = form
+            .fields
+            .iter_mut()
+            .find(|field| field.label == "key file")
+        {
+            field.value = available_generated_keyfile_path(&name)
+                .to_string_lossy()
+                .into_owned();
+        }
+    }
+    if let Some(label) = focused_label {
+        if let Some(index) = form.fields.iter().position(|field| field.label == label) {
+            form.focus = index;
+        } else {
+            form.focus = form.focus.min(form.fields.len().saturating_sub(1));
+        }
+    } else {
+        form.focus = 0;
+    }
+    form.cursor = form
+        .fields
+        .get(form.focus)
+        .map(|field| field.value.chars().count())
+        .unwrap_or(0);
+}
+
+pub fn validate_new_passphrase(new: &str, repeat: &str) -> Result<(), &'static str> {
+    if new.is_empty() {
+        return Err("new passphrase must not be empty");
+    }
+    if new != repeat {
+        return Err("new passphrase and repeat do not match");
+    }
+    Ok(())
+}
+
+pub fn secret_from_input(input: &str) -> anyhow::Result<SecretFile> {
+    if input.is_empty() {
+        bail!("secret must not be empty");
+    }
+    SecretFile::create(input.as_bytes())
+}
+
+pub fn apply_recommendation(
+    state: &mut FormatState,
+    recommendation: Option<benchmark::Recommendation>,
+) {
+    match &recommendation {
+        Some(benchmark::Recommendation::Argon2id {
+            memory_kib,
+            threads,
+            estimated_secs,
+            ..
+        }) => {
+            state.options.pbkdf = FormatPbkdf::Argon2id {
+                memory_kib: *memory_kib,
+                iter_time_ms: (*estimated_secs).max(1) * 1000,
+                threads: *threads,
+            };
+        }
+        Some(benchmark::Recommendation::Pbkdf2 { iterations, .. }) => {
+            state.options.pbkdf = FormatPbkdf::Pbkdf2 {
+                iterations: *iterations,
+            };
+        }
+        None => {}
+    }
 }
