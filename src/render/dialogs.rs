@@ -462,6 +462,11 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
         )),
         Line::from(format!(" pbkdf: {:?}", state.options.pbkdf)),
         Line::from(format!(" device: {}", state.options.device)),
+        Line::from(format!(
+            " label: {}   subsystem: {}",
+            state.options.label.as_deref().unwrap_or("(none)"),
+            state.options.subsystem.as_deref().unwrap_or("(none)")
+        )),
         Line::from(""),
         Line::from(Span::styled(" partitions:", colored(app, Color::DarkGray))),
     ];
@@ -519,7 +524,7 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        " ↑↓ partition · 1 LUKS1 · 2 LUKS2 · b benchmark · K keyfile · m memory · t time · i iterations · Enter confirm · Esc cancel",
+        " ↑↓ partition · 1 LUKS1 · 2 LUKS2 · b benchmark · K keyfile · L label · m memory · t time · i iterations · Enter confirm · Esc cancel",
         colored(app, Color::DarkGray),
     )));
     frame.render_widget(
@@ -620,6 +625,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("K", "manage keys"),
             ("p", "change key"),
             ("b", "backup header"),
+            ("L", "edit label/subsystem"),
         ],
     ),
     (

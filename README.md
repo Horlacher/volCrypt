@@ -14,8 +14,8 @@ keys, or edit the table — without retyping device paths every time.
 
 - **TUI** (no arguments): merged crypttab + disk-scan table, inspect panel,
   unlock/lock, key-slot management, passphrase change, header backup/restore,
-  crypttab editor, format wizard with benchmark-based PBKDF recommendation,
-  settings.
+  LUKS2 label/subsystem editing, crypttab editor, format wizard with
+  benchmark-based PBKDF recommendation, settings.
 - **Multiple cryptsetup formats**: LUKS1/LUKS2 are fully supported, and
   BitLocker (`bitlk`), TrueCrypt/VeraCrypt (`tcrypt`) and plain volumes can be
   detected and opened when crypttab (or `--type`) says what they are. Header
@@ -23,7 +23,8 @@ keys, or edit the table — without retyping device paths every time.
   passphrase.
 - **Scriptable CLI**: `list`, `status`, `inspect`, `open`, `close`, `add-key`,
   `remove-key`, `change-key`, `backup-header`, `restore-header`, `crypttab`,
-  `format`, `benchmark`, `completions`; `--json`, `--dry-run`, `--crypttab`.
+  `label`, `format`, `benchmark`, `completions`; `--json`, `--dry-run`,
+  `--crypttab`.
 - **Safety first**: mutating commands are previewed with `--dry-run`; key add is
   verify → add → verify; remove/wipe/restore require explicit confirmation;
   crypttab edits are backed up before saving.
@@ -78,6 +79,10 @@ sudo volcrypt backup-header cryptroot
 sudo volcrypt crypttab add data UUID=abcd none luks,discard
 sudo volcrypt crypttab remove data
 
+# LUKS2 label/subsystem (shown in the Name column when there is no mapping)
+sudo volcrypt label /dev/sda1 backup --subsystem cryptsetup
+sudo volcrypt --dry-run label backup --clear
+
 # benchmark-driven format plan (does not run without --yes)
 sudo volcrypt format /dev/sda1 --benchmark
 ```
@@ -97,6 +102,7 @@ for chroots and tests.
 | `K` | key slots |
 | `p` | change passphrase |
 | `b` | header backup |
+| `L` | edit LUKS2 label/subsystem |
 | `c` | crypttab editor |
 | `f` | format wizard |
 | `/` | filter |

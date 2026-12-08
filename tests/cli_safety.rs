@@ -230,3 +230,33 @@ fn action_json_is_machine_readable() {
     assert_eq!(value["executed"], false);
     assert!(value["args"][0] == "luksOpen");
 }
+
+#[test]
+fn label_refuses_non_luks2_devices() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"not a luks header").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args(["--dry-run", "label", device.to_str().unwrap(), "backup"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("LUKS2"), "{stderr}");
+}
+
+#[test]
+fn label_clear_cannot_be_combined_with_a_label_argument() {
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--dry-run",
+            "label",
+            "/dev/does-not-exist",
+            "backup",
+            "--clear",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--clear"));
+}

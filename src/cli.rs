@@ -12,7 +12,7 @@ use crate::backend::{cryptsetup, findmnt_df, lsblk, CommandRunner, FsProbe};
 use crate::benchmark;
 use crate::crypttab::{self, CrypttabDocument};
 use crate::gather::{self, default_crypttab_path, Context};
-use crate::model::{Device, InspectReport, OpenState, Severity, WarningIndicator};
+use crate::model::{Device, HeaderProbe, InspectReport, OpenState, Severity, WarningIndicator};
 use crate::testkit::RealFs;
 
 #[derive(Debug, Parser)]
@@ -127,6 +127,19 @@ pub enum Command {
         #[command(subcommand)]
         command: CrypttabCommand,
     },
+    /// Show or edit the LUKS2 label/subsystem.
+    Label {
+        /// Mapping name, device path, or UUID=/LABEL= specifier.
+        target: String,
+        /// New label (omit to leave it unchanged).
+        label: Option<String>,
+        /// New subsystem; an empty string clears it.
+        #[arg(long)]
+        subsystem: Option<String>,
+        /// Clear the label (equivalent to an empty label argument).
+        #[arg(long)]
+        clear: bool,
+    },
     /// Format a device as LUKS (destructive).
     Format {
         device: String,
@@ -136,6 +149,12 @@ pub enum Command {
         cipher: Option<String>,
         #[arg(long)]
         key_size: Option<u32>,
+        /// LUKS2 header label.
+        #[arg(long)]
+        label: Option<String>,
+        /// LUKS2 header subsystem.
+        #[arg(long)]
+        subsystem: Option<String>,
         /// Run `cryptsetup benchmark` and recommend PBKDF parameters.
         #[arg(long)]
         benchmark: bool,
@@ -440,11 +459,88 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::Crypttab { command } => run_crypttab(ctx, command, cli)?,
+        Command::Label {
+            target,
+            label,
+            subsystem,
+            clear,
+        } => {
+            if *clear && label.is_some() {
+                bail!("--clear cannot be combined with a label argument");
+            }
+            let device = actions::resolve_target_device(ctx, target)?;
+            let header = match cryptsetup::probe_header(ctx.runner, ctx.fs, &device) {
+                HeaderProbe::Valid(header) if header.version == 2 => header,
+                _ => bail!(
+                    "'{device}' is not a LUKS2 volume; label/subsystem are only supported on LUKS2"
+                ),
+            };
+            let current_label = header.label.clone();
+            let current_subsystem = header.subsystem.clone();
+            let requested_label = if *clear {
+                Some(String::new())
+            } else {
+                label.clone()
+            };
+            let requested_subsystem = subsystem.clone();
+            if requested_label.is_none() && requested_subsystem.is_none() {
+                bail!("nothing to change: pass a label, --subsystem, or --clear");
+            }
+            for (kind, value) in [
+                ("label", requested_label.as_deref()),
+                ("subsystem", requested_subsystem.as_deref()),
+            ] {
+                if let Some(value) = value {
+                    actions::validate_label_value(kind, value)
+                        .map_err(|err| anyhow::anyhow!(err))?;
+                }
+            }
+            let change = actions::LabelChange::new(
+                requested_label.as_deref(),
+                requested_subsystem.as_deref(),
+            )
+            .only_changed(current_label.as_deref(), current_subsystem.as_deref());
+            if change.is_empty() {
+                bail!("nothing to change: the requested values already match");
+            }
+            let plan = actions::label_plan(&device, &change)?;
+            if !cli.json {
+                if let Some(label) = &change.label {
+                    println!(
+                        "label: {} -> {}",
+                        metadata_text(current_label.as_deref()),
+                        metadata_text(Some(label))
+                    );
+                }
+                if let Some(subsystem) = &change.subsystem {
+                    println!(
+                        "subsystem: {} -> {}",
+                        metadata_text(current_subsystem.as_deref()),
+                        metadata_text(Some(subsystem))
+                    );
+                }
+                if change.label.is_some() {
+                    if let Some(old_label) =
+                        current_label.as_deref().filter(|label| !label.is_empty())
+                    {
+                        for reference in actions::label_references(ctx, old_label) {
+                            eprintln!("warning: {reference}");
+                        }
+                    }
+                    eprintln!(
+                        "warning: /dev/disk/by-label consumers may stop resolving after this change"
+                    );
+                }
+            }
+            execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
+        }
         Command::Format {
             device,
             luks1,
             cipher,
             key_size,
+            label,
+            subsystem,
             benchmark: run_benchmark,
             target_seconds,
             memory_kib,
@@ -465,7 +561,21 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             if *luks1 && (memory_kib.is_some() || iter_time.is_some() || threads.is_some()) {
                 bail!("LUKS1 only supports PBKDF2; use --iterations instead");
             }
+            if *luks1 && (label.is_some() || subsystem.is_some()) {
+                bail!("--label/--subsystem are only supported on LUKS2");
+            }
+            for (kind, value) in [
+                ("label", label.as_deref()),
+                ("subsystem", subsystem.as_deref()),
+            ] {
+                if let Some(value) = value {
+                    actions::validate_label_value(kind, value)
+                        .map_err(|err| anyhow::anyhow!(err))?;
+                }
+            }
             let mut options = FormatOptions::defaults(device.clone(), version);
+            options.label = label.clone();
+            options.subsystem = subsystem.clone();
             if let Some(cipher) = cipher {
                 options.cipher = cipher.clone();
             }
@@ -991,8 +1101,8 @@ pub fn render_device_table(devices: &[Device], color: bool, total_width: usize) 
 
     let mut sorted = devices.to_vec();
     sorted.sort_by(|left, right| {
-        left.name
-            .cmp(&right.name)
+        left.display_name()
+            .cmp(right.display_name())
             .then_with(|| left.key.cmp(&right.key))
     });
     let uuid_peers: Vec<&str> = sorted
@@ -1002,9 +1112,10 @@ pub fn render_device_table(devices: &[Device], color: bool, total_width: usize) 
         .collect();
 
     for device in &sorted {
-        let name_raw = truncate_end(&device.name, name_width);
+        let display_name = device.display_name();
+        let name_raw = truncate_end(display_name, name_width);
         let name_cell = pad_right(&name_raw, name_width);
-        let name_cell = if device.name == "-" {
+        let name_cell = if display_name == "-" {
             paint(color, GREY, &name_cell)
         } else {
             name_cell
@@ -1087,6 +1198,13 @@ fn terminal_width() -> usize {
         .ok()
         .filter(|width| *width > 0)
         .unwrap_or(100)
+}
+
+fn metadata_text(value: Option<&str>) -> &str {
+    match value {
+        Some(value) if !value.is_empty() => value,
+        _ => "(none)",
+    }
 }
 
 fn field(color: bool, label: &str, value: &str) -> String {
@@ -1249,14 +1367,20 @@ fn print_inspect(report: &InspectReport, color: bool) {
                     )
                 )
             );
-            println!(
-                "{}",
-                field(
-                    color,
-                    "Label",
-                    header.label.as_deref().unwrap_or("(no label)")
-                )
-            );
+            if header.version == 2 {
+                println!(
+                    "{}",
+                    field(color, "Label", header.label.as_deref().unwrap_or("(none)"))
+                );
+                println!(
+                    "{}",
+                    field(
+                        color,
+                        "Subsystem",
+                        header.subsystem.as_deref().unwrap_or("(none)")
+                    )
+                );
+            }
         }
         crate::model::HeaderProbe::Bitlk(header) => {
             println!("{}", field(color, "Header", &paint(color, GREEN, "BITLK")));
