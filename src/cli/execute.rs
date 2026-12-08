@@ -1,0 +1,181 @@
+//! Execution and JSON rendering for CLI commands.
+
+use anyhow::{bail, Result};
+
+use crate::actions::{self, CommandPlan};
+use crate::backend::{CommandOutput, CommandRunner};
+
+pub(super) fn plan_value(
+    plan: &CommandPlan,
+    dry_run: bool,
+    output: Option<&CommandOutput>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "program": plan.program,
+        "args": plan.args,
+        "command": plan.shell_line(),
+        "note": plan.note,
+        "dry_run": dry_run,
+        "executed": output.is_some(),
+        "success": output.map(|output| output.success),
+        "stdout": output.map(|output| output.stdout.trim()),
+        "stderr": output.map(|output| output.stderr.trim()),
+    })
+}
+
+pub(super) fn execute_or_preview(
+    runner: &dyn CommandRunner,
+    plan: &CommandPlan,
+    dry_run: bool,
+    json: bool,
+) -> Result<()> {
+    if let Some(note) = &plan.note {
+        if !json {
+            for line in note.lines() {
+                eprintln!("{line}");
+            }
+        }
+    }
+    if dry_run {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&plan_value(plan, true, None))?
+            );
+        } else {
+            println!("{}", plan.shell_line());
+        }
+        return Ok(());
+    }
+    let output = plan.run(runner);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&plan_value(plan, false, Some(&output)))?
+        );
+        if !output.success {
+            bail!("command failed with status {:?}", output.code);
+        }
+        return Ok(());
+    }
+    println!("{}", plan.shell_line());
+    print_output(&output)
+}
+
+pub(super) fn steps_value(
+    steps: &[actions::PlanStep],
+    dry_run: bool,
+    results: Option<&[(String, CommandOutput)]>,
+) -> serde_json::Value {
+    let steps: Vec<serde_json::Value> = steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            let output = results
+                .and_then(|results| results.get(index))
+                .map(|(_, output)| output);
+            serde_json::json!({
+                "label": step.label,
+                "program": step.plan.program,
+                "args": step.plan.args,
+                "command": step.plan.shell_line(),
+                "dry_run": dry_run,
+                "executed": output.is_some(),
+                "success": output.map(|output| output.success),
+                "stdout": output.map(|output| output.stdout.trim()),
+                "stderr": output.map(|output| output.stderr.trim()),
+            })
+        })
+        .collect();
+    serde_json::json!({ "steps": steps })
+}
+
+pub(super) fn execute_steps_or_preview(
+    runner: &dyn CommandRunner,
+    steps: &[actions::PlanStep],
+    dry_run: bool,
+    json: bool,
+) -> Result<()> {
+    if dry_run {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&steps_value(steps, true, None))?
+            );
+        } else {
+            for step in steps {
+                println!("# {}", step.label);
+                println!("{}", step.plan.shell_line());
+            }
+        }
+        return Ok(());
+    }
+    let mut results: Vec<(String, CommandOutput)> = Vec::new();
+    for step in steps {
+        if !json {
+            println!("{}", step.plan.shell_line());
+        }
+        let output = step.plan.run(runner);
+        let ok = output.success;
+        if !json {
+            if !output.stdout.trim().is_empty() {
+                print!("{}", output.stdout);
+            }
+            if !output.stderr.trim().is_empty() {
+                eprint!("{}", output.stderr);
+            }
+        }
+        let stderr = output.stderr.trim().to_string();
+        let code = output.code;
+        let failed_label = step.label.clone();
+        results.push((step.label.clone(), output));
+        if !ok {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&steps_value(steps, false, Some(&results)))?
+                );
+            }
+            let completed: Vec<String> = results
+                .iter()
+                .filter(|(label, output)| output.success && label != &failed_label)
+                .map(|(label, _)| label.clone())
+                .collect();
+            let mut msg = if stderr.is_empty() {
+                format!("step '{failed_label}' failed (status {code:?})")
+            } else {
+                format!("step '{failed_label}' failed (status {code:?}): {stderr}")
+            };
+            if !completed.is_empty() {
+                msg.push_str(&format!(
+                    "\ncompleted steps before failure: {}",
+                    completed.join(", ")
+                ));
+                msg.push_str(
+                    "\nwarning: earlier steps may have changed the device; inspect before retrying",
+                );
+            }
+            bail!("{msg}");
+        }
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&steps_value(steps, false, Some(&results)))?
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn print_output(output: &CommandOutput) -> Result<()> {
+    if !output.stdout.trim().is_empty() {
+        print!("{}", output.stdout);
+    }
+    if !output.stderr.trim().is_empty() {
+        eprint!("{}", output.stderr);
+    }
+    if !output.success {
+        bail!("command failed with status {:?}", output.code);
+    }
+    Ok(())
+}

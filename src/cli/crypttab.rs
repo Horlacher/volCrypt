@@ -1,0 +1,120 @@
+//! `crypttab` subcommand and crypttab saving helpers.
+
+use std::path::PathBuf;
+
+use anyhow::{bail, Result};
+
+use crate::actions::FormatOptions;
+use crate::crypttab::{self, CrypttabDocument};
+use crate::gather::Context;
+
+use super::{Cli, CrypttabCommand};
+
+pub(super) fn run_crypttab(ctx: &Context<'_>, command: &CrypttabCommand, cli: &Cli) -> Result<()> {
+    let mut doc = if ctx.crypttab_path.exists() {
+        CrypttabDocument::read(&ctx.crypttab_path)?
+    } else {
+        CrypttabDocument::default()
+    };
+    match command {
+        CrypttabCommand::List => {
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&doc.entries())?);
+            } else {
+                for entry in doc.entries() {
+                    let options = if entry.options.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\t{}", entry.options.join(","))
+                    };
+                    println!(
+                        "{}\t{}\t{}{}",
+                        entry.name, entry.device, entry.keyfile, options
+                    );
+                }
+            }
+        }
+        CrypttabCommand::Add {
+            name,
+            device,
+            keyfile,
+            options,
+        } => {
+            doc.upsert(crate::model::CrypttabEntry {
+                name: name.clone(),
+                device: device.clone(),
+                keyfile: keyfile.clone(),
+                options: crypttab::parse_options(options),
+            });
+            save_crypttab(ctx, &doc, cli)?;
+        }
+        CrypttabCommand::Remove { name } => {
+            if !doc.remove(name) {
+                bail!("no entry named '{name}'");
+            }
+            save_crypttab(ctx, &doc, cli)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn write_format_crypttab(
+    ctx: &Context<'_>,
+    name: &str,
+    options: &FormatOptions,
+) -> Result<(Option<PathBuf>, serde_json::Value)> {
+    let mut doc = if ctx.crypttab_path.exists() {
+        CrypttabDocument::read(&ctx.crypttab_path)?
+    } else {
+        CrypttabDocument::default()
+    };
+    doc.upsert(crate::model::CrypttabEntry {
+        name: name.to_string(),
+        device: options.device.clone(),
+        keyfile: options
+            .key_file
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "-".into()),
+        options: vec!["luks".into()],
+    });
+    let backup = doc.save_with_backup(&ctx.crypttab_path)?;
+    let value = serde_json::json!({
+        "crypttab_entry": name,
+        "crypttab_path": ctx.crypttab_path,
+        "backup": backup,
+    });
+    Ok((backup, value))
+}
+
+pub(super) fn save_crypttab(ctx: &Context<'_>, doc: &CrypttabDocument, cli: &Cli) -> Result<()> {
+    if cli.dry_run {
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&doc.entries())?);
+        } else {
+            print!("{}", doc.serialize());
+        }
+        return Ok(());
+    }
+    let backup = doc.save_with_backup(&ctx.crypttab_path)?;
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "crypttab_path": ctx.crypttab_path,
+                "backup": backup,
+                "entries": doc.entries(),
+            }))?
+        );
+    } else {
+        if let Some(backup) = backup {
+            eprintln!(
+                "backed up {} -> {}",
+                ctx.crypttab_path.display(),
+                backup.display()
+            );
+        }
+        println!("updated {}", ctx.crypttab_path.display());
+    }
+    Ok(())
+}

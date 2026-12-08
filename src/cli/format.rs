@@ -1,0 +1,196 @@
+//! `format` subcommand.
+
+use std::path::PathBuf;
+
+use anyhow::{bail, Result};
+
+use crate::actions::{self, FormatOptions, FormatPbkdf, LuksVersion};
+use crate::gather::Context;
+
+use super::benchmark::{recommend_from_benchmark, run_benchmark_raw};
+use super::crypttab::write_format_crypttab;
+use super::execute::{execute_or_preview, plan_value};
+use super::open::read_passphrase;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_format(
+    ctx: &Context<'_>,
+    cli: &super::Cli,
+    device: &str,
+    luks1: &bool,
+    cipher: &Option<String>,
+    key_size: &Option<u32>,
+    label: &Option<String>,
+    subsystem: &Option<String>,
+    run_benchmark: &bool,
+    target_seconds: &f64,
+    memory_kib: &Option<u64>,
+    iter_time: &Option<u64>,
+    threads: &Option<u32>,
+    iterations: &Option<u64>,
+    key_file: &Option<PathBuf>,
+    passphrase_stdin: &bool,
+    create_keyfile: &Option<PathBuf>,
+    write_crypttab: &Option<String>,
+    yes: &bool,
+) -> Result<()> {
+    let version = if *luks1 {
+        LuksVersion::Luks1
+    } else {
+        LuksVersion::Luks2
+    };
+    if *luks1 && (memory_kib.is_some() || iter_time.is_some() || threads.is_some()) {
+        bail!("LUKS1 only supports PBKDF2; use --iterations instead");
+    }
+    if *luks1 && (label.is_some() || subsystem.is_some()) {
+        bail!("--label/--subsystem are only supported on LUKS2");
+    }
+    for (kind, value) in [
+        ("label", label.as_deref()),
+        ("subsystem", subsystem.as_deref()),
+    ] {
+        if let Some(value) = value {
+            actions::validate_label_value(kind, value).map_err(|err| anyhow::anyhow!(err))?;
+        }
+    }
+    let mut options = FormatOptions::defaults(device.to_string(), version);
+    options.label = label.clone();
+    options.subsystem = subsystem.clone();
+    if let Some(cipher) = cipher {
+        options.cipher = cipher.clone();
+    }
+    if let Some(key_size) = key_size {
+        options.key_size = *key_size;
+    }
+    if *passphrase_stdin && (key_file.is_some() || create_keyfile.is_some()) {
+        bail!("--passphrase-stdin cannot be combined with --key-file or --create-keyfile");
+    }
+    options.key_file = key_file.clone();
+    if let Some(path) = create_keyfile {
+        if cli.dry_run {
+            eprintln!("would create a random key file at {}", path.display());
+            options.key_file = Some(path.clone());
+        } else {
+            options.key_file = Some(actions::create_random_keyfile(path)?);
+        }
+    }
+    if !*passphrase_stdin && options.key_file.is_none() {
+        bail!("format requires a key source: pass --key-file, --create-keyfile, or --passphrase-stdin");
+    }
+    if *run_benchmark {
+        let bench = run_benchmark_raw(ctx.runner)?;
+        options.pbkdf = recommend_from_benchmark(
+            &bench,
+            version,
+            *target_seconds,
+            *memory_kib,
+            *iter_time,
+            *threads,
+        );
+    } else if let Some(iterations) = iterations {
+        options.pbkdf = FormatPbkdf::Pbkdf2 {
+            iterations: *iterations,
+        };
+    } else if memory_kib.is_some() || iter_time.is_some() || threads.is_some() {
+        options.pbkdf = FormatPbkdf::Argon2id {
+            memory_kib: memory_kib.unwrap_or(1_048_576),
+            iter_time_ms: iter_time.unwrap_or(2000),
+            threads: threads.unwrap_or(4),
+        };
+    }
+    let plan = if *passphrase_stdin {
+        let passphrase = if cli.dry_run {
+            Vec::new()
+        } else {
+            read_passphrase(true, "Volume passphrase: ")?
+        };
+        actions::format_plan_with_passphrase(&options, &passphrase)
+    } else {
+        actions::format_plan(&options)
+    };
+    let execute = *yes && !cli.dry_run;
+    if !cli.json {
+        println!("# format plan");
+    }
+    if cli.json {
+        let output = execute.then(|| plan.run(ctx.runner));
+        let plan_json = plan_value(&plan, !execute, output.as_ref());
+        let crypttab_json = match (&output, write_crypttab) {
+            (Some(output), Some(name)) if output.success => {
+                Some(write_format_crypttab(ctx, name, &options)?.1)
+            }
+            (None, Some(name)) if !execute => {
+                let entry = crate::model::CrypttabEntry {
+                    name: name.to_string(),
+                    device: options.device.clone(),
+                    keyfile: options
+                        .key_file
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "-".into()),
+                    options: vec!["luks".into()],
+                };
+                Some(serde_json::json!({
+                    "dry_run": true,
+                    "path": ctx.crypttab_path.display().to_string(),
+                    "would_backup": ctx.crypttab_path.exists(),
+                    "entry": entry,
+                }))
+            }
+            _ => None,
+        };
+        let value = match crypttab_json {
+            Some(crypttab) => serde_json::json!({
+                "plan": plan_json,
+                "crypttab": crypttab,
+            }),
+            None => plan_json,
+        };
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        if let Some(output) = &output {
+            if !output.success {
+                bail!("command failed with status {:?}", output.code);
+            }
+        }
+    } else {
+        execute_or_preview(ctx.runner, &plan, !execute, false)?;
+        if execute {
+            if let Some(name) = write_crypttab {
+                let (backup, _) = write_format_crypttab(ctx, name, &options)?;
+                if let Some(backup) = backup {
+                    eprintln!(
+                        "backed up {} -> {}",
+                        ctx.crypttab_path.display(),
+                        backup.display()
+                    );
+                }
+                println!("wrote crypttab entry '{name}'");
+            }
+        } else {
+            if let Some(name) = write_crypttab {
+                let entry = crate::model::CrypttabEntry {
+                    name: name.to_string(),
+                    device: options.device.clone(),
+                    keyfile: options
+                        .key_file
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "-".into()),
+                    options: vec!["luks".into()],
+                };
+                let mut preview_doc = crate::crypttab::CrypttabDocument::default();
+                preview_doc.upsert(entry);
+                println!("# crypttab (dry-run, not written)");
+                print!("{}", preview_doc.serialize());
+                if ctx.crypttab_path.exists() {
+                    println!(
+                        "# would back up {} before writing",
+                        ctx.crypttab_path.display()
+                    );
+                }
+            }
+            println!("(not executed; pass --yes to run)");
+        }
+    }
+    Ok(())
+}
