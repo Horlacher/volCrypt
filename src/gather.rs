@@ -200,25 +200,15 @@ pub fn gather_devices(ctx: &Context<'_>) -> Result<Vec<Device>> {
     gather_devices_workers(ctx, ctx.workers)
 }
 
-/// Like [`gather_devices`], with an explicit probe worker count.
-pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<Device>> {
-    let entries = ctx.entries()?;
-    let open_names = dmsetup::open_mappings(ctx.runner);
+/// Partition scan output plus per-partition probe results.
+struct PartitionProbeScan {
+    partition_sizes: HashMap<String, String>,
+    scanned: HashMap<String, (HeaderProbe, Option<String>)>,
+    scanned_order: Vec<(String, Option<String>)>,
+}
 
-    let mut bdev_to_mapper: HashMap<String, String> = HashMap::new();
-    for name in &open_names {
-        if let Some(device) = cryptsetup::status_device(ctx.runner, name) {
-            bdev_to_mapper.insert(device, name.clone());
-        }
-    }
-
-    let mut crypttab_entries: BTreeMap<String, String> = BTreeMap::new();
-    let mut device_paths: BTreeMap<String, String> = BTreeMap::new();
-    for entry in &entries {
-        crypttab_entries.insert(entry.name.clone(), entry.device.clone());
-        device_paths.insert(entry.name.clone(), entry.device.clone());
-    }
-
+/// Probe partitions for LUKS/BitLocker headers, preserving scan order.
+fn scan_probe_partitions(ctx: &Context<'_>, workers: usize) -> PartitionProbeScan {
     let partition_scan = lsblk::list_partitions_with_sizes(ctx.runner, ctx.fs);
     let parts = partition_scan.partitions;
     let partition_sizes = partition_scan.sizes;
@@ -237,6 +227,23 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
         scanned.insert(part, (header, uuid));
     }
 
+    PartitionProbeScan {
+        partition_sizes,
+        scanned,
+        scanned_order,
+    }
+}
+
+/// Merge scanned volumes into the crypttab/standalone device maps.
+fn merge_scanned(
+    ctx: &Context<'_>,
+    scanned: &HashMap<String, (HeaderProbe, Option<String>)>,
+    scanned_order: &[(String, Option<String>)],
+    bdev_to_mapper: &HashMap<String, String>,
+    open_names: &[String],
+    crypttab_entries: &mut BTreeMap<String, String>,
+    device_paths: &mut BTreeMap<String, String>,
+) {
     let crypttab_uuids: Vec<String> = crypttab_entries
         .values()
         .filter_map(|mapped_device| {
@@ -253,7 +260,7 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
         })
         .collect();
 
-    for (part, uuid) in &scanned_order {
+    for (part, uuid) in scanned_order {
         let uuid_value = uuid.clone().unwrap_or_else(|| "unknown".into());
         if crypttab_uuids.contains(&uuid_value) {
             continue;
@@ -278,6 +285,41 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
         crypttab_entries.insert(key.clone(), "-".to_string());
         device_paths.insert(key, part.clone());
     }
+}
+
+/// Like [`gather_devices`], with an explicit probe worker count.
+pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<Device>> {
+    let entries = ctx.entries()?;
+    let open_names = dmsetup::open_mappings(ctx.runner);
+
+    let mut bdev_to_mapper: HashMap<String, String> = HashMap::new();
+    for name in &open_names {
+        if let Some(device) = cryptsetup::status_device(ctx.runner, name) {
+            bdev_to_mapper.insert(device, name.clone());
+        }
+    }
+
+    let mut crypttab_entries: BTreeMap<String, String> = BTreeMap::new();
+    let mut device_paths: BTreeMap<String, String> = BTreeMap::new();
+    for entry in &entries {
+        crypttab_entries.insert(entry.name.clone(), entry.device.clone());
+        device_paths.insert(entry.name.clone(), entry.device.clone());
+    }
+
+    let PartitionProbeScan {
+        partition_sizes,
+        scanned,
+        scanned_order,
+    } = scan_probe_partitions(ctx, workers);
+    merge_scanned(
+        ctx,
+        &scanned,
+        &scanned_order,
+        &bdev_to_mapper,
+        &open_names,
+        &mut crypttab_entries,
+        &mut device_paths,
+    );
 
     let mut devices = Vec::new();
     for (mapping, device) in crypttab_entries {
