@@ -382,3 +382,40 @@ fn change_key_flow_works_for_both_sources() {
     assert_eq!(plan.args[2], "/tmp/new.key");
     assert_eq!(value_after(&plan.args, "--key-file"), "/tmp/current.key");
 }
+
+
+#[test]
+fn filter_applies_live_and_escape_restores_previous_filter() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1").with_block("/dev/sdb1");
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut a = device();
+    a.key = "alpha".into();
+    a.name = "alpha".into();
+    a.source = DeviceSource::Crypttab("alpha".into());
+    a.device_path = Some("/dev/sda1".into());
+    let mut b = device();
+    b.key = "beta".into();
+    b.name = "beta".into();
+    b.source = DeviceSource::Crypttab("beta".into());
+    b.device_path = Some("/dev/sdb1".into());
+    app.devices = vec![a, b];
+
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "beta");
+    assert_eq!(app.filter, "beta");
+    let visible = app.visible_indices();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(app.devices[visible[0]].name, "beta");
+
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.filter, "");
+    assert_eq!(app.visible_indices().len(), 2);
+
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "alpha");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.filter, "alpha");
+    assert!(app.filter_input.is_none());
+}
