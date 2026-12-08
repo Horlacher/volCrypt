@@ -1,11 +1,31 @@
 //! `cryptsetup` invocation helpers and output parsers.
 
+use std::path::Path;
+
 use crate::backend::{CommandOutput, CommandRunner, FsProbe};
-use crate::model::{HeaderProbe, KeySlot, LuksHeader, OpenMode};
+use crate::model::{
+    BitlkHeader, BitlkKeyslot, HeaderProbe, KeySlot, LuksHeader, OpenMode, TcryptHeader,
+    VolumeFormat,
+};
 
 /// Run `cryptsetup luksDump <device>`.
 pub fn luks_dump(runner: &dyn CommandRunner, device: &str) -> CommandOutput {
     runner.run("cryptsetup", &["luksDump", device])
+}
+
+/// Run `cryptsetup bitlkDump <device>`. Metadata is readable without a key.
+pub fn bitlk_dump(runner: &dyn CommandRunner, device: &str) -> CommandOutput {
+    runner.run("cryptsetup", &["bitlkDump", device])
+}
+
+/// Run `cryptsetup tcryptDump <device>` with a key file. The TCRYPT header is
+/// encrypted, so this only works with a valid key.
+pub fn tcrypt_dump(runner: &dyn CommandRunner, device: &str, key_file: &Path) -> CommandOutput {
+    let key_file = key_file.to_string_lossy();
+    runner.run(
+        "cryptsetup",
+        &["tcryptDump", device, "--key-file", &key_file],
+    )
 }
 
 /// Run `cryptsetup luksUUID <device>` and return the trimmed UUID.
@@ -36,24 +56,151 @@ pub fn config_label(runner: &dyn CommandRunner, device: &str) -> Option<String> 
     }
 }
 
-/// Probe a path for a LUKS header, mirroring `luks_inspect`: block device or
-/// regular file, `luksDump` success gate, label fallback.
+/// Probe a path for a supported volume header (LUKS first, then BitLocker when
+/// the filesystem type or a crypttab hint identifies it).
 pub fn probe_header(runner: &dyn CommandRunner, fs: &dyn FsProbe, device: &str) -> HeaderProbe {
+    detect_format(runner, fs, device, None)
+}
+
+/// Detect the on-disk format of a device.
+///
+/// `hint` comes from crypttab (or an active mapping). Plain and TrueCrypt
+/// cannot be probed without a key, so their hint is trusted as-is; LUKS is
+/// always probed, and BitLocker falls back to `bitlkDump` only when the
+/// filesystem type suggests it (to avoid a subprocess per ordinary partition).
+pub fn detect_format(
+    runner: &dyn CommandRunner,
+    fs: &dyn FsProbe,
+    device: &str,
+    hint: Option<VolumeFormat>,
+) -> HeaderProbe {
     if !(fs.is_block_device(device) || fs.is_regular_file(device)) {
         return HeaderProbe::Na;
     }
+    match hint {
+        Some(VolumeFormat::Plain) => return HeaderProbe::Plain,
+        Some(VolumeFormat::Tcrypt) => return HeaderProbe::Tcrypt(TcryptHeader::default()),
+        _ => {}
+    }
+
     let dump = luks_dump(runner, device);
-    if !dump.success {
-        return HeaderProbe::Invalid;
+    if dump.success {
+        return match parse_luks_dump(&dump.stdout) {
+            Some(mut header) => {
+                if header.label.is_none() {
+                    header.label = config_label(runner, device);
+                }
+                HeaderProbe::Valid(header)
+            }
+            None => HeaderProbe::Invalid,
+        };
     }
-    let mut header = match parse_luks_dump(&dump.stdout) {
-        Some(header) => header,
-        None => return HeaderProbe::Invalid,
+
+    let fstype =
+        crate::backend::lsblk::fs_identity(runner, device).map(|fs| fs.fstype.to_ascii_lowercase());
+    let bitlk_suspected = matches!(hint, Some(VolumeFormat::Bitlk))
+        || fstype
+            .as_deref()
+            .is_some_and(|fstype| fstype.contains("bitlocker"));
+    if bitlk_suspected {
+        let dump = bitlk_dump(runner, device);
+        if dump.success {
+            if let Some(header) = parse_bitlk_dump(&dump.stdout) {
+                return HeaderProbe::Bitlk(header);
+            }
+        }
+        if matches!(hint, Some(VolumeFormat::Bitlk)) {
+            return HeaderProbe::Invalid;
+        }
+    }
+    HeaderProbe::Invalid
+}
+
+/// Parse a BitLocker `bitlkDump` blob.
+pub fn parse_bitlk_dump(text: &str) -> Option<BitlkHeader> {
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("bitlk") && !lower.contains("bitlocker") {
+        return None;
+    }
+    let mut header = BitlkHeader {
+        version: get_field(text, "Version"),
+        guid: get_field(text, "GUID"),
+        description: get_field(text, "Description"),
+        cipher: bitlk_cipher(text),
+        key_size: get_field(text, "Key size"),
+        created: get_field(text, "Creation time").or_else(|| get_field(text, "Created")),
+        keyslots: Vec::new(),
     };
-    if header.label.is_none() {
-        header.label = config_label(runner, device);
+    let mut in_slots = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.to_ascii_lowercase().starts_with("key slots") {
+            in_slots = true;
+            continue;
+        }
+        if !in_slots {
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((id, protection)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let id = id.trim();
+        if id.is_empty() || id.chars().any(char::is_whitespace) {
+            continue;
+        }
+        header.keyslots.push(BitlkKeyslot {
+            id: id.to_string(),
+            protection: {
+                let protection = protection.trim();
+                (!protection.is_empty()).then(|| protection.to_string())
+            },
+        });
     }
-    HeaderProbe::Valid(header)
+    Some(header)
+}
+
+fn bitlk_cipher(text: &str) -> Option<String> {
+    get_field(text, "Cipher")
+        .or_else(|| get_field(text, "Encryption type"))
+        .or_else(|| {
+            let name = get_field(text, "Cipher name")?;
+            Some(match get_field(text, "Cipher mode") {
+                Some(mode) => format!("{name}-{mode}"),
+                None => name,
+            })
+        })
+}
+
+/// Parse a TrueCrypt/VeraCrypt `tcryptDump` blob (requires a valid key).
+pub fn parse_tcrypt_dump(text: &str) -> Option<TcryptHeader> {
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("tcrypt") && !lower.contains("truecrypt") && !lower.contains("veracrypt") {
+        return None;
+    }
+    let header_type = get_field(text, "Header type")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let hidden = header_type.contains("hidden") || field_is_yes(text, "Hidden");
+    let system = header_type.contains("system") || field_is_yes(text, "System");
+    Some(TcryptHeader {
+        cipher: match (get_field(text, "Cipher"), get_field(text, "Cipher mode")) {
+            (Some(name), Some(mode)) => Some(format!("{name}-{mode}")),
+            (cipher, _) => cipher.or_else(|| get_field(text, "Cipher name")),
+        },
+        key_size: get_field(text, "Key size"),
+        veracrypt: lower.contains("veracrypt"),
+        hidden,
+        system,
+    })
+}
+
+fn field_is_yes(text: &str, key: &str) -> bool {
+    get_field(text, key)
+        .map(|value| value.eq_ignore_ascii_case("yes") || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
 }
 
 /// Parse a LUKS1/LUKS2 `luksDump` blob.

@@ -130,6 +130,48 @@ pub struct KeySlot {
     pub threads: Option<u32>,
 }
 
+/// On-disk/activation format of an encrypted volume.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeFormat {
+    Luks1,
+    Luks2,
+    Bitlk,
+    Tcrypt,
+    Plain,
+    #[default]
+    Unknown,
+}
+
+impl VolumeFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            VolumeFormat::Luks1 => "LUKS1",
+            VolumeFormat::Luks2 => "LUKS2",
+            VolumeFormat::Bitlk => "BITLK",
+            VolumeFormat::Tcrypt => "TCRYPT",
+            VolumeFormat::Plain => "PLAIN",
+            VolumeFormat::Unknown => "N/A",
+        }
+    }
+
+    pub fn is_luks(self) -> bool {
+        matches!(self, VolumeFormat::Luks1 | VolumeFormat::Luks2)
+    }
+
+    /// Map a `cryptsetup status` type (`LUKS1`, `PLAIN`, `TCRYPT`, `BITLK`, ...).
+    pub fn from_status_type(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "luks1" => VolumeFormat::Luks1,
+            "luks2" => VolumeFormat::Luks2,
+            "bitlk" => VolumeFormat::Bitlk,
+            "tcrypt" => VolumeFormat::Tcrypt,
+            "plain" => VolumeFormat::Plain,
+            _ => VolumeFormat::Unknown,
+        }
+    }
+}
+
 /// Parsed LUKS header metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LuksHeader {
@@ -155,21 +197,80 @@ impl LuksHeader {
     }
 }
 
-/// Result of probing a LUKS header.
+/// One BitLocker key protector.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BitlkKeyslot {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protection: Option<String>,
+}
+
+/// Parsed BitLocker (`bitlkDump`) metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BitlkHeader {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cipher: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_size: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyslots: Vec<BitlkKeyslot>,
+}
+
+/// Parsed TrueCrypt/VeraCrypt (`tcryptDump`) metadata. Fields are empty when
+/// the format was only identified from crypttab or an open mapping, because a
+/// key is required to read the TCRYPT header.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TcryptHeader {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cipher: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_size: Option<String>,
+    #[serde(default)]
+    pub veracrypt: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub system: bool,
+}
+
+/// Result of probing a volume header.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", content = "header", rename_all = "snake_case")]
 pub enum HeaderProbe {
     Valid(LuksHeader),
+    Bitlk(BitlkHeader),
+    Tcrypt(TcryptHeader),
+    Plain,
     Invalid,
     Na,
 }
 
 impl HeaderProbe {
     pub fn label(&self) -> &'static str {
+        self.format().label()
+    }
+
+    pub fn format(&self) -> VolumeFormat {
         match self {
-            HeaderProbe::Valid(_) => "VALID",
-            HeaderProbe::Invalid => "INVALID",
-            HeaderProbe::Na => "N/A",
+            HeaderProbe::Valid(header) => {
+                if header.version == 1 {
+                    VolumeFormat::Luks1
+                } else {
+                    VolumeFormat::Luks2
+                }
+            }
+            HeaderProbe::Bitlk(_) => VolumeFormat::Bitlk,
+            HeaderProbe::Tcrypt(_) => VolumeFormat::Tcrypt,
+            HeaderProbe::Plain => VolumeFormat::Plain,
+            HeaderProbe::Invalid | HeaderProbe::Na => VolumeFormat::Unknown,
         }
     }
 
@@ -178,6 +279,24 @@ impl HeaderProbe {
             HeaderProbe::Valid(h) => Some(h),
             _ => None,
         }
+    }
+
+    pub fn bitlk(&self) -> Option<&BitlkHeader> {
+        match self {
+            HeaderProbe::Bitlk(h) => Some(h),
+            _ => None,
+        }
+    }
+
+    pub fn tcrypt(&self) -> Option<&TcryptHeader> {
+        match self {
+            HeaderProbe::Tcrypt(h) => Some(h),
+            _ => None,
+        }
+    }
+
+    pub fn is_luks(&self) -> bool {
+        matches!(self, HeaderProbe::Valid(_))
     }
 }
 
@@ -290,6 +409,9 @@ pub struct Device {
     pub mapper: Option<String>,
     pub open: OpenState,
     pub header: HeaderProbe,
+    /// Detected, declared or active volume format. Additive JSON field.
+    #[serde(default)]
+    pub format: VolumeFormat,
     /// UUID column: volume UUID, or the crypttab UUID= specifier when offline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uid: Option<String>,
@@ -312,6 +434,48 @@ impl Device {
 
     pub fn header_label(&self) -> &'static str {
         self.header.label()
+    }
+
+    /// Format from the explicit field, falling back to the parsed header.
+    pub fn volume_format(&self) -> VolumeFormat {
+        if self.format != VolumeFormat::Unknown {
+            self.format
+        } else {
+            self.header.format()
+        }
+    }
+
+    /// Whether LUKS-only operations (key slots, header backup/restore, wipe,
+    /// passphrase change) make sense for this row.
+    ///
+    /// A damaged LUKS header still counts when crypttab declares a LUKS mode,
+    /// so the recovery actions stay reachable.
+    pub fn luks_capable(&self) -> bool {
+        if matches!(self.header, HeaderProbe::Valid(_)) {
+            return true;
+        }
+        let detected = self.volume_format();
+        if detected.is_luks() {
+            return true;
+        }
+        if matches!(
+            detected,
+            VolumeFormat::Bitlk | VolumeFormat::Tcrypt | VolumeFormat::Plain
+        ) {
+            return false;
+        }
+        match &self.crypttab {
+            Some(entry) => !entry.options.iter().any(|option| {
+                let option = option.as_str();
+                option == "plain"
+                    || option == "swap"
+                    || option == "bitlk"
+                    || option.starts_with("tmp=")
+                    || option.starts_with("tcrypt")
+                    || option.starts_with("veracrypt")
+            }),
+            None => false,
+        }
     }
 
     pub fn warning_severity(&self) -> Severity {
@@ -362,7 +526,9 @@ pub fn compute_warnings_with_keyfile(
         warnings.push(Warning {
             code: "invalid-header".into(),
             severity: Severity::Error,
-            message: "crypttab-managed device is present but not a valid LUKS volume".into(),
+            message:
+                "crypttab-managed device is present but no supported encryption header was found"
+                    .into(),
         });
     }
 

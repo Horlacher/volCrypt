@@ -1,0 +1,10 @@
+/dev/mapper/plaindata:
+  type:    PLAIN
+  cipher:  aes-cbc-essiv:sha256
+  keysize: 256 bits
+  key location: keyring
+  device:  /dev/sda1
+  sector size:  512
+  offset:  0 sectors
+  size:    1953125 sectors
+  mode:    read/write

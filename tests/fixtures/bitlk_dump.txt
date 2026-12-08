@@ -1,0 +1,12 @@
+INFO: bitlk header information
+	Version:	2
+	GUID:		0f6c1e2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b
+	Description:	BitLocker volume
+	Creation time:	2024-01-02 03:04:05
+	Encryption type:	AES-XTS-Plain64
+	Key size:	256 bits
+	Metadata versions:	2
+
+	Key slots:
+		0: VMK protected with passphrase
+		1: VMK protected with recovery password

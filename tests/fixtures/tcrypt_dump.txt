@@ -1,0 +1,8 @@
+TCRYPT header information for /dev/sda1
+	Header type:		normal
+	Header version:		5
+	Cipher:			aes
+	Cipher mode:		xts-plain64
+	Key size:		256 bits
+	PKCS5 PRF:		ripemd160
+	PBKDF2 iterations:	655331
