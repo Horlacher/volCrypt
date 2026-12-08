@@ -1114,10 +1114,12 @@ impl<'a> App<'a> {
             KeyCode::Esc | KeyCode::Char('q') => return Ok(Some(Screen::Back)),
             KeyCode::Down | KeyCode::Char('j') if !state.partitions.is_empty() => {
                 state.selected = (state.selected + 1).min(state.partitions.len() - 1);
+                state.error = None;
                 self.sync_format_device(state);
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 state.selected = state.selected.saturating_sub(1);
+                state.error = None;
                 self.sync_format_device(state);
             }
             KeyCode::Char('1') => {
@@ -1246,6 +1248,7 @@ impl<'a> App<'a> {
                     state.error =
                         Some("a key source is required: press K to create a key file".into());
                 } else {
+                    state.error = None;
                     return Ok(Some(Screen::Confirm {
                         title: "Format device".into(),
                         text: format!(
