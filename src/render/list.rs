@@ -54,6 +54,12 @@ pub fn render_main(frame: &mut Frame, app: &App) {
     ])
     .split(area);
 
+    render_title(frame, app, chunks[0]);
+    render_table(frame, app, chunks[1]);
+    render_footer(frame, app, chunks[2]);
+}
+
+fn render_title(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
     let filter = app
         .filter_input
         .as_ref()
@@ -70,7 +76,7 @@ pub fn render_main(frame: &mut Frame, app: &App) {
         Constraint::Min(20),
         Constraint::Length(global_actions.chars().count() as u16),
     ])
-    .split(chunks[0]);
+    .split(area);
     frame.render_widget(
         Paragraph::new(title).style(Style::default().add_modifier(Modifier::BOLD)),
         top[0],
@@ -81,8 +87,10 @@ pub fn render_main(frame: &mut Frame, app: &App) {
             .alignment(Alignment::Right),
         top[1],
     );
+}
 
-    let table_width = chunks[1].width.saturating_sub(2) as usize;
+fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
+    let table_width = area.width.saturating_sub(2) as usize;
     let layout = responsive_layout(table_width);
     let widths = layout.all_widths();
     let name_width = widths[0];
@@ -186,8 +194,10 @@ pub fn render_main(frame: &mut Frame, app: &App) {
         .highlight_symbol("▶ ");
 
     let mut state = TableState::default().with_selected(Some(app.selected));
-    frame.render_stateful_widget(table, chunks[1], &mut state);
+    frame.render_stateful_widget(table, area, &mut state);
+}
 
+fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
     let (identity, mount_text, mount_style, state_action) = match app.selected_device() {
         Some(device) => {
             let display = device.display_name();
@@ -221,7 +231,7 @@ pub fn render_main(frame: &mut Frame, app: &App) {
             "",
         ),
     };
-    let [identity_width, mount_width, action_width] = footer_columns(chunks[2].width as usize);
+    let [identity_width, mount_width, action_width] = footer_columns(area.width as usize);
     let badge = app.selected_device().and_then(|device| {
         let format = device.volume_format();
         (format != crate::model::VolumeFormat::Unknown).then(|| format.label())
@@ -268,6 +278,6 @@ pub fn render_main(frame: &mut Frame, app: &App) {
     ];
     frame.render_widget(
         Paragraph::new(footer).block(Block::default().borders(Borders::TOP)),
-        chunks[2],
+        area,
     );
 }

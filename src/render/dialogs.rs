@@ -110,44 +110,7 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
         .max()
         .unwrap_or(0);
     for (index, field) in form.fields.iter().enumerate() {
-        let focused = index == form.focus;
-        let marker = if focused { "▶ " } else { "  " };
-        let value = if field.is_choice() {
-            if focused {
-                format!("◀ {} ▶  (space/←→ to change)", field.value)
-            } else {
-                format!("  {}  ", field.value)
-            }
-        } else {
-            let mut chars: Vec<char> = if field.secret {
-                "•".repeat(field.value.chars().count()).chars().collect()
-            } else {
-                field.value.chars().collect()
-            };
-            if focused {
-                let cursor = form.cursor.min(chars.len());
-                chars.insert(cursor, '█');
-            }
-            chars.into_iter().collect()
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{marker}{:<label_width$} ", field.label),
-                if focused {
-                    colored(app, Color::Cyan)
-                } else {
-                    colored(app, Color::DarkGray)
-                },
-            ),
-            Span::raw(value),
-        ]));
-        if let Some(hint) = rendered_field_hint(form, &field.label) {
-            lines.push(Line::from(Span::styled(
-                format!("   {hint}"),
-                colored(app, Color::Yellow),
-            )));
-        }
-        lines.push(Line::from(""));
+        lines.extend(render_form_field(app, form, index, field, label_width));
     }
     if let Some(error) = &form.error {
         lines.push(Line::from(Span::styled(
@@ -180,6 +143,68 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
             .wrap(Wrap { trim: false }),
         area,
     );
+}
+
+fn render_form_field(
+    app: &App,
+    form: &crate::app::Form,
+    index: usize,
+    field: &crate::app::FormField,
+    label_width: usize,
+) -> Vec<Line<'static>> {
+    let focused = index == form.focus;
+    let marker = if focused { "▶ " } else { "  " };
+    let value = render_form_value(field, focused, form.cursor);
+    let mut lines = vec![Line::from(vec![
+        Span::styled(
+            format!("{marker}{:<label_width$} ", field.label),
+            if focused {
+                colored(app, Color::Cyan)
+            } else {
+                colored(app, Color::DarkGray)
+            },
+        ),
+        Span::raw(value),
+    ])];
+    if let Some(hint) = render_form_hint(app, form, &field.label) {
+        lines.push(hint);
+    }
+    lines.push(Line::from(""));
+    lines
+}
+
+fn render_form_value(field: &crate::app::FormField, focused: bool, cursor: usize) -> String {
+    if field.is_choice() {
+        if focused {
+            format!("◀ {} ▶  (space/←→ to change)", field.value)
+        } else {
+            format!("  {}  ", field.value)
+        }
+    } else {
+        let mut chars: Vec<char> = if field.secret {
+            "•".repeat(field.value.chars().count()).chars().collect()
+        } else {
+            field.value.chars().collect()
+        };
+        if focused {
+            let cursor = cursor.min(chars.len());
+            chars.insert(cursor, '█');
+        }
+        chars.into_iter().collect()
+    }
+}
+
+fn render_form_hint(
+    app: &App,
+    form: &crate::app::Form,
+    field_label: &str,
+) -> Option<Line<'static>> {
+    rendered_field_hint(form, field_label).map(|hint| {
+        Line::from(Span::styled(
+            format!("   {hint}"),
+            colored(app, Color::Yellow),
+        ))
+    })
 }
 
 fn rendered_field_hint(form: &crate::app::Form, field_label: &str) -> Option<String> {
@@ -237,24 +262,7 @@ fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {
     let items: Vec<ListItem> = picker
         .entries
         .iter()
-        .map(|entry| {
-            let style = if entry.name == ".." {
-                colored(app, Color::DarkGray)
-            } else if entry.is_dir {
-                colored(app, Color::Cyan)
-            } else {
-                Style::default()
-            };
-            let suffix = if entry.is_dir && entry.name != ".." {
-                "/"
-            } else {
-                ""
-            };
-            ListItem::new(Line::from(vec![
-                Span::styled(format!(" {}", entry.name), style),
-                Span::styled(suffix, colored(app, Color::DarkGray)),
-            ]))
-        })
+        .map(|entry| render_picker_entry(app, entry))
         .collect();
     let list = List::new(items)
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
@@ -295,15 +303,7 @@ fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {
     );
     index += 1;
 
-    let hint = if picker.filter_input.is_some() {
-        " Enter apply · Esc cancel"
-    } else if picker.name_focus {
-        " Enter save · Esc back to list"
-    } else if picker.mode == Browse::SaveFile {
-        " ↑↓ move · Enter open · Tab name · s save · . hidden · / filter · Esc cancel"
-    } else {
-        " ↑↓ move · Enter select · ⌫ parent · . hidden · / filter · Esc cancel"
-    };
+    let hint = render_picker_hint(picker);
     frame.render_widget(
         Paragraph::new(hint).style(colored(app, Color::DarkGray)),
         chunks[index],
@@ -314,6 +314,37 @@ fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {
             Paragraph::new(error.clone()).style(colored(app, Color::Red)),
             chunks[index],
         );
+    }
+}
+
+fn render_picker_entry(app: &App, entry: &crate::picker::PickerEntry) -> ListItem<'static> {
+    let style = if entry.name == ".." {
+        colored(app, Color::DarkGray)
+    } else if entry.is_dir {
+        colored(app, Color::Cyan)
+    } else {
+        Style::default()
+    };
+    let suffix = if entry.is_dir && entry.name != ".." {
+        "/"
+    } else {
+        ""
+    };
+    ListItem::new(Line::from(vec![
+        Span::styled(format!(" {}", entry.name), style),
+        Span::styled(suffix, colored(app, Color::DarkGray)),
+    ]))
+}
+
+fn render_picker_hint(picker: &crate::picker::Picker) -> &'static str {
+    if picker.filter_input.is_some() {
+        " Enter apply · Esc cancel"
+    } else if picker.name_focus {
+        " Enter save · Esc back to list"
+    } else if picker.mode == Browse::SaveFile {
+        " ↑↓ move · Enter open · Tab name · s save · . hidden · / filter · Esc cancel"
+    } else {
+        " ↑↓ move · Enter select · ⌫ parent · . hidden · / filter · Esc cancel"
     }
 }
 

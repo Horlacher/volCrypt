@@ -64,6 +64,46 @@ fn render_inspect(
     fstab_selected: usize,
 ) {
     let device = &report.device;
+    let mut lines = render_inspect_preamble(app, report);
+
+    if let Some(backing) = &device.backing {
+        lines.extend(render_backing(app, backing));
+    }
+
+    lines.extend(render_volume_header(app, device));
+    lines.extend(render_findings(app, device));
+
+    if let Some(mode) = &report.open_mode {
+        lines.extend(render_open_mode(app, mode));
+    }
+
+    lines.extend(render_filesystem(app, device));
+
+    if !device.mounts.is_empty() {
+        lines.extend(render_mounts(app, device));
+    }
+
+    if !report.fstab.is_empty() {
+        lines.extend(render_fstab(app, device, report, fstab_selected));
+    }
+
+    let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).split(frame.area());
+    let paragraph = Paragraph::new(lines)
+        .block(Block::default().title(" Inspect ").borders(Borders::ALL))
+        .wrap(Wrap { trim: false })
+        .scroll((scroll, 0));
+    frame.render_widget(paragraph, chunks[0]);
+
+    frame.render_widget(
+        Paragraph::new(render_inspect_footer(device, report))
+            .style(colored(app, Color::DarkGray))
+            .block(Block::default().borders(Borders::TOP)),
+        chunks[1],
+    );
+}
+
+fn render_inspect_preamble(app: &App, report: &crate::model::InspectReport) -> Vec<Line<'static>> {
+    let device = &report.device;
     let mut lines = vec![
         Line::from(Span::styled(
             format!(
@@ -156,170 +196,212 @@ fn render_inspect(
             ));
         }
     }
+    lines
+}
 
-    if let Some(backing) = &device.backing {
-        lines.push(section(app, "Backing device"));
-        if let Some(model) = &backing.model {
-            lines.push(field(app, "Model", model, None));
-        }
-        if let Some(size) = &backing.size {
-            lines.push(field(app, "Size", size, None));
-        }
-        if let Some(sec) = backing.logical_sector {
-            lines.push(field(app, "Logical sector", &format!("{sec} B"), None));
-        }
-        if let Some(sec) = backing.physical_sector {
-            lines.push(field(app, "Physical sector", &format!("{sec} B"), None));
-        }
-        if backing.read_only {
-            lines.push(field(app, "Read-only", "yes", Some(Color::Yellow)));
-        }
-        if let Some(partname) = &backing.partname {
-            lines.push(field(app, "Partition name", partname, None));
-        }
-        if let Some(parent) = &backing.pkname {
-            lines.push(field(app, "Parent device", parent, None));
-        }
-        if let Some(serial) = &backing.serial {
-            lines.push(field(app, "Serial", serial, None));
-        }
-        if let Some(wwn) = &backing.wwn {
-            lines.push(field(app, "WWN", wwn, None));
-        }
+fn render_inspect_footer(
+    device: &crate::model::Device,
+    report: &crate::model::InspectReport,
+) -> String {
+    let state_hint = match device.open {
+        OpenState::Opened => "l lock",
+        _ => "u unlock · U options",
+    };
+    let mount_hint = if report.fstab.is_empty() {
+        ""
+    } else if report.fstab.len() > 1 {
+        " · Tab fstab · m mount"
+    } else {
+        " · m mount"
+    };
+    format!(" Esc back · j/k scroll · PgUp/PgDn · {state_hint}{mount_hint}")
+}
+
+fn render_backing(app: &App, backing: &crate::model::LsblkInfo) -> Vec<Line<'static>> {
+    let mut lines = vec![section(app, "Backing device")];
+    if let Some(model) = &backing.model {
+        lines.push(field(app, "Model", model, None));
     }
+    if let Some(size) = &backing.size {
+        lines.push(field(app, "Size", size, None));
+    }
+    if let Some(sec) = backing.logical_sector {
+        lines.push(field(app, "Logical sector", &format!("{sec} B"), None));
+    }
+    if let Some(sec) = backing.physical_sector {
+        lines.push(field(app, "Physical sector", &format!("{sec} B"), None));
+    }
+    if backing.read_only {
+        lines.push(field(app, "Read-only", "yes", Some(Color::Yellow)));
+    }
+    if let Some(partname) = &backing.partname {
+        lines.push(field(app, "Partition name", partname, None));
+    }
+    if let Some(parent) = &backing.pkname {
+        lines.push(field(app, "Parent device", parent, None));
+    }
+    if let Some(serial) = &backing.serial {
+        lines.push(field(app, "Serial", serial, None));
+    }
+    if let Some(wwn) = &backing.wwn {
+        lines.push(field(app, "WWN", wwn, None));
+    }
+    lines
+}
 
-    lines.push(section(app, "Volume header"));
+fn render_volume_header(app: &App, device: &crate::model::Device) -> Vec<Line<'static>> {
+    let mut lines = vec![section(app, "Volume header")];
     match &device.header {
-        HeaderProbe::Valid(header) => {
-            lines.push(field(app, "Header", "✔ VALID", Some(Color::Green)));
-            lines.push(field(app, "Version", &header.version.to_string(), None));
-            if let Some(cipher) = &header.cipher {
-                lines.push(field(app, "Cipher", cipher, None));
-            }
-            if let Some(key_size) = &header.key_size {
-                lines.push(field(app, "Key size", key_size, None));
-            }
-            if !header.uuid.is_empty() {
-                lines.push(field(app, "Volume UUID", &header.uuid, None));
-            }
-            if let Some(pbkdf) = &header.pbkdf {
-                lines.push(field(app, "PBKDF", pbkdf, None));
-            }
-            let slots = header.enabled_slots();
-            let ids: Vec<String> = slots.iter().map(|slot| slot.id.to_string()).collect();
-            lines.push(field(
-                app,
-                "Key slots in use",
-                &format!(
-                    "{}{}",
-                    slots.len(),
-                    if ids.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({})", ids.join(","))
-                    }
-                ),
-                None,
-            ));
-            if header.version == 2 {
-                lines.push(field(
-                    app,
-                    "Label",
-                    header.label.as_deref().unwrap_or("(none)"),
-                    None,
-                ));
-                lines.push(field(
-                    app,
-                    "Subsystem",
-                    header.subsystem.as_deref().unwrap_or("(none)"),
-                    None,
-                ));
-            }
-        }
-        HeaderProbe::Bitlk(header) => {
-            lines.push(field(app, "Header", "✔ BITLK", Some(Color::Green)));
-            if let Some(version) = &header.version {
-                lines.push(field(app, "Version", version, None));
-            }
-            if let Some(guid) = &header.guid {
-                lines.push(field(app, "GUID", guid, None));
-            }
-            if let Some(description) = &header.description {
-                lines.push(field(app, "Description", description, None));
-            }
-            if let Some(cipher) = &header.cipher {
-                lines.push(field(app, "Cipher", cipher, None));
-            }
-            if let Some(key_size) = &header.key_size {
-                lines.push(field(app, "Key size", key_size, None));
-            }
-            if let Some(created) = &header.created {
-                lines.push(field(app, "Created", created, None));
-            }
-            for slot in &header.keyslots {
-                lines.push(field(
-                    app,
-                    &format!("Key slot {}", slot.id),
-                    slot.protection.as_deref().unwrap_or("(unknown protection)"),
-                    None,
-                ));
-            }
-        }
-        HeaderProbe::Tcrypt(header) => {
-            let declared = header.cipher.is_none()
-                && header.key_size.is_none()
-                && !header.veracrypt
-                && !header.hidden
-                && !header.system;
-            if declared {
-                lines.push(field(
-                    app,
-                    "Header",
-                    "TCRYPT (declared; passphrase required to dump)",
-                    Some(Color::Yellow),
-                ));
-            } else {
-                lines.push(field(app, "Header", "✔ TCRYPT", Some(Color::Green)));
-                if let Some(cipher) = &header.cipher {
-                    lines.push(field(app, "Cipher", cipher, None));
-                }
-                if let Some(key_size) = &header.key_size {
-                    lines.push(field(app, "Key size", key_size, None));
-                }
-            }
-            if header.veracrypt {
-                lines.push(field(app, "VeraCrypt", "yes", None));
-            }
-            if header.hidden {
-                lines.push(field(app, "Hidden header", "yes", None));
-            }
-            if header.system {
-                lines.push(field(app, "System volume", "yes", None));
-            }
-        }
-        HeaderProbe::Plain => {
-            lines.push(field(
-                app,
-                "Header",
-                "PLAIN (no on-disk header)",
-                Some(Color::Green),
-            ));
-            if let Some(entry) = &device.crypttab {
-                for option in &entry.options {
-                    if let Some(cipher) = option.strip_prefix("cipher=") {
-                        lines.push(field(app, "Cipher", cipher, None));
-                    }
-                    if let Some(size) = option.strip_prefix("size=") {
-                        lines.push(field(app, "Key size", size, None));
-                    }
-                }
-            }
-        }
+        HeaderProbe::Valid(header) => lines.extend(render_valid_header(app, header)),
+        HeaderProbe::Bitlk(header) => lines.extend(render_bitlk_header(app, header)),
+        HeaderProbe::Tcrypt(header) => lines.extend(render_tcrypt_header(app, header)),
+        HeaderProbe::Plain => lines.extend(render_plain_header(app, device)),
         HeaderProbe::Invalid => lines.push(field(app, "Header", "✖ INVALID", Some(Color::Red))),
         HeaderProbe::Na => lines.push(field(app, "Header", "⚠ N/A", Some(Color::Yellow))),
     }
+    lines
+}
 
-    lines.push(section(app, "Findings"));
+fn render_valid_header(app: &App, header: &crate::model::LuksHeader) -> Vec<Line<'static>> {
+    let mut lines = vec![field(app, "Header", "✔ VALID", Some(Color::Green))];
+    lines.push(field(app, "Version", &header.version.to_string(), None));
+    if let Some(cipher) = &header.cipher {
+        lines.push(field(app, "Cipher", cipher, None));
+    }
+    if let Some(key_size) = &header.key_size {
+        lines.push(field(app, "Key size", key_size, None));
+    }
+    if !header.uuid.is_empty() {
+        lines.push(field(app, "Volume UUID", &header.uuid, None));
+    }
+    if let Some(pbkdf) = &header.pbkdf {
+        lines.push(field(app, "PBKDF", pbkdf, None));
+    }
+    lines.extend(render_keyslots(app, header));
+    if header.version == 2 {
+        lines.push(field(
+            app,
+            "Label",
+            header.label.as_deref().unwrap_or("(none)"),
+            None,
+        ));
+        lines.push(field(
+            app,
+            "Subsystem",
+            header.subsystem.as_deref().unwrap_or("(none)"),
+            None,
+        ));
+    }
+    lines
+}
+
+fn render_keyslots(app: &App, header: &crate::model::LuksHeader) -> Vec<Line<'static>> {
+    let slots = header.enabled_slots();
+    let ids: Vec<String> = slots.iter().map(|slot| slot.id.to_string()).collect();
+    vec![field(
+        app,
+        "Key slots in use",
+        &format!(
+            "{}{}",
+            slots.len(),
+            if ids.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", ids.join(","))
+            }
+        ),
+        None,
+    )]
+}
+
+fn render_bitlk_header(app: &App, header: &crate::model::BitlkHeader) -> Vec<Line<'static>> {
+    let mut lines = vec![field(app, "Header", "✔ BITLK", Some(Color::Green))];
+    if let Some(version) = &header.version {
+        lines.push(field(app, "Version", version, None));
+    }
+    if let Some(guid) = &header.guid {
+        lines.push(field(app, "GUID", guid, None));
+    }
+    if let Some(description) = &header.description {
+        lines.push(field(app, "Description", description, None));
+    }
+    if let Some(cipher) = &header.cipher {
+        lines.push(field(app, "Cipher", cipher, None));
+    }
+    if let Some(key_size) = &header.key_size {
+        lines.push(field(app, "Key size", key_size, None));
+    }
+    if let Some(created) = &header.created {
+        lines.push(field(app, "Created", created, None));
+    }
+    for slot in &header.keyslots {
+        lines.push(field(
+            app,
+            &format!("Key slot {}", slot.id),
+            slot.protection.as_deref().unwrap_or("(unknown protection)"),
+            None,
+        ));
+    }
+    lines
+}
+
+fn render_tcrypt_header(app: &App, header: &crate::model::TcryptHeader) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let declared = header.cipher.is_none()
+        && header.key_size.is_none()
+        && !header.veracrypt
+        && !header.hidden
+        && !header.system;
+    if declared {
+        lines.push(field(
+            app,
+            "Header",
+            "TCRYPT (declared; passphrase required to dump)",
+            Some(Color::Yellow),
+        ));
+    } else {
+        lines.push(field(app, "Header", "✔ TCRYPT", Some(Color::Green)));
+        if let Some(cipher) = &header.cipher {
+            lines.push(field(app, "Cipher", cipher, None));
+        }
+        if let Some(key_size) = &header.key_size {
+            lines.push(field(app, "Key size", key_size, None));
+        }
+    }
+    if header.veracrypt {
+        lines.push(field(app, "VeraCrypt", "yes", None));
+    }
+    if header.hidden {
+        lines.push(field(app, "Hidden header", "yes", None));
+    }
+    if header.system {
+        lines.push(field(app, "System volume", "yes", None));
+    }
+    lines
+}
+
+fn render_plain_header(app: &App, device: &crate::model::Device) -> Vec<Line<'static>> {
+    let mut lines = vec![field(
+        app,
+        "Header",
+        "PLAIN (no on-disk header)",
+        Some(Color::Green),
+    )];
+    if let Some(entry) = &device.crypttab {
+        for option in &entry.options {
+            if let Some(cipher) = option.strip_prefix("cipher=") {
+                lines.push(field(app, "Cipher", cipher, None));
+            }
+            if let Some(size) = option.strip_prefix("size=") {
+                lines.push(field(app, "Key size", size, None));
+            }
+        }
+    }
+    lines
+}
+
+fn render_findings(app: &App, device: &crate::model::Device) -> Vec<Line<'static>> {
+    let mut lines = vec![section(app, "Findings")];
     if device.warnings.is_empty() {
         match device.warning_indicator() {
             WarningIndicator::NotAssessed => lines.push(field(app, "N/A", "not assessed", None)),
@@ -342,31 +424,35 @@ fn render_inspect(
             ));
         }
     }
+    lines
+}
 
-    if let Some(mode) = &report.open_mode {
-        lines.push(section(app, "Open mode"));
-        if let Some(cipher) = &mode.cipher {
-            lines.push(field(app, "Cipher", cipher, None));
-        }
-        if let Some(key_size) = &mode.key_size {
-            lines.push(field(app, "Key size", key_size, None));
-        }
-        if let Some(type_) = &mode.r#type {
-            lines.push(field(app, "Type", type_, None));
-        }
-        lines.push(field(
-            app,
-            "Mode",
-            if mode.read_only {
-                "read-only"
-            } else {
-                "read/write"
-            },
-            None,
-        ));
+fn render_open_mode(app: &App, mode: &crate::model::OpenMode) -> Vec<Line<'static>> {
+    let mut lines = vec![section(app, "Open mode")];
+    if let Some(cipher) = &mode.cipher {
+        lines.push(field(app, "Cipher", cipher, None));
     }
+    if let Some(key_size) = &mode.key_size {
+        lines.push(field(app, "Key size", key_size, None));
+    }
+    if let Some(type_) = &mode.r#type {
+        lines.push(field(app, "Type", type_, None));
+    }
+    lines.push(field(
+        app,
+        "Mode",
+        if mode.read_only {
+            "read-only"
+        } else {
+            "read/write"
+        },
+        None,
+    ));
+    lines
+}
 
-    lines.push(section(app, "Filesystem"));
+fn render_filesystem(app: &App, device: &crate::model::Device) -> Vec<Line<'static>> {
+    let mut lines = vec![section(app, "Filesystem")];
     match &device.fs {
         Some(fs) => {
             lines.push(field(app, "Type", &fs.fstype, None));
@@ -379,97 +465,78 @@ fn render_inspect(
         }
         None => lines.push(field(app, "Type", "N/A", None)),
     }
+    lines
+}
 
-    if !device.mounts.is_empty() {
-        lines.push(section(app, "Mounts"));
-        for mount in &device.mounts {
-            let (usage, style) = match &mount.df {
-                Some(df) => (
-                    format!(
-                        "{} used ({}) of {}, {} free",
-                        df.used, df.percent, df.size, df.avail
-                    ),
-                    usage_color(app, &df.percent),
+fn render_mounts(app: &App, device: &crate::model::Device) -> Vec<Line<'static>> {
+    let mut lines = vec![section(app, "Mounts")];
+    for mount in &device.mounts {
+        let (usage, style) = match &mount.df {
+            Some(df) => (
+                format!(
+                    "{} used ({}) of {}, {} free",
+                    df.used, df.percent, df.size, df.avail
                 ),
-                None => (String::new(), Style::default()),
-            };
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("    {:<20} : ", mount.target),
-                    colored(app, Color::DarkGray),
+                usage_color(app, &df.percent),
+            ),
+            None => (String::new(), Style::default()),
+        };
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("    {:<20} : ", mount.target),
+                colored(app, Color::DarkGray),
+            ),
+            Span::styled(
+                format!(
+                    "{:<8} {}{}",
+                    mount.fstype.as_deref().unwrap_or("?"),
+                    mount
+                        .label
+                        .as_deref()
+                        .map(|label| format!("[{label}] "))
+                        .unwrap_or_default(),
+                    usage
                 ),
-                Span::styled(
-                    format!(
-                        "{:<8} {}{}",
-                        mount.fstype.as_deref().unwrap_or("?"),
-                        mount
-                            .label
-                            .as_deref()
-                            .map(|label| format!("[{label}] "))
-                            .unwrap_or_default(),
-                        usage
-                    ),
-                    style,
-                ),
-            ]));
-        }
+                style,
+            ),
+        ]));
     }
+    lines
+}
 
-    if !report.fstab.is_empty() {
-        lines.push(section(app, "fstab"));
-        for (index, entry) in report.fstab.iter().enumerate() {
-            let mounted = device
-                .mounts
-                .iter()
-                .any(|mount| mount.target == entry.target);
-            let selected = index == fstab_selected;
-            let marker = if selected { "▶" } else { " " };
-            let color = if selected {
-                Color::Cyan
-            } else if mounted {
-                Color::Green
-            } else {
-                Color::DarkGray
-            };
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("  {marker} {:<18} : ", entry.target),
-                    colored(app, Color::DarkGray),
-                ),
-                Span::styled(
-                    format!("{} {} {}", entry.spec, entry.fstype, entry.options),
-                    colored(app, color),
-                ),
-            ]));
-        }
+fn render_fstab(
+    app: &App,
+    device: &crate::model::Device,
+    report: &crate::model::InspectReport,
+    fstab_selected: usize,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![section(app, "fstab")];
+    for (index, entry) in report.fstab.iter().enumerate() {
+        let mounted = device
+            .mounts
+            .iter()
+            .any(|mount| mount.target == entry.target);
+        let selected = index == fstab_selected;
+        let marker = if selected { "▶" } else { " " };
+        let color = if selected {
+            Color::Cyan
+        } else if mounted {
+            Color::Green
+        } else {
+            Color::DarkGray
+        };
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("  {marker} {:<18} : ", entry.target),
+                colored(app, Color::DarkGray),
+            ),
+            Span::styled(
+                format!("{} {} {}", entry.spec, entry.fstype, entry.options),
+                colored(app, color),
+            ),
+        ]));
     }
-
-    let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).split(frame.area());
-    let paragraph = Paragraph::new(lines)
-        .block(Block::default().title(" Inspect ").borders(Borders::ALL))
-        .wrap(Wrap { trim: false })
-        .scroll((scroll, 0));
-    frame.render_widget(paragraph, chunks[0]);
-
-    let state_hint = match device.open {
-        OpenState::Opened => "l lock",
-        _ => "u unlock · U options",
-    };
-    let mount_hint = if report.fstab.is_empty() {
-        ""
-    } else if report.fstab.len() > 1 {
-        " · Tab fstab · m mount"
-    } else {
-        " · m mount"
-    };
-    frame.render_widget(
-        Paragraph::new(format!(
-            " Esc back · j/k scroll · PgUp/PgDn · {state_hint}{mount_hint}"
-        ))
-        .style(colored(app, Color::DarkGray))
-        .block(Block::default().borders(Borders::TOP)),
-        chunks[1],
-    );
+    lines
 }
 
 fn usage_color(app: &App, percent: &str) -> Style {
