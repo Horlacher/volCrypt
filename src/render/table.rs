@@ -13,11 +13,10 @@ pub const ELLIPSIS: char = '…';
 /// Comfortable base widths for Name, Ctab, State, Warn, Size and Device.
 const BASE_WIDTHS: [usize; 6] = [20, 5, 8, 5, 8, 20];
 
-/// Spare width past a full UUID is only used to make names and device paths
-/// readable; beyond this the table stays compact instead of stretching a
-/// column into a large empty gap before the next one.
+/// Spare width past a full UUID is only used to make names readable; beyond
+/// this the table stays compact instead of stretching a column into a large
+/// empty gap before the next one.
 const NAME_MAX_WIDTH: usize = 36;
-const DEVICE_MAX_WIDTH: usize = 28;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableLayout {
@@ -75,13 +74,9 @@ pub fn responsive_layout(total_width: usize) -> TableLayout {
     }
 }
 
-fn grow(widths: &mut [usize], mut extra: usize) {
-    for (index, maximum) in [(0, NAME_MAX_WIDTH), (5, DEVICE_MAX_WIDTH)] {
-        let room = maximum.saturating_sub(widths[index]);
-        let added = room.min(extra);
-        widths[index] += added;
-        extra -= added;
-    }
+fn grow(widths: &mut [usize], extra: usize) {
+    let room = NAME_MAX_WIDTH.saturating_sub(widths[0]);
+    widths[0] += room.min(extra);
 }
 
 fn shrink(widths: &mut [usize], index: usize, minimum: usize, deficit: &mut usize) {
