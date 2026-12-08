@@ -228,6 +228,85 @@ fn render_inspect(
                 None,
             ));
         }
+        HeaderProbe::Bitlk(header) => {
+            lines.push(field(app, "Header", "✔ BITLK", Some(Color::Green)));
+            if let Some(version) = &header.version {
+                lines.push(field(app, "Version", version, None));
+            }
+            if let Some(guid) = &header.guid {
+                lines.push(field(app, "GUID", guid, None));
+            }
+            if let Some(description) = &header.description {
+                lines.push(field(app, "Description", description, None));
+            }
+            if let Some(cipher) = &header.cipher {
+                lines.push(field(app, "Cipher", cipher, None));
+            }
+            if let Some(key_size) = &header.key_size {
+                lines.push(field(app, "Key size", key_size, None));
+            }
+            if let Some(created) = &header.created {
+                lines.push(field(app, "Created", created, None));
+            }
+            for slot in &header.keyslots {
+                lines.push(field(
+                    app,
+                    &format!("Key slot {}", slot.id),
+                    slot.protection.as_deref().unwrap_or("(unknown protection)"),
+                    None,
+                ));
+            }
+        }
+        HeaderProbe::Tcrypt(header) => {
+            let declared = header.cipher.is_none()
+                && header.key_size.is_none()
+                && !header.veracrypt
+                && !header.hidden
+                && !header.system;
+            if declared {
+                lines.push(field(
+                    app,
+                    "Header",
+                    "TCRYPT (declared; passphrase required to dump)",
+                    Some(Color::Yellow),
+                ));
+            } else {
+                lines.push(field(app, "Header", "✔ TCRYPT", Some(Color::Green)));
+                if let Some(cipher) = &header.cipher {
+                    lines.push(field(app, "Cipher", cipher, None));
+                }
+                if let Some(key_size) = &header.key_size {
+                    lines.push(field(app, "Key size", key_size, None));
+                }
+            }
+            if header.veracrypt {
+                lines.push(field(app, "VeraCrypt", "yes", None));
+            }
+            if header.hidden {
+                lines.push(field(app, "Hidden header", "yes", None));
+            }
+            if header.system {
+                lines.push(field(app, "System volume", "yes", None));
+            }
+        }
+        HeaderProbe::Plain => {
+            lines.push(field(
+                app,
+                "Header",
+                "PLAIN (no on-disk header)",
+                Some(Color::Green),
+            ));
+            if let Some(entry) = &device.crypttab {
+                for option in &entry.options {
+                    if let Some(cipher) = option.strip_prefix("cipher=") {
+                        lines.push(field(app, "Cipher", cipher, None));
+                    }
+                    if let Some(size) = option.strip_prefix("size=") {
+                        lines.push(field(app, "Key size", size, None));
+                    }
+                }
+            }
+        }
         HeaderProbe::Invalid => lines.push(field(app, "Header", "✖ INVALID", Some(Color::Red))),
         HeaderProbe::Na => lines.push(field(app, "Header", "⚠ N/A", Some(Color::Yellow))),
     }
@@ -263,6 +342,9 @@ fn render_inspect(
         }
         if let Some(key_size) = &mode.key_size {
             lines.push(field(app, "Key size", key_size, None));
+        }
+        if let Some(type_) = &mode.r#type {
+            lines.push(field(app, "Type", type_, None));
         }
         lines.push(field(
             app,

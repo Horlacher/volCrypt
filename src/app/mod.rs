@@ -606,6 +606,7 @@ impl<'a> App<'a> {
             return vec![ActionItem::EditCrypttab];
         };
         let header_valid = matches!(device.header, HeaderProbe::Valid(_));
+        let luks = device.luks_capable();
         let mut items = vec![ActionItem::Inspect];
         if device.open != OpenState::Opened {
             if device
@@ -620,14 +621,19 @@ impl<'a> App<'a> {
         if device.open == OpenState::Opened {
             items.push(ActionItem::Lock);
         }
-        if header_valid {
-            // Key changes live in the keys screen; `p` stays as a shortcut.
-            items.extend([ActionItem::Keys, ActionItem::BackupHeader]);
+        if luks {
+            if header_valid {
+                // Key changes live in the keys screen; `p` stays as a shortcut.
+                items.extend([ActionItem::Keys, ActionItem::BackupHeader]);
+            }
+            // Restore and wipe stay available for a damaged header: they are
+            // the recovery path when the header cannot be read.
+            items.push(ActionItem::RestoreHeader);
         }
-        // Restore and wipe stay available for a damaged header: they are the
-        // recovery path when the header cannot be read.
-        items.extend([ActionItem::RestoreHeader, ActionItem::EditCrypttab]);
-        items.push(ActionItem::Wipe);
+        items.push(ActionItem::EditCrypttab);
+        if luks {
+            items.push(ActionItem::Wipe);
+        }
         items
     }
 

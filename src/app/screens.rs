@@ -442,18 +442,27 @@ impl<'a> App<'a> {
                 }
             }
             KeyCode::Char('K') => {
-                if let Some(key) = self.selected_key() {
-                    return Ok(Some(self.keys_screen(key)));
+                if let Some(device) = self.selected_device() {
+                    if device.luks_capable() {
+                        let key = device.key.clone();
+                        return Ok(Some(self.keys_screen(key)));
+                    }
                 }
             }
             KeyCode::Char('p') => {
-                if let Some(key) = self.selected_key() {
-                    return Ok(Some(self.change_key_form(key)));
+                if let Some(device) = self.selected_device() {
+                    if device.luks_capable() {
+                        let key = device.key.clone();
+                        return Ok(Some(self.change_key_form(key)));
+                    }
                 }
             }
             KeyCode::Char('b') => {
-                if let Some(key) = self.selected_key() {
-                    return Ok(Some(self.header_backup_form(key)));
+                if let Some(device) = self.selected_device() {
+                    if device.luks_capable() {
+                        let key = device.key.clone();
+                        return Ok(Some(self.header_backup_form(key)));
+                    }
                 }
             }
             KeyCode::Char('c') => return self.crypttab_screen(),
@@ -548,12 +557,31 @@ impl<'a> App<'a> {
     }
 
     pub(super) fn unlock_form(&self, target: String) -> Screen {
+        let format = self
+            .devices
+            .iter()
+            .find(|device| device.key == target || device.name == target)
+            .map(|device| device.volume_format())
+            .unwrap_or_default();
         let mut form = Form::new(
             format!("Unlock {target}"),
             FormPurpose::Unlock { target },
             Vec::new(),
         );
         sync_key_form(&mut form);
+        form.note = match format {
+            crate::model::VolumeFormat::Bitlk => {
+                Some("BitLocker: enter the passphrase or the 48-digit recovery key.".into())
+            }
+            crate::model::VolumeFormat::Tcrypt => Some(
+                "TrueCrypt/VeraCrypt: a passphrase is required; hidden/system/VeraCrypt flags come from crypttab."
+                    .into(),
+            ),
+            crate::model::VolumeFormat::Plain => {
+                Some("Plain volume: a passphrase or key file is required.".into())
+            }
+            _ => None,
+        };
         Screen::Form(form)
     }
 
@@ -772,6 +800,12 @@ impl<'a> App<'a> {
         if let Some(entry) = &device.crypttab {
             return self.crypttab_form(Some(entry.name.clone()));
         }
+        let default_options = match device.volume_format() {
+            crate::model::VolumeFormat::Bitlk => "bitlk",
+            crate::model::VolumeFormat::Tcrypt => "tcrypt",
+            crate::model::VolumeFormat::Plain => "plain",
+            _ => "luks",
+        };
         Ok(Screen::Form(Form::new(
             format!("Add crypttab entry for {}", device.name),
             FormPurpose::CrypttabEntry { original: None },
@@ -786,7 +820,7 @@ impl<'a> App<'a> {
                 ),
                 crypttab_create_keyfile_field(),
                 FormField::text("key file", "-").with_browse(Browse::OpenFile),
-                FormField::text("options", "luks"),
+                FormField::text("options", default_options),
             ],
         )))
     }

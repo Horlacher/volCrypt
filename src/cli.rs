@@ -54,6 +54,9 @@ pub enum Command {
         /// Read the passphrase from stdin instead of prompting.
         #[arg(long)]
         passphrase_stdin: bool,
+        /// Override the detected volume type.
+        #[arg(long = "type", value_enum)]
+        type_: Option<OpenTypeArg>,
     },
     /// Lock an open mapping (by mapping name, device path, or UUID=/LABEL=).
     Close {
@@ -191,6 +194,26 @@ impl From<CompletionShell> for Shell {
     }
 }
 
+/// `--type` values for opening a volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OpenTypeArg {
+    Luks,
+    Plain,
+    Bitlk,
+    Tcrypt,
+}
+
+impl From<OpenTypeArg> for crate::crypttab::OpenKind {
+    fn from(value: OpenTypeArg) -> Self {
+        match value {
+            OpenTypeArg::Luks => crate::crypttab::OpenKind::Luks,
+            OpenTypeArg::Plain => crate::crypttab::OpenKind::Plain,
+            OpenTypeArg::Bitlk => crate::crypttab::OpenKind::Bitlk,
+            OpenTypeArg::Tcrypt => crate::crypttab::OpenKind::Tcrypt,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum CrypttabCommand {
     /// List parsed entries.
@@ -288,6 +311,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             name,
             key_file,
             passphrase_stdin,
+            type_,
         } => {
             let plan = plan_open_or_manual(
                 ctx,
@@ -295,6 +319,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 key_file.as_deref(),
                 *passphrase_stdin,
                 cli.dry_run,
+                type_.map(Into::into),
             )?;
             execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
@@ -685,6 +710,7 @@ fn plan_open_or_manual(
     key_file: Option<&Path>,
     passphrase_stdin: bool,
     dry_run: bool,
+    kind_override: Option<crate::crypttab::OpenKind>,
 ) -> Result<CommandPlan> {
     let entries = ctx.entries()?;
     if let Some(entry) = crypttab::find_by_name(&entries, name) {
@@ -697,9 +723,15 @@ fn plan_open_or_manual(
             } else {
                 read_passphrase(passphrase_stdin, &format!("Passphrase for {name}: "))?
             };
-            return actions::plan_open_with_secret(ctx, name, None, Some(&passphrase));
+            return actions::plan_open_with_secret_typed(
+                ctx,
+                name,
+                None,
+                Some(&passphrase),
+                kind_override,
+            );
         }
-        return actions::plan_open(ctx, name, key_file);
+        return actions::plan_open_typed(ctx, name, key_file, kind_override);
     }
     actions::ensure_manual_open_target(ctx, name)?;
     let passphrase = if key_file.is_none() {
@@ -711,7 +743,7 @@ fn plan_open_or_manual(
     } else {
         None
     };
-    actions::plan_manual_open(ctx, name, key_file, passphrase.as_deref())
+    actions::plan_manual_open_typed(ctx, name, key_file, passphrase.as_deref(), kind_override)
 }
 
 fn read_passphrase(stdin_only: bool, prompt: &str) -> Result<Vec<u8>> {
@@ -923,6 +955,7 @@ fn print_device_table(devices: &[Device], crypttab: &Path, color: bool) {
     println!("  Warn:  OK / WARN / ERROR; findings are listed in Inspect");
     println!("  Size:  container size; `-` when the backing device is absent");
     println!("  UUID:  expands with width, shortened with `…` when tight; full value in inspect / --json");
+    println!("  Format: LUKS1/LUKS2/BITLK/TCRYPT/PLAIN; shown in Inspect and --json");
 }
 
 /// Render the shared main table. Width is in terminal cells; output has no ANSI
@@ -1224,6 +1257,95 @@ fn print_inspect(report: &InspectReport, color: bool) {
                     header.label.as_deref().unwrap_or("(no label)")
                 )
             );
+        }
+        crate::model::HeaderProbe::Bitlk(header) => {
+            println!("{}", field(color, "Header", &paint(color, GREEN, "BITLK")));
+            if let Some(version) = &header.version {
+                println!("{}", field(color, "Version", version));
+            }
+            if let Some(guid) = &header.guid {
+                println!("{}", field(color, "GUID", guid));
+            }
+            if let Some(description) = &header.description {
+                println!("{}", field(color, "Description", description));
+            }
+            if let Some(cipher) = &header.cipher {
+                println!("{}", field(color, "Cipher", cipher));
+            }
+            if let Some(key_size) = &header.key_size {
+                println!("{}", field(color, "Key size", key_size));
+            }
+            if let Some(created) = &header.created {
+                println!("{}", field(color, "Created", created));
+            }
+            for slot in &header.keyslots {
+                println!(
+                    "{}",
+                    field(
+                        color,
+                        &format!("Key slot {}", slot.id),
+                        slot.protection.as_deref().unwrap_or("(unknown protection)")
+                    )
+                );
+            }
+        }
+        crate::model::HeaderProbe::Tcrypt(header) => {
+            let declared = header.cipher.is_none()
+                && header.key_size.is_none()
+                && !header.veracrypt
+                && !header.hidden
+                && !header.system;
+            if declared {
+                println!(
+                    "{}",
+                    field(
+                        color,
+                        "Header",
+                        &paint(
+                            color,
+                            YELLOW,
+                            "TCRYPT (declared; passphrase required to dump)"
+                        )
+                    )
+                );
+            } else {
+                println!("{}", field(color, "Header", &paint(color, GREEN, "TCRYPT")));
+                if let Some(cipher) = &header.cipher {
+                    println!("{}", field(color, "Cipher", cipher));
+                }
+                if let Some(key_size) = &header.key_size {
+                    println!("{}", field(color, "Key size", key_size));
+                }
+            }
+            if header.veracrypt {
+                println!("{}", field(color, "VeraCrypt", "yes"));
+            }
+            if header.hidden {
+                println!("{}", field(color, "Hidden header", "yes"));
+            }
+            if header.system {
+                println!("{}", field(color, "System volume", "yes"));
+            }
+        }
+        crate::model::HeaderProbe::Plain => {
+            println!(
+                "{}",
+                field(
+                    color,
+                    "Header",
+                    &paint(color, GREEN, "PLAIN (no on-disk header)")
+                )
+            );
+            if let Some(entry) = &device.crypttab {
+                for option in &entry.options {
+                    if let Some(cipher) = option.strip_prefix("cipher=") {
+                        println!("{}", field(color, "Cipher", cipher));
+                    }
+                    if let Some(size) = option.strip_prefix("size=") {
+                        println!("{}", field(color, "Key size", size));
+                    }
+                }
+            }
         }
         crate::model::HeaderProbe::Invalid => {
             println!("{}", field(color, "Header", &paint(color, RED, "INVALID")));

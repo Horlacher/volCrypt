@@ -68,6 +68,7 @@ fn sample_devices() -> Vec<Device> {
                 ],
                 tokens: Vec::new(),
             }),
+            format: volcrypt::model::VolumeFormat::Luks2,
             uid: Some("1111-2222-3333-4444".into()),
             backing: None,
             fs: Some(FsInfo {
@@ -123,6 +124,7 @@ fn sample_devices() -> Vec<Device> {
                 }],
                 tokens: Vec::new(),
             }),
+            format: volcrypt::model::VolumeFormat::Luks2,
             uid: Some("aaaa-bbbb-cccc".into()),
             backing: None,
             fs: None,

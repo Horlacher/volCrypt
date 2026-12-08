@@ -10,9 +10,40 @@ use crate::app::{App, SortColumn};
 use crate::model::{OpenState, Severity, WarningIndicator};
 use crate::render::colored;
 use crate::render::table::{
-    format_size, responsive_layout, truncate_end, truncate_middle, uuid_display_with_peers,
-    MAIN_COLUMNS,
+    format_size, pad_right, responsive_layout, truncate_end, truncate_middle,
+    uuid_display_with_peers, MAIN_COLUMNS,
 };
+
+/// Gap between the fixed footer columns.
+const FOOTER_GAP: usize = 2;
+
+/// Comfortable widths for identity, mount and actions. The footer stops
+/// growing once these fit; it never stretches across the full terminal.
+const FOOTER_BASE_WIDTHS: [usize; 3] = [25, 24, 38];
+
+/// The device column stays readable but never dominates: 14 to 25 cells.
+const FOOTER_IDENTITY_MIN: usize = 14;
+
+/// Fixed footer columns `[identity, mount, actions]` for a given width.
+///
+/// Columns keep their base width on wide terminals and shrink proportionally
+/// as the terminal narrows, so content is ellipsized instead of losing its
+/// alignment. The device column is clamped to a readable range while the
+/// remaining room is split between the mount point and the actions hint.
+fn footer_columns(total_width: usize) -> [usize; 3] {
+    let available = total_width.saturating_sub(1 + 2 * FOOTER_GAP);
+    let base_total: usize = FOOTER_BASE_WIDTHS.iter().sum();
+    if available >= base_total {
+        return FOOTER_BASE_WIDTHS;
+    }
+    let identity = (available * FOOTER_BASE_WIDTHS[0] / base_total)
+        .clamp(FOOTER_IDENTITY_MIN, FOOTER_BASE_WIDTHS[0])
+        .min(available);
+    let rest = available - identity;
+    let mount_base = FOOTER_BASE_WIDTHS[1];
+    let mount = (rest * mount_base / (mount_base + FOOTER_BASE_WIDTHS[2])).min(mount_base);
+    [identity, mount, rest - mount]
+}
 
 pub fn render_main(frame: &mut Frame, app: &App) {
     let area = frame.area();
@@ -189,18 +220,41 @@ pub fn render_main(frame: &mut Frame, app: &App) {
             "",
         ),
     };
-    let mut device_line = vec![
-        Span::raw(" "),
-        Span::styled(identity, Style::default().add_modifier(Modifier::BOLD)),
-    ];
+    let [identity_width, mount_width, action_width] = footer_columns(chunks[2].width as usize);
+    let badge = app.selected_device().and_then(|device| {
+        let format = device.volume_format();
+        (format != crate::model::VolumeFormat::Unknown).then(|| format.label())
+    });
+    let badge_width = badge.map_or(0, |label| label.chars().count() + FOOTER_GAP);
+    let mut device_line = vec![Span::raw(" ")];
+    if let Some(badge) = badge.filter(|_| identity_width > badge_width) {
+        let name_width = identity_width - badge_width;
+        device_line.push(Span::styled(
+            pad_right(&truncate_end(&identity, name_width), name_width),
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+        device_line.push(Span::raw(" ".repeat(FOOTER_GAP)));
+        device_line.push(Span::styled(badge, colored(app, Color::Cyan)));
+    } else {
+        device_line.push(Span::styled(
+            pad_right(&truncate_end(&identity, identity_width), identity_width),
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+    }
     if !mount_text.is_empty() {
-        device_line.push(Span::raw("  "));
-        device_line.push(Span::styled(mount_text, mount_style));
+        device_line.push(Span::raw(" ".repeat(FOOTER_GAP)));
+        device_line.push(Span::styled(
+            pad_right(&truncate_end(&mount_text, mount_width), mount_width),
+            mount_style,
+        ));
     }
     if !state_action.is_empty() {
-        device_line.push(Span::raw("   "));
+        device_line.push(Span::raw(" ".repeat(FOOTER_GAP)));
         device_line.push(Span::styled(
-            format!("Enter actions · i inspect · {state_action}"),
+            truncate_end(
+                &format!("Enter actions · i inspect · {state_action}"),
+                action_width,
+            ),
             colored(app, Color::DarkGray),
         ));
     }
