@@ -221,12 +221,20 @@ fn render_inspect(
                 ),
                 None,
             ));
-            lines.push(field(
-                app,
-                "Label",
-                header.label.as_deref().unwrap_or("(no label)"),
-                None,
-            ));
+            if header.version == 2 {
+                lines.push(field(
+                    app,
+                    "Label",
+                    header.label.as_deref().unwrap_or("(none)"),
+                    None,
+                ));
+                lines.push(field(
+                    app,
+                    "Subsystem",
+                    header.subsystem.as_deref().unwrap_or("(none)"),
+                    None,
+                ));
+            }
         }
         HeaderProbe::Bitlk(header) => {
             lines.push(field(app, "Header", "✔ BITLK", Some(Color::Green)));

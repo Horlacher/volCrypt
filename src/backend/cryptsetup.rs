@@ -56,6 +56,20 @@ pub fn config_label(runner: &dyn CommandRunner, device: &str) -> Option<String> 
     }
 }
 
+/// Read the LUKS2 subsystem through `cryptsetup config --subsystem-get`.
+pub fn config_subsystem(runner: &dyn CommandRunner, device: &str) -> Option<String> {
+    let out = runner.run("cryptsetup", &["config", "--subsystem-get", device]);
+    if !out.success {
+        return None;
+    }
+    let subsystem = out.stdout.trim();
+    if subsystem.is_empty() {
+        None
+    } else {
+        Some(subsystem.to_string())
+    }
+}
+
 /// Probe a path for a supported volume header (LUKS first, then BitLocker when
 /// the filesystem type or a crypttab hint identifies it).
 pub fn probe_header(runner: &dyn CommandRunner, fs: &dyn FsProbe, device: &str) -> HeaderProbe {
@@ -87,8 +101,13 @@ pub fn detect_format(
     if dump.success {
         return match parse_luks_dump(&dump.stdout) {
             Some(mut header) => {
-                if header.label.is_none() {
-                    header.label = config_label(runner, device);
+                if header.version == 2 {
+                    if header.label.is_none() {
+                        header.label = config_label(runner, device);
+                    }
+                    if header.subsystem.is_none() {
+                        header.subsystem = config_subsystem(runner, device);
+                    }
                 }
                 HeaderProbe::Valid(header)
             }
@@ -212,6 +231,7 @@ pub fn parse_luks_dump(text: &str) -> Option<LuksHeader> {
         version,
         uuid,
         label,
+        subsystem: None,
         cipher: None,
         key_size: None,
         pbkdf: None,
@@ -276,6 +296,7 @@ fn parse_luks1(text: &str, header: &mut LuksHeader) {
 }
 
 fn parse_luks2(text: &str, header: &mut LuksHeader) {
+    header.subsystem = get_field(text, "Subsystem");
     header.cipher = get_field(text, "Cipher").or_else(|| get_field(text, "cipher"));
     header.key_size = get_field(text, "Cipher key").or_else(|| get_field(text, "Key"));
     let pbkdf = get_field(text, "PBKDF");
@@ -495,6 +516,7 @@ LUKS2 header:
         assert_eq!(header.version, 1);
         assert_eq!(header.uuid, "uuid-1-42");
         assert_eq!(header.label.as_deref(), Some("dump-one-label"));
+        assert_eq!(header.subsystem, None);
         assert_eq!(header.cipher.as_deref(), Some("aes-xts-plain64"));
         assert_eq!(header.key_size.as_deref(), Some("256 bits"));
         assert_eq!(
@@ -511,6 +533,7 @@ LUKS2 header:
         assert_eq!(header.version, 2);
         assert_eq!(header.uuid, "uuid-2-42");
         assert_eq!(header.label.as_deref(), Some("l2-label"));
+        assert_eq!(header.subsystem.as_deref(), Some("crypt"));
         assert_eq!(header.cipher.as_deref(), Some("aes-xts-plain64"));
         assert_eq!(header.key_size.as_deref(), Some("256 bits"));
         assert_eq!(

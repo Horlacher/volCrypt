@@ -25,6 +25,7 @@ struct Fixture {
     lsblk_fields: HashMap<(String, String), String>,
     dump: Option<String>,
     labels: HashMap<String, String>,
+    subsystems: HashMap<String, String>,
     mounts: HashMap<String, Vec<String>>,
 }
 
@@ -43,6 +44,7 @@ impl Fixture {
         let dump = self.dump.clone();
         let status = self.status.clone();
         let labels = self.labels.clone();
+        let subsystems = self.subsystems.clone();
         let runner = MockRunner::new();
         runner.on("cryptsetup", move |args, _| {
             match args.first().map(String::as_str) {
@@ -79,9 +81,15 @@ impl Fixture {
                     }
                 }
                 Some("config") => {
+                    let flag = args.get(1).map(String::as_str).unwrap_or("");
                     let dev = args.get(2).map(String::as_str).unwrap_or("");
-                    match labels.get(dev) {
-                        Some(label) => CommandOutput::ok(format!("{label}\n")),
+                    let value = if flag == "--subsystem-get" {
+                        subsystems.get(dev)
+                    } else {
+                        labels.get(dev)
+                    };
+                    match value {
+                        Some(value) => CommandOutput::ok(format!("{value}\n")),
                         None => CommandOutput::fail(1, ""),
                     }
                 }
@@ -496,6 +504,33 @@ fn scenario_10_subprocess_offline_uuid() {
     assert_eq!(device.open, OpenState::Offline);
     assert_eq!(device.uid.as_deref(), Some("zzz-999"));
     assert!(device.device_path.is_none());
+}
+
+#[test]
+fn scenario_12_luks2_label_and_subsystem_are_exposed() {
+    let mut fx = Fixture::new();
+    fx.parts = vec!["sda1".into()];
+    fx.block = vec!["/dev/sda1".into()];
+    fx.dump = Some("Version: 2\nUUID: uuid-label\nLabel: backup\nSubsystem: cryptsetup\n".into());
+    let devices = gather(&mut fx);
+    let device = &devices[0];
+    assert_eq!(device.luks_label(), Some("backup"));
+    assert_eq!(device.luks_subsystem(), Some("cryptsetup"));
+    assert_eq!(device.display_name(), "backup");
+}
+
+#[test]
+fn scenario_13_label_falls_back_to_cryptsetup_config() {
+    let mut fx = Fixture::new();
+    fx.parts = vec!["sda1".into()];
+    fx.block = vec!["/dev/sda1".into()];
+    fx.dump = Some("Version: 2\nUUID: uuid-label\n".into());
+    fx.labels.insert("/dev/sda1".into(), "from-config".into());
+    fx.subsystems.insert("/dev/sda1".into(), "sub".into());
+    let devices = gather(&mut fx);
+    let device = &devices[0];
+    assert_eq!(device.luks_label(), Some("from-config"));
+    assert_eq!(device.luks_subsystem(), Some("sub"));
 }
 
 #[test]

@@ -10,6 +10,7 @@ fn healthy_header(version: u8) -> LuksHeader {
         version,
         uuid: "uuid".into(),
         label: None,
+        subsystem: None,
         cipher: Some("aes-xts-plain64".into()),
         key_size: Some(if version == 1 { "256 bits" } else { "512 bits" }.into()),
         pbkdf: Some(if version == 1 { "pbkdf2" } else { "argon2id" }.into()),

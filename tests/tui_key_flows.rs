@@ -52,6 +52,7 @@ fn header() -> LuksHeader {
         version: 2,
         uuid: "LUKS-UUID".into(),
         label: None,
+        subsystem: None,
         cipher: Some("aes-xts-plain64".into()),
         key_size: Some("512 bits".into()),
         pbkdf: Some("argon2id".into()),

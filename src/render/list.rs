@@ -123,7 +123,7 @@ pub fn render_main(frame: &mut Frame, app: &App) {
                     .unwrap_or("-"),
             );
             let mut cells = vec![
-                Cell::from(truncate_end(&device.name, name_width)),
+                Cell::from(truncate_end(device.display_name(), name_width)),
                 Cell::from(if device.in_crypttab() { "YES" } else { "NO" }),
                 Cell::from(truncate_end(device.open.label(), state_width)).style(state_style),
                 Cell::from(truncate_end(warning.label(), warn_width)).style(warning_style),
@@ -190,14 +190,15 @@ pub fn render_main(frame: &mut Frame, app: &App) {
 
     let (identity, mount_text, mount_style, state_action) = match app.selected_device() {
         Some(device) => {
-            let identity = if device.name == "-" || device.name.is_empty() {
+            let display = device.display_name();
+            let identity = if display == "-" || display.is_empty() {
                 device
                     .device_path
                     .as_deref()
                     .unwrap_or(&device.key)
                     .to_string()
             } else {
-                device.name.clone()
+                display.to_string()
             };
             let (mount_text, mount_style) = match device.mounts.as_slice() {
                 [] => ("○ not mounted".to_string(), colored(app, Color::DarkGray)),

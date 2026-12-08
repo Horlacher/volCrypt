@@ -21,6 +21,7 @@ fn parses_luks1_fixture() {
     assert_eq!(header.version, 1);
     assert_eq!(header.uuid, "uuid-1-42");
     assert_eq!(header.label.as_deref(), Some("dump-one-label"));
+    assert_eq!(header.subsystem, None);
     assert_eq!(header.cipher.as_deref(), Some("aes-xts-plain64"));
     assert_eq!(header.key_size.as_deref(), Some("256 bits"));
     assert_eq!(
@@ -36,6 +37,7 @@ fn parses_luks2_fixture_with_slots_and_tokens() {
     assert_eq!(header.version, 2);
     assert_eq!(header.uuid, "uuid-2-42");
     assert_eq!(header.label.as_deref(), Some("l2-label"));
+    assert_eq!(header.subsystem.as_deref(), Some("crypt"));
     assert_eq!(
         header.pbkdf.as_deref(),
         Some("argon2id (time cost 4, memory 1048576, threads 4)")

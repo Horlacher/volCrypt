@@ -38,6 +38,7 @@ fn sample_device() -> Device {
             version: 2,
             uuid: "LUKS-UUID".into(),
             label: Some("data".into()),
+            subsystem: None,
             cipher: Some("aes-xts-plain64".into()),
             key_size: Some("512 bits".into()),
             pbkdf: Some("argon2id".into()),
@@ -458,6 +459,7 @@ fn keys_screen_renders_as_a_dialog() {
             version: 2,
             uuid: "LUKS-UUID".into(),
             label: None,
+            subsystem: None,
             cipher: None,
             key_size: None,
             pbkdf: None,
@@ -1382,5 +1384,115 @@ fn format_wizard_shows_selected_partition_beyond_first_window() {
     assert!(
         !text.contains("/dev/disk01"),
         "top of long list should be scrolled out:\n{text}"
+    );
+}
+
+#[test]
+fn main_table_falls_back_to_the_luks2_label() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.name = "-".into();
+    device.mapper = None;
+    device.open = OpenState::Closed;
+    if let HeaderProbe::Valid(header) = &mut device.header {
+        header.label = Some("backup-label".into());
+        header.subsystem = Some("cryptsetup".into());
+    }
+    app.devices = vec![device];
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(
+        text.contains("backup-label"),
+        "missing label fallback:\n{text}"
+    );
+}
+
+#[test]
+fn inspect_shows_luks2_label_and_subsystem() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    if let HeaderProbe::Valid(header) = &mut device.header {
+        header.label = Some("backup".into());
+        header.subsystem = Some("cryptsetup".into());
+    }
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+        }),
+        scroll: 0,
+        fstab_selected: 0,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("Label"), "{text}");
+    assert!(text.contains("Subsystem"), "{text}");
+    assert!(text.contains("backup"), "{text}");
+    assert!(text.contains("cryptsetup"), "{text}");
+}
+
+#[test]
+fn inspect_omits_label_fields_for_luks1() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.header = HeaderProbe::Valid(LuksHeader {
+        version: 1,
+        uuid: "LUKS1-UUID".into(),
+        label: Some("legacy".into()),
+        subsystem: None,
+        cipher: Some("aes-xts-plain64".into()),
+        key_size: Some("256 bits".into()),
+        pbkdf: Some("pbkdf2".into()),
+        keyslots: Vec::new(),
+        tokens: Vec::new(),
+    });
+    device.format = VolumeFormat::Luks1;
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+        }),
+        scroll: 0,
+        fstab_selected: 0,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(
+        !text.contains("Label"),
+        "LUKS1 shows a label field:\n{text}"
+    );
+    assert!(
+        !text.contains("Subsystem"),
+        "LUKS1 shows a subsystem field:\n{text}"
+    );
+    assert!(
+        !text.contains("legacy"),
+        "LUKS1 label value leaked:\n{text}"
     );
 }

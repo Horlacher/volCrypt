@@ -10,6 +10,7 @@ fn header() -> LuksHeader {
         version: 2,
         uuid: "uuid-1".into(),
         label: Some("data".into()),
+        subsystem: None,
         cipher: Some("aes-xts-plain64".into()),
         key_size: Some("512 bits".into()),
         pbkdf: Some("argon2id".into()),
@@ -107,6 +108,18 @@ fn size_and_warnings_are_additive_and_luks_payload_is_unchanged() {
     );
     let text = serde_json::to_string(&value).unwrap();
     assert!(!text.contains('\u{1b}'));
+}
+
+#[test]
+fn subsystem_is_additive_and_omitted_when_unset() {
+    let original = header();
+    let value = serde_json::to_value(&original).unwrap();
+    assert!(!value.as_object().unwrap().contains_key("subsystem"));
+
+    let mut with_subsystem = original;
+    with_subsystem.subsystem = Some("cryptsetup".into());
+    let value = serde_json::to_value(with_subsystem).unwrap();
+    assert_eq!(value["subsystem"], "cryptsetup");
 }
 
 #[test]

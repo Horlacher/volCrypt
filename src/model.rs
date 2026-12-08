@@ -180,6 +180,8 @@ pub struct LuksHeader {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub subsystem: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cipher: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_size: Option<String>,
@@ -442,6 +444,45 @@ impl Device {
             self.format
         } else {
             self.header.format()
+        }
+    }
+
+    /// LUKS2 label from a valid header. LUKS1 has no label field.
+    pub fn luks_label(&self) -> Option<&str> {
+        match &self.header {
+            HeaderProbe::Valid(header) if header.version == 2 => header.label.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// LUKS2 subsystem from a valid header. LUKS1 has no subsystem field.
+    pub fn luks_subsystem(&self) -> Option<&str> {
+        match &self.header {
+            HeaderProbe::Valid(header) if header.version == 2 => header.subsystem.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Text for the Name column: mapping name first, then the LUKS2 label.
+    pub fn display_name(&self) -> &str {
+        if !self.name.is_empty() && self.name != "-" {
+            return &self.name;
+        }
+        if let Some(mapper) = &self.mapper {
+            return mapper;
+        }
+        self.luks_label().unwrap_or("-")
+    }
+
+    /// Whether `cryptsetup config` can edit label/subsystem on this row.
+    ///
+    /// Only a valid LUKS2 header is safe to edit; a damaged or unknown header
+    /// would make the command fail anyway.
+    pub fn editable_labels(&self) -> bool {
+        match &self.header {
+            HeaderProbe::Valid(header) => header.version == 2,
+            HeaderProbe::Invalid => false,
+            _ => self.volume_format() == VolumeFormat::Luks2 && self.container.is_some(),
         }
     }
 
