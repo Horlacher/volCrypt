@@ -74,7 +74,6 @@ pub struct DeviceIndex {
 
 pub fn build_device_index(
     runner: &dyn CommandRunner,
-    fs: &dyn FsProbe,
     open_names: &[String],
 ) -> DeviceIndex {
     let mut index = DeviceIndex::default();
@@ -105,7 +104,6 @@ pub fn build_device_index(
             index.dev_to_mapper.insert(device, name.to_string());
         }
     }
-    let _ = fs;
     index
 }
 
@@ -426,7 +424,7 @@ fn keyfile_info(runner: &dyn CommandRunner, fs: &dyn FsProbe, path: &str) -> Key
 pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> {
     let entries = ctx.entries()?;
     let open_names = dmsetup::open_mappings(ctx.runner);
-    let index = build_device_index(ctx.runner, ctx.fs, &open_names);
+    let index = build_device_index(ctx.runner, &open_names);
 
     let is_spec = target.starts_with("UUID=")
         || target.starts_with("LABEL=")
@@ -494,7 +492,6 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
     let mut device: Option<String> = None;
     let mut in_crypttab = false;
     let mut keyfile: Option<String> = None;
-    let mut options: Vec<String> = Vec::new();
 
     // Name-based binding is only valid when the user passed a mapping name.
     // Path/spec targets must bind by device identity to avoid basename collisions.
@@ -502,7 +499,6 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         if let Some(entry) = crypttab::find_by_name(&entries, &mapping) {
             device = Some(resolve_device_spec(ctx.runner, ctx.fs, &entry.device));
             keyfile = Some(entry.keyfile.clone());
-            options = entry.options.clone();
             in_crypttab = true;
         }
     }
@@ -519,7 +515,6 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
                     mapping = entry.name.clone();
                     device = Some(resolved);
                     keyfile = Some(entry.keyfile.clone());
-                    options = entry.options.clone();
                     in_crypttab = true;
                     break;
                 }
@@ -698,7 +693,6 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         options: entry.options.clone(),
     })
     .collect();
-    let _ = options;
     Ok(report)
 }
 

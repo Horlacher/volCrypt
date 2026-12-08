@@ -409,12 +409,12 @@ fn inspect_panel_renders_all_sections() {
         },
     ];
     app.screen = Screen::Inspect {
-        report: InspectReport {
+        report: Box::new(InspectReport {
             device,
             keyfile: None,
             open_mode: None,
             fstab: Vec::new(),
-        },
+        }),
         scroll: 0,
         fstab_selected: 0,
     };
@@ -459,12 +459,12 @@ fn inspect_lists_warning_messages_with_severity() {
         },
     ];
     app.screen = Screen::Inspect {
-        report: InspectReport {
+        report: Box::new(InspectReport {
             device,
             keyfile: None,
             open_mode: None,
             fstab: Vec::new(),
-        },
+        }),
         scroll: 0,
         fstab_selected: 0,
     };

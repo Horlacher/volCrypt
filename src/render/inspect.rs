@@ -34,7 +34,7 @@ pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
             report,
             scroll,
             fstab_selected,
-        } => render_inspect(frame, app, report, *scroll, *fstab_selected),
+        } => render_inspect(frame, app, report.as_ref(), *scroll, *fstab_selected),
         Screen::Keys {
             device,
             header,

@@ -538,7 +538,7 @@ fn main() {
         }],
     };
     app.screen = Screen::Inspect {
-        report,
+        report: Box::new(report),
         scroll: 0,
         fstab_selected: 0,
     };
