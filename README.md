@@ -14,8 +14,8 @@ keys, or edit the table — without retyping device paths every time.
 
 - **TUI** (no arguments): merged crypttab + disk-scan table, inspect panel,
   unlock/lock, key-slot management, passphrase change, header backup/restore,
-  LUKS2 label/subsystem editing, crypttab editor, format wizard with
-  benchmark-based PBKDF recommendation, settings.
+  LUKS2 label/subsystem editing, crypttab editor, format wizard, filter/sort,
+  built-in file browser, settings.
 - **Multiple cryptsetup formats**: LUKS1/LUKS2 are fully supported, and
   BitLocker (`bitlk`), TrueCrypt/VeraCrypt (`tcrypt`) and plain volumes can be
   detected and opened when crypttab (or `--type`) says what they are. Header
@@ -23,18 +23,19 @@ keys, or edit the table — without retyping device paths every time.
   passphrase.
 - **Scriptable CLI**: `list`, `status`, `inspect`, `open`, `close`, `add-key`,
   `remove-key`, `change-key`, `backup-header`, `restore-header`, `crypttab`,
-  `label`, `format`, `benchmark`, `completions`; `--json`, `--dry-run`,
+  `label`, `format`, `benchmark`, `wipe`, `completions`; `--json`, `--dry-run`,
   `--crypttab`.
-- **Safety first**: mutating commands are previewed with `--dry-run`; key add is
-  verify → add → verify; remove/wipe/restore require explicit confirmation;
-  crypttab edits are backed up before saving.
-- **Crypttab keyfiles**: key file `-` means no key file. The crypttab entry form
-  can optionally generate a random keyfile in `/etc/volume-keys`, add a verified
-  extra LUKS key slot authorized by an existing key, and link that keyfile; the
-  crypttab change still needs saving.
-- **Testable without root**: every external command and device check goes
-  through a backend trait, so the suite runs with mocked binaries and fake
-  devices.
+- **Find volumes any way**: name, path, `UUID=`, `LABEL=`, UUID prefix, `/dev/disk/by-*`, custom mappers; crypttab + standalone + offline.
+- **Crypttab keyfile generation**: `create keyfile = yes` adds random `0600`
+  keyfile in `/etc/volume-keys` + verified LUKS key slot authorized by an
+  existing key, links it; save crypttab. `-` / `none` / omitted = no keyfile;
+  existing keyfiles can be linked.
+- **Safety first**: `--dry-run`; verify→add→verify; remove/wipe/restore
+  confirmation; `--force` last slot; keyfile checks; atomic backed-up crypttab.
+- **Benchmark-driven PBKDF**: `cryptsetup benchmark` recommends Argon2id /
+  PBKDF2 parameters for a target unlock time (CLI `benchmark`,
+  `format --benchmark`, TUI format wizard); memory/time/parallel or iteration
+  overrides.
 
 ## Quick start
 
@@ -130,8 +131,9 @@ Key-slot management, header backup/restore, wiping and passphrase changes remain
 LUKS-only. The format wizard creates LUKS volumes only, because cryptsetup
 cannot create BitLocker or TrueCrypt/VeraCrypt volumes.
 
-The bundled bash `luks*` scripts stay LUKS-only: they are the stable automation
-API. The Rust TUI/CLI can additionally activate the formats above.
+## Origin
+
+Features above pick up [luks-utils](https://codeberg.org/horlacher/luks-utils) ideas, reimplemented in Rust; no `luks*` scripts are bundled.
 
 ## Safety model
 
@@ -151,8 +153,9 @@ API. The Rust TUI/CLI can additionally activate the formats above.
 - **When running as root:** inherited `$CRYPTTAB` is ignored (use `--crypttab`)
   and empty/relative `PATH` entries are dropped before command execution.
 - **Refuses/guards:** ambiguous UUID prefixes, destructive operations without
-  explicit confirmation, header backup into non-private directories, keyfiles in
-  non-private directories, and mounts still in use during lock.
+  explicit confirmation, header backup into non-private directories, insecure
+  keyfile modes (group/other bits), missing keyfiles, invalid headers, and
+  mounts still in use during lock.
 - **Does not protect against:** a compromised root environment, malicious system
   binaries, hostile kernel/storage, physical attacks, or secrets already exposed
   in process memory/core dumps/swap before zeroization.
@@ -173,6 +176,11 @@ $ cargo fmt --check
 $ cargo clippy --all-targets -- -D warnings
 $ cargo test --all-targets
 ```
+
+**Testable without root.** External commands use `CommandRunner`, device checks
+`FsProbe`, tests inject `MockRunner` + `FakeFs`; no root/real devices. Verified
+with `cryptsetup`, `lsblk`, `dmsetup` absent from `PATH`. Mocks inject output,
+not PATH-mocked binaries; temporary-file tests use a scratch filesystem.
 
 The Rust suite covers the 11 merged-list integration scenarios (including
 the offline-`UUID=` and custom-mapper regressions), LUKS1/LUKS2 dump parsing,
