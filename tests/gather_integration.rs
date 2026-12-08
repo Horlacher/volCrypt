@@ -7,13 +7,14 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::{gather_devices, Context};
-use volcrypt::model::{Device, HeaderProbe, OpenState};
+use volcrypt::model::{Device, HeaderProbe, OpenState, VolumeFormat};
 use volcrypt::testkit::{FakeFs, MockRunner};
 
 #[derive(Default)]
 struct Fixture {
     crypttab: String,
     luks: HashMap<String, String>,
+    bitlk: HashMap<String, String>,
     status: HashMap<String, String>,
     open: Vec<String>,
     parts: Vec<String>,
@@ -38,6 +39,7 @@ impl Fixture {
         std::fs::write(&crypttab, &self.crypttab).unwrap();
 
         let luks = self.luks.clone();
+        let bitlk = self.bitlk.clone();
         let dump = self.dump.clone();
         let status = self.status.clone();
         let labels = self.labels.clone();
@@ -49,10 +51,17 @@ impl Fixture {
                         return CommandOutput::ok(dump.clone());
                     }
                     let dev = args.get(1).map(String::as_str).unwrap_or("");
-                    if luks.contains_key(dev) {
-                        CommandOutput::ok("")
+                    if let Some(uuid) = luks.get(dev) {
+                        CommandOutput::ok(format!("Version: 2\nUUID: {uuid}\n"))
                     } else {
                         CommandOutput::fail(1, "not a LUKS device")
+                    }
+                }
+                Some("bitlkDump") => {
+                    let dev = args.get(1).map(String::as_str).unwrap_or("");
+                    match bitlk.get(dev) {
+                        Some(dump) => CommandOutput::ok(dump.clone()),
+                        None => CommandOutput::fail(1, "not a BitLocker device"),
                     }
                 }
                 Some("luksUUID") => {
@@ -410,6 +419,58 @@ fn worker_count_does_not_change_results() {
     )
     .unwrap();
     assert_eq!(one, four);
+}
+
+const BITLK: &str = "\
+INFO: bitlk header information
+\tVersion:\t2
+\tGUID:\t\tBITLK-GUID
+\tDescription:\tBitLocker volume
+\tEncryption type:\tAES-XTS-Plain64
+\tKey size:\t256 bits
+\tKey slots:
+\t\t0: VMK protected with passphrase
+";
+
+#[test]
+fn standalone_bitlocker_partition_is_listed_as_bitlk() {
+    let mut fx = Fixture::new();
+    fx.parts = vec!["sda1".into()];
+    fx.block = vec!["/dev/sda1".into()];
+    fx.bitlk.insert("/dev/sda1".into(), BITLK.into());
+    fx.lsblk_fields
+        .insert(("/dev/sda1".into(), "FSTYPE".into()), "BitLocker".into());
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1);
+    let device = &devices[0];
+    assert!(matches!(device.header, HeaderProbe::Bitlk(_)));
+    assert_eq!(device.format, VolumeFormat::Bitlk);
+    assert_eq!(device.uid.as_deref(), Some("BITLK-GUID"));
+}
+
+#[test]
+fn crypttab_modes_classify_plain_tcrypt_and_bitlk() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "swapdev /dev/sda1 - plain\n\
+                   tcdev /dev/sda2 - tcrypt-hidden\n\
+                   bddev /dev/sda3 - bitlk\n"
+        .into();
+    fx.block = vec!["/dev/sda1".into(), "/dev/sda2".into(), "/dev/sda3".into()];
+    fx.bitlk.insert("/dev/sda3".into(), BITLK.into());
+    let devices = gather(&mut fx);
+
+    assert_eq!(row(&devices, "swapdev").header, HeaderProbe::Plain);
+    assert_eq!(row(&devices, "swapdev").format, VolumeFormat::Plain);
+    assert!(matches!(
+        row(&devices, "tcdev").header,
+        HeaderProbe::Tcrypt(_)
+    ));
+    assert_eq!(row(&devices, "tcdev").format, VolumeFormat::Tcrypt);
+    assert!(matches!(
+        row(&devices, "bddev").header,
+        HeaderProbe::Bitlk(_)
+    ));
+    assert_eq!(row(&devices, "bddev").format, VolumeFormat::Bitlk);
 }
 
 #[test]

@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use volcrypt::backend::cryptsetup::{parse_luks_dump, parse_status};
+use volcrypt::backend::cryptsetup::{
+    parse_bitlk_dump, parse_luks_dump, parse_status, parse_tcrypt_dump,
+};
 use volcrypt::crypttab::{find_by_name, load_entries};
 
 fn fixture(name: &str) -> String {
@@ -52,6 +54,69 @@ fn parses_status_fixture() {
     assert_eq!(status.cipher.as_deref(), Some("aes-xts-plain64"));
     assert_eq!(status.keysize.as_deref(), Some("512 bits"));
     assert!(!status.open_mode().read_only);
+}
+
+#[test]
+fn parses_bitlk_dump_fixture() {
+    let header = parse_bitlk_dump(&fixture("bitlk_dump.txt")).unwrap();
+    assert_eq!(header.version.as_deref(), Some("2"));
+    assert_eq!(
+        header.guid.as_deref(),
+        Some("0f6c1e2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b")
+    );
+    assert_eq!(header.description.as_deref(), Some("BitLocker volume"));
+    assert_eq!(header.cipher.as_deref(), Some("AES-XTS-Plain64"));
+    assert_eq!(header.key_size.as_deref(), Some("256 bits"));
+    assert_eq!(header.created.as_deref(), Some("2024-01-02 03:04:05"));
+    assert_eq!(header.keyslots.len(), 2);
+    assert_eq!(header.keyslots[0].id, "0");
+    assert_eq!(
+        header.keyslots[0].protection.as_deref(),
+        Some("VMK protected with passphrase")
+    );
+}
+
+#[test]
+fn bitlk_parser_rejects_unrelated_output() {
+    assert!(parse_bitlk_dump(&fixture("luks2_dump.txt")).is_none());
+    assert!(parse_bitlk_dump("").is_none());
+}
+
+#[test]
+fn parses_tcrypt_dump_fixture() {
+    let header = parse_tcrypt_dump(&fixture("tcrypt_dump.txt")).unwrap();
+    assert_eq!(header.cipher.as_deref(), Some("aes-xts-plain64"));
+    assert_eq!(header.key_size.as_deref(), Some("256 bits"));
+    assert!(!header.veracrypt);
+    assert!(!header.hidden);
+    assert!(!header.system);
+}
+
+#[test]
+fn tcrypt_parser_reads_header_type_and_veracrypt_marker() {
+    let text = "\
+VeraCrypt header information
+\tHeader type:\thidden
+\tCipher:\tserpent
+\tCipher mode:\txts-plain64
+\tKey size:\t256 bits
+";
+    let header = parse_tcrypt_dump(text).unwrap();
+    assert!(header.veracrypt);
+    assert!(header.hidden);
+    assert!(!header.system);
+    assert_eq!(header.cipher.as_deref(), Some("serpent-xts-plain64"));
+    assert!(parse_tcrypt_dump(&fixture("luks2_dump.txt")).is_none());
+}
+
+#[test]
+fn parses_non_luks_status_types() {
+    let bitlk = parse_status(&fixture("status_bitlk.txt"));
+    assert_eq!(bitlk.r#type.as_deref(), Some("BITLK"));
+    assert_eq!(bitlk.device.as_deref(), Some("/dev/sda1"));
+    let plain = parse_status(&fixture("status_plain.txt"));
+    assert_eq!(plain.r#type.as_deref(), Some("PLAIN"));
+    assert_eq!(plain.cipher.as_deref(), Some("aes-cbc-essiv:sha256"));
 }
 
 #[test]

@@ -16,6 +16,11 @@ keys, or edit the table — without retyping device paths every time.
   unlock/lock, key-slot management, passphrase change, header backup/restore,
   crypttab editor, format wizard with benchmark-based PBKDF recommendation,
   settings.
+- **Multiple cryptsetup formats**: LUKS1/LUKS2 are fully supported, and
+  BitLocker (`bitlk`), TrueCrypt/VeraCrypt (`tcrypt`) and plain volumes can be
+  detected and opened when crypttab (or `--type`) says what they are. Header
+  dump details are shown for BitLocker; TrueCrypt/VeraCrypt details need a
+  passphrase.
 - **Scriptable CLI**: `list`, `status`, `inspect`, `open`, `close`, `add-key`,
   `remove-key`, `change-key`, `backup-header`, `restore-header`, `crypttab`,
   `format`, `benchmark`, `completions`; `--json`, `--dry-run`, `--crypttab`.
@@ -104,6 +109,22 @@ for chroots and tests.
 
 Path fields in dialogs (key files, header backup/restore, crypttab path) open a
 built-in file browser with `F2` (or `Ctrl-O`) — no external file manager needed.
+
+## Supported formats
+
+| Format | Detection | Unlock | LUKS-only actions |
+| --- | --- | --- | --- |
+| LUKS1/LUKS2 | `luksDump` | `luksOpen` | keys, header backup/restore, wipe, passphrase change, format |
+| BitLocker (`bitlk`) | `bitlkDump` (metadata needs no key) | `open --type bitlk` | unavailable |
+| TrueCrypt/VeraCrypt (`tcrypt`) | crypttab option or open status; the header needs a key | `open --type tcrypt` (+ hidden/system/VeraCrypt flags) | unavailable |
+| plain | crypttab `plain`/`swap`/`tmp=` or `--type plain`; no on-disk header | `open --type plain` | unavailable |
+
+Key-slot management, header backup/restore, wiping and passphrase changes remain
+LUKS-only. The format wizard creates LUKS volumes only, because cryptsetup
+cannot create BitLocker or TrueCrypt/VeraCrypt volumes.
+
+The bundled bash `luks*` scripts stay LUKS-only: they are the stable automation
+API. The Rust TUI/CLI can additionally activate the formats above.
 
 ## Safety model
 

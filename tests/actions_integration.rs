@@ -10,6 +10,7 @@ use volcrypt::actions::{
     plan_open_with_secret, remove_key_plan, resolve_target_device,
 };
 use volcrypt::backend::CommandOutput;
+use volcrypt::crypttab::OpenKind;
 use volcrypt::gather::Context;
 use volcrypt::testkit::{FakeFs, MockRunner};
 
@@ -59,6 +60,113 @@ fn open_with_passphrase_uses_stdin_not_argv() {
     assert_eq!(plan.args.last().map(String::as_str), Some("--key-file=-"));
     assert_eq!(plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
     assert!(!plan.shell_line().contains("hunter2"));
+}
+
+#[test]
+fn plain_mode_open_translates_crypttab_options() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let ctx = context(
+        &runner,
+        &fs,
+        &dir,
+        "data\t/dev/sda1\t/keys/data.key\tplain,cipher=aes-cbc-essiv:sha256,size=256,offset=0\n",
+    );
+    let plan = plan_open(&ctx, "data", None).unwrap();
+    assert_eq!(
+        plan.args,
+        [
+            "open",
+            "--type",
+            "plain",
+            "/dev/sda1",
+            "data",
+            "--key-file=/keys/data.key",
+            "--cipher=aes-cbc-essiv:sha256",
+            "--key-size=256",
+            "--offset=0",
+        ]
+    );
+}
+
+#[test]
+fn bitlk_and_tcrypt_modes_use_open_with_type_and_flags() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_block("/dev/sda2");
+    let ctx = context(
+        &runner,
+        &fs,
+        &dir,
+        "bd\t/dev/sda1\t/keys/bd.key\tbitlk\n\
+         tc\t/dev/sda2\t/keys/tc.key\ttcrypt-hidden,veracrypt-system\n",
+    );
+
+    let bitlk = plan_open(&ctx, "bd", None).unwrap();
+    assert_eq!(
+        bitlk.args,
+        [
+            "open",
+            "--type",
+            "bitlk",
+            "/dev/sda1",
+            "bd",
+            "--key-file=/keys/bd.key",
+        ]
+    );
+
+    let tcrypt = plan_open(&ctx, "tc", None).unwrap();
+    assert_eq!(
+        &tcrypt.args[..5],
+        ["open", "--type", "tcrypt", "/dev/sda2", "tc"]
+    );
+    assert!(tcrypt.args.contains(&"--tcrypt-hidden".to_string()));
+    assert!(tcrypt.args.contains(&"--tcrypt-system".to_string()));
+}
+
+#[test]
+fn plain_mode_without_a_key_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let ctx = context(&runner, &fs, &dir, "swap\t/dev/sda1\t-\tplain\n");
+    let err = plan_open_with_secret(&ctx, "swap", None, None).unwrap_err();
+    assert!(err.to_string().contains("requires a key"), "{err}");
+
+    let plan = plan_open_with_secret(&ctx, "swap", None, Some(b"pw")).unwrap();
+    assert_eq!(&plan.args[..3], ["open", "--type", "plain"]);
+    assert!(plan.args.contains(&"--key-file=-".to_string()));
+}
+
+#[test]
+fn manual_open_type_override_uses_open_not_luks_open() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let ctx = context(&runner, &fs, &dir, "");
+    let plan = actions::plan_manual_open_typed(
+        &ctx,
+        "/dev/sda1",
+        None,
+        Some(b"pw"),
+        Some(OpenKind::Plain),
+    )
+    .unwrap();
+    assert_eq!(
+        plan.args,
+        [
+            "open",
+            "--type",
+            "plain",
+            "/dev/sda1",
+            "sda1",
+            "--key-file=-"
+        ]
+    );
+    assert_eq!(plan.stdin.as_deref(), Some(b"pw".as_slice()));
 }
 
 #[test]

@@ -15,6 +15,7 @@ fn device(name: &str, device_path: &str, uuid: &str) -> Device {
         mapper: None,
         open: OpenState::Closed,
         header: volcrypt::model::HeaderProbe::Na,
+        format: volcrypt::model::VolumeFormat::Unknown,
         uid: Some(uuid.into()),
         backing: None,
         fs: None,

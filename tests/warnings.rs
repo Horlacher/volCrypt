@@ -42,6 +42,7 @@ fn device(header: HeaderProbe) -> Device {
         mapper: None,
         open: OpenState::Closed,
         header,
+        format: volcrypt::model::VolumeFormat::Unknown,
         uid: Some("uuid".into()),
         backing: None,
         fs: None,

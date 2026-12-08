@@ -12,8 +12,8 @@ use volcrypt::app::{ActionItem, App, Form, FormField, FormPurpose, Screen, SortC
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
 use volcrypt::model::{
-    Device, DeviceSource, DfUsage, FsInfo, HeaderProbe, InspectReport, LsblkInfo, LuksHeader,
-    MountPoint, OpenState, Severity, Warning,
+    BitlkHeader, BitlkKeyslot, Device, DeviceSource, DfUsage, FsInfo, HeaderProbe, InspectReport,
+    LsblkInfo, LuksHeader, MountPoint, OpenState, Severity, VolumeFormat, Warning,
 };
 use volcrypt::picker::{Browse, Picker};
 use volcrypt::testkit::{FakeFs, MockRunner, RealFs};
@@ -44,6 +44,7 @@ fn sample_device() -> Device {
             keyslots: Vec::new(),
             tokens: Vec::new(),
         }),
+        format: volcrypt::model::VolumeFormat::Luks2,
         uid: Some("LUKS-UUID".into()),
         backing: None,
         fs: None,
@@ -337,7 +338,7 @@ fn main_footer_shows_mountpoint_and_matching_state_action() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    assert!(text.contains("data  ● /mnt/data"), "{text}");
+    assert!(text.contains("● /mnt/data"), "{text}");
     assert!(text.contains("l lock"), "{text}");
     assert!(!text.contains("u unlock"), "{text}");
     assert!(text.contains("h help"), "{text}");
@@ -351,6 +352,95 @@ fn main_footer_shows_mountpoint_and_matching_state_action() {
     assert!(text.contains("○ not mounted"), "{text}");
     assert!(text.contains("u unlock"), "{text}");
     assert!(!text.contains("l lock"), "{text}");
+}
+
+#[test]
+fn main_footer_columns_are_fixed_width_and_ellipsize() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.mounts = vec![MountPoint {
+        target: "/mnt/data".into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: Some("rw".into()),
+        label: None,
+        df: None,
+    }];
+    app.devices = vec![device];
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    let footer_line = |terminal: &Terminal<TestBackend>| {
+        render_to_text(terminal)
+            .lines()
+            .find(|line| line.contains("Enter actions"))
+            .unwrap()
+            .to_string()
+    };
+    // `str::find` returns byte offsets; compare display columns instead.
+    let column = |line: &str, needle: &str| {
+        line.find(needle)
+            .map(|byte| line[..byte].chars().count())
+            .unwrap()
+    };
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let short = footer_line(&terminal);
+    let mount_start = column(&short, "● /mnt/data");
+    let action_start = column(&short, "Enter actions");
+
+    app.devices[0].name = "a-really-long-device-name-that-will-not-fit".into();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let long = footer_line(&terminal);
+    assert_eq!(column(&long, "● /mnt/data"), mount_start, "{long}");
+    assert_eq!(column(&long, "Enter actions"), action_start, "{long}");
+    assert!(long.contains('…'), "{long}");
+
+    let mut narrow = Terminal::new(TestBackend::new(40, 30)).unwrap();
+    narrow
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let narrow_text = render_to_text(&narrow);
+    // The device line sits right above the key-hint line.
+    let narrow_line = narrow_text.lines().rev().nth(1).unwrap();
+    assert!(narrow_line.contains('…'), "{narrow_line}");
+    assert!(narrow_line.chars().count() <= 40, "{narrow_line}");
+}
+
+#[test]
+fn main_footer_mount_column_fits_first_mount_and_overflow_count() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mount = |target: &str| MountPoint {
+        target: target.into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: Some("rw".into()),
+        label: None,
+        df: None,
+    };
+    let mut device = sample_device();
+    device.mounts = vec![
+        mount("/mnt/first-volume"),
+        mount("/mnt/second"),
+        mount("/mnt/third"),
+        mount("/mnt/fourth"),
+    ];
+    app.devices = vec![device];
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("● /mnt/first-volume (+3)"), "{text}");
 }
 
 #[test]
@@ -493,6 +583,80 @@ fn inspect_panel_renders_all_sections() {
     ] {
         assert!(text.contains(needle), "missing {needle}:\n{text}");
     }
+}
+
+#[test]
+fn inspect_renders_bitlocker_and_plain_sections() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.header = HeaderProbe::Bitlk(BitlkHeader {
+        version: Some("2".into()),
+        guid: Some("BITLK-GUID".into()),
+        description: Some("BitLocker volume".into()),
+        cipher: Some("AES-XTS-Plain64".into()),
+        key_size: Some("256 bits".into()),
+        created: None,
+        keyslots: vec![BitlkKeyslot {
+            id: "0".into(),
+            protection: Some("VMK protected with passphrase".into()),
+        }],
+    });
+    device.format = VolumeFormat::Bitlk;
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+        }),
+        scroll: 0,
+        fstab_selected: 0,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    for needle in [
+        "BITLK",
+        "BITLK-GUID",
+        "BitLocker volume",
+        "AES-XTS-Plain64",
+        "Key slot 0",
+        "VMK protected with passphrase",
+    ] {
+        assert!(text.contains(needle), "missing {needle}:\n{text}");
+    }
+
+    let mut device = sample_device();
+    device.header = HeaderProbe::Plain;
+    device.format = VolumeFormat::Plain;
+    device.crypttab = Some(volcrypt::model::CrypttabEntry {
+        name: "data".into(),
+        device: "/dev/sda1".into(),
+        keyfile: "-".into(),
+        options: vec!["plain".into(), "cipher=aes-cbc-essiv:sha256".into()],
+    });
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+        }),
+        scroll: 0,
+        fstab_selected: 0,
+    };
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("PLAIN (no on-disk header)"), "{text}");
+    assert!(text.contains("aes-cbc-essiv:sha256"), "{text}");
 }
 
 #[test]

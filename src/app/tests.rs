@@ -669,6 +669,7 @@ fn test_device(crypttab: Option<crate::model::CrypttabEntry>) -> Device {
         mapper: None,
         open: OpenState::Closed,
         header: HeaderProbe::Na,
+        format: crate::model::VolumeFormat::Unknown,
         uid: None,
         backing: None,
         fs: None,
@@ -756,6 +757,54 @@ fn standalone_device_only_offers_the_unlock_dialog() {
     ))
     .unwrap();
     assert!(matches!(app.screen, Screen::Form(_)), "{:?}", app.screen);
+}
+
+#[test]
+fn luks_only_actions_are_gated_by_volume_format() {
+    use crate::model::{BitlkHeader, CrypttabEntry, VolumeFormat};
+
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let entry = CrypttabEntry {
+        name: "bd".into(),
+        device: "/dev/sda1".into(),
+        keyfile: "-".into(),
+        options: vec!["bitlk".into()],
+    };
+    let mut bitlk = test_device(Some(entry));
+    bitlk.header = HeaderProbe::Bitlk(BitlkHeader::default());
+    bitlk.format = VolumeFormat::Bitlk;
+    app.devices = vec![bitlk];
+    let items = app.action_items();
+    for item in [
+        ActionItem::Keys,
+        ActionItem::BackupHeader,
+        ActionItem::RestoreHeader,
+        ActionItem::Wipe,
+        ActionItem::ChangePassphrase,
+    ] {
+        assert!(
+            !items.contains(&item),
+            "{item:?} offered for BitLocker: {items:?}"
+        );
+    }
+    assert!(items.contains(&ActionItem::UnlockDialog));
+    assert!(items.contains(&ActionItem::Inspect));
+
+    // A damaged LUKS header keeps the recovery actions reachable.
+    let entry = CrypttabEntry {
+        name: "data".into(),
+        device: "/dev/sda2".into(),
+        keyfile: "-".into(),
+        options: vec!["luks".into()],
+    };
+    app.devices = vec![test_device(Some(entry))];
+    let items = app.action_items();
+    assert!(items.contains(&ActionItem::RestoreHeader), "{items:?}");
+    assert!(items.contains(&ActionItem::Wipe), "{items:?}");
 }
 
 #[test]

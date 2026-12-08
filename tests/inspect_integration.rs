@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::{inspect_target, Context};
-use volcrypt::model::{DeviceSource, HeaderProbe, LvmInfo, OpenState};
+use volcrypt::model::{DeviceSource, HeaderProbe, LvmInfo, OpenState, VolumeFormat};
 use volcrypt::testkit::{FakeFs, MockRunner};
 
 #[derive(Default)]
@@ -15,6 +15,7 @@ struct World {
     crypttab: String,
     luks: HashMap<String, String>,
     dump: Option<String>,
+    bitlk: HashMap<String, String>,
     status: HashMap<String, String>,
     open: Vec<String>,
     block: Vec<String>,
@@ -45,6 +46,7 @@ impl World {
         let runner = MockRunner::new();
         let luks = self.luks.clone();
         let dump = self.dump.clone();
+        let bitlk = self.bitlk.clone();
         let status = self.status.clone();
         runner.on("cryptsetup", move |args, _| match args.first().map(String::as_str) {
             Some("luksDump") => {
@@ -56,6 +58,13 @@ impl World {
                     CommandOutput::ok("")
                 } else {
                     CommandOutput::fail(1, "not luks")
+                }
+            }
+            Some("bitlkDump") => {
+                let dev = args.get(1).map(String::as_str).unwrap_or("");
+                match bitlk.get(dev) {
+                    Some(dump) => CommandOutput::ok(dump.clone()),
+                    None => CommandOutput::fail(1, "not bitlk"),
                 }
             }
             Some("luksUUID") => {
@@ -484,6 +493,47 @@ fn inspect_standalone_open_mapper_without_crypttab_entry() {
     assert_eq!(report.device.container.as_deref(), Some("/dev/sda2"));
     assert_eq!(report.device.device_path.as_deref(), Some("/dev/sda2"));
     assert!(report.device.crypttab.is_none());
+}
+
+#[test]
+fn inspect_classifies_plain_from_crypttab() {
+    let world = World {
+        crypttab: "swap\t/dev/sda1\t-\tplain,cipher=aes-cbc-essiv:sha256\n".into(),
+        block: vec!["/dev/sda1".into()],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "swap").unwrap();
+    assert_eq!(report.device.header, HeaderProbe::Plain);
+    assert_eq!(report.device.format, VolumeFormat::Plain);
+}
+
+#[test]
+fn inspect_reads_bitlocker_metadata_without_a_key() {
+    let dump = "\
+INFO: bitlk header information
+\tVersion:\t2
+\tGUID:\t\tBITLK-GUID-1
+\tDescription:\tBitLocker volume
+\tEncryption type:\tAES-XTS-Plain64
+\tKey size:\t256 bits
+";
+    let world = World {
+        crypttab: "bd\t/dev/sda1\t-\tbitlk\n".into(),
+        bitlk: HashMap::from([("/dev/sda1".into(), dump.into())]),
+        block: vec!["/dev/sda1".into()],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "bd").unwrap();
+    let HeaderProbe::Bitlk(header) = &report.device.header else {
+        panic!("expected BitLocker header, got {:?}", report.device.header);
+    };
+    assert_eq!(header.guid.as_deref(), Some("BITLK-GUID-1"));
+    assert_eq!(report.device.format, VolumeFormat::Bitlk);
+    assert_eq!(report.device.uid.as_deref(), Some("BITLK-GUID-1"));
 }
 
 #[test]

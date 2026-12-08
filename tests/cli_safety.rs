@@ -46,6 +46,55 @@ fn dry_run_open_prints_command_without_running() {
 }
 
 #[test]
+fn dry_run_bitlk_and_plain_opens_use_open_with_type() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(
+        &crypttab,
+        format!(
+            "bd\t{}\t/keys/bd.key\tbitlk\nplain\t{}\t/keys/plain.key\tplain,cipher=aes-cbc-essiv:sha256,size=256\n",
+            device.display(),
+            device.display()
+        ),
+    )
+    .unwrap();
+
+    for (name, expected) in [
+        (
+            "bd",
+            format!("cryptsetup open --type bitlk {} bd", device.display()),
+        ),
+        (
+            "plain",
+            format!(
+                "cryptsetup open --type plain {} plain --key-file=/keys/plain.key --cipher=aes-cbc-essiv:sha256 --key-size=256",
+                device.display()
+            ),
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+            .args([
+                "--crypttab",
+                crypttab.to_str().unwrap(),
+                "--dry-run",
+                "open",
+                name,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains(&expected), "expected {expected} in {stdout}");
+    }
+}
+
+#[test]
 fn dry_run_open_without_keyfile_does_not_read_a_passphrase() {
     let dir = tempfile::TempDir::new().unwrap();
     let device = dir.path().join("device.img");

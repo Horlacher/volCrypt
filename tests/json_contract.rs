@@ -1,8 +1,8 @@
 //! Stable JSON contract for `--json list/status/inspect`.
 
 use volcrypt::model::{
-    Device, DeviceSource, FsInfo, HeaderProbe, InspectReport, KeySlot, LsblkInfo, LuksHeader,
-    OpenState, Severity, Warning,
+    BitlkHeader, BitlkKeyslot, Device, DeviceSource, FsInfo, HeaderProbe, InspectReport, KeySlot,
+    LsblkInfo, LuksHeader, OpenState, Severity, TcryptHeader, VolumeFormat, Warning,
 };
 
 fn header() -> LuksHeader {
@@ -37,6 +37,7 @@ fn device() -> Device {
         mapper: None,
         open: OpenState::Closed,
         header: HeaderProbe::Valid(header()),
+        format: volcrypt::model::VolumeFormat::Luks2,
         uid: Some("uuid-1".into()),
         backing: None,
         fs: Some(FsInfo {
@@ -134,6 +135,56 @@ fn header_probe_variants_serialize_stably() {
     );
     let valid = serde_json::to_value(HeaderProbe::Valid(header())).unwrap();
     assert_eq!(valid["state"], "valid");
+}
+
+#[test]
+fn non_luks_header_states_are_additive() {
+    assert_eq!(
+        serde_json::to_value(HeaderProbe::Plain).unwrap(),
+        serde_json::json!({"state": "plain"})
+    );
+    let bitlk = HeaderProbe::Bitlk(BitlkHeader {
+        version: Some("2".into()),
+        guid: Some("guid-1".into()),
+        description: None,
+        cipher: Some("AES-XTS-Plain64".into()),
+        key_size: Some("256 bits".into()),
+        created: None,
+        keyslots: vec![BitlkKeyslot {
+            id: "0".into(),
+            protection: Some("passphrase".into()),
+        }],
+    });
+    let value = serde_json::to_value(&bitlk).unwrap();
+    assert_eq!(value["state"], "bitlk");
+    assert_eq!(value["header"]["guid"], "guid-1");
+    assert_eq!(value["header"]["keyslots"][0]["id"], "0");
+
+    let tcrypt = HeaderProbe::Tcrypt(TcryptHeader {
+        cipher: Some("aes-xts-plain64".into()),
+        key_size: Some("256 bits".into()),
+        veracrypt: true,
+        hidden: false,
+        system: false,
+    });
+    let value = serde_json::to_value(&tcrypt).unwrap();
+    assert_eq!(value["state"], "tcrypt");
+    assert_eq!(value["header"]["veracrypt"], true);
+}
+
+#[test]
+fn format_field_is_additive_and_old_payloads_deserialize() {
+    let mut row = device();
+    row.format = VolumeFormat::Bitlk;
+    let text = serde_json::to_string(&row).unwrap();
+    assert!(text.contains("\"format\":\"bitlk\""));
+    let parsed: Device = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed.format, VolumeFormat::Bitlk);
+
+    let mut legacy = serde_json::to_value(device()).unwrap();
+    legacy.as_object_mut().unwrap().remove("format");
+    let parsed: Device = serde_json::from_value(legacy).unwrap();
+    assert_eq!(parsed.format, VolumeFormat::Unknown);
 }
 
 #[test]

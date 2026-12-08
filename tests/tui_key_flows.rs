@@ -90,6 +90,7 @@ fn device() -> Device {
         mapper: None,
         open: OpenState::Closed,
         header: HeaderProbe::Valid(header()),
+        format: volcrypt::model::VolumeFormat::Luks2,
         uid: None,
         backing: None,
         fs: None,
