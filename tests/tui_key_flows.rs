@@ -383,11 +383,12 @@ fn change_key_flow_works_for_both_sources() {
     assert_eq!(value_after(&plan.args, "--key-file"), "/tmp/current.key");
 }
 
-
 #[test]
 fn filter_applies_live_and_escape_restores_previous_filter() {
     let runner = MockRunner::new();
-    let fs = FakeFs::new().with_block("/dev/sda1").with_block("/dev/sdb1");
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_block("/dev/sdb1");
     let ctx = Context::new(&runner, &fs);
     let mut app = App::new(&ctx);
     let mut a = device();
