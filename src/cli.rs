@@ -12,7 +12,7 @@ use crate::backend::{cryptsetup, findmnt_df, lsblk, CommandRunner, FsProbe};
 use crate::benchmark;
 use crate::crypttab::{self, CrypttabDocument};
 use crate::gather::{self, default_crypttab_path, Context};
-use crate::model::{Device, InspectReport, OpenState, Severity};
+use crate::model::{Device, InspectReport, OpenState, Severity, WarningIndicator};
 use crate::testkit::RealFs;
 
 #[derive(Debug, Parser)]
@@ -993,12 +993,13 @@ pub fn render_device_table(devices: &[Device], color: bool, total_width: usize) 
             OpenState::Closed => state_raw,
         };
 
-        let warning_severity = device.warning_severity();
-        let warn_raw = pad_right(warning_severity.label(), warn_width);
-        let warn_cell = match warning_severity {
-            Severity::Ok => paint(color, GREEN, &warn_raw),
-            Severity::Warn => paint(color, YELLOW, &warn_raw),
-            Severity::Error => paint(color, RED, &warn_raw),
+        let warning = device.warning_indicator();
+        let warn_raw = pad_right(warning.label(), warn_width);
+        let warn_cell = match warning {
+            WarningIndicator::NotAssessed => warn_raw,
+            WarningIndicator::Assessed(Severity::Ok) => paint(color, GREEN, &warn_raw),
+            WarningIndicator::Assessed(Severity::Warn) => paint(color, YELLOW, &warn_raw),
+            WarningIndicator::Assessed(Severity::Error) => paint(color, RED, &warn_raw),
         };
 
         let size = device
@@ -1234,10 +1235,17 @@ fn print_inspect(report: &InspectReport, color: bool) {
 
     println!("{}", section(color, "Findings"));
     if device.warnings.is_empty() {
-        println!(
-            "{}",
-            field(color, "OK", &paint(color, GREEN, "no findings"))
-        );
+        match device.warning_indicator() {
+            WarningIndicator::NotAssessed => {
+                println!("{}", field(color, "N/A", "not assessed"));
+            }
+            WarningIndicator::Assessed(_) => {
+                println!(
+                    "{}",
+                    field(color, "OK", &paint(color, GREEN, "no findings"))
+                );
+            }
+        }
     } else {
         for warning in &device.warnings {
             let severity_color = match warning.severity {

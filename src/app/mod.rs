@@ -551,7 +551,7 @@ impl<'a> App<'a> {
                     device.header.label(),
                     device.uid.as_deref().unwrap_or(""),
                     in_crypttab,
-                    device.warning_severity().label(),
+                    device.warning_indicator().label(),
                     size,
                     if device.in_crypttab() { "yes" } else { "no" }
                 )
@@ -574,9 +574,9 @@ impl<'a> App<'a> {
                 SortColumn::Mapping => left.name.cmp(&right.name),
                 SortColumn::Crypttab => left.in_crypttab().cmp(&right.in_crypttab()),
                 SortColumn::Warn => left
-                    .warning_severity()
+                    .warning_indicator()
                     .rank()
-                    .cmp(&right.warning_severity().rank()),
+                    .cmp(&right.warning_indicator().rank()),
                 SortColumn::Size => size_cmp(left, right),
                 SortColumn::Uid => left.uid.cmp(&right.uid),
             };

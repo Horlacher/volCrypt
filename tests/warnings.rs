@@ -2,7 +2,7 @@
 
 use volcrypt::model::{
     compute_warnings, compute_warnings_with_keyfile, CrypttabEntry, Device, DeviceSource,
-    HeaderProbe, KeySlot, LuksHeader, OpenState, Severity, Warning,
+    HeaderProbe, KeySlot, LuksHeader, OpenState, Severity, Warning, WarningIndicator,
 };
 
 fn healthy_header(version: u8) -> LuksHeader {
@@ -77,6 +77,42 @@ fn invalid_header_on_standalone_or_offline_is_not_duplicated() {
     let mut offline = device(HeaderProbe::Na);
     offline.open = OpenState::Offline;
     assert!(compute_warnings(&offline).is_empty());
+}
+
+#[test]
+fn offline_device_is_not_assessed_instead_of_ok() {
+    let mut offline = device(HeaderProbe::Na);
+    offline.open = OpenState::Offline;
+    assert_eq!(offline.warning_indicator(), WarningIndicator::NotAssessed);
+    assert_eq!(offline.warning_indicator().label(), "N/A");
+}
+
+#[test]
+fn warning_indicator_reports_severity_when_assessed() {
+    let healthy = device(HeaderProbe::Valid(healthy_header(2)));
+    assert_eq!(
+        healthy.warning_indicator(),
+        WarningIndicator::Assessed(Severity::Ok)
+    );
+
+    let mut invalid = device(HeaderProbe::Invalid);
+    invalid.warnings = compute_warnings(&invalid);
+    assert_eq!(
+        invalid.warning_indicator(),
+        WarningIndicator::Assessed(Severity::Error)
+    );
+}
+
+#[test]
+fn offline_device_with_a_missing_keyfile_still_reports_error() {
+    let mut offline = device(HeaderProbe::Na);
+    offline.open = OpenState::Offline;
+    offline.crypttab.as_mut().unwrap().keyfile = "/missing.key".into();
+    offline.warnings = compute_warnings_with_keyfile(&offline, Some(true));
+    assert_eq!(
+        offline.warning_indicator(),
+        WarningIndicator::Assessed(Severity::Error)
+    );
 }
 
 #[test]

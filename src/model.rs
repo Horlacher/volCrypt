@@ -86,6 +86,33 @@ pub struct Warning {
     pub message: String,
 }
 
+/// What the Warn column can say about a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarningIndicator {
+    /// There was nothing inspectable to assess (for example an offline volume).
+    NotAssessed,
+    /// Findings were evaluated; this is their worst severity.
+    Assessed(Severity),
+}
+
+impl WarningIndicator {
+    pub fn label(self) -> &'static str {
+        match self {
+            WarningIndicator::NotAssessed => "N/A",
+            WarningIndicator::Assessed(severity) => severity.label(),
+        }
+    }
+
+    /// Sort rank; an unassessed device sorts with `OK` rather than claiming a
+    /// warning or a clean bill of health.
+    pub fn rank(self) -> u8 {
+        match self {
+            WarningIndicator::NotAssessed => Severity::Ok.rank(),
+            WarningIndicator::Assessed(severity) => severity.rank(),
+        }
+    }
+}
+
 /// One LUKS key slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeySlot {
@@ -302,6 +329,16 @@ impl Device {
             Severity::Warn
         } else {
             Severity::Ok
+        }
+    }
+
+    /// Warn-column indicator: `N/A` when nothing could be inspected, instead
+    /// of claiming a clean `OK` result.
+    pub fn warning_indicator(&self) -> WarningIndicator {
+        if self.warnings.is_empty() && matches!(self.header, HeaderProbe::Na) {
+            WarningIndicator::NotAssessed
+        } else {
+            WarningIndicator::Assessed(self.warning_severity())
         }
     }
 }

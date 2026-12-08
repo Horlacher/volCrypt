@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
 
 use crate::app::{App, SortColumn};
-use crate::model::{OpenState, Severity};
+use crate::model::{OpenState, Severity, WarningIndicator};
 use crate::render::colored;
 use crate::render::table::{
     responsive_layout, truncate_end, truncate_middle, uuid_display_with_peers, MAIN_COLUMNS,
@@ -78,11 +78,12 @@ pub fn render_main(frame: &mut Frame, app: &App) {
                 OpenState::Offline => colored(app, Color::Red),
                 OpenState::Closed => Style::default(),
             };
-            let warning_severity = device.warning_severity();
-            let warning_style = match warning_severity {
-                Severity::Ok => colored(app, Color::Green),
-                Severity::Warn => colored(app, Color::Yellow),
-                Severity::Error => colored(app, Color::Red),
+            let warning = device.warning_indicator();
+            let warning_style = match warning {
+                WarningIndicator::NotAssessed => Style::default(),
+                WarningIndicator::Assessed(Severity::Ok) => colored(app, Color::Green),
+                WarningIndicator::Assessed(Severity::Warn) => colored(app, Color::Yellow),
+                WarningIndicator::Assessed(Severity::Error) => colored(app, Color::Red),
             };
             let size = device
                 .backing
@@ -94,7 +95,7 @@ pub fn render_main(frame: &mut Frame, app: &App) {
                 Cell::from(truncate_end(&device.name, name_width)),
                 Cell::from(if device.in_crypttab() { "YES" } else { "NO" }),
                 Cell::from(truncate_end(device.open.label(), state_width)).style(state_style),
-                Cell::from(truncate_end(warning_severity.label(), warn_width)).style(warning_style),
+                Cell::from(truncate_end(warning.label(), warn_width)).style(warning_style),
                 Cell::from(
                     ratatui::text::Line::from(truncate_end(size, size_width))
                         .alignment(ratatui::layout::Alignment::Right),

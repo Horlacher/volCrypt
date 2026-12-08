@@ -71,6 +71,14 @@ fn long_device_and_full_uuid_do_not_shift_columns_and_rule_matches() {
 }
 
 #[test]
+fn unassessable_device_shows_na_instead_of_ok() {
+    let row = device("data", "/dev/sda1", "uuid");
+    let rendered = render_device_table(&[row], false, 100);
+    assert!(rendered.contains("N/A"), "{rendered}");
+    assert!(!rendered.contains("OK"), "{rendered}");
+}
+
+#[test]
 fn column_order_and_default_mapping_order_match_tui() {
     let mut zeta = device("zeta", "/dev/sdz1", "z");
     zeta.key = "zeta".into();

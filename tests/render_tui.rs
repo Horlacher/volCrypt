@@ -185,6 +185,59 @@ fn main_table_shows_size_and_only_warning_severity_in_list() {
 }
 
 #[test]
+fn offline_device_shows_na_in_warn_column() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.open = OpenState::Offline;
+    device.header = HeaderProbe::Na;
+    device.warnings = Vec::new();
+    app.devices = vec![device];
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("OFFLINE"), "{text}");
+    assert!(text.contains("N/A"), "{text}");
+    assert!(!text.contains("OK"), "{text}");
+}
+
+#[test]
+fn inspect_offline_device_reports_findings_as_not_assessed() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.open = OpenState::Offline;
+    device.header = HeaderProbe::Na;
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+        }),
+        scroll: 0,
+        fstab_selected: 0,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("Findings"), "{text}");
+    assert!(text.contains("not assessed"), "{text}");
+    assert!(!text.contains("no findings"), "{text}");
+}
+
+#[test]
 fn sorting_uses_semantic_ranks_natural_numbers_and_ctab_filter() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

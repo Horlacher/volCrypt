@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row, Table, TableState,
 use ratatui::Frame;
 
 use crate::app::{App, Screen};
-use crate::model::{HeaderProbe, OpenState, Severity};
+use crate::model::{HeaderProbe, OpenState, Severity, WarningIndicator};
 use crate::render::{centered_area, colored};
 
 fn field(app: &App, label: &str, value: &str, color: Option<Color>) -> Line<'static> {
@@ -234,7 +234,12 @@ fn render_inspect(
 
     lines.push(section(app, "Findings"));
     if device.warnings.is_empty() {
-        lines.push(field(app, "OK", "no findings", Some(Color::Green)));
+        match device.warning_indicator() {
+            WarningIndicator::NotAssessed => lines.push(field(app, "N/A", "not assessed", None)),
+            WarningIndicator::Assessed(_) => {
+                lines.push(field(app, "OK", "no findings", Some(Color::Green)));
+            }
+        }
     } else {
         for warning in &device.warnings {
             let severity_color = match warning.severity {
