@@ -2,7 +2,7 @@
 
 ## Test workflow
 
-`.forgejo/workflows/ci.yml` runs on pushes and pull requests: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`.
+`.forgejo/workflows/ci.yml` runs on pushes and pull requests: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`. There is no shell/bats suite; the Rust suite is the only test suite.
 
 ## On-demand build artifact
 

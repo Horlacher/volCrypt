@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::{inspect_target, Context};
-use volcrypt::model::{HeaderProbe, LvmInfo, OpenState};
+use volcrypt::model::{DeviceSource, HeaderProbe, LvmInfo, OpenState};
 use volcrypt::testkit::{FakeFs, MockRunner};
 
 #[derive(Default)]
@@ -426,4 +426,84 @@ fn detects_luks_on_lvm_and_lvm_on_luks() {
             lv: Some("data".into()),
         }
     );
+}
+
+#[test]
+fn inspect_path_target_binds_by_device_not_basename() {
+    let world = World {
+        crypttab: "sda1\t/dev/sdb1\t-\tluks\ndata\t/dev/sda1\t/keys/data.key\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda1".into(), "DATA-UUID".into())]),
+        dump: Some(LUKS2.replace("ROOT-UUID-7", "DATA-UUID")),
+        block: vec!["/dev/sda1".into()],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab.clone());
+
+    let report = inspect_target(&ctx, "/dev/sda1").unwrap();
+    assert_eq!(report.device.key, "data");
+    assert_eq!(report.device.source, DeviceSource::Crypttab("data".into()));
+    assert_eq!(report.device.device_path.as_deref(), Some("/dev/sda1"));
+    assert_eq!(report.device.container.as_deref(), Some("/dev/sda1"));
+    assert_eq!(
+        report.keyfile.as_ref().map(|keyfile| keyfile.path.as_str()),
+        Some("/keys/data.key")
+    );
+    assert_eq!(report.device.open, OpenState::Closed);
+}
+
+#[test]
+fn inspect_unknown_mapping_reports_configured_crypttab_path() {
+    let built = World::default().build();
+    let crypttab_path = built.crypttab.to_string_lossy().into_owned();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+
+    let err = inspect_target(&ctx, "ghost").unwrap_err().to_string();
+    assert_eq!(
+        err,
+        format!("mapping 'ghost' is neither in {crypttab_path} nor currently open")
+    );
+}
+
+#[test]
+fn inspect_standalone_open_mapper_without_crypttab_entry() {
+    let world = World {
+        status: HashMap::from([("custom".into(), "/dev/sda2".into())]),
+        open: vec!["custom".into()],
+        block: vec!["/dev/sda2".into()],
+        mappers: vec!["custom".into()],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+
+    let report = inspect_target(&ctx, "custom").unwrap();
+    assert_eq!(report.device.key, "custom");
+    assert_eq!(report.device.source, DeviceSource::Standalone);
+    assert_eq!(report.device.open, OpenState::Opened);
+    assert_eq!(report.device.container.as_deref(), Some("/dev/sda2"));
+    assert_eq!(report.device.device_path.as_deref(), Some("/dev/sda2"));
+    assert!(report.device.crypttab.is_none());
+}
+
+#[test]
+fn inspect_populates_fstab_refs_from_configured_fstab() {
+    let world = World {
+        crypttab: "data\t/dev/sda1\t-\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda1".into(), "DATA-UUID".into())]),
+        dump: Some(LUKS2.replace("ROOT-UUID-7", "DATA-UUID")),
+        block: vec!["/dev/sda1".into()],
+        ..World::default()
+    };
+    let built = world.build();
+    let fstab = built._dir.path().join("fstab");
+    std::fs::write(&fstab, "UUID=DATA-UUID /mnt/data ext4 defaults 0 2\n").unwrap();
+    let ctx = Context::new(&built.runner, &built.fs)
+        .with_crypttab(built.crypttab)
+        .with_fstab(fstab);
+
+    let report = inspect_target(&ctx, "data").unwrap();
+    assert_eq!(report.fstab.len(), 1);
+    assert_eq!(report.fstab[0].spec, "UUID=DATA-UUID");
+    assert_eq!(report.fstab[0].target, "/mnt/data");
 }

@@ -5,8 +5,9 @@ use std::path::Path;
 
 use tempfile::TempDir;
 use volcrypt::actions::{
-    self, change_key_plan, confirm_token, enabled_slot_count, plan_close, plan_manual_open,
-    plan_open, plan_open_with_secret, remove_key_plan, resolve_target_device,
+    self, add_key_steps_with_new_secret, change_key_plan, change_key_plan_with_new_secret,
+    confirm_token, enabled_slot_count, plan_close, plan_manual_open, plan_open,
+    plan_open_with_secret, remove_key_plan, resolve_target_device,
 };
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
@@ -271,4 +272,48 @@ fn key_plans_include_slot_and_key_files() {
     assert_eq!(change.args[0], "luksChangeKey");
     assert!(change.args.contains(&"/keys/new".to_string()));
     assert!(change.args.contains(&"--key-file".to_string()));
+}
+
+#[test]
+fn add_key_steps_with_new_secret_feed_stdin_to_add_and_verify() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let steps =
+        add_key_steps_with_new_secret("/dev/sda1", Path::new("/keys/old"), b"new-pass", Some(3));
+    actions::run_steps(&runner, &steps).unwrap();
+
+    let calls = runner.calls_for("cryptsetup");
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].args[0], "open");
+    assert_eq!(calls[0].args[3], "/keys/old");
+    assert_eq!(calls[0].stdin, None);
+
+    assert_eq!(calls[1].args[0], "luksAddKey");
+    assert_eq!(calls[1].args[2], "-");
+    assert_eq!(calls[1].args[4], "/keys/old");
+    assert_eq!(calls[1].args[6], "3");
+    assert_eq!(calls[1].stdin.as_deref(), Some(b"new-pass".as_slice()));
+
+    assert_eq!(calls[2].args[0], "open");
+    assert_eq!(calls[2].args[2], "--key-file=-");
+    assert_eq!(calls[2].stdin.as_deref(), Some(b"new-pass".as_slice()));
+}
+
+#[test]
+fn change_key_with_new_secret_feeds_stdin_and_keeps_old_key_path() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let plan =
+        change_key_plan_with_new_secret("/dev/sda1", Path::new("/keys/old"), b"new-pass", None);
+    let output = plan.run(&runner);
+    assert!(output.success);
+
+    let calls = runner.calls_for("cryptsetup");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].args,
+        ["luksChangeKey", "/dev/sda1", "-", "--key-file", "/keys/old",]
+    );
+    assert_eq!(calls[0].stdin.as_deref(), Some(b"new-pass".as_slice()));
+    assert!(!plan.shell_line().contains("new-pass"));
 }

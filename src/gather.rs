@@ -14,6 +14,7 @@ use crate::model::{
 };
 
 /// Shared access to the outside world plus the configured crypttab path.
+#[derive(Clone)]
 pub struct Context<'a> {
     pub runner: &'a dyn CommandRunner,
     pub fs: &'a dyn FsProbe,
@@ -39,6 +40,16 @@ impl<'a> Context<'a> {
 
     pub fn with_crypttab(mut self, path: impl Into<PathBuf>) -> Self {
         self.crypttab_path = path.into();
+        self
+    }
+
+    pub fn with_fstab(mut self, path: impl Into<PathBuf>) -> Self {
+        self.fstab_path = path.into();
+        self
+    }
+
+    pub fn with_df_human(mut self, df_human: bool) -> Self {
+        self.df_human = df_human;
         self
     }
 
@@ -416,51 +427,115 @@ fn keyfile_info(runner: &dyn CommandRunner, fs: &dyn FsProbe, path: &str) -> Key
     }
 }
 
-/// Detailed probe for one target (mapping name, device path, mapper path).
-pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> {
-    let entries = ctx.entries()?;
-    let open_names = dmsetup::open_mappings(ctx.runner);
-    let index = build_device_index(ctx.runner, &open_names);
+/// Facts about an inspect target obtained from the outside world.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TargetFacts {
+    pub has_slash: bool,
+    pub is_block_device: bool,
+    pub is_mapper: bool,
+    pub in_crypttab: bool,
+}
 
-    let is_spec = target.starts_with("UUID=")
-        || target.starts_with("LABEL=")
-        || target.starts_with("PARTUUID=")
-        || target.starts_with("PARTLABEL=");
-    let bare_prefix = !is_spec
-        && !target.contains('/')
-        && !ctx.fs.is_block_device(target)
-        && crypttab::find_by_name(&entries, target).is_none()
-        && !ctx.fs.is_mapper_present(target);
-    let prefix_target = if bare_prefix {
-        match crypttab::resolve_uuid_prefix(ctx.runner, target) {
-            crypttab::UuidLookup::Unique(path) => Some(path),
-            crypttab::UuidLookup::Ambiguous(paths) => {
-                bail!("UUID prefix '{target}' is ambiguous: {}", paths.join(", "))
-            }
-            crypttab::UuidLookup::NotFound => None,
+/// How an inspect target is interpreted before binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetKind {
+    Spec,
+    UuidPrefix,
+    Path,
+    Name,
+}
+
+/// The mapping name and backing hint derived from an inspect target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedTarget {
+    pub kind: TargetKind,
+    pub is_path: bool,
+    pub mapping: String,
+    pub device_hint: Option<String>,
+    pub uuid_prefix_check: Option<String>,
+}
+
+/// Binding of a resolved mapping to a crypttab entry (or a standalone device).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryBinding {
+    pub mapping: String,
+    pub device: Option<String>,
+    pub keyfile: Option<String>,
+    pub in_crypttab: bool,
+}
+
+/// One crypttab entry with its device specifier resolved, for identity binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedEntry<'a> {
+    pub name: &'a str,
+    pub keyfile: &'a str,
+    pub spec: &'a str,
+    pub resolved_device: String,
+}
+
+impl ResolvedEntry<'_> {
+    /// Mapper-backed specs cannot claim a device by their specifier.
+    pub fn matches(&self, hint: &str, hint_real: &str) -> bool {
+        !self.spec.starts_with("/dev/mapper/")
+            && (self.resolved_device == hint_real || self.spec == hint)
+    }
+
+    pub fn binding(&self) -> EntryBinding {
+        EntryBinding {
+            mapping: self.name.to_string(),
+            device: Some(self.resolved_device.clone()),
+            keyfile: Some(self.keyfile.to_string()),
+            in_crypttab: true,
         }
-    } else {
-        None
-    };
-    let target_is_path = target.contains('/')
-        || is_spec
-        || ctx.fs.is_block_device(target)
-        || prefix_target.is_some();
-    let resolved_target = if let Some(path) = prefix_target {
-        path
-    } else if let Some(prefix) = target.strip_prefix("UUID=") {
-        if let crypttab::UuidLookup::Ambiguous(paths) =
-            crypttab::resolve_uuid_prefix(ctx.runner, prefix)
-        {
-            bail!("UUID prefix '{prefix}' is ambiguous: {}", paths.join(", "));
+    }
+}
+
+/// Fully resolved target: mapping, backing device, container and open state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedState {
+    pub mapping: String,
+    pub device: Option<String>,
+    pub container: Option<String>,
+    pub keyfile: Option<String>,
+    pub in_crypttab: bool,
+    pub open: OpenState,
+    pub device_hint: Option<String>,
+}
+
+/// Classify a target from previously probed facts.
+pub fn classify_target(target: &str, facts: TargetFacts) -> TargetKind {
+    if ["UUID=", "LABEL=", "PARTUUID=", "PARTLABEL="]
+        .iter()
+        .any(|prefix| target.starts_with(prefix))
+    {
+        return TargetKind::Spec;
+    }
+    if facts.has_slash || facts.is_block_device {
+        return TargetKind::Path;
+    }
+    if !facts.in_crypttab && !facts.is_mapper {
+        return TargetKind::UuidPrefix;
+    }
+    TargetKind::Name
+}
+
+/// Choose the mapping name and backing hint for a classified target.
+pub fn resolve_target(
+    target: &str,
+    kind: TargetKind,
+    resolved_path: Option<String>,
+) -> ResolvedTarget {
+    let (is_path, resolved_target) = match kind {
+        TargetKind::Spec | TargetKind::Path => {
+            (true, resolved_path.unwrap_or_else(|| target.to_string()))
         }
-        resolve_device_spec(ctx.runner, ctx.fs, target)
-    } else if is_spec {
-        resolve_device_spec(ctx.runner, ctx.fs, target)
-    } else {
-        target.to_string()
+        TargetKind::UuidPrefix => match resolved_path {
+            Some(path) => (true, path),
+            None => (false, target.to_string()),
+        },
+        TargetKind::Name => (false, target.to_string()),
     };
-    let mut mapping = if target_is_path {
+    let mapping = if is_path {
         resolved_target
             .rsplit('/')
             .next()
@@ -469,64 +544,97 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
     } else {
         target.to_string()
     };
-    let device_hint = target_is_path.then(|| resolved_target.clone());
+    ResolvedTarget {
+        kind,
+        is_path,
+        device_hint: is_path.then(|| resolved_target.clone()),
+        mapping,
+        uuid_prefix_check: if kind == TargetKind::Spec {
+            target.strip_prefix("UUID=").map(str::to_string)
+        } else {
+            None
+        },
+    }
+}
 
-    if !target_is_path
-        && crypttab::find_by_name(&entries, &mapping).is_none()
-        && !ctx.fs.is_mapper_present(&mapping)
-    {
+/// A bare mapping name must exist in crypttab or be currently open.
+pub fn validate_named_target(
+    mapping: &str,
+    in_crypttab: bool,
+    mapper_present: bool,
+    crypttab_path: &Path,
+) -> Result<()> {
+    if !in_crypttab && !mapper_present {
         bail!(
             "mapping '{mapping}' is neither in {} nor currently open",
-            ctx.crypttab_path.display()
+            crypttab_path.display()
         );
     }
+    Ok(())
+}
 
-    let mut device: Option<String> = None;
-    let mut in_crypttab = false;
-    let mut keyfile: Option<String> = None;
-
-    // Name-based binding is only valid when the user passed a mapping name.
-    // Path/spec targets must bind by device identity to avoid basename collisions.
-    if !target_is_path {
-        if let Some(entry) = crypttab::find_by_name(&entries, &mapping) {
-            device = Some(resolve_device_spec(ctx.runner, ctx.fs, &entry.device));
-            keyfile = Some(entry.keyfile.clone());
-            in_crypttab = true;
-        }
+/// Bind an exact crypttab mapping name.
+pub fn bind_by_name(entry: &CrypttabEntry, mapping: &str, device: String) -> EntryBinding {
+    EntryBinding {
+        mapping: mapping.to_string(),
+        device: Some(device),
+        keyfile: Some(entry.keyfile.clone()),
+        in_crypttab: true,
     }
+}
 
-    if !in_crypttab {
-        if let Some(hint) = &device_hint {
-            let hint_real = ctx.fs.resolve_link(hint).unwrap_or_else(|| hint.clone());
-            for entry in &entries {
-                if entry.device.starts_with("/dev/mapper/") {
-                    continue;
-                }
-                let resolved = resolve_device_spec(ctx.runner, ctx.fs, &entry.device);
-                if resolved == hint_real || entry.device == *hint {
-                    mapping = entry.name.clone();
-                    device = Some(resolved);
-                    keyfile = Some(entry.keyfile.clone());
-                    in_crypttab = true;
-                    break;
-                }
-            }
-        }
-    }
+/// Bind a device path to the first matching crypttab entry by device identity.
+pub fn bind_by_device<'a>(
+    entries: impl IntoIterator<Item = &'a CrypttabEntry>,
+    hint: &str,
+    hint_real: &str,
+    resolve: impl Fn(&str) -> String,
+) -> Option<EntryBinding> {
+    entries
+        .into_iter()
+        .map(|entry| ResolvedEntry {
+            name: &entry.name,
+            keyfile: &entry.keyfile,
+            spec: &entry.device,
+            resolved_device: resolve(&entry.device),
+        })
+        .find(|candidate| candidate.matches(hint, hint_real))
+        .map(|candidate| candidate.binding())
+}
 
-    let mut container: Option<String> = None;
+/// Apply container and open-state precedence to a binding.
+pub fn resolve_state<F, E>(
+    binding: EntryBinding,
+    hint: Option<&str>,
+    hint_real: Option<&str>,
+    index: &DeviceIndex,
+    mapper_present: F,
+    device_exists: E,
+) -> ResolvedState
+where
+    F: Fn(&str) -> bool,
+    E: Fn(Option<&str>) -> bool,
+{
+    let EntryBinding {
+        mut mapping,
+        mut device,
+        keyfile,
+        in_crypttab,
+    } = binding;
+    let mut container = None;
     let mut open = OpenState::Closed;
 
     if !in_crypttab {
-        if let Some(hint) = &device_hint {
-            device = Some(hint.clone());
+        if let Some(hint) = hint {
+            device = Some(hint.to_string());
             if hint.starts_with("/dev/mapper/") {
                 mapping = hint.rsplit('/').next().unwrap_or(hint).to_string();
                 container = index.mapper_to_dev.get(&mapping).cloned();
             } else {
-                container = Some(hint.clone());
-                let cpath = ctx.fs.resolve_link(hint).unwrap_or_else(|| hint.clone());
-                if let Some(mapper) = index.dev_to_mapper.get(&cpath) {
+                container = Some(hint.to_string());
+                if let Some(mapper) =
+                    hint_real.and_then(|hint_real| index.dev_to_mapper.get(hint_real))
+                {
                     mapping = mapper.clone();
                     open = OpenState::Opened;
                 }
@@ -534,10 +642,9 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         }
     }
 
-    if open != OpenState::Opened && ctx.fs.is_mapper_present(&mapping) {
+    if open != OpenState::Opened && mapper_present(&mapping) {
         open = OpenState::Opened;
     }
-
     if open == OpenState::Opened && container.is_none() {
         container = index.mapper_to_dev.get(&mapping).cloned();
     }
@@ -548,19 +655,18 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
             }
         }
     }
-
     if open != OpenState::Opened {
-        match &device {
-            Some(device) if ctx.fs.path_exists(device) => open = OpenState::Closed,
-            _ => open = OpenState::Offline,
-        }
+        open = if device_exists(device.as_deref()) {
+            OpenState::Closed
+        } else {
+            OpenState::Offline
+        };
     }
-
     if !in_crypttab
         && open == OpenState::Opened
         && device
             .as_deref()
-            .is_none_or(|d| d.starts_with("/dev/mapper/"))
+            .map_or(true, |device| device.starts_with("/dev/mapper/"))
     {
         device = Some(
             container
@@ -569,7 +675,157 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         );
     }
 
-    let probe_dev = container.clone();
+    ResolvedState {
+        mapping,
+        device,
+        container,
+        keyfile,
+        in_crypttab,
+        open,
+        device_hint: hint.map(str::to_string),
+    }
+}
+
+/// I/O stage of inspect resolution: probe facts, then apply the pure stages.
+pub struct InspectResolver<'a> {
+    ctx: &'a Context<'a>,
+    entries: &'a [CrypttabEntry],
+    index: &'a DeviceIndex,
+}
+
+impl<'a> InspectResolver<'a> {
+    pub fn new(ctx: &'a Context<'a>, entries: &'a [CrypttabEntry], index: &'a DeviceIndex) -> Self {
+        Self {
+            ctx,
+            entries,
+            index,
+        }
+    }
+
+    fn facts(&self, target: &str) -> TargetFacts {
+        let mut facts = TargetFacts::default();
+        if target.contains('/') {
+            facts.has_slash = true;
+            return facts;
+        }
+        facts.is_block_device = self.ctx.fs.is_block_device(target);
+        if facts.is_block_device {
+            return facts;
+        }
+        facts.in_crypttab = crypttab::find_by_name(self.entries, target).is_some();
+        if facts.in_crypttab {
+            return facts;
+        }
+        facts.is_mapper = self.ctx.fs.is_mapper_present(target);
+        facts
+    }
+
+    fn prefix_path(&self, prefix: &str) -> Result<Option<String>> {
+        match crypttab::resolve_uuid_prefix(self.ctx.runner, prefix) {
+            crypttab::UuidLookup::Unique(path) => Ok(Some(path)),
+            crypttab::UuidLookup::Ambiguous(paths) => {
+                bail!("UUID prefix '{prefix}' is ambiguous: {}", paths.join(", "))
+            }
+            crypttab::UuidLookup::NotFound => Ok(None),
+        }
+    }
+
+    fn check_uuid_prefix(&self, prefix: &str) -> Result<()> {
+        if let crypttab::UuidLookup::Ambiguous(paths) =
+            crypttab::resolve_uuid_prefix(self.ctx.runner, prefix)
+        {
+            bail!("UUID prefix '{prefix}' is ambiguous: {}", paths.join(", "));
+        }
+        Ok(())
+    }
+
+    pub fn resolve(&self, target: &str) -> Result<ResolvedState> {
+        let facts = self.facts(target);
+        let kind = classify_target(target, facts);
+        let resolved_path = match kind {
+            TargetKind::UuidPrefix => self.prefix_path(target)?,
+            TargetKind::Spec => {
+                if let Some(prefix) = target.strip_prefix("UUID=") {
+                    self.check_uuid_prefix(prefix)?;
+                }
+                Some(resolve_device_spec(self.ctx.runner, self.ctx.fs, target))
+            }
+            TargetKind::Path | TargetKind::Name => None,
+        };
+        let resolved = resolve_target(target, kind, resolved_path);
+        if !resolved.is_path {
+            validate_named_target(
+                &resolved.mapping,
+                facts.in_crypttab,
+                facts.is_mapper,
+                &self.ctx.crypttab_path,
+            )?;
+        }
+
+        let binding = if !resolved.is_path {
+            crypttab::find_by_name(self.entries, &resolved.mapping).map(|entry| {
+                let device = resolve_device_spec(self.ctx.runner, self.ctx.fs, &entry.device);
+                bind_by_name(entry, &resolved.mapping, device)
+            })
+        } else {
+            None
+        };
+        let hint_real = resolved.device_hint.as_deref().map(|hint| {
+            self.ctx
+                .fs
+                .resolve_link(hint)
+                .unwrap_or_else(|| hint.to_string())
+        });
+        let binding = binding.or_else(|| match (&resolved.device_hint, &hint_real) {
+            (Some(hint), Some(hint_real)) => {
+                bind_by_device(self.entries, hint, hint_real, |spec| {
+                    resolve_device_spec(self.ctx.runner, self.ctx.fs, spec)
+                })
+            }
+            _ => None,
+        });
+        let binding = binding.unwrap_or(EntryBinding {
+            mapping: resolved.mapping,
+            device: None,
+            keyfile: None,
+            in_crypttab: false,
+        });
+
+        Ok(resolve_state(
+            binding,
+            resolved.device_hint.as_deref(),
+            hint_real.as_deref(),
+            self.index,
+            |mapping| self.ctx.fs.is_mapper_present(mapping),
+            |device| device.is_some_and(|device| self.ctx.fs.path_exists(device)),
+        ))
+    }
+}
+
+/// Detailed probe for one target (mapping name, device path, mapper path).
+pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> {
+    let entries = ctx.entries()?;
+    let open_names = dmsetup::open_mappings(ctx.runner);
+    let index = build_device_index(ctx.runner, &open_names);
+    let state = InspectResolver::new(ctx, &entries, &index).resolve(target)?;
+    Ok(build_inspect_report(ctx, &entries, state))
+}
+
+fn build_inspect_report(
+    ctx: &Context<'_>,
+    entries: &[CrypttabEntry],
+    state: ResolvedState,
+) -> InspectReport {
+    let ResolvedState {
+        mapping,
+        device,
+        container,
+        keyfile,
+        in_crypttab,
+        open,
+        device_hint,
+    } = state;
+    let probe_dev = container;
     let header = match &probe_dev {
         Some(device) if ctx.fs.path_exists(device) => {
             cryptsetup::probe_header(ctx.runner, ctx.fs, device)
@@ -685,7 +941,7 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         options: entry.options.clone(),
     })
     .collect();
-    Ok(report)
+    report
 }
 
 /// Read the LUKS header of a container without the inspect resolution.
@@ -700,7 +956,22 @@ pub fn absolute(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::parallel_map;
+    use std::path::Path;
+
+    use super::{
+        bind_by_device, bind_by_name, classify_target, parallel_map, resolve_state, resolve_target,
+        validate_named_target, DeviceIndex, EntryBinding, TargetFacts, TargetKind,
+    };
+    use crate::model::{CrypttabEntry, OpenState};
+
+    fn entry(name: &str, device: &str, keyfile: &str) -> CrypttabEntry {
+        CrypttabEntry {
+            name: name.into(),
+            device: device.into(),
+            keyfile: keyfile.into(),
+            options: vec!["luks".into()],
+        }
+    }
 
     #[test]
     fn parallel_map_preserves_order_under_contention() {
@@ -713,5 +984,254 @@ mod tests {
         });
         let expected: Vec<usize> = items.iter().map(|n| n * 10).collect();
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn classify_target_distinguishes_specs_paths_and_names() {
+        for spec in ["UUID=abc", "LABEL=data", "PARTUUID=abc", "PARTLABEL=data"] {
+            assert_eq!(
+                classify_target(spec, TargetFacts::default()),
+                TargetKind::Spec
+            );
+        }
+        assert_eq!(
+            classify_target(
+                "/dev/sda1",
+                TargetFacts {
+                    has_slash: true,
+                    ..TargetFacts::default()
+                }
+            ),
+            TargetKind::Path
+        );
+        assert_eq!(
+            classify_target(
+                "sda1",
+                TargetFacts {
+                    is_block_device: true,
+                    ..TargetFacts::default()
+                }
+            ),
+            TargetKind::Path
+        );
+        assert_eq!(
+            classify_target(
+                "cryptroot",
+                TargetFacts {
+                    in_crypttab: true,
+                    ..TargetFacts::default()
+                }
+            ),
+            TargetKind::Name
+        );
+        assert_eq!(
+            classify_target(
+                "cryptroot",
+                TargetFacts {
+                    is_mapper: true,
+                    ..TargetFacts::default()
+                }
+            ),
+            TargetKind::Name
+        );
+        assert_eq!(
+            classify_target("ABC-123", TargetFacts::default()),
+            TargetKind::UuidPrefix
+        );
+    }
+
+    #[test]
+    fn resolve_target_uses_prefix_path_and_basename() {
+        let prefix = resolve_target("ABC", TargetKind::UuidPrefix, Some("/dev/sda1".into()));
+        assert!(prefix.is_path);
+        assert_eq!(prefix.mapping, "sda1");
+        assert_eq!(prefix.device_hint.as_deref(), Some("/dev/sda1"));
+        assert_eq!(prefix.uuid_prefix_check, None);
+
+        let spec = resolve_target("UUID=root", TargetKind::Spec, Some("/dev/sda2".into()));
+        assert_eq!(spec.mapping, "sda2");
+        assert_eq!(spec.device_hint.as_deref(), Some("/dev/sda2"));
+        assert_eq!(spec.uuid_prefix_check.as_deref(), Some("root"));
+
+        let passthrough = resolve_target("PARTUUID=abc", TargetKind::Spec, None);
+        assert_eq!(passthrough.mapping, "PARTUUID=abc");
+        assert_eq!(passthrough.device_hint.as_deref(), Some("PARTUUID=abc"));
+
+        let name = resolve_target("cryptroot", TargetKind::Name, None);
+        assert!(!name.is_path);
+        assert_eq!(name.mapping, "cryptroot");
+        assert!(name.device_hint.is_none());
+    }
+
+    #[test]
+    fn validate_named_target_reports_configured_crypttab_path() {
+        let err = validate_named_target("ghost", false, false, Path::new("/tmp/crypttab"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "mapping 'ghost' is neither in /tmp/crypttab nor currently open"
+        );
+        assert!(validate_named_target("data", true, false, Path::new("/etc/crypttab")).is_ok());
+        assert!(validate_named_target("data", false, true, Path::new("/etc/crypttab")).is_ok());
+    }
+
+    #[test]
+    fn name_binding_takes_crypttab_device_and_keyfile() {
+        let binding = bind_by_name(
+            &entry("data", "UUID=abc", "/keys/data.key"),
+            "data",
+            "/dev/sda1".into(),
+        );
+        assert_eq!(binding.mapping, "data");
+        assert_eq!(binding.device.as_deref(), Some("/dev/sda1"));
+        assert_eq!(binding.keyfile.as_deref(), Some("/keys/data.key"));
+        assert!(binding.in_crypttab);
+    }
+
+    #[test]
+    fn device_binding_ignores_basename_collisions_and_mapper_specs() {
+        let entries = vec![
+            entry("sda1", "/dev/sdb1", "-"),
+            entry("data", "/dev/sda1", "/keys/data.key"),
+        ];
+        let resolve = |spec: &str| spec.to_string();
+
+        assert_eq!(
+            bind_by_device(&entries, "sda1", "sda1", resolve).map(|binding| binding.mapping),
+            None
+        );
+        let binding = bind_by_device(&entries, "/dev/sda1", "/dev/sda1", resolve).unwrap();
+        assert_eq!(binding.mapping, "data");
+        assert_eq!(binding.device.as_deref(), Some("/dev/sda1"));
+        assert_eq!(binding.keyfile.as_deref(), Some("/keys/data.key"));
+
+        let mapper_only = vec![entry("m", "/dev/mapper/data", "-")];
+        assert!(bind_by_device(
+            &mapper_only,
+            "/dev/mapper/data",
+            "/dev/mapper/data",
+            resolve
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn device_binding_uses_resolved_identity_and_first_match() {
+        let entries = vec![
+            entry("first", "UUID=abc", "-"),
+            entry("second", "/dev/disk/by-uuid/abc", "key"),
+        ];
+        let binding = bind_by_device(&entries, "/dev/disk/by-uuid/abc", "/dev/sda1", |spec| {
+            if spec == "UUID=abc" {
+                "/dev/sda1".into()
+            } else {
+                spec.to_string()
+            }
+        })
+        .unwrap();
+        assert_eq!(binding.mapping, "first");
+        assert_eq!(binding.device.as_deref(), Some("/dev/sda1"));
+    }
+
+    #[test]
+    fn standalone_mapper_hint_resolves_container_and_open_state() {
+        let mut index = DeviceIndex::default();
+        index
+            .mapper_to_dev
+            .insert("cryptroot".into(), "/dev/sda2".into());
+        let binding = EntryBinding {
+            mapping: "sda2".into(),
+            device: None,
+            keyfile: None,
+            in_crypttab: false,
+        };
+        let state = resolve_state(
+            binding,
+            Some("/dev/mapper/cryptroot"),
+            Some("/dev/mapper/cryptroot"),
+            &index,
+            |mapping| mapping == "cryptroot",
+            |_| true,
+        );
+        assert_eq!(state.mapping, "cryptroot");
+        assert_eq!(state.container.as_deref(), Some("/dev/sda2"));
+        assert_eq!(state.device.as_deref(), Some("/dev/sda2"));
+        assert_eq!(state.open, OpenState::Opened);
+        assert!(!state.in_crypttab);
+    }
+
+    #[test]
+    fn standalone_device_hint_follows_dev_to_mapper_index() {
+        let mut index = DeviceIndex::default();
+        index
+            .dev_to_mapper
+            .insert("/dev/sda2".into(), "custom".into());
+        let binding = EntryBinding {
+            mapping: "sda2".into(),
+            device: None,
+            keyfile: None,
+            in_crypttab: false,
+        };
+        let state = resolve_state(
+            binding,
+            Some("/dev/sda2"),
+            Some("/dev/sda2"),
+            &index,
+            |_| false,
+            |_| true,
+        );
+        assert_eq!(state.mapping, "custom");
+        assert_eq!(state.container.as_deref(), Some("/dev/sda2"));
+        assert_eq!(state.device.as_deref(), Some("/dev/sda2"));
+        assert_eq!(state.open, OpenState::Opened);
+    }
+
+    #[test]
+    fn offline_and_closed_states_depend_on_device_presence() {
+        let binding = EntryBinding {
+            mapping: "missing".into(),
+            device: Some("/dev/never".into()),
+            keyfile: None,
+            in_crypttab: true,
+        };
+        let offline = resolve_state(
+            binding.clone(),
+            None,
+            None,
+            &DeviceIndex::default(),
+            |_| false,
+            |_| false,
+        );
+        assert_eq!(offline.open, OpenState::Offline);
+        assert_eq!(offline.container.as_deref(), Some("/dev/never"));
+
+        let closed = resolve_state(
+            binding,
+            None,
+            None,
+            &DeviceIndex::default(),
+            |_| false,
+            |_| true,
+        );
+        assert_eq!(closed.open, OpenState::Closed);
+    }
+
+    #[test]
+    fn open_mapping_gets_container_from_index() {
+        let mut index = DeviceIndex::default();
+        index
+            .mapper_to_dev
+            .insert("data".into(), "/dev/sda1".into());
+        let binding = EntryBinding {
+            mapping: "data".into(),
+            device: Some("/dev/sda1".into()),
+            keyfile: None,
+            in_crypttab: true,
+        };
+        let state = resolve_state(binding, None, None, &index, |name| name == "data", |_| true);
+        assert_eq!(state.open, OpenState::Opened);
+        assert_eq!(state.container.as_deref(), Some("/dev/sda1"));
+        assert_eq!(state.device.as_deref(), Some("/dev/sda1"));
     }
 }

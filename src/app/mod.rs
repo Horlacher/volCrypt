@@ -44,17 +44,17 @@ fn load_persisted_settings(app: &mut App<'_>, explicit_crypttab: bool) {
     };
     if !explicit_crypttab {
         if let Some(v) = value.get("crypttab_path").and_then(|v| v.as_str()) {
-            app.crypttab_path = std::path::PathBuf::from(v);
+            app.ctx.crypttab_path = PathBuf::from(v);
         }
     }
     if let Some(v) = value.get("target_unlock_secs").and_then(|v| v.as_f64()) {
         app.settings.target_unlock_secs = v;
     }
     if let Some(v) = value.get("worker_count").and_then(|v| v.as_u64()) {
-        app.settings.worker_count = (v as usize).max(1);
+        app.ctx.workers = (v as usize).max(1);
     }
     if let Some(v) = value.get("df_units").and_then(|v| v.as_str()) {
-        app.settings.df_units = v.to_string();
+        app.ctx.df_human = v == "human";
     }
     if let Some(v) = value.get("color").and_then(|v| v.as_bool()) {
         app.settings.color = v;
@@ -69,10 +69,10 @@ fn save_persisted_settings(app: &App<'_>) {
         let _ = std::fs::create_dir_all(parent);
     }
     let value = serde_json::json!({
-        "crypttab_path": app.crypttab_path.to_string_lossy(),
+        "crypttab_path": app.ctx.crypttab_path.to_string_lossy(),
         "target_unlock_secs": app.settings.target_unlock_secs,
-        "worker_count": app.settings.worker_count,
-        "df_units": app.settings.df_units,
+        "worker_count": app.ctx.workers,
+        "df_units": if app.ctx.df_human { "human" } else { "bytes" },
         "color": app.settings.color,
     });
     let _ = std::fs::write(path, value.to_string());
@@ -235,8 +235,6 @@ impl SortColumn {
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub target_unlock_secs: f64,
-    pub worker_count: usize,
-    pub df_units: String,
     pub color: bool,
 }
 
@@ -244,22 +242,12 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             target_unlock_secs: 6.0,
-            worker_count: 4,
-            df_units: "human".into(),
             color: true,
         }
     }
 }
 
 pub const SETTINGS_ROWS: usize = 5;
-
-fn toggle_df_units(units: &str) -> String {
-    if units == "human" {
-        "bytes".into()
-    } else {
-        "human".into()
-    }
-}
 
 fn next_workers(count: usize) -> usize {
     match count {
@@ -356,7 +344,7 @@ impl ActionItem {
 }
 
 pub struct App<'a> {
-    pub ctx: &'a Context<'a>,
+    pub ctx: Context<'a>,
     pub devices: Vec<Device>,
     pub selected: usize,
     pub filter: String,
@@ -367,7 +355,6 @@ pub struct App<'a> {
     /// Parent screens behind the current one (bottom first).
     pub back_stack: Vec<Screen>,
     pub settings: Settings,
-    pub crypttab_path: PathBuf,
 }
 
 /// Lifecycle order: absent -> present inactive -> active.
@@ -450,9 +437,9 @@ fn command_message_text(command: &str, output: &crate::backend::CommandOutput) -
     }
 }
 impl<'a> App<'a> {
-    pub fn new(ctx: &'a Context<'a>) -> Self {
+    pub fn new(ctx: &Context<'a>) -> Self {
         Self {
-            ctx,
+            ctx: ctx.clone(),
             devices: Vec::new(),
             selected: 0,
             filter: String::new(),
@@ -461,7 +448,6 @@ impl<'a> App<'a> {
             sort_desc: false,
             screen: Screen::Main,
             back_stack: Vec::new(),
-            crypttab_path: ctx.crypttab_path.clone(),
             settings: Settings {
                 color: std::env::var_os("NO_COLOR").is_none(),
                 ..Settings::default()
@@ -469,20 +455,8 @@ impl<'a> App<'a> {
         }
     }
 
-    fn context(&self) -> Context<'_> {
-        Context {
-            runner: self.ctx.runner,
-            fs: self.ctx.fs,
-            crypttab_path: self.crypttab_path.clone(),
-            fstab_path: self.ctx.fstab_path.clone(),
-            workers: self.settings.worker_count,
-            df_human: self.settings.df_units == "human",
-        }
-    }
-
     pub fn refresh(&mut self) {
-        let ctx = self.context();
-        match gather::gather_devices_workers(&ctx, self.settings.worker_count) {
+        match gather::gather_devices(&self.ctx) {
             Ok(devices) => {
                 self.devices = devices;
                 self.clamp_selection();
@@ -878,17 +852,17 @@ impl<'a> App<'a> {
                     }
                 }
                 KeyCode::Char('s') => {
-                    let warnings = crypttab_warnings(self.ctx, doc);
-                    match doc.save_with_backup(&self.crypttab_path) {
+                    let warnings = crypttab_warnings(&self.ctx, doc);
+                    match doc.save_with_backup(&self.ctx.crypttab_path) {
                         Ok(backup) => {
                             *dirty = false;
                             let mut text = match backup {
                                 Some(path) => format!(
                                     "Saved {}. Backup: {}",
-                                    self.crypttab_path.display(),
+                                    self.ctx.crypttab_path.display(),
                                     path.display()
                                 ),
-                                None => format!("Saved {}", self.crypttab_path.display()),
+                                None => format!("Saved {}", self.ctx.crypttab_path.display()),
                             };
                             if !warnings.is_empty() {
                                 text.push_str("\nWarnings:\n");
@@ -933,25 +907,25 @@ impl<'a> App<'a> {
                             "crypttab path",
                             FormPurpose::SettingsCrypttab,
                             vec![
-                                FormField::text("path", self.crypttab_path.to_string_lossy())
+                                FormField::text("path", self.ctx.crypttab_path.to_string_lossy())
                                     .with_browse(Browse::OpenFile),
                             ],
                         ));
                     }
                     1 => self.settings.color = !self.settings.color,
-                    2 => self.settings.df_units = toggle_df_units(&self.settings.df_units),
+                    2 => self.ctx.df_human = !self.ctx.df_human,
                     3 => self.settings.target_unlock_secs += 1.0,
-                    4 => self.settings.worker_count = next_workers(self.settings.worker_count),
+                    4 => self.ctx.workers = next_workers(self.ctx.workers),
                     _ => {}
                 },
                 KeyCode::Left | KeyCode::Char('-') => match *selected {
                     1 => self.settings.color = !self.settings.color,
-                    2 => self.settings.df_units = toggle_df_units(&self.settings.df_units),
+                    2 => self.ctx.df_human = !self.ctx.df_human,
                     3 => {
                         self.settings.target_unlock_secs =
                             (self.settings.target_unlock_secs - 1.0).max(1.0);
                     }
-                    4 => self.settings.worker_count = next_workers(self.settings.worker_count),
+                    4 => self.ctx.workers = next_workers(self.ctx.workers),
                     _ => {}
                 },
                 KeyCode::Char('p') => {
@@ -960,7 +934,7 @@ impl<'a> App<'a> {
                         "crypttab path",
                         FormPurpose::SettingsCrypttab,
                         vec![
-                            FormField::text("path", self.crypttab_path.to_string_lossy())
+                            FormField::text("path", self.ctx.crypttab_path.to_string_lossy())
                                 .with_browse(Browse::OpenFile),
                         ],
                     ));
@@ -971,11 +945,11 @@ impl<'a> App<'a> {
                 }
                 KeyCode::Char('w') => {
                     *selected = 4;
-                    self.settings.worker_count = next_workers(self.settings.worker_count);
+                    self.ctx.workers = next_workers(self.ctx.workers);
                 }
                 KeyCode::Char('d') => {
                     *selected = 2;
-                    self.settings.df_units = toggle_df_units(&self.settings.df_units);
+                    self.ctx.df_human = !self.ctx.df_human;
                 }
                 _ => {}
             },
@@ -1090,7 +1064,7 @@ impl<'a> App<'a> {
         let Some(device) = self.selected_device() else {
             return Ok(None);
         };
-        match gather::inspect_target(&self.context(), &device.key) {
+        match gather::inspect_target(&self.ctx, &device.key) {
             Ok(report) => Ok(Some(Screen::Inspect {
                 report: Box::new(report),
                 scroll: 0,
@@ -1134,7 +1108,7 @@ impl<'a> App<'a> {
     /// Unlock with the default action: crypttab entries with a key file open
     /// directly, everything else falls back to the key/passphrase dialog.
     fn unlock_default(&mut self, target: String) -> Result<Option<Screen>> {
-        let has_keyfile = crate::crypttab::find_by_name(&self.context().entries()?, &target)
+        let has_keyfile = crate::crypttab::find_by_name(&self.ctx.entries()?, &target)
             .is_some_and(|entry| entry.has_keyfile());
         if has_keyfile {
             self.quick_unlock(target)
@@ -1146,10 +1120,7 @@ impl<'a> App<'a> {
     /// Open a crypttab volume using its configured key file and options,
     /// without asking for anything.
     fn quick_unlock(&mut self, target: String) -> Result<Option<Screen>> {
-        let plan = {
-            let ctx = self.context();
-            actions::plan_open(&ctx, &target, None)
-        };
+        let plan = actions::plan_open(&self.ctx, &target, None);
         let plan = match plan {
             Ok(plan) => plan,
             Err(err) => return Ok(Some(self.message("unlock failed", err.to_string()))),
@@ -1221,7 +1192,7 @@ impl<'a> App<'a> {
     }
 
     fn keys_screen(&self, device: String) -> Screen {
-        let header = match gather::inspect_target(&self.context(), &device) {
+        let header = match gather::inspect_target(&self.ctx, &device) {
             Ok(report) => report.device.header.header().cloned(),
             Err(err) => return self.message("key probe failed", err.to_string()),
         };
@@ -1323,13 +1294,13 @@ impl<'a> App<'a> {
     fn crypttab_form(&self, name: Option<String>) -> Result<Screen> {
         let existing = match name.as_deref() {
             Some(name) => {
-                let doc = CrypttabDocument::read(&self.crypttab_path).map_err(|err| {
-                    anyhow::anyhow!("reading {}: {err}", self.crypttab_path.display())
+                let doc = CrypttabDocument::read(&self.ctx.crypttab_path).map_err(|err| {
+                    anyhow::anyhow!("reading {}: {err}", self.ctx.crypttab_path.display())
                 })?;
                 Some(doc.find(name).cloned().ok_or_else(|| {
                     anyhow::anyhow!(
                         "crypttab entry '{name}' not found in {}",
-                        self.crypttab_path.display()
+                        self.ctx.crypttab_path.display()
                     )
                 })?)
             }
@@ -1411,8 +1382,8 @@ impl<'a> App<'a> {
     }
 
     fn crypttab_screen(&self) -> Result<Option<Screen>> {
-        let doc = if self.crypttab_path.exists() {
-            CrypttabDocument::read(&self.crypttab_path)?
+        let doc = if self.ctx.crypttab_path.exists() {
+            CrypttabDocument::read(&self.ctx.crypttab_path)?
         } else {
             CrypttabDocument::default()
         };
@@ -1729,13 +1700,13 @@ impl<'a> App<'a> {
                     }
                     if in_crypttab {
                         actions::plan_open(
-                            self.ctx,
+                            &self.ctx,
                             &target,
                             Some(std::path::Path::new(&key_file)),
                         )?
                     } else {
                         actions::plan_manual_open(
-                            self.ctx,
+                            &self.ctx,
                             &target,
                             Some(std::path::Path::new(&key_file)),
                             None,
@@ -1750,9 +1721,9 @@ impl<'a> App<'a> {
                     }
                     let passphrase = passphrase.as_bytes().to_vec();
                     if in_crypttab {
-                        actions::plan_open_with_secret(self.ctx, &target, None, Some(&passphrase))?
+                        actions::plan_open_with_secret(&self.ctx, &target, None, Some(&passphrase))?
                     } else {
-                        actions::plan_manual_open(self.ctx, &target, None, Some(&passphrase))?
+                        actions::plan_manual_open(&self.ctx, &target, None, Some(&passphrase))?
                     }
                 };
                 Ok(Some(Screen::Confirm {
@@ -1795,7 +1766,6 @@ impl<'a> App<'a> {
                     })));
                 }
 
-                let mut new_secret = None;
                 let mut existing_secret = None;
                 let existing = if existing_source == SOURCE_KEY_FILE {
                     if existing_file.is_empty() {
@@ -1818,14 +1788,16 @@ impl<'a> App<'a> {
                     path
                 };
 
-                let new_key = if new_source == SOURCE_KEY_FILE {
+                let screen = if new_source == SOURCE_KEY_FILE {
                     if new_file.is_empty() {
                         return Ok(Some(Screen::Form(Form {
                             error: Some("new key file path is required".into()),
                             ..form
                         })));
                     }
-                    PathBuf::from(new_file)
+                    let new_key = PathBuf::from(new_file);
+                    let steps = actions::add_key_steps(&device, &existing, &new_key, slot);
+                    self.run_steps_screen("add key", &steps)
                 } else {
                     if let Err(error) = validate_new_passphrase(&new_pass, &repeat) {
                         return Ok(Some(Screen::Form(Form {
@@ -1833,15 +1805,14 @@ impl<'a> App<'a> {
                             ..form
                         })));
                     }
-                    let secret = SecretFile::create(new_pass.as_bytes())?;
-                    let path = secret.path().to_path_buf();
-                    new_secret = Some(secret);
-                    path
+                    let steps = actions::add_key_steps_with_new_secret(
+                        &device,
+                        &existing,
+                        new_pass.as_bytes(),
+                        slot,
+                    );
+                    self.run_steps_screen("add key", &steps)
                 };
-
-                let steps = actions::add_key_steps(&device, &existing, &new_key, slot);
-                let screen = self.run_steps_screen("add key", &steps);
-                drop(new_secret);
                 drop(existing_secret);
                 Ok(Some(screen))
             }
@@ -1999,14 +1970,15 @@ impl<'a> App<'a> {
                     secrets.push(secret);
                     path
                 };
-                let new_key = if new_source == SOURCE_KEY_FILE {
+                let plan = if new_source == SOURCE_KEY_FILE {
                     if new_file.is_empty() {
                         return Ok(Some(Screen::Form(Form {
                             error: Some("new key file path is required".into()),
                             ..form
                         })));
                     }
-                    PathBuf::from(new_file)
+                    let new_key = PathBuf::from(new_file);
+                    actions::change_key_plan(&device, &current_key, &new_key, slot)
                 } else {
                     if let Err(error) = validate_new_passphrase(&new_pass, &repeat) {
                         return Ok(Some(Screen::Form(Form {
@@ -2014,12 +1986,13 @@ impl<'a> App<'a> {
                             ..form
                         })));
                     }
-                    let secret = std::sync::Arc::new(SecretFile::create(new_pass.as_bytes())?);
-                    let path = secret.path().to_path_buf();
-                    secrets.push(secret);
-                    path
+                    actions::change_key_plan_with_new_secret(
+                        &device,
+                        &current_key,
+                        new_pass.as_bytes(),
+                        slot,
+                    )
                 };
-                let plan = actions::change_key_plan(&device, &current_key, &new_key, slot);
                 Ok(Some(Screen::Confirm {
                     title: "Edit keyslot".into(),
                     text: format!("{}\nType 'change' to confirm.", plan.shell_line()),
@@ -2177,9 +2150,8 @@ impl<'a> App<'a> {
                         path
                     };
 
-                    let ctx = self.context();
                     let keyslot_device =
-                        crate::crypttab::resolve_device_spec(ctx.runner, ctx.fs, &device);
+                        crate::crypttab::resolve_device_spec(self.ctx.runner, self.ctx.fs, &device);
                     let source_description = if is_key_file_source(existing_source) {
                         "existing key file"
                     } else {
@@ -2213,7 +2185,7 @@ impl<'a> App<'a> {
                     }));
                 }
 
-                let mut doc = match CrypttabDocument::read(&self.crypttab_path) {
+                let mut doc = match CrypttabDocument::read(&self.ctx.crypttab_path) {
                     Ok(doc) => doc,
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                         CrypttabDocument::default()
@@ -2222,7 +2194,7 @@ impl<'a> App<'a> {
                         return Ok(Some(Screen::Form(Form {
                             error: Some(format!(
                                 "cannot read {}: {err}",
-                                self.crypttab_path.display()
+                                self.ctx.crypttab_path.display()
                             )),
                             ..form
                         })));
@@ -2251,7 +2223,7 @@ impl<'a> App<'a> {
                         ..form
                     })));
                 }
-                self.crypttab_path = PathBuf::from(path);
+                self.ctx.crypttab_path = PathBuf::from(path);
                 self.refresh();
                 Ok(Some(Screen::Back))
             }
@@ -2322,7 +2294,7 @@ impl<'a> App<'a> {
                         next: Some(Box::new(Screen::Main)),
                     });
                 };
-                match actions::plan_close(self.ctx, &mapping, force_close, lazy) {
+                match actions::plan_close(&self.ctx, &mapping, force_close, lazy) {
                     Ok((steps, _)) => Ok(self.run_steps_screen("close", &steps)),
                     Err(err) => Ok(self.message("lock failed", err.to_string())),
                 }
@@ -2425,7 +2397,7 @@ impl<'a> App<'a> {
                     }
                 }
 
-                let mut doc = match CrypttabDocument::read(&self.crypttab_path) {
+                let mut doc = match CrypttabDocument::read(&self.ctx.crypttab_path) {
                     Ok(doc) => doc,
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                         CrypttabDocument::default()
@@ -3415,7 +3387,6 @@ mod tests {
         std::fs::write(&crypttab_path, "# keep me\n").unwrap();
         let ctx = Context::new(&runner, &fs).with_crypttab(crypttab_path);
         let mut app = App::new(&ctx);
-        app.crypttab_path = ctx.crypttab_path.clone();
         let keyfile = dir.path().join("cryptroot.key");
         let existing_key = dir.path().join("existing.key");
         std::fs::write(&existing_key, b"old").unwrap();
@@ -4067,5 +4038,55 @@ mod tests {
             err.error.as_deref(),
             Some("new passphrase must not be empty")
         );
+    }
+
+    #[test]
+    fn settings_crypttab_path_change_is_used_by_subsequent_reads() {
+        let runner = MockRunner::new();
+        runner.on_ok("cryptsetup", "");
+        let fs = FakeFs::new();
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::write(&first, "first\t/dev/sda1\t-\tluks\n").unwrap();
+        std::fs::write(&second, "second\t/dev/sdb1\t-\tluks\n").unwrap();
+        let ctx = Context::new(&runner, &fs).with_crypttab(first.clone());
+        let mut app = App::new(&ctx);
+
+        assert_eq!(app.ctx.crypttab_path, first);
+        assert!(crate::crypttab::find_by_name(&app.ctx.entries().unwrap(), "first").is_some());
+
+        let form = Form::new(
+            "crypttab path",
+            FormPurpose::SettingsCrypttab,
+            vec![FormField::text("path", second.to_string_lossy())],
+        );
+        let screen = app.submit_form(form).unwrap();
+        assert!(matches!(screen, Some(Screen::Back)));
+
+        assert_eq!(app.ctx.crypttab_path, second);
+        let entries = app.ctx.entries().unwrap();
+        assert!(crate::crypttab::find_by_name(&entries, "second").is_some());
+        assert!(crate::crypttab::find_by_name(&entries, "first").is_none());
+    }
+
+    #[test]
+    fn settings_toggles_update_context_workers_and_df_units() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+
+        assert!(app.ctx.df_human);
+        assert_eq!(app.ctx.workers, 4);
+
+        app.screen = Screen::Settings { selected: 2 };
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE))
+            .unwrap();
+        assert!(!app.ctx.df_human);
+        app.screen = Screen::Settings { selected: 4 };
+        app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(app.ctx.workers, 8);
     }
 }

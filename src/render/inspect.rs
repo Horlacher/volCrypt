@@ -485,17 +485,23 @@ fn render_keys(
 fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
     let settings = &app.settings;
     let rows = [
-        ("crypttab", app.crypttab_path.to_string_lossy().into_owned()),
+        (
+            "crypttab",
+            app.ctx.crypttab_path.to_string_lossy().into_owned(),
+        ),
         (
             "color",
             if settings.color { "on" } else { "off" }.to_string(),
         ),
-        ("df units", settings.df_units.clone()),
+        (
+            "df units",
+            if app.ctx.df_human { "human" } else { "bytes" }.into(),
+        ),
         (
             "target unlock (s)",
             format!("{:.0}", settings.target_unlock_secs),
         ),
-        ("probe workers", settings.worker_count.to_string()),
+        ("probe workers", app.ctx.workers.to_string()),
     ];
     let area = centered_area(frame.area(), 64, 55);
     frame.render_widget(Clear, area);

@@ -47,8 +47,12 @@ impl CommandPlan {
         let mut out = self.program.clone();
         for arg in &self.args {
             out.push(' ');
-            let display = if arg == "--key-file=-" && self.stdin.is_some() {
-                "--key-file=(provided passphrase via stdin)"
+            let display = if self.stdin.is_some() {
+                match arg.as_str() {
+                    "--key-file=-" => "--key-file=(provided passphrase via stdin)",
+                    "-" => "- (new key provided via stdin)",
+                    _ => arg.as_str(),
+                }
             } else {
                 arg.as_str()
             };
@@ -469,6 +473,20 @@ pub fn verify_key_plan(device: &str, key_file: &Path) -> CommandPlan {
     .with_note("verify the key unlocks the device")
 }
 
+pub fn verify_key_plan_with_secret(device: &str, key: &[u8]) -> CommandPlan {
+    CommandPlan::new(
+        "cryptsetup",
+        vec![
+            "open".into(),
+            "--test-passphrase".into(),
+            "--key-file=-".into(),
+            device.to_string(),
+        ],
+    )
+    .with_stdin(key.to_vec())
+    .with_note("verify the key unlocks the device")
+}
+
 pub fn add_key_plan(
     device: &str,
     existing_key: &Path,
@@ -487,6 +505,28 @@ pub fn add_key_plan(
         args.push(slot.to_string());
     }
     CommandPlan::new("cryptsetup", args)
+}
+
+pub fn add_key_plan_with_new_secret(
+    device: &str,
+    existing_key: &Path,
+    new_key: &[u8],
+    slot: Option<u32>,
+) -> CommandPlan {
+    let mut args = vec![
+        "luksAddKey".into(),
+        device.to_string(),
+        "-".into(),
+        "--key-file".into(),
+        existing_key.to_string_lossy().into_owned(),
+    ];
+    if let Some(slot) = slot {
+        args.push("--key-slot".into());
+        args.push(slot.to_string());
+    }
+    CommandPlan::new("cryptsetup", args)
+        .with_stdin(new_key.to_vec())
+        .with_note("new key supplied on stdin; existing key read from a path")
 }
 
 /// Verify-then-add workflow: verify existing key, add, verify new key.
@@ -508,6 +548,29 @@ pub fn add_key_steps(
         PlanStep {
             label: "verify new key".into(),
             plan: verify_key_plan(device, new_key),
+        },
+    ]
+}
+
+/// Verify-then-add workflow with the new key supplied on stdin.
+pub fn add_key_steps_with_new_secret(
+    device: &str,
+    existing_key: &Path,
+    new_key: &[u8],
+    slot: Option<u32>,
+) -> Vec<PlanStep> {
+    vec![
+        PlanStep {
+            label: "verify existing key".into(),
+            plan: verify_key_plan(device, existing_key),
+        },
+        PlanStep {
+            label: "add new key".into(),
+            plan: add_key_plan_with_new_secret(device, existing_key, new_key, slot),
+        },
+        PlanStep {
+            label: "verify new key".into(),
+            plan: verify_key_plan_with_secret(device, new_key),
         },
     ]
 }
@@ -553,7 +616,7 @@ pub fn confirm_token(expected: &str, typed: &str) -> bool {
 
 pub fn confirm_token_matches(typed: &str, accepted: &[&str]) -> bool {
     let typed = typed.trim();
-    accepted.iter().any(|value| *value == typed)
+    accepted.contains(&typed)
 }
 
 pub fn change_key_plan(
@@ -574,6 +637,28 @@ pub fn change_key_plan(
         args.push(slot.to_string());
     }
     CommandPlan::new("cryptsetup", args)
+}
+
+pub fn change_key_plan_with_new_secret(
+    device: &str,
+    old_key: &Path,
+    new_key: &[u8],
+    slot: Option<u32>,
+) -> CommandPlan {
+    let mut args = vec![
+        "luksChangeKey".into(),
+        device.to_string(),
+        "-".into(),
+        "--key-file".into(),
+        old_key.to_string_lossy().into_owned(),
+    ];
+    if let Some(slot) = slot {
+        args.push("--key-slot".into());
+        args.push(slot.to_string());
+    }
+    CommandPlan::new("cryptsetup", args)
+        .with_stdin(new_key.to_vec())
+        .with_note("new key supplied on stdin; existing key read from a path")
 }
 
 /// Create a random 64-byte keyfile with mode 0600.
@@ -966,6 +1051,56 @@ mod tests {
         assert_eq!(steps[1].plan.args[0], "luksAddKey");
         assert!(steps[1].plan.args.contains(&"--key-slot".to_string()));
         assert_eq!(steps[2].label, "verify new key");
+    }
+
+    #[test]
+    fn add_key_with_new_secret_uses_positional_stdin_and_verifies_new_key() {
+        let steps =
+            add_key_steps_with_new_secret("/dev/sda1", Path::new("/old.key"), b"hunter2", Some(2));
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].plan.args[3], "/old.key");
+        assert_eq!(steps[0].plan.stdin, None);
+        assert_eq!(steps[1].plan.args[2], "-");
+        assert_eq!(steps[1].plan.args[4], "/old.key");
+        assert_eq!(steps[1].plan.args[6], "2");
+        assert_eq!(steps[1].plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
+        assert_eq!(steps[2].plan.args[2], "--key-file=-");
+        assert_eq!(steps[2].plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
+        assert!(!steps[1].plan.shell_line().contains("hunter2"));
+        assert!(!steps[2].plan.shell_line().contains("hunter2"));
+    }
+
+    #[test]
+    fn change_key_with_new_secret_keeps_old_key_as_a_path() {
+        let plan = change_key_plan_with_new_secret(
+            "/dev/sda1",
+            Path::new("/old.key"),
+            b"hunter2",
+            Some(1),
+        );
+        assert_eq!(
+            plan.args,
+            [
+                "luksChangeKey",
+                "/dev/sda1",
+                "-",
+                "--key-file",
+                "/old.key",
+                "--key-slot",
+                "1",
+            ]
+        );
+        assert_eq!(plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
+        assert!(!plan.shell_line().contains("hunter2"));
+        assert!(plan.shell_line().contains("new key provided via stdin"));
+    }
+
+    #[test]
+    fn shell_line_redacts_bare_dash_only_with_stdin() {
+        let mut plan = CommandPlan::new("cryptsetup", vec!["-".into()]);
+        assert!(plan.shell_line().contains(" -"));
+        plan.stdin = Some(b"pw".to_vec());
+        assert!(!plan.shell_line().contains(" -"));
     }
 
     #[test]

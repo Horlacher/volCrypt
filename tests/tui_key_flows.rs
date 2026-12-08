@@ -235,10 +235,11 @@ fn add_key_flow_drops_a_hidden_key_file_when_switching_to_passphrase() {
     let existing_key = value_after(&calls[0].args, "--key-file");
     assert!(is_secret_path(existing_key), "{existing_key}");
     assert_ne!(existing_key, "/tmp/stale-existing.key");
-    let new_key = calls[1].args[2].as_str();
-    assert!(is_secret_path(new_key), "{new_key}");
+    assert_eq!(calls[1].args[2], "-");
+    assert_eq!(calls[1].stdin.as_deref(), Some(b"new-pass".as_slice()));
     assert_eq!(value_after(&calls[1].args, "--key-file"), existing_key);
-    assert_eq!(value_after(&calls[2].args, "--key-file"), new_key);
+    assert_eq!(calls[2].args[2], "--key-file=-");
+    assert_eq!(calls[2].stdin.as_deref(), Some(b"new-pass".as_slice()));
     match &app.screen {
         Screen::Message { title, .. } => assert_eq!(title, "add key"),
         other => panic!("expected success message, got {other:?}"),
@@ -354,13 +355,12 @@ fn change_key_flow_works_for_both_sources() {
     assert_eq!(token, "change");
     assert_eq!(plan.args[0], "luksChangeKey");
     assert_eq!(plan.args[1], "/dev/sda1");
-    let new_key = plan.args[2].clone();
-    assert!(is_secret_path(&new_key), "{new_key}");
+    assert_eq!(plan.args[2], "-");
+    assert_eq!(plan.stdin.as_deref(), Some(b"new-pass".as_slice()));
     let old_key = value_after(&plan.args, "--key-file").to_string();
     assert!(is_secret_path(&old_key), "{old_key}");
-    assert_eq!(secrets.len(), 2);
+    assert_eq!(secrets.len(), 1);
     assert_eq!(std::fs::read(secrets[0].path()).unwrap(), b"old-pass");
-    assert_eq!(std::fs::read(secrets[1].path()).unwrap(), b"new-pass");
 
     app.screen = keys_screen();
     press(&mut app, KeyCode::Char('e'));
