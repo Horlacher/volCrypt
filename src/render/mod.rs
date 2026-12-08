@@ -98,3 +98,29 @@ pub fn centered_area(
         ])
         .split(vertical[1])[1]
 }
+
+pub fn render_busy(frame: &mut Frame, color: bool, label: &str) {
+    use ratatui::layout::Alignment;
+    use ratatui::text::Line;
+    use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+    frame.render_widget(Clear, frame.area());
+    let area = centered_area(frame.area(), 50, 20);
+    let style = if color {
+        Style::default().fg(Color::Yellow)
+    } else {
+        Style::default()
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .title(" Working ")
+        .border_style(style);
+    let text = Paragraph::new(vec![
+        Line::from(""),
+        Line::from(label.to_string()),
+        Line::from(""),
+    ])
+    .alignment(Alignment::Center)
+    .block(block);
+    frame.render_widget(text, area);
+}

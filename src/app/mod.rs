@@ -90,17 +90,28 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
         original_hook(info);
     }));
 
-    let mut guard = TerminalGuard::enter()?;
+    let guard = TerminalGuard::enter()?;
     let mut app = App::new(ctx);
     load_persisted_settings(&mut app, options.explicit_crypttab);
     if options.no_color {
         app.settings.color = false;
     }
+    let progress_terminal = guard.terminal.clone();
+    let progress_color = app.settings.color;
+    app.progress = Some(Box::new(move |label: &str| {
+        if label.is_empty() {
+            return;
+        }
+        let _ = progress_terminal
+            .borrow_mut()
+            .draw(|frame| crate::render::render_busy(frame, progress_color, label));
+    }));
     app.refresh();
     maybe_show_unprivileged_empty_warning(&mut app, current_user_is_root());
     loop {
         guard
             .terminal
+            .borrow_mut()
             .draw(|frame| crate::render::render(frame, &app))?;
         if let event::Event::Key(key) = event::read()? {
             if app.handle_key(key)? == Flow::Quit {
@@ -137,7 +148,7 @@ fn maybe_show_unprivileged_empty_warning(app: &mut App<'_>, running_as_root: boo
 }
 
 struct TerminalGuard {
-    terminal: Terminal<CrosstermBackend<std::io::Stdout>>,
+    terminal: std::rc::Rc<std::cell::RefCell<Terminal<CrosstermBackend<std::io::Stdout>>>>,
 }
 
 impl TerminalGuard {
@@ -150,7 +161,7 @@ impl TerminalGuard {
         )?;
         let backend = CrosstermBackend::new(std::io::stdout());
         Ok(Self {
-            terminal: Terminal::new(backend)?,
+            terminal: std::rc::Rc::new(std::cell::RefCell::new(Terminal::new(backend)?)),
         })
     }
 }
@@ -159,11 +170,13 @@ impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _ = terminal::disable_raw_mode();
         let _ = execute!(
-            self.terminal.backend_mut(),
+            std::io::stdout(),
             terminal::LeaveAlternateScreen,
             cursor::Show
         );
-        let _ = self.terminal.show_cursor();
+        if let Ok(mut terminal) = self.terminal.try_borrow_mut() {
+            let _ = terminal.show_cursor();
+        }
     }
 }
 
@@ -356,6 +369,7 @@ pub struct App<'a> {
     /// Parent screens behind the current one (bottom first).
     pub back_stack: Vec<Screen>,
     pub settings: Settings,
+    progress: Option<Box<dyn FnMut(&str)>>,
 }
 
 /// Lifecycle order: absent -> present inactive -> active.
@@ -454,27 +468,43 @@ impl<'a> App<'a> {
                 color: std::env::var_os("NO_COLOR").is_none(),
                 ..Settings::default()
             },
+            progress: None,
         }
     }
 
+    fn blocking<T>(&mut self, label: &str, op: impl FnOnce(&mut Self) -> T) -> T {
+        if let Some(mut hook) = self.progress.take() {
+            hook(label);
+            self.progress = Some(hook);
+        }
+        let out = op(self);
+        if let Some(mut hook) = self.progress.take() {
+            hook("");
+            self.progress = Some(hook);
+        }
+        out
+    }
+
     pub fn refresh(&mut self) {
-        match gather::gather_devices(&self.ctx) {
-            Ok(devices) => {
-                self.devices = devices;
-                self.clamp_selection();
-            }
-            Err(err) => {
-                self.devices.clear();
-                self.clamp_selection();
-                if matches!(self.screen, Screen::Main) {
-                    self.screen = Screen::Message {
-                        title: "refresh failed".into(),
-                        text: err.to_string(),
-                        next: Some(Box::new(Screen::Main)),
-                    };
+        self.blocking("Refreshing devices...", |app| {
+            match gather::gather_devices(&app.ctx) {
+                Ok(devices) => {
+                    app.devices = devices;
+                    app.clamp_selection();
+                }
+                Err(err) => {
+                    app.devices.clear();
+                    app.clamp_selection();
+                    if matches!(app.screen, Screen::Main) {
+                        app.screen = Screen::Message {
+                            title: "refresh failed".into(),
+                            text: err.to_string(),
+                            next: Some(Box::new(Screen::Main)),
+                        };
+                    }
                 }
             }
-        }
+        });
     }
 
     fn clamp_selection(&mut self) {
@@ -1141,8 +1171,11 @@ impl<'a> App<'a> {
             Ok(plan) => plan,
             Err(err) => return Ok(Some(self.message("unlock failed", err.to_string()))),
         };
-        let output = plan.run(self.ctx.runner);
-        self.refresh();
+        let output = self.blocking("Unlocking...", |app| {
+            let output = plan.run(app.ctx.runner);
+            app.refresh();
+            output
+        });
         Ok(Some(self.message(
             if output.success {
                 "unlock ok"
