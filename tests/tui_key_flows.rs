@@ -422,3 +422,53 @@ fn filter_applies_live_and_escape_restores_previous_filter() {
     assert_eq!(app.filter, "alpha");
     assert!(app.filter_input.is_none());
 }
+
+#[test]
+fn label_edit_flow_targets_the_container_and_runs_cryptsetup_config() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir).with_fstab(dir.path().join("fstab"));
+    let mut app = App::new(&ctx);
+    let mut dev = device();
+    if let HeaderProbe::Valid(header) = &mut dev.header {
+        header.label = Some("old".into());
+    }
+    app.devices = vec![dev];
+
+    press(&mut app, KeyCode::Char('L'));
+    type_text(&mut app, "-new");
+    tab(&mut app);
+    type_text(&mut app, "crypt");
+    enter(&mut app);
+
+    let plan = match &app.screen {
+        Screen::Confirm {
+            action: ConfirmAction::EditLabel { plan, .. },
+            ..
+        } => plan.clone(),
+        other => panic!("expected label confirmation, got {other:?}"),
+    };
+    assert_eq!(
+        plan.args,
+        [
+            "config",
+            "--label",
+            "old-new",
+            "--subsystem",
+            "crypt",
+            "/dev/sda1"
+        ]
+    );
+
+    runner.clear_calls();
+    type_text(&mut app, "label");
+    enter(&mut app);
+    let calls = runner.calls_for("cryptsetup");
+    let config = calls
+        .iter()
+        .find(|call| call.args.first().map(String::as_str) == Some("config"))
+        .unwrap_or_else(|| panic!("no cryptsetup config call: {calls:?}"));
+    assert_eq!(config.args, plan.args);
+}

@@ -576,6 +576,96 @@ pub fn resolve_target_device(ctx: &Context<'_>, target: &str) -> Result<String> 
     )
 }
 
+/// Maximum bytes cryptsetup accepts for a LUKS2 label or subsystem.
+pub const LABEL_MAX_BYTES: usize = 48;
+
+/// Validate a LUKS2 label/subsystem value; an empty value clears the field.
+pub fn validate_label_value(kind: &str, value: &str) -> Result<(), String> {
+    if value.len() > LABEL_MAX_BYTES {
+        return Err(format!("{kind} must be at most {LABEL_MAX_BYTES} bytes"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!("{kind} must not contain control characters"));
+    }
+    Ok(())
+}
+
+/// Requested label/subsystem edit: `None` leaves a field unchanged, `Some("")`
+/// clears it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LabelChange {
+    pub label: Option<String>,
+    pub subsystem: Option<String>,
+}
+
+impl LabelChange {
+    pub fn new(label: Option<&str>, subsystem: Option<&str>) -> Self {
+        Self {
+            label: label.map(str::to_string),
+            subsystem: subsystem.map(str::to_string),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.label.is_none() && self.subsystem.is_none()
+    }
+
+    /// Keep only fields whose requested value differs from the current one;
+    /// an unset current value is compared as the empty string.
+    pub fn only_changed(
+        mut self,
+        current_label: Option<&str>,
+        current_subsystem: Option<&str>,
+    ) -> Self {
+        if self.label.as_deref() == Some(current_label.unwrap_or("")) {
+            self.label = None;
+        }
+        if self.subsystem.as_deref() == Some(current_subsystem.unwrap_or("")) {
+            self.subsystem = None;
+        }
+        self
+    }
+}
+
+/// Plan one `cryptsetup config` call containing only the requested fields.
+pub fn label_plan(device: &str, change: &LabelChange) -> Result<CommandPlan> {
+    if change.is_empty() {
+        bail!("no label or subsystem change requested");
+    }
+    let mut args = vec!["config".to_string()];
+    if let Some(label) = &change.label {
+        validate_label_value("label", label).map_err(|err| anyhow::anyhow!(err))?;
+        args.push("--label".into());
+        args.push(label.clone());
+    }
+    if let Some(subsystem) = &change.subsystem {
+        validate_label_value("subsystem", subsystem).map_err(|err| anyhow::anyhow!(err))?;
+        args.push("--subsystem".into());
+        args.push(subsystem.clone());
+    }
+    args.push(device.to_string());
+    Ok(CommandPlan::new("cryptsetup", args))
+}
+
+/// Existing crypttab/fstab references to a LUKS2 label.
+pub fn label_references(ctx: &Context<'_>, label: &str) -> Vec<String> {
+    let spec = format!("LABEL={label}");
+    let mut references = Vec::new();
+    if let Ok(entries) = ctx.entries() {
+        for entry in entries {
+            if entry.device == spec {
+                references.push(format!("crypttab entry '{}' uses {spec}", entry.name));
+            }
+        }
+    }
+    for entry in findmnt_df::read_fstab(&ctx.fstab_path.to_string_lossy()) {
+        if entry.spec == spec {
+            references.push(format!("fstab mount '{}' uses {spec}", entry.target));
+        }
+    }
+    references
+}
+
 pub fn verify_key_plan(device: &str, key_file: &Path) -> CommandPlan {
     CommandPlan::new(
         "cryptsetup",
@@ -922,6 +1012,10 @@ pub struct FormatOptions {
     pub cipher: String,
     pub key_size: u32,
     pub pbkdf: FormatPbkdf,
+    /// LUKS2 header label written at format time.
+    pub label: Option<String>,
+    /// LUKS2 header subsystem written at format time.
+    pub subsystem: Option<String>,
     pub key_file: Option<PathBuf>,
     /// The key file does not exist yet; create it when the format is confirmed.
     pub create_key_file: bool,
@@ -948,6 +1042,8 @@ impl FormatOptions {
                     threads: 4,
                 },
             },
+            label: None,
+            subsystem: None,
             key_file: None,
             create_key_file: false,
         }
@@ -1009,6 +1105,20 @@ pub fn format_plan(options: &FormatOptions) -> CommandPlan {
     if let Some(key_file) = &options.key_file {
         args.push("--key-file".into());
         args.push(key_file.to_string_lossy().into_owned());
+    }
+    if options.version == LuksVersion::Luks2 {
+        if let Some(label) = options.label.as_deref().filter(|label| !label.is_empty()) {
+            args.push("--label".into());
+            args.push(label.to_string());
+        }
+        if let Some(subsystem) = options
+            .subsystem
+            .as_deref()
+            .filter(|subsystem| !subsystem.is_empty())
+        {
+            args.push("--subsystem".into());
+            args.push(subsystem.to_string());
+        }
     }
     args.push(options.device.clone());
     let mut plan = CommandPlan::new("cryptsetup", args);
@@ -1241,5 +1351,100 @@ mod tests {
             &["/dev/sda2", "cryptroot"]
         ));
         assert!(!confirm_token_matches("wrong", &["/dev/sda2", "cryptroot"]));
+    }
+
+    #[test]
+    fn label_plan_sets_only_the_requested_fields() {
+        let label_only = label_plan("/dev/sda1", &LabelChange::new(Some("backup"), None)).unwrap();
+        assert_eq!(
+            label_only.args,
+            ["config", "--label", "backup", "/dev/sda1"]
+        );
+
+        let subsystem_only =
+            label_plan("/dev/sda1", &LabelChange::new(None, Some("cryptsetup"))).unwrap();
+        assert_eq!(
+            subsystem_only.args,
+            ["config", "--subsystem", "cryptsetup", "/dev/sda1"]
+        );
+
+        let both = label_plan(
+            "/dev/sda1",
+            &LabelChange::new(Some("backup"), Some("cryptsetup")),
+        )
+        .unwrap();
+        assert_eq!(
+            both.args,
+            [
+                "config",
+                "--label",
+                "backup",
+                "--subsystem",
+                "cryptsetup",
+                "/dev/sda1",
+            ]
+        );
+    }
+
+    #[test]
+    fn label_plan_clears_with_an_empty_value_and_uses_the_container() {
+        let plan = label_plan(
+            "/dev/sda1",
+            &LabelChange::new(Some(""), Some("")).only_changed(Some("old"), Some("crypt")),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.args,
+            ["config", "--label", "", "--subsystem", "", "/dev/sda1"]
+        );
+        assert!(plan.shell_line().contains("--label ''"));
+    }
+
+    #[test]
+    fn label_change_drops_values_that_already_match() {
+        let change = LabelChange::new(Some("same"), Some("other")).only_changed(Some("same"), None);
+        assert_eq!(change.label, None);
+        assert_eq!(change.subsystem.as_deref(), Some("other"));
+        assert!(!change.is_empty());
+        assert!(LabelChange::new(Some("same"), None)
+            .only_changed(Some("same"), None)
+            .is_empty());
+        assert!(label_plan("/dev/sda1", &LabelChange::default()).is_err());
+    }
+
+    #[test]
+    fn label_validation_uses_bytes_and_rejects_control_characters() {
+        assert!(validate_label_value("label", "plain ascii").is_ok());
+        assert!(validate_label_value("label", "").is_ok());
+        assert!(validate_label_value("label", &"a".repeat(48)).is_ok());
+        assert!(validate_label_value("label", &"a".repeat(49)).is_err());
+        // 24 two-byte characters are 48 bytes, 25 are 50.
+        assert!(validate_label_value("label", &"é".repeat(24)).is_ok());
+        assert!(validate_label_value("label", &"é".repeat(25)).is_err());
+        assert!(validate_label_value("label", "line\nbreak").is_err());
+    }
+
+    #[test]
+    fn format_plan_writes_luks2_label_and_subsystem_only_when_set() {
+        let mut options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+        options.label = Some("backup".into());
+        options.subsystem = Some("cryptsetup".into());
+        let plan = format_plan(&options);
+        let args = &plan.args;
+        let label = args.iter().position(|arg| arg == "--label").unwrap();
+        assert_eq!(args[label + 1], "backup");
+        let subsystem = args.iter().position(|arg| arg == "--subsystem").unwrap();
+        assert_eq!(args[subsystem + 1], "cryptsetup");
+        assert_eq!(args.last().map(String::as_str), Some("/dev/sda1"));
+
+        options.label = Some(String::new());
+        options.subsystem = None;
+        let plan = format_plan(&options);
+        assert!(!plan.args.iter().any(|arg| arg == "--label"));
+
+        let mut luks1 = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks1);
+        luks1.label = Some("ignored".into());
+        let plan = format_plan(&luks1);
+        assert!(!plan.args.iter().any(|arg| arg == "--label"));
     }
 }

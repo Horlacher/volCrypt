@@ -1284,3 +1284,181 @@ fn settings_toggles_update_context_workers_and_df_units() {
         .unwrap();
     assert_eq!(app.ctx.workers, 8);
 }
+
+fn luks_header(version: u8, label: Option<&str>, subsystem: Option<&str>) -> LuksHeader {
+    LuksHeader {
+        version,
+        uuid: "uuid".into(),
+        label: label.map(str::to_string),
+        subsystem: subsystem.map(str::to_string),
+        cipher: None,
+        key_size: None,
+        pbkdf: None,
+        keyslots: Vec::new(),
+        tokens: Vec::new(),
+    }
+}
+
+#[test]
+fn label_action_is_gated_to_luks2_headers() {
+    use crate::model::{BitlkHeader, TcryptHeader, VolumeFormat};
+
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let mut luks2 = test_device(None);
+    luks2.header = HeaderProbe::Valid(luks_header(2, Some("data"), None));
+    luks2.format = VolumeFormat::Luks2;
+    app.devices = vec![luks2];
+    assert!(app.action_items().contains(&ActionItem::EditLabel));
+
+    let mut luks1 = test_device(None);
+    luks1.header = HeaderProbe::Valid(luks_header(1, None, None));
+    luks1.format = VolumeFormat::Luks1;
+    app.devices = vec![luks1];
+    assert!(!app.action_items().contains(&ActionItem::EditLabel));
+
+    let mut bitlk = test_device(None);
+    bitlk.header = HeaderProbe::Bitlk(BitlkHeader::default());
+    bitlk.format = VolumeFormat::Bitlk;
+    app.devices = vec![bitlk];
+    assert!(!app.action_items().contains(&ActionItem::EditLabel));
+
+    let mut tcrypt = test_device(None);
+    tcrypt.header = HeaderProbe::Tcrypt(TcryptHeader::default());
+    tcrypt.format = VolumeFormat::Tcrypt;
+    app.devices = vec![tcrypt];
+    assert!(!app.action_items().contains(&ActionItem::EditLabel));
+
+    let mut plain = test_device(None);
+    plain.header = HeaderProbe::Plain;
+    plain.format = VolumeFormat::Plain;
+    app.devices = vec![plain];
+    assert!(!app.action_items().contains(&ActionItem::EditLabel));
+
+    // A damaged header stays disabled even when crypttab declares LUKS.
+    let mut damaged = test_device(None);
+    damaged.header = HeaderProbe::Invalid;
+    damaged.format = VolumeFormat::Luks2;
+    app.devices = vec![damaged];
+    assert!(!app.action_items().contains(&ActionItem::EditLabel));
+}
+
+#[test]
+fn crypttab_name_from_label_sanitizes_and_caps() {
+    assert_eq!(
+        crypttab_name_from_label("My Backup / Data"),
+        Some("My-Backup-Data".into())
+    );
+    assert_eq!(
+        crypttab_name_from_label("--a__b..c--"),
+        Some("a__b..c".into())
+    );
+    assert_eq!(crypttab_name_from_label("λ データ"), None);
+    assert_eq!(crypttab_name_from_label(""), None);
+    assert_eq!(crypttab_name_from_label("---"), None);
+    let long = "x".repeat(100);
+    assert_eq!(crypttab_name_from_label(&long).unwrap().len(), 64);
+}
+
+#[test]
+fn crypttab_name_defaults_from_label_and_avoids_collisions() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crypttab");
+    std::fs::write(&path, "Backup-Data\t/dev/sdb1\t-\tluks\n").unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(path);
+    let app = App::new(&ctx);
+
+    let mut device = test_device(None);
+    device.name = "data".into();
+    device.device_path = Some("/dev/sda1".into());
+    device.header = HeaderProbe::Valid(luks_header(2, Some("Backup Data"), None));
+    device.format = crate::model::VolumeFormat::Luks2;
+
+    let Screen::Form(form) = app.crypttab_form_for_device(&device).unwrap() else {
+        panic!("expected form");
+    };
+    assert_eq!(form.value_by_label("name"), "Backup-Data-2");
+    assert!(form.title.contains("Backup Data"), "{}", form.title);
+    assert_eq!(form.value_by_label("device"), "/dev/sda1");
+    assert_eq!(form.value_by_label("options"), "luks");
+}
+
+#[test]
+fn edit_label_form_prefills_and_rejects_too_long_values() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.header = HeaderProbe::Valid(luks_header(2, Some("old"), Some("crypt")));
+    device.format = crate::model::VolumeFormat::Luks2;
+    app.devices = vec![device];
+
+    let Screen::Form(mut form) = app.edit_label_form("data".into()) else {
+        panic!("expected form");
+    };
+    assert_eq!(form.value_by_label("label"), "old");
+    assert_eq!(form.value_by_label("subsystem"), "crypt");
+
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "label")
+        .unwrap()
+        .value = "x".repeat(49);
+    let screen = app.submit_form(form).unwrap().unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error");
+    };
+    assert!(
+        form.error.as_deref().unwrap_or("").contains("48"),
+        "{:?}",
+        form.error
+    );
+}
+
+#[test]
+fn edit_label_confirmation_warns_about_label_references() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = tempfile::tempdir().unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, "data\tLABEL=old\t-\tluks\n").unwrap();
+    let fstab = dir.path().join("fstab");
+    std::fs::write(&fstab, "LABEL=old /mnt/data ext4 defaults 0 2\n").unwrap();
+    let ctx = Context::new(&runner, &fs)
+        .with_crypttab(crypttab)
+        .with_fstab(fstab);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.header = HeaderProbe::Valid(luks_header(2, Some("old"), None));
+    device.format = crate::model::VolumeFormat::Luks2;
+    app.devices = vec![device];
+
+    let Screen::Form(mut form) = app.edit_label_form("data".into()) else {
+        panic!("expected form");
+    };
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "label")
+        .unwrap()
+        .value = "new".into();
+    let screen = app.submit_form(form).unwrap().unwrap();
+    let Screen::Confirm { text, action, .. } = screen else {
+        panic!("expected confirm: {screen:?}");
+    };
+    assert!(
+        text.contains("crypttab entry 'data' uses LABEL=old"),
+        "{text}"
+    );
+    assert!(
+        text.contains("fstab mount '/mnt/data' uses LABEL=old"),
+        "{text}"
+    );
+    assert!(text.contains("old -> new"), "{text}");
+    assert!(matches!(action, ConfirmAction::EditLabel { .. }));
+}

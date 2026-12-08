@@ -12,6 +12,14 @@ use crate::picker::{Browse, Picker, PickerOutcome};
 use super::form::*;
 use super::*;
 
+fn metadata_display(value: &str) -> &str {
+    if value.is_empty() {
+        "(none)"
+    } else {
+        value
+    }
+}
+
 impl<'a> App<'a> {
     pub(super) fn handle_screen(
         &mut self,
@@ -465,6 +473,14 @@ impl<'a> App<'a> {
                     }
                 }
             }
+            KeyCode::Char('L') => {
+                if let Some(device) = self.selected_device() {
+                    if device.editable_labels() {
+                        let key = device.key.clone();
+                        return Ok(Some(self.edit_label_form(key)));
+                    }
+                }
+            }
             KeyCode::Char('c') => return self.crypttab_screen(),
             KeyCode::Char('f') => return self.format_screen(),
             KeyCode::Char(',') => return Ok(Some(Screen::Settings { selected: 0 })),
@@ -513,6 +529,7 @@ impl<'a> App<'a> {
                     ActionItem::Keys => Some(self.keys_screen(key)),
                     ActionItem::ChangePassphrase => Some(self.change_key_form(key)),
                     ActionItem::BackupHeader => Some(self.header_backup_form(key)),
+                    ActionItem::EditLabel => Some(self.edit_label_form(key)),
                     ActionItem::RestoreHeader => Some(self.header_restore_form(key)),
                     ActionItem::Wipe => Some(self.wipe_form(key)),
                     _ => None,
@@ -699,6 +716,36 @@ impl<'a> App<'a> {
         ))
     }
 
+    pub(super) fn edit_label_form(&self, device: String) -> Screen {
+        let (label, subsystem) = self
+            .devices
+            .iter()
+            .find(|row| row.key == device)
+            .map(|row| {
+                (
+                    row.luks_label().unwrap_or("").to_string(),
+                    row.luks_subsystem().unwrap_or("").to_string(),
+                )
+            })
+            .unwrap_or_default();
+        Screen::Form(
+            Form::new(
+                format!("Edit label of {device}"),
+                FormPurpose::EditLabel {
+                    device: device.clone(),
+                },
+                vec![
+                    FormField::text("label", label),
+                    FormField::text("subsystem", subsystem),
+                ],
+            )
+            .with_note(
+                "Empty fields clear the value. Changing a label can break crypttab/fstab \
+                 LABEL= references, initramfs and /dev/disk/by-label symlinks.",
+            ),
+        )
+    }
+
     pub(super) fn header_restore_form(&self, device: String) -> Screen {
         Screen::Form(
             Form::new(
@@ -806,11 +853,45 @@ impl<'a> App<'a> {
             crate::model::VolumeFormat::Plain => "plain",
             _ => "luks",
         };
+        let label = device.luks_label().filter(|label| !label.is_empty());
+        let base_name = label
+            .and_then(crypttab_name_from_label)
+            .or_else(|| {
+                (!device.name.is_empty() && device.name != "-").then(|| device.name.clone())
+            })
+            .or_else(|| {
+                device
+                    .device_path
+                    .as_deref()
+                    .unwrap_or(&device.key)
+                    .rsplit('/')
+                    .next()
+                    .and_then(crypttab_name_from_label)
+            })
+            .unwrap_or_default();
+        let mut used: Vec<String> = self
+            .ctx
+            .entries()?
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        used.extend(crate::backend::dmsetup::open_mappings(self.ctx.runner));
+        let name = if base_name.is_empty() {
+            String::new()
+        } else {
+            unique_crypttab_name(&base_name, |candidate| {
+                used.iter().any(|used| used == candidate)
+            })
+        };
+        let title = match label {
+            Some(label) => format!("Add crypttab entry for {label}"),
+            None => format!("Add crypttab entry for {}", device.display_name()),
+        };
         Ok(Screen::Form(Form::new(
-            format!("Add crypttab entry for {}", device.name),
+            title,
             FormPurpose::CrypttabEntry { original: None },
             vec![
-                FormField::text("name", device.name.clone()),
+                FormField::text("name", name),
                 FormField::text(
                     "device",
                     device
@@ -908,6 +989,34 @@ impl<'a> App<'a> {
                             .with_browse(Browse::SaveFile),
                     ],
                 ))));
+            }
+            KeyCode::Char('L') => {
+                if state.version != LuksVersion::Luks2 {
+                    state.error = Some("label/subsystem are only supported on LUKS2".into());
+                } else {
+                    return Ok(Some(Screen::Form(
+                        Form::new(
+                            "LUKS2 label/subsystem",
+                            FormPurpose::FormatLabels {
+                                state: Box::new(state.clone()),
+                            },
+                            vec![
+                                FormField::text(
+                                    "label",
+                                    state.options.label.clone().unwrap_or_default(),
+                                ),
+                                FormField::text(
+                                    "subsystem",
+                                    state.options.subsystem.clone().unwrap_or_default(),
+                                ),
+                            ],
+                        )
+                        .with_note(
+                            "Both fields are optional and limited to 48 bytes. \
+                             Empty fields leave the header value unset.",
+                        ),
+                    )));
+                }
             }
             KeyCode::Char('m') => {
                 if let FormatPbkdf::Argon2id { memory_kib, .. } = &mut state.options.pbkdf {
@@ -1012,8 +1121,14 @@ impl<'a> App<'a> {
 
     pub(super) fn sync_format_options(&self, state: &mut FormatState) {
         let key_file = state.options.key_file.clone();
+        let label = state.options.label.clone();
+        let subsystem = state.options.subsystem.clone();
         let mut options = FormatOptions::defaults(state.options.device.clone(), state.version);
         options.key_file = key_file;
+        if state.version == LuksVersion::Luks2 {
+            options.label = label;
+            options.subsystem = subsystem;
+        }
         match (&state.recommendation, state.version) {
             (
                 Some(benchmark::Recommendation::Argon2id {
@@ -1509,6 +1624,87 @@ impl<'a> App<'a> {
                     action: ConfirmAction::Wipe { device },
                 }))
             }
+            FormPurpose::EditLabel { device } => {
+                let label = form.value_by_label("label").to_string();
+                let subsystem = form.value_by_label("subsystem").to_string();
+                for (kind, value) in [("label", label.as_str()), ("subsystem", subsystem.as_str())]
+                {
+                    if let Err(err) = actions::validate_label_value(kind, value) {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some(err),
+                            ..form
+                        })));
+                    }
+                }
+                let Some(row) = self.devices.iter().find(|row| row.key == device) else {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some("volume is no longer listed".into()),
+                        ..form
+                    })));
+                };
+                let Some(container) = row.container.clone() else {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some("no header device is known for this volume".into()),
+                        ..form
+                    })));
+                };
+                let current_label = row.luks_label().unwrap_or("").to_string();
+                let current_subsystem = row.luks_subsystem().unwrap_or("").to_string();
+                let change = actions::LabelChange::new(
+                    (label != current_label).then_some(label.as_str()),
+                    (subsystem != current_subsystem).then_some(subsystem.as_str()),
+                );
+                if change.is_empty() {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some("label and subsystem are unchanged".into()),
+                        ..form
+                    })));
+                }
+                let plan = match actions::label_plan(&container, &change) {
+                    Ok(plan) => plan,
+                    Err(err) => {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some(err.to_string()),
+                            ..form
+                        })));
+                    }
+                };
+                let mut text = format!("{}\n", plan.shell_line());
+                if change.label.is_some() {
+                    text.push_str(&format!(
+                        "label: {} -> {}\n",
+                        metadata_display(&current_label),
+                        metadata_display(&label)
+                    ));
+                }
+                if change.subsystem.is_some() {
+                    text.push_str(&format!(
+                        "subsystem: {} -> {}\n",
+                        metadata_display(&current_subsystem),
+                        metadata_display(&subsystem)
+                    ));
+                }
+                let references = actions::label_references(&self.ctx, &current_label);
+                if !current_label.is_empty() && !references.is_empty() {
+                    text.push_str("warning: changing this label can break:\n");
+                    for reference in references {
+                        text.push_str(&format!("  {reference}\n"));
+                    }
+                }
+                if change.label.is_some() {
+                    text.push_str("warning: /dev/disk/by-label consumers may stop resolving.\n");
+                }
+                text.push_str("Type 'label' to confirm.");
+                Ok(Some(Screen::Confirm {
+                    title: "Edit label".into(),
+                    text,
+                    typed: String::new(),
+                    action: ConfirmAction::EditLabel {
+                        plan,
+                        form: Box::new(form),
+                    },
+                }))
+            }
             FormPurpose::CrypttabEntry { original } => {
                 let name = form.value_by_label("name").trim().to_string();
                 let device = form.value_by_label("device").trim().to_string();
@@ -1693,6 +1889,29 @@ impl<'a> App<'a> {
                 let mut state = *state;
                 state.options.key_file = Some(path);
                 state.options.create_key_file = true;
+                Ok(Some(Screen::Format(state)))
+            }
+            FormPurpose::FormatLabels { state } => {
+                if state.version != LuksVersion::Luks2 {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some("labels are only supported on LUKS2".into()),
+                        ..form
+                    })));
+                }
+                let label = form.value_by_label("label").to_string();
+                let subsystem = form.value_by_label("subsystem").to_string();
+                for (kind, value) in [("label", label.as_str()), ("subsystem", subsystem.as_str())]
+                {
+                    if let Err(err) = actions::validate_label_value(kind, value) {
+                        return Ok(Some(Screen::Form(Form {
+                            error: Some(err),
+                            ..form
+                        })));
+                    }
+                }
+                let mut state = *state;
+                state.options.label = (!label.is_empty()).then_some(label);
+                state.options.subsystem = (!subsystem.is_empty()).then_some(subsystem);
                 Ok(Some(Screen::Format(state)))
             }
         }
@@ -1895,6 +2114,28 @@ impl<'a> App<'a> {
                     } else {
                         "mount failed"
                     },
+                    command_message_text(&plan.shell_line(), &output),
+                ))
+            }
+            ConfirmAction::EditLabel { plan, form } => {
+                if typed.trim() != "label" {
+                    return Ok(
+                        self.message("label change cancelled", "confirmation text did not match")
+                    );
+                }
+                let output = plan.run(self.ctx.runner);
+                if !output.success {
+                    let mut form = *form;
+                    form.error = Some(if output.stderr.trim().is_empty() {
+                        format!("cryptsetup config failed (status {:?})", output.code)
+                    } else {
+                        output.stderr.trim().to_string()
+                    });
+                    return Ok(Screen::Form(form));
+                }
+                self.refresh();
+                Ok(self.message(
+                    "label updated",
                     command_message_text(&plan.shell_line(), &output),
                 ))
             }

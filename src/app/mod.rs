@@ -334,6 +334,7 @@ pub enum ActionItem {
     Keys,
     ChangePassphrase,
     BackupHeader,
+    EditLabel,
     RestoreHeader,
     Wipe,
     EditCrypttab,
@@ -349,6 +350,7 @@ impl ActionItem {
             ActionItem::Keys => "Manage keys",
             ActionItem::ChangePassphrase => "Change passphrase",
             ActionItem::BackupHeader => "Backup header",
+            ActionItem::EditLabel => "Edit label/subsystem",
             ActionItem::RestoreHeader => "Restore header (destructive)",
             ActionItem::Wipe => "Wipe keys (destructive)",
             ActionItem::EditCrypttab => "Crypttab entry",
@@ -546,8 +548,11 @@ impl<'a> App<'a> {
                         .unwrap_or("-"),
                 );
                 let haystack = format!(
-                    "{} {} {} {} {} {} {} {} {}",
+                    "{} {} {} {} {} {} {} {} {} {} {}",
                     device.name,
+                    device.display_name(),
+                    device.luks_label().unwrap_or(""),
+                    device.luks_subsystem().unwrap_or(""),
                     device.device_path.as_deref().unwrap_or("-"),
                     device.open.label(),
                     device.header.label(),
@@ -555,7 +560,6 @@ impl<'a> App<'a> {
                     in_crypttab,
                     device.warning_indicator().label(),
                     size,
-                    if device.in_crypttab() { "yes" } else { "no" }
                 )
                 .to_lowercase();
                 haystack.contains(&needle)
@@ -573,7 +577,7 @@ impl<'a> App<'a> {
                 SortColumn::Status => {
                     state_lifecycle_rank(left.open).cmp(&state_lifecycle_rank(right.open))
                 }
-                SortColumn::Mapping => left.name.cmp(&right.name),
+                SortColumn::Mapping => left.display_name().cmp(right.display_name()),
                 SortColumn::Crypttab => left.in_crypttab().cmp(&right.in_crypttab()),
                 SortColumn::Warn => left
                     .warning_indicator()
@@ -625,6 +629,9 @@ impl<'a> App<'a> {
             if header_valid {
                 // Key changes live in the keys screen; `p` stays as a shortcut.
                 items.extend([ActionItem::Keys, ActionItem::BackupHeader]);
+            }
+            if device.editable_labels() {
+                items.push(ActionItem::EditLabel);
             }
             // Restore and wipe stay available for a damaged header: they are
             // the recovery path when the header cannot be read.
@@ -779,6 +786,50 @@ fn safe_keyfile_stem(name: &str) -> String {
     } else {
         stem
     }
+}
+
+/// Sanitize a LUKS2 label into a crypttab/mapping name.
+///
+/// Keeps ASCII alphanumerics, `.`, `_` and `-`; everything else becomes `-`,
+/// repeats collapse and edges are trimmed. Returns `None` for an empty result.
+pub fn crypttab_name_from_label(label: &str) -> Option<String> {
+    let mut name = String::new();
+    let mut last_dash = false;
+    for ch in label.chars() {
+        let mapped = if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' {
+            ch
+        } else {
+            '-'
+        };
+        if mapped == '-' {
+            if last_dash {
+                continue;
+            }
+            last_dash = true;
+        } else {
+            last_dash = false;
+        }
+        name.push(mapped);
+    }
+    let mut capped: String = name.trim_matches('-').chars().take(64).collect();
+    while capped.ends_with('-') {
+        capped.pop();
+    }
+    (!capped.is_empty()).then_some(capped)
+}
+
+/// Append `-2`, `-3`, ... until `used` accepts the name.
+pub fn unique_crypttab_name(base: &str, used: impl Fn(&str) -> bool) -> String {
+    if !used(base) {
+        return base.to_string();
+    }
+    for suffix in 2..1000 {
+        let candidate = format!("{base}-{suffix}");
+        if !used(&candidate) {
+            return candidate;
+        }
+    }
+    base.to_string()
 }
 
 fn generated_keyfile_path(name: &str) -> PathBuf {

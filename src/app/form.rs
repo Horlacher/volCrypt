@@ -122,9 +122,11 @@ pub enum FormPurpose {
     HeaderBackup { device: String },
     HeaderRestore { device: String },
     Wipe { device: String },
+    EditLabel { device: String },
     CrypttabEntry { original: Option<String> },
     SettingsCrypttab,
     FormatKeyfile { state: Box<FormatState> },
+    FormatLabels { state: Box<FormatState> },
 }
 
 #[derive(Debug, Clone)]

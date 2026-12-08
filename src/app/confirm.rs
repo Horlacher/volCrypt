@@ -37,6 +37,10 @@ pub enum ConfirmAction {
     Format {
         options: FormatOptions,
     },
+    EditLabel {
+        plan: crate::actions::CommandPlan,
+        form: Box<super::Form>,
+    },
 }
 
 impl ConfirmAction {
