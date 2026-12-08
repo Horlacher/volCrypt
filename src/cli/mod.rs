@@ -273,6 +273,15 @@ fn crypttab_env_is_used(cli_crypttab: bool, is_root: bool, env_crypttab: bool) -
 }
 
 pub fn run(cli: Cli) -> Result<()> {
+    let explicit_crypttab = crypttab_env_is_used(
+        cli.crypttab.is_some(),
+        current_user_is_root(),
+        std::env::var_os("CRYPTTAB").is_some(),
+    );
+    run_with_explicit_crypttab(cli, explicit_crypttab)
+}
+
+pub fn run_with_explicit_crypttab(cli: Cli, explicit_crypttab: bool) -> Result<()> {
     let runner = crate::backend::SystemRunner;
     let fs = RealFs;
     let crypttab_path = cli.crypttab.clone().unwrap_or_else(default_crypttab_path);
@@ -291,11 +300,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 &ctx,
                 crate::app::AppOptions {
                     no_color: cli.no_color,
-                    explicit_crypttab: crypttab_env_is_used(
-                        cli.crypttab.is_some(),
-                        current_user_is_root(),
-                        std::env::var_os("CRYPTTAB").is_some(),
-                    ),
+                    explicit_crypttab,
                 },
             )
         }
@@ -427,13 +432,21 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 .clone()
                 .unwrap_or_else(|| actions::default_header_backup_path(&name));
             let plan = actions::header_backup_plan(&device, &output);
-            if !cli.dry_run {
+            if cli.dry_run {
+                execute::execute_or_preview(ctx.runner, &plan, true, cli.json)?;
+            } else {
                 actions::prepare_header_dir(&output)?;
-                actions::precreate_header_backup(&output)?;
-            }
-            execute::execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
-            if !cli.dry_run {
-                actions::restrict_header_backup(&output)?;
+                let output_result = actions::run_header_backup(ctx.runner, &device, &output)?;
+                if cli.json {
+                    let value = execute::plan_value(&plan, false, Some(&output_result));
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                    if !output_result.success {
+                        bail!("command failed with status {:?}", output_result.code);
+                    }
+                } else {
+                    println!("{}", plan.shell_line());
+                    execute::print_output(&output_result)?;
+                }
             }
         }
         Command::RestoreHeader {

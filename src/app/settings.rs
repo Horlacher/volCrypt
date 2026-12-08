@@ -1,15 +1,32 @@
 //! Persisted TUI settings (XDG `volcrypt/settings.json`).
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use super::App;
 
+fn current_user_is_root() -> bool {
+    unsafe { libc::geteuid() == 0 }
+}
+
+fn settings_base_dir(
+    is_root: bool,
+    xdg_config_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if is_root {
+        // Do not let inherited XDG_CONFIG_HOME / HOME redirect root settings.
+        return Some(PathBuf::from("/root").join(".config"));
+    }
+    xdg_config_home.or_else(|| home.map(|h| h.join(".config")))
+}
+
 fn settings_config_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
-        })?;
+    let base = settings_base_dir(
+        current_user_is_root(),
+        std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from),
+        std::env::var_os("HOME").map(std::path::PathBuf::from),
+    )?;
     Some(base.join("volcrypt").join("settings.json"))
 }
 
@@ -17,6 +34,9 @@ pub(super) fn load_persisted_settings(app: &mut App<'_>, explicit_crypttab: bool
     let Some(path) = settings_config_path() else {
         return;
     };
+    if !settings_file_is_trusted(&path) {
+        return;
+    }
     let Ok(text) = std::fs::read_to_string(path) else {
         return;
     };
@@ -25,7 +45,9 @@ pub(super) fn load_persisted_settings(app: &mut App<'_>, explicit_crypttab: bool
     };
     if !explicit_crypttab {
         if let Some(v) = value.get("crypttab_path").and_then(|v| v.as_str()) {
-            app.ctx.crypttab_path = PathBuf::from(v);
+            if persisted_crypttab_path_is_trusted(v) {
+                app.ctx.crypttab_path = PathBuf::from(v);
+            }
         }
     }
     if let Some(v) = value.get("target_unlock_secs").and_then(|v| v.as_f64()) {
@@ -46,8 +68,17 @@ pub(super) fn save_persisted_settings(app: &App<'_>) {
     let Some(path) = settings_config_path() else {
         return;
     };
+    if current_user_is_root() && !settings_save_location_is_trusted(&path) {
+        return;
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
+        if current_user_is_root() {
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    if current_user_is_root() && !settings_save_location_is_trusted(&path) {
+        return;
     }
     let value = serde_json::json!({
         "crypttab_path": app.ctx.crypttab_path.to_string_lossy(),
@@ -56,5 +87,163 @@ pub(super) fn save_persisted_settings(app: &App<'_>) {
         "df_units": if app.ctx.df_human { "human" } else { "bytes" },
         "color": app.settings.color,
     });
-    let _ = std::fs::write(path, value.to_string());
+    let _ = atomic_write_settings(&path, value.to_string().as_bytes());
+}
+
+fn settings_file_is_trusted(path: &PathBuf) -> bool {
+    if !current_user_is_root() {
+        return true;
+    }
+    use std::os::unix::fs::MetadataExt;
+    let euid = unsafe { libc::geteuid() };
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink()
+            || meta.uid() != euid
+            || meta.permissions().mode() & 0o077 != 0
+        {
+            return false;
+        }
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(parent_meta) = std::fs::symlink_metadata(parent) else {
+        return false;
+    };
+    if parent_meta.file_type().is_symlink()
+        || parent_meta.uid() != euid
+        || parent_meta.permissions().mode() & 0o077 != 0
+    {
+        return false;
+    }
+    no_symlinked_ancestors(path)
+}
+
+fn settings_save_location_is_trusted(path: &PathBuf) -> bool {
+    if !current_user_is_root() {
+        return true;
+    }
+    use std::os::unix::fs::MetadataExt;
+    let euid = unsafe { libc::geteuid() };
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink()
+            || meta.uid() != euid
+            || meta.permissions().mode() & 0o077 != 0
+        {
+            return false;
+        }
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if let Ok(parent_meta) = std::fs::symlink_metadata(parent) {
+        if parent_meta.file_type().is_symlink()
+            || parent_meta.uid() != euid
+            || parent_meta.permissions().mode() & 0o077 != 0
+        {
+            return false;
+        }
+    }
+    no_symlinked_ancestors(path)
+}
+
+fn persisted_crypttab_path_is_trusted(value: &str) -> bool {
+    if !current_user_is_root() {
+        return true;
+    }
+    use std::os::unix::fs::MetadataExt;
+    let euid = unsafe { libc::geteuid() };
+    let path = PathBuf::from(value);
+    if !path.is_absolute() || value.is_empty() {
+        return false;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() || meta.uid() != euid {
+            return false;
+        }
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(parent_meta) = std::fs::symlink_metadata(parent) else {
+        return false;
+    };
+    if parent_meta.file_type().is_symlink()
+        || parent_meta.uid() != euid
+        || parent_meta.permissions().mode() & 0o022 != 0
+    {
+        return false;
+    }
+    no_symlinked_ancestors(&path)
+}
+
+fn no_symlinked_ancestors(path: &std::path::Path) -> bool {
+    let mut current = path.parent();
+    while let Some(ancestor) = current {
+        if !ancestor.as_os_str().is_empty() {
+            if let Ok(meta) = std::fs::symlink_metadata(ancestor) {
+                if meta.file_type().is_symlink() {
+                    return false;
+                }
+            }
+        }
+        current = ancestor.parent();
+    }
+    true
+}
+
+fn atomic_write_settings(path: &PathBuf, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("settings.json");
+    let temp = parent.join(format!(".{file_name}.tmp-{}", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_settings_base_ignores_inherited_xdg_and_home() {
+        let attacker = PathBuf::from("/tmp/attacker");
+        let base = settings_base_dir(true, Some(attacker.clone()), Some(attacker.clone()));
+        let base = base.unwrap();
+        assert!(!base.starts_with(&attacker));
+        assert_eq!(base, PathBuf::from("/root").join(".config"));
+    }
+
+    #[test]
+    fn non_root_settings_base_honors_xdg_and_home() {
+        let xdg = PathBuf::from("/tmp/xdg");
+        let home = PathBuf::from("/tmp/home");
+        assert_eq!(
+            settings_base_dir(false, Some(xdg.clone()), Some(home.clone())),
+            Some(xdg)
+        );
+        assert_eq!(
+            settings_base_dir(false, None, Some(home.clone())),
+            Some(home.join(".config"))
+        );
+    }
 }

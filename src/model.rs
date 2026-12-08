@@ -565,6 +565,15 @@ pub fn compute_warnings_with_keyfile(
     device: &Device,
     keyfile_missing: Option<bool>,
 ) -> Vec<Warning> {
+    compute_warnings_with_keyfile_status(device, keyfile_missing, None)
+}
+
+/// [`compute_warnings_with_keyfile`], plus keyfile permission status when checked.
+pub fn compute_warnings_with_keyfile_status(
+    device: &Device,
+    keyfile_missing: Option<bool>,
+    keyfile_insecure: Option<bool>,
+) -> Vec<Warning> {
     let mut warnings = Vec::new();
     let in_crypttab = device.in_crypttab();
 
@@ -575,6 +584,19 @@ pub fn compute_warnings_with_keyfile(
             message:
                 "crypttab-managed device is present but no supported encryption header was found"
                     .into(),
+        });
+    }
+
+    if in_crypttab && keyfile_insecure == Some(true) {
+        let keyfile = device
+            .crypttab
+            .as_ref()
+            .map(|entry| entry.keyfile.as_str())
+            .unwrap_or("");
+        warnings.push(Warning {
+            code: "insecure-keyfile-mode".into(),
+            severity: Severity::Warn,
+            message: format!("keyfile permissions are too broad; use 0600 or 0400: {keyfile}"),
         });
     }
 

@@ -17,12 +17,15 @@ pub(super) fn plan_open_or_manual(
     dry_run: bool,
     kind_override: Option<crate::crypttab::OpenKind>,
 ) -> Result<CommandPlan> {
+    if key_file.is_some_and(|path| path.as_os_str() == "-") {
+        bail!("--key-file - is not supported; use --passphrase-stdin");
+    }
     let entries = ctx.entries()?;
     if let Some(entry) = crypttab::find_by_name(&entries, name) {
         // Validate before prompting: already-open mappings and missing
         // devices should not ask for a passphrase.
         actions::ensure_open_target(ctx, &entry.name, &entry.device)?;
-        if key_file.is_none() && !entry.has_keyfile() {
+        if key_file.is_none() && (!entry.has_keyfile() || passphrase_stdin) {
             let passphrase = if dry_run {
                 Vec::new()
             } else {

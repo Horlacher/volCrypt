@@ -551,6 +551,7 @@ fn confirmed_create_keyfile_adds_verified_key_slot_and_links_crypttab() {
     runner.on_ok("cryptsetup", "");
     let fs = FakeFs::new();
     let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let crypttab_path = dir.path().join("crypttab");
     std::fs::write(&crypttab_path, "# keep me\n").unwrap();
     let ctx = Context::new(&runner, &fs).with_crypttab(crypttab_path);
@@ -628,9 +629,12 @@ fn confirmed_create_keyfile_adds_verified_key_slot_and_links_crypttab() {
 
 #[test]
 fn create_keyfile_requires_confirmation_and_reports_failed_key_slot() {
+    use std::os::unix::fs::PermissionsExt;
+
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
     let mut app = App::new(&ctx);
     let keyfile = dir.path().join("cryptroot.key");

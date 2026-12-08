@@ -152,13 +152,47 @@ pub fn parse_fstab(text: &str) -> Vec<FstabEntry> {
             }
             let mut fields = line.split_whitespace();
             Some(FstabEntry {
-                spec: fields.next()?.to_string(),
-                target: fields.next()?.to_string(),
-                fstype: fields.next().unwrap_or("auto").to_string(),
-                options: fields.next().unwrap_or("defaults").to_string(),
+                spec: unescape_fstab(fields.next()?),
+                target: unescape_fstab(fields.next()?),
+                fstype: unescape_fstab(fields.next().unwrap_or("auto")),
+                options: unescape_fstab(fields.next().unwrap_or("defaults")),
             })
         })
         .collect()
+}
+
+fn unescape_fstab(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'\\' {
+            out.push(bytes[index]);
+            index += 1;
+            continue;
+        }
+        let mut octal_len = 0usize;
+        let mut decoded = 0u32;
+        while octal_len < 3 && index + 1 + octal_len < bytes.len() {
+            let byte = bytes[index + 1 + octal_len];
+            if !(b'0'..=b'7').contains(&byte) {
+                break;
+            }
+            decoded = decoded * 8 + u32::from(byte - b'0');
+            octal_len += 1;
+        }
+        if octal_len == 0 {
+            out.push(bytes[index]);
+            index += 1;
+        } else if decoded <= u8::MAX as u32 {
+            out.push(decoded as u8);
+            index += 1 + octal_len;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 pub fn read_fstab(path: &str) -> Vec<FstabEntry> {

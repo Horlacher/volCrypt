@@ -551,3 +551,27 @@ fn inspect_resolves_uuid_specifier() {
     let report = volcrypt::gather::inspect_target(&ctx, "UUID=1234-abcd").unwrap();
     assert_eq!(report.device.device_path.as_deref(), Some("/dev/sda1"));
 }
+
+#[test]
+fn scenario_uuid_without_by_uuid_symlink_resolves_and_does_not_duplicate() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "data\tUUID=DATA-UUID\t-\tluks\n".into();
+    fx.parts = vec!["sda1".into()];
+    fx.block = vec!["/dev/sda1".into()];
+    fx.luks = HashMap::from([("/dev/sda1".to_string(), "DATA-UUID".to_string())]);
+    let (_dir, crypttab, runner, fs) = fx.build();
+    runner.on("findfs", |args, _| {
+        if args.first().map(String::as_str) == Some("UUID=DATA-UUID") {
+            CommandOutput::ok("/dev/sda1\n")
+        } else {
+            CommandOutput::fail(1, "")
+        }
+    });
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    let devices = volcrypt::gather::gather_devices(&ctx).unwrap();
+    assert_eq!(devices.len(), 1, "{devices:#?}");
+    assert_eq!(devices[0].open, OpenState::Closed);
+    assert_eq!(devices[0].device_path.as_deref(), Some("/dev/sda1"));
+    assert!(devices[0].container.as_deref() == Some("/dev/sda1"));
+    assert_ne!(devices[0].header, HeaderProbe::Na);
+}

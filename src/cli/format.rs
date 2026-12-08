@@ -34,6 +34,7 @@ pub(super) fn run_format(
     write_crypttab: &Option<String>,
     yes: &bool,
 ) -> Result<()> {
+    let execute = *yes && !cli.dry_run;
     let version = if *luks1 {
         LuksVersion::Luks1
     } else {
@@ -65,13 +66,22 @@ pub(super) fn run_format(
     if *passphrase_stdin && (key_file.is_some() || create_keyfile.is_some()) {
         bail!("--passphrase-stdin cannot be combined with --key-file or --create-keyfile");
     }
+    if key_file.is_some() && create_keyfile.is_some() {
+        bail!("--key-file cannot be combined with --create-keyfile");
+    }
+    if key_file
+        .as_deref()
+        .is_some_and(|path| path.as_os_str() == "-")
+    {
+        bail!("--key-file - is not supported; use --passphrase-stdin");
+    }
     options.key_file = key_file.clone();
     if let Some(path) = create_keyfile {
-        if cli.dry_run {
+        options.key_file = Some(path.clone());
+        if execute {
+            actions::create_random_keyfile(path)?;
+        } else if cli.dry_run {
             eprintln!("would create a random key file at {}", path.display());
-            options.key_file = Some(path.clone());
-        } else {
-            options.key_file = Some(actions::create_random_keyfile(path)?);
         }
     }
     if !*passphrase_stdin && options.key_file.is_none() {
@@ -108,7 +118,6 @@ pub(super) fn run_format(
     } else {
         actions::format_plan(&options)
     };
-    let execute = *yes && !cli.dry_run;
     if !cli.json {
         println!("# format plan");
     }
@@ -146,12 +155,12 @@ pub(super) fn run_format(
             }),
             None => plan_json,
         };
-        println!("{}", serde_json::to_string_pretty(&value)?);
         if let Some(output) = &output {
             if !output.success {
                 bail!("command failed with status {:?}", output.code);
             }
         }
+        println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         execute_or_preview(ctx.runner, &plan, !execute, false)?;
         if execute {
@@ -189,7 +198,19 @@ pub(super) fn run_format(
                     );
                 }
             }
-            println!("(not executed; pass --yes to run)");
+            if cli.dry_run {
+                if *yes {
+                    println!(
+                        "(not executed; --dry-run is set; rerun without it (with --yes) to execute)"
+                    );
+                } else {
+                    println!(
+                        "(not executed; preview only; rerun with --yes and without --dry-run to execute)"
+                    );
+                }
+            } else {
+                println!("(not executed; pass --yes to run)");
+            }
         }
     }
     Ok(())

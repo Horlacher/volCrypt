@@ -121,6 +121,18 @@ pub struct PlanStep {
     pub plan: CommandPlan,
 }
 
+fn secret_base_dir() -> PathBuf {
+    let is_root = unsafe { libc::geteuid() == 0 };
+    if is_root {
+        // Inherited XDG_RUNTIME_DIR / TMPDIR must not redirect root secrets.
+        return PathBuf::from("/tmp");
+    }
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
 /// Temporary 0600 file holding a passphrase, removed on drop.
 #[derive(Debug)]
 pub struct SecretFile {
@@ -138,23 +150,28 @@ impl SecretFile {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let name = format!("volcrypt-secret-{}-{nanos}-{counter}", std::process::id());
-        let base = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(std::env::temp_dir);
+        let base = secret_base_dir();
         let dir = base.join(format!("volcrypt-{}-{nanos}-{counter}", std::process::id()));
-        std::fs::create_dir_all(&dir)
+        std::fs::create_dir(&dir)
             .with_context(|| format!("creating secret directory {}", dir.display()))?;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         let path = dir.join(name);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .with_context(|| format!("creating secret file {}", path.display()))?;
-        file.write_all(secret)?;
-        file.flush()?;
+        let result = (|| -> Result<()> {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .with_context(|| format!("creating secret file {}", path.display()))?;
+            file.write_all(secret)?;
+            file.flush()?;
+            Ok(())
+        })();
+        if let Err(err) = result {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_dir(&dir);
+            return Err(err);
+        }
         Ok(Self {
             path,
             dir: Some(dir),
@@ -438,8 +455,10 @@ pub fn plan_open_with_secret_typed(
     if plan_is_plain(&plan) && !has_key && passphrase.is_none() {
         bail!("plain volume '{name}' requires a key (passphrase or key file)");
     }
-    if key_file.is_none() && passphrase.is_some() && !has_key {
+    if key_file.is_none() && passphrase.is_some() {
         let secret = passphrase.unwrap_or_default();
+        // An explicitly selected passphrase source overrides a crypttab keyfile.
+        plan.args.retain(|arg| !arg.starts_with("--key-file"));
         plan.args.push("--key-file=-".into());
         plan.stdin = Some(secret.to_vec());
         let note = if secret.is_empty() {
@@ -478,7 +497,10 @@ pub fn plan_manual_open_typed(
             .to_string();
         bail!("'{device}' is already a mapped device; use the mapping name '{name}'");
     }
-    if (device_spec.starts_with("UUID=") || device_spec.starts_with("LABEL="))
+    if (device_spec.starts_with("UUID=")
+        || device_spec.starts_with("LABEL=")
+        || device_spec.starts_with("PARTUUID=")
+        || device_spec.starts_with("PARTLABEL="))
         && device == device_spec
     {
         bail!("device specifier '{device_spec}' did not resolve to a block device");
@@ -526,8 +548,11 @@ fn resolve_open_mapping(ctx: &Context<'_>, target: &str, open: &[String]) -> Res
         }
         bail!("'{target}' is not open");
     }
-    let is_device_spec =
-        target.contains('/') || target.starts_with("UUID=") || target.starts_with("LABEL=");
+    let is_device_spec = target.contains('/')
+        || target.starts_with("UUID=")
+        || target.starts_with("LABEL=")
+        || target.starts_with("PARTUUID=")
+        || target.starts_with("PARTLABEL=");
     if !is_device_spec && open.iter().any(|name| name == target) {
         return Ok(target.to_string());
     }
@@ -593,7 +618,12 @@ pub fn resolve_target_device(ctx: &Context<'_>, target: &str) -> Result<String> 
             &entry.device,
         ));
     }
-    if target.contains('/') || target.starts_with("UUID=") || target.starts_with("LABEL=") {
+    if target.contains('/')
+        || target.starts_with("UUID=")
+        || target.starts_with("LABEL=")
+        || target.starts_with("PARTUUID=")
+        || target.starts_with("PARTLABEL=")
+    {
         return Ok(crypttab::resolve_device_spec(ctx.runner, ctx.fs, target));
     }
     if ctx.fs.is_mapper_present(target) {
@@ -906,18 +936,25 @@ pub fn create_random_keyfile(path: &Path) -> Result<PathBuf> {
     std::fs::File::open("/dev/urandom")
         .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut random))
         .with_context(|| "reading /dev/urandom")?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
+    prepare_header_dir(path)?;
+    let mut created = false;
+    let result = (|| -> Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("creating keyfile {}", path.display()))?;
+        created = true;
+        file.write_all(&random)?;
+        Ok(())
+    })();
+    if let Err(err) = result {
+        if created {
+            let _ = std::fs::remove_file(path);
         }
+        return Err(err);
     }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .with_context(|| format!("creating keyfile {}", path.display()))?;
-    file.write_all(&random)?;
     Ok(path.to_path_buf())
 }
 
@@ -932,29 +969,104 @@ pub fn prepare_header_dir(path: &Path) -> Result<()> {
     if parent.as_os_str().is_empty() {
         return Ok(());
     }
-    if parent.exists() {
-        // Never chmod a directory the user pointed us at. Refuse to write key
-        // material into one that is not already private.
-        let mode = std::fs::metadata(parent)?.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            bail!(
-                "{} is not private (mode {mode:04o}); choose a private directory or chmod it to 0700",
-                parent.display()
-            );
+    prepare_private_directory(parent)
+}
+
+/// Require/create a private directory owned by the current user.
+pub fn prepare_private_directory(dir: &Path) -> Result<()> {
+    reject_symlinked_ancestors(dir)?;
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                bail!(
+                    "{} is a symlink; choose a real private directory",
+                    dir.display()
+                );
+            }
+            if !meta.is_dir() {
+                bail!("{} is not a directory", dir.display());
+            }
+            // Never chmod a directory the user pointed us at. Refuse to write key
+            // material into one that is not already private.
+            let mode = meta.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                bail!(
+                    "{} is not private (mode {mode:04o}); choose a private directory or chmod it to 0700",
+                    dir.display()
+                );
+            }
+            check_directory_owner(dir, &meta)?;
+            Ok(())
         }
-        return Ok(());
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .with_context(|| format!("creating {}", dir.display()))?;
+            let meta = std::fs::symlink_metadata(dir)?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                bail!("{} is not a real directory", dir.display());
+            }
+            let mut perms = meta.permissions();
+            perms.set_mode(0o700);
+            std::fs::set_permissions(dir, perms)?;
+            check_directory_owner(dir, &std::fs::symlink_metadata(dir)?)?;
+            Ok(())
+        }
+        Err(err) => Err(err.into()),
     }
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .with_context(|| format!("creating {}", parent.display()))?;
+}
+
+fn reject_symlinked_ancestors(dir: &Path) -> Result<()> {
+    let mut ancestors = Vec::new();
+    let mut current = Some(dir);
+    while let Some(path) = current {
+        ancestors.push(path);
+        current = path.parent();
+    }
+    for path in ancestors.into_iter().rev() {
+        if path.as_os_str().is_empty() {
+            continue;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                bail!("{} has a symlinked directory component", dir.display());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn directory_owner_allows(owner_uid: u32, euid: u32) -> bool {
+    owner_uid == euid
+}
+
+fn check_directory_owner(dir: &Path, meta: &std::fs::Metadata) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let euid = unsafe { libc::geteuid() };
+    if !directory_owner_allows(meta.uid(), euid) {
+        bail!(
+            "{} is owned by uid {}, not current uid {}; choose a directory you own",
+            dir.display(),
+            meta.uid(),
+            euid
+        );
+    }
     Ok(())
 }
 
 /// A header backup contains key material: keep it root-only.
 pub fn restrict_header_backup(path: &Path) -> Result<()> {
+    let symlink_meta =
+        std::fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    if symlink_meta.file_type().is_symlink() {
+        bail!(
+            "refusing to restrict symlinked header backup {}",
+            path.display()
+        );
+    }
     let mut perms = std::fs::metadata(path)
         .with_context(|| format!("reading {}", path.display()))?
         .permissions();
@@ -968,14 +1080,83 @@ pub fn restrict_header_backup(path: &Path) -> Result<()> {
 /// with a permissive umask.
 pub fn precreate_header_backup(path: &Path) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
+    if std::fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        bail!("refusing symlinked header backup {}", path.display());
+    }
+    match std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(path)
-        .with_context(|| format!("pre-creating {}", path.display()))?;
-    Ok(())
+    {
+        Ok(file) => {
+            drop(file);
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => {
+            return Err(err).with_context(|| format!("pre-creating {}", path.display()));
+        }
+    }
+    restrict_header_backup(path)
+}
+
+/// Run `cryptsetup luksHeaderBackup` to a private temporary file and rename it
+/// over `output` only after the command succeeds, preserving any old backup on
+/// failure.
+pub fn run_header_backup(
+    runner: &dyn CommandRunner,
+    device: &str,
+    output: &Path,
+) -> Result<CommandOutput> {
+    let temp = temporary_header_backup_path(output);
+    create_private_empty_file(&temp)?;
+    let plan = header_backup_plan(device, &temp);
+    let command_output = plan.run(runner);
+    if !command_output.success {
+        let _ = std::fs::remove_file(&temp);
+        return Ok(command_output);
+    }
+    if let Err(err) = restrict_header_backup(&temp).and_then(|_| {
+        std::fs::rename(&temp, output)
+            .with_context(|| format!("moving header backup into {}", output.display()))
+    }) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err);
+    }
+    Ok(command_output)
+}
+
+fn create_private_empty_file(path: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("creating temporary header backup {}", path.display()))?;
+    drop(file);
+    restrict_header_backup(path)
+}
+
+fn temporary_header_backup_path(output: &Path) -> PathBuf {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let counter = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file_name = output
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("header-backup");
+    let temp_name = format!(
+        ".{file_name}.volcrypt-{}-{nanos}-{counter}.tmp",
+        std::process::id()
+    );
+    output.with_file_name(temp_name)
 }
 
 pub fn header_backup_plan(device: &str, output: &Path) -> CommandPlan {
@@ -1206,6 +1387,14 @@ pub fn run_steps(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn directory_owner_check_allows_current_uid_and_rejects_other_uid() {
+        assert!(directory_owner_allows(0, 0));
+        assert!(directory_owner_allows(1000, 1000));
+        assert!(!directory_owner_allows(1000, 0));
+        assert!(!directory_owner_allows(0, 1000));
+    }
+
     use super::*;
 
     #[test]

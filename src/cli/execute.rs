@@ -49,13 +49,13 @@ pub(super) fn execute_or_preview(
     }
     let output = plan.run(runner);
     if json {
+        if !output.success {
+            bail!("command failed with status {:?}", output.code);
+        }
         println!(
             "{}",
             serde_json::to_string_pretty(&plan_value(plan, false, Some(&output)))?
         );
-        if !output.success {
-            bail!("command failed with status {:?}", output.code);
-        }
         return Ok(());
     }
     println!("{}", plan.shell_line());
@@ -130,12 +130,6 @@ pub(super) fn execute_steps_or_preview(
         let failed_label = step.label.clone();
         results.push((step.label.clone(), output));
         if !ok {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&steps_value(steps, false, Some(&results)))?
-                );
-            }
             let completed: Vec<String> = results
                 .iter()
                 .filter(|(label, output)| output.success && label != &failed_label)

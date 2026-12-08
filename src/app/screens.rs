@@ -347,12 +347,12 @@ impl<'a> App<'a> {
             }
             KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
             KeyCode::Char('a') => {
-                next = Some(self.crypttab_form(None)?);
+                next = Some(self.crypttab_form_from_doc(doc, None));
             }
             KeyCode::Char('e') | KeyCode::Enter => {
                 let name = doc.entries().get(*selected).map(|entry| entry.name.clone());
                 if let Some(name) = name {
-                    next = Some(self.crypttab_form(Some(name))?);
+                    next = Some(self.crypttab_form_from_doc(doc, Some(name)));
                 }
             }
             KeyCode::Char('d') => {
@@ -613,7 +613,12 @@ impl<'a> App<'a> {
                     }
                 }
             }
-            KeyCode::Char('c') => return self.crypttab_screen(),
+            KeyCode::Char('c') => {
+                return match self.crypttab_screen() {
+                    Ok(screen) => Ok(screen),
+                    Err(err) => Ok(Some(self.message("crypttab read failed", err.to_string()))),
+                };
+            }
             KeyCode::Char('f') => return self.format_screen(),
             KeyCode::Char(',') => return Ok(Some(Screen::Settings { selected: 0 })),
             KeyCode::F(1) | KeyCode::Char('h') | KeyCode::Char('?') => {
@@ -648,7 +653,10 @@ impl<'a> App<'a> {
 
     pub(super) fn activate(&mut self, item: ActionItem) -> Result<Option<Screen>> {
         Ok(match item {
-            ActionItem::EditCrypttab => self.edit_crypttab()?,
+            ActionItem::EditCrypttab => match self.edit_crypttab() {
+                Ok(screen) => screen,
+                Err(err) => Some(self.message("crypttab read failed", err.to_string())),
+            },
             _ => {
                 let Some(key) = self.selected_key() else {
                     return Ok(None);
@@ -916,21 +924,34 @@ impl<'a> App<'a> {
     }
 
     pub(super) fn crypttab_form(&self, name: Option<String>) -> Result<Screen> {
-        let existing = match name.as_deref() {
-            Some(name) => {
-                let doc = CrypttabDocument::read(&self.ctx.crypttab_path).map_err(|err| {
-                    anyhow::anyhow!("reading {}: {err}", self.ctx.crypttab_path.display())
-                })?;
-                Some(doc.find(name).cloned().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "crypttab entry '{name}' not found in {}",
-                        self.ctx.crypttab_path.display()
-                    )
-                })?)
+        let doc = match CrypttabDocument::read(&self.ctx.crypttab_path) {
+            Ok(doc) => doc,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => CrypttabDocument::default(),
+            Err(err) => {
+                return Err(anyhow::anyhow!(
+                    "reading {}: {err}",
+                    self.ctx.crypttab_path.display()
+                ))
             }
-            None => None,
         };
-        Ok(Screen::Form(Form::new(
+        if let Some(name) = name.as_deref() {
+            if doc.find(name).is_none() {
+                return Err(anyhow::anyhow!(
+                    "crypttab entry '{name}' not found in {}",
+                    self.ctx.crypttab_path.display()
+                ));
+            }
+        }
+        Ok(self.crypttab_form_from_doc(&doc, name))
+    }
+
+    pub(super) fn crypttab_form_from_doc(
+        &self,
+        doc: &CrypttabDocument,
+        name: Option<String>,
+    ) -> Screen {
+        let existing = name.as_deref().and_then(|name| doc.find(name).cloned());
+        Screen::Form(Form::new(
             match &existing {
                 Some(entry) => format!("Edit {}", entry.name),
                 None => "Add crypttab entry".into(),
@@ -970,7 +991,7 @@ impl<'a> App<'a> {
                         .unwrap_or_default(),
                 ),
             ],
-        )))
+        ))
     }
 
     /// Edit the crypttab entry of the selected volume, or create one prefilled
@@ -1113,6 +1134,7 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('K') => {
                 let name = state.options.device.rsplit('/').next().unwrap_or("volume");
+                state.error = None;
                 return Ok(Some(Screen::Form(Form::new(
                     "Create keyfile",
                     FormPurpose::FormatKeyfile {
@@ -1128,6 +1150,7 @@ impl<'a> App<'a> {
                 if state.version != LuksVersion::Luks2 {
                     state.error = Some("label/subsystem are only supported on LUKS2".into());
                 } else {
+                    state.error = None;
                     return Ok(Some(Screen::Form(
                         Form::new(
                             "LUKS2 label/subsystem",
@@ -1746,14 +1769,8 @@ impl<'a> App<'a> {
     ) -> Result<Option<Screen>> {
         let output = PathBuf::from(form.value(0));
         actions::prepare_header_dir(&output)?;
-        actions::precreate_header_backup(&output)?;
         let plan = actions::header_backup_plan(&device, &output);
-        let result = plan.run(self.ctx.runner);
-        if result.success {
-            if let Err(err) = actions::restrict_header_backup(&output) {
-                return Ok(Some(self.message("backup permissions", err.to_string())));
-            }
-        }
+        let result = actions::run_header_backup(self.ctx.runner, &device, &output)?;
         self.after_command("backup header", &plan.shell_line(), &result)
     }
 
@@ -1882,6 +1899,16 @@ impl<'a> App<'a> {
                 form: Box::new(form),
             },
         }))
+    }
+
+    fn current_crypttab_doc(&self) -> Option<CrypttabDocument> {
+        self.back_stack
+            .iter()
+            .rev()
+            .find_map(|screen| match screen {
+                Screen::Crypttab { doc, .. } => Some(doc.clone()),
+                _ => None,
+            })
     }
 
     pub(super) fn submit_crypttab_entry(
@@ -2015,18 +2042,23 @@ impl<'a> App<'a> {
             }));
         }
 
-        let mut doc = match CrypttabDocument::read(&self.ctx.crypttab_path) {
-            Ok(doc) => doc,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => CrypttabDocument::default(),
-            Err(err) => {
-                return Ok(Some(Screen::Form(Form {
-                    error: Some(format!(
-                        "cannot read {}: {err}",
-                        self.ctx.crypttab_path.display()
-                    )),
-                    ..form
-                })));
-            }
+        let mut doc = match self.current_crypttab_doc() {
+            Some(doc) => doc,
+            None => match CrypttabDocument::read(&self.ctx.crypttab_path) {
+                Ok(doc) => doc,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    CrypttabDocument::default()
+                }
+                Err(err) => {
+                    return Ok(Some(Screen::Form(Form {
+                        error: Some(format!(
+                            "cannot read {}: {err}",
+                            self.ctx.crypttab_path.display()
+                        )),
+                        ..form
+                    })));
+                }
+            },
         };
         if let Some(original) = &original {
             doc.remove(original);
@@ -2316,18 +2348,23 @@ impl<'a> App<'a> {
             }
         }
 
-        let mut doc = match CrypttabDocument::read(&self.ctx.crypttab_path) {
-            Ok(doc) => doc,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => CrypttabDocument::default(),
-            Err(err) => {
-                return Ok(self.message(
-                            "create keyfile failed",
-                            format!(
-                                "keyfile {} and LUKS key slot were created, but crypttab cannot be read: {err}; no crypttab change was made",
-                                keyfile.display(),
-                            ),
-                        ));
-            }
+        let mut doc = match self.current_crypttab_doc() {
+            Some(doc) => doc,
+            None => match CrypttabDocument::read(&self.ctx.crypttab_path) {
+                Ok(doc) => doc,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    CrypttabDocument::default()
+                }
+                Err(err) => {
+                    return Ok(self.message(
+                        "create keyfile failed",
+                        format!(
+                            "keyfile {} and LUKS key slot were created, but crypttab cannot be read: {err}; no crypttab change was made",
+                            keyfile.display(),
+                        ),
+                    ));
+                }
+            },
         };
         if let Some(original) = &original {
             doc.remove(original);

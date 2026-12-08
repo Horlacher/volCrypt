@@ -1,6 +1,6 @@
 //! `/etc/crypttab` parsing, lookup and device-specifier resolution.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::backend::{CommandRunner, FsProbe};
 use crate::model::{CrypttabEntry, VolumeFormat};
@@ -172,6 +172,10 @@ pub fn resolve_device_spec(runner: &dyn CommandRunner, fs: &dyn FsProbe, spec: &
         ("UUID", value)
     } else if let Some(value) = spec.strip_prefix("LABEL=") {
         ("LABEL", value)
+    } else if let Some(value) = spec.strip_prefix("PARTUUID=") {
+        ("PARTUUID", value)
+    } else if let Some(value) = spec.strip_prefix("PARTLABEL=") {
+        ("PARTLABEL", value)
     } else if spec.starts_with("/dev/") {
         return fs.resolve_link(spec).unwrap_or_else(|| spec.to_string());
     } else {
@@ -186,23 +190,33 @@ pub fn resolve_device_spec(runner: &dyn CommandRunner, fs: &dyn FsProbe, spec: &
         }
     }
 
-    let blkid_arg = format!("-{}", &kind[..1]);
-    let blkid = runner.run("blkid", &[&blkid_arg, value]);
-    if blkid.success {
-        let out = blkid.stdout.trim();
-        if !out.is_empty() {
-            return out.to_string();
+    let blkid = match kind {
+        "UUID" => Some(("-U", value.to_string())),
+        "LABEL" => Some(("-L", value.to_string())),
+        _ => None,
+    };
+    if let Some((flag, value)) = blkid {
+        let blkid = runner.run("blkid", &[flag, value.as_str()]);
+        if blkid.success {
+            let out = blkid.stdout.trim();
+            if !out.is_empty() {
+                return out.to_string();
+            }
         }
     }
 
-    let link_dir = if kind == "UUID" {
-        "by-uuid"
-    } else {
-        "by-label"
+    let link_dir = match kind {
+        "UUID" => Some("by-uuid"),
+        "LABEL" => Some("by-label"),
+        "PARTUUID" => Some("by-partuuid"),
+        "PARTLABEL" => Some("by-partlabel"),
+        _ => None,
     };
-    let link = format!("/dev/disk/{link_dir}/{value}");
-    if let Some(resolved) = fs.resolve_link(&link) {
-        return resolved;
+    if let Some(link_dir) = link_dir {
+        let link = format!("/dev/disk/{link_dir}/{value}");
+        if let Some(resolved) = fs.resolve_link(&link) {
+            return resolved;
+        }
     }
 
     if let Some(found) = lsblk_lookup(runner, kind, value) {
@@ -364,6 +378,8 @@ pub struct CrypttabDocument {
     pub lines: Vec<CrypttabLine>,
     /// Whether the source file ended with a newline.
     pub trailing_newline: bool,
+    /// Snapshot read before in-memory edits, used for concurrent-write merging.
+    original_contents: Option<String>,
 }
 
 impl CrypttabDocument {
@@ -379,12 +395,15 @@ impl CrypttabDocument {
         Self {
             lines,
             trailing_newline,
+            original_contents: None,
         }
     }
 
     pub fn read(path: &Path) -> std::io::Result<Self> {
         let text = std::fs::read_to_string(path)?;
-        Ok(Self::parse(&text))
+        let mut doc = Self::parse(&text);
+        doc.original_contents = Some(text);
+        Ok(doc)
     }
 
     pub fn entries(&self) -> Vec<&CrypttabEntry> {
@@ -468,6 +487,12 @@ impl CrypttabDocument {
     /// fsync, rename, fsync directory) so a crash does not leave a truncated
     /// crypttab. Existing mode and ownership are preserved when possible.
     pub fn save_with_backup(&self, path: &Path) -> std::io::Result<Option<std::path::PathBuf>> {
+        let path = resolve_crypttab_path(path)?;
+        let _lock = CrypttabLock::acquire(&path)?;
+        self.save_with_backup_locked(&path)
+    }
+
+    fn save_with_backup_locked(&self, path: &Path) -> std::io::Result<Option<std::path::PathBuf>> {
         let existing_meta = std::fs::metadata(path).ok();
         let backup = if existing_meta.is_some() {
             let stamp = std::time::SystemTime::now()
@@ -503,8 +528,125 @@ impl CrypttabDocument {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        atomic_write(path, self.serialize().as_bytes(), existing_meta.as_ref())?;
+        let current_raw = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => return Err(err),
+        };
+        let merged = self.merge_with_current(&current_raw);
+        atomic_write(path, merged.serialize().as_bytes(), existing_meta.as_ref())?;
         Ok(backup)
+    }
+
+    /// Locked read-modify-write transaction for one crypttab document.
+    pub fn update<F>(path: &Path, change: F) -> std::io::Result<Option<std::path::PathBuf>>
+    where
+        F: FnOnce(&mut CrypttabDocument) -> std::io::Result<()>,
+    {
+        let path = resolve_crypttab_path(path)?;
+        let _lock = CrypttabLock::acquire(&path)?;
+        let mut doc = match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let mut doc = CrypttabDocument::parse(&text);
+                doc.original_contents = Some(text);
+                doc
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => CrypttabDocument::default(),
+            Err(err) => return Err(err),
+        };
+        change(&mut doc)?;
+        doc.save_with_backup_locked(&path)
+    }
+
+    fn merge_with_current(&self, current_raw: &str) -> CrypttabDocument {
+        let Some(original_raw) = self.original_contents.clone() else {
+            return self.clone();
+        };
+        let original = CrypttabDocument::parse(&original_raw);
+        let original_entries = entries_by_name(&original);
+        let requested_entries = entries_by_name(self);
+        let mut output = CrypttabDocument::parse(current_raw);
+
+        for name in original_entries.keys() {
+            if !requested_entries.contains_key(name) {
+                output.remove(name);
+            }
+        }
+        for (name, entry) in &requested_entries {
+            if original_entries.get(name) != Some(entry) {
+                output.upsert(entry.clone());
+            }
+        }
+        output.trailing_newline = output.trailing_newline || self.trailing_newline;
+        output
+    }
+}
+
+fn entries_by_name(doc: &CrypttabDocument) -> std::collections::BTreeMap<String, CrypttabEntry> {
+    doc.entries()
+        .into_iter()
+        .map(|entry| (entry.name.clone(), entry.clone()))
+        .collect()
+}
+
+fn resolve_crypttab_path(path: &Path) -> std::io::Result<PathBuf> {
+    if std::fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        Ok(std::fs::canonicalize(path)?)
+    } else {
+        Ok(path.to_path_buf())
+    }
+}
+
+struct CrypttabLock {
+    file: std::fs::File,
+}
+
+impl CrypttabLock {
+    fn acquire(path: &Path) -> std::io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("crypttab");
+        let lock_path = parent.join(format!(".{file_name}.lock"));
+        if std::fs::symlink_metadata(&lock_path)
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("lockfile {} is a symlink", lock_path.display()),
+            ));
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(lock_path)?;
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self { file })
+    }
+}
+
+impl Drop for CrypttabLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
     }
 }
 

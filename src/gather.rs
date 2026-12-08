@@ -9,7 +9,7 @@ use anyhow::{bail, Result};
 use crate::backend::{cryptsetup, dmsetup, findmnt_df, lsblk, lvm, CommandRunner, FsProbe};
 use crate::crypttab::{self, resolve_device_spec};
 use crate::model::{
-    compute_warnings_with_keyfile, CrypttabEntry, Device, DeviceSource, FsInfo, HeaderProbe,
+    compute_warnings_with_keyfile_status, CrypttabEntry, Device, DeviceSource, FsInfo, HeaderProbe,
     InspectReport, KeyfileInfo, LsblkInfo, LvmInfo, MountPoint, OpenMode, OpenState, VolumeFormat,
 };
 
@@ -91,27 +91,42 @@ pub fn build_device_index(runner: &dyn CommandRunner, open_names: &[String]) -> 
         }
     }
 
-    let out = runner.run("lsblk", &["-r", "-n", "-o", "NAME,TYPE,FSTYPE,UUID,PKNAME"]);
+    let out = runner.run(
+        "lsblk",
+        &["-r", "-n", "-P", "-o", "NAME,TYPE,FSTYPE,UUID,PKNAME"],
+    );
     if !out.success {
         return index;
     }
     for line in out.stdout.lines() {
-        let mut fields = line.split_whitespace();
-        let Some(name) = fields.next() else { continue };
-        let kind = fields.next().unwrap_or("");
-        let _fstype = fields.next().unwrap_or("");
-        let _uuid = fields.next().unwrap_or("");
-        let pkname = fields.next().unwrap_or("");
+        let name = lsblk_pair_value(line, "NAME");
+        let kind = lsblk_pair_value(line, "TYPE");
+        let pkname = lsblk_pair_value(line, "PKNAME");
+        if name.is_empty() {
+            continue;
+        }
         if kind == "crypt" {
-            if index.mapper_to_dev.contains_key(name) || pkname.is_empty() || pkname == name {
+            if index.mapper_to_dev.contains_key(&name) || pkname.is_empty() || pkname == name {
                 continue;
             }
             let device = format!("/dev/{pkname}");
-            index.mapper_to_dev.insert(name.to_string(), device.clone());
-            index.dev_to_mapper.insert(device, name.to_string());
+            index.mapper_to_dev.insert(name.clone(), device.clone());
+            index.dev_to_mapper.insert(device, name);
         }
     }
     index
+}
+
+fn lsblk_pair_value(line: &str, key: &str) -> String {
+    let needle = format!("{key}=\"");
+    let Some(start) = line.find(&needle) else {
+        return String::new();
+    };
+    let value = &line[start + needle.len()..];
+    let Some(end) = value.find('"') else {
+        return String::new();
+    };
+    value[..end].to_string()
 }
 
 /// Bounded parallel map: `workers` threads pull indices from a shared counter
@@ -244,6 +259,12 @@ fn merge_scanned(
     crypttab_entries: &mut BTreeMap<String, String>,
     device_paths: &mut BTreeMap<String, String>,
 ) {
+    let crypttab_devices: Vec<String> = crypttab_entries
+        .values()
+        .filter(|mapped_device| !mapped_device.is_empty() && *mapped_device != "-")
+        .map(|mapped_device| resolve_device_spec(ctx.runner, ctx.fs, mapped_device))
+        .collect();
+
     let crypttab_uuids: Vec<String> = crypttab_entries
         .values()
         .filter_map(|mapped_device| {
@@ -262,7 +283,9 @@ fn merge_scanned(
 
     for (part, uuid) in scanned_order {
         let uuid_value = uuid.clone().unwrap_or_else(|| "unknown".into());
-        if crypttab_uuids.contains(&uuid_value) {
+        if crypttab_uuids.contains(&uuid_value)
+            || crypttab_devices.iter().any(|resolved| resolved == part)
+        {
             continue;
         }
 
@@ -334,7 +357,8 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
         };
         let in_crypttab = device != "-" && !device.is_empty();
         let display_name;
-        let inspect;
+        let mut inspect;
+        let mut probe_alternates: Vec<String> = Vec::new();
 
         if !in_crypttab {
             display_name = if open == OpenState::Opened {
@@ -345,10 +369,24 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             inspect = device_path.clone();
         } else {
             display_name = mapping.clone();
-            if let Some(uuid) = device.strip_prefix("UUID=") {
-                inspect = format!("/dev/disk/by-uuid/{uuid}");
-                if ctx.fs.path_exists(&inspect) {
-                    device_path = ctx.fs.resolve_link(&inspect).unwrap_or(inspect.clone());
+            let supported_spec = device.starts_with("UUID=")
+                || device.starts_with("LABEL=")
+                || device.starts_with("PARTUUID=")
+                || device.starts_with("PARTLABEL=");
+            if supported_spec {
+                inspect = if let Some(uuid) = device.strip_prefix("UUID=") {
+                    format!("/dev/disk/by-uuid/{uuid}")
+                } else {
+                    device.clone()
+                };
+                let original_inspect = inspect.clone();
+                let resolved = resolve_device_spec(ctx.runner, ctx.fs, &device);
+                let source_present =
+                    ctx.fs.path_exists(&original_inspect) || ctx.fs.path_exists(&resolved);
+                if resolved != device && source_present {
+                    probe_alternates.push(original_inspect.clone());
+                    device_path = resolved.clone();
+                    inspect = resolved;
                 } else {
                     device_path = "-".to_string();
                     if open != OpenState::Opened {
@@ -367,11 +405,30 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             .iter()
             .find(|entry| entry.name == mapping)
             .and_then(|entry| crypttab_format_hint(Some(entry)));
-        let (header, mut uid) = scanned
+        let scanned_match = scanned
             .get(&inspect)
             .cloned()
-            .or_else(|| scanned.get(&device_path).cloned())
-            .unwrap_or_else(|| probe_volume(ctx.runner, ctx.fs, &inspect, entry_hint));
+            .or_else(|| {
+                probe_alternates
+                    .iter()
+                    .find_map(|alternate| scanned.get(alternate).cloned())
+            })
+            .or_else(|| scanned.get(&device_path).cloned());
+        let (header, mut uid) = if let Some((header, uid)) = scanned_match {
+            (header, uid)
+        } else {
+            let mut result = probe_volume(ctx.runner, ctx.fs, &inspect, entry_hint);
+            if result.0 == HeaderProbe::Na {
+                for alternate in &probe_alternates {
+                    let alternate_result = probe_volume(ctx.runner, ctx.fs, alternate, entry_hint);
+                    if alternate_result.0 != HeaderProbe::Na {
+                        result = alternate_result;
+                        break;
+                    }
+                }
+            }
+            result
+        };
         let format = device_format(entry_hint, &header);
         if uid.is_none() {
             if let Some(uuid) = inspect.strip_prefix("/dev/disk/by-uuid/") {
@@ -405,11 +462,13 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
         } else {
             Vec::new()
         };
-        let keyfile_missing = crypttab.as_ref().and_then(|entry| {
+        let keyfile_checked = crypttab.as_ref().and_then(|entry| {
             entry
                 .has_keyfile()
-                .then(|| !ctx.fs.path_exists(&entry.keyfile))
+                .then(|| keyfile_info(ctx.runner, ctx.fs, &entry.keyfile))
         });
+        let keyfile_missing = keyfile_checked.as_ref().map(|keyfile| !keyfile.exists);
+        let keyfile_insecure = keyfile_checked.as_ref().map(|keyfile| keyfile.insecure);
         let device_path = (device_path != "-").then_some(device_path);
         let backing_size = device_path.as_deref().and_then(|device| {
             let resolved = ctx
@@ -449,7 +508,8 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             lvm: LvmInfo::None,
             warnings: Vec::new(),
         };
-        row.warnings = compute_warnings_with_keyfile(&row, keyfile_missing);
+        row.warnings =
+            compute_warnings_with_keyfile_status(&row, keyfile_missing, keyfile_insecure);
         devices.push(row);
     }
     Ok(devices)
@@ -955,6 +1015,7 @@ fn build_inspect_report(
         .filter(|path| !crate::model::is_disabled_keyfile(path))
         .map(|path| keyfile_info(ctx.runner, ctx.fs, &path));
     let keyfile_missing = keyfile.as_ref().map(|keyfile| !keyfile.exists);
+    let keyfile_insecure = keyfile.as_ref().map(|keyfile| keyfile.insecure);
 
     let device_model = Device {
         key: mapping.clone(),
@@ -995,7 +1056,8 @@ fn build_inspect_report(
         _ => None,
     }
     .filter(|uuid| !uuid.is_empty());
-    report.device.warnings = compute_warnings_with_keyfile(&report.device, keyfile_missing);
+    report.device.warnings =
+        compute_warnings_with_keyfile_status(&report.device, keyfile_missing, keyfile_insecure);
     let fstab_entries = findmnt_df::read_fstab(&ctx.fstab_path.to_string_lossy());
     report.fstab = findmnt_df::related_fstab(
         &fstab_entries,
