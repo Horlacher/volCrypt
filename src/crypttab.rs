@@ -562,6 +562,9 @@ impl CrypttabDocument {
         let Some(original_raw) = self.original_contents.clone() else {
             return self.clone();
         };
+        if current_raw == original_raw {
+            return self.clone();
+        }
         let original = CrypttabDocument::parse(&original_raw);
         let original_entries = entries_by_name(&original);
         let requested_entries = entries_by_name(self);
