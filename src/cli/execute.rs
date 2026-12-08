@@ -4,6 +4,7 @@ use anyhow::{bail, Result};
 
 use crate::actions::{self, CommandPlan};
 use crate::backend::{CommandOutput, CommandRunner};
+use crate::render::table::{sanitize_controls, sanitize_text_block};
 
 pub(super) fn plan_value(
     plan: &CommandPlan,
@@ -31,6 +32,7 @@ pub(super) fn execute_or_preview(
 ) -> Result<()> {
     if let Some(note) = &plan.note {
         if !json {
+            let note = sanitize_text_block(note);
             for line in note.lines() {
                 eprintln!("{line}");
             }
@@ -43,7 +45,7 @@ pub(super) fn execute_or_preview(
                 serde_json::to_string_pretty(&plan_value(plan, true, None))?
             );
         } else {
-            println!("{}", plan.shell_line());
+            println!("{}", sanitize_controls(&plan.shell_line()));
         }
         return Ok(());
     }
@@ -58,7 +60,7 @@ pub(super) fn execute_or_preview(
         );
         return Ok(());
     }
-    println!("{}", plan.shell_line());
+    println!("{}", sanitize_controls(&plan.shell_line()));
     print_output(&output)
 }
 
@@ -104,8 +106,8 @@ pub(super) fn execute_steps_or_preview(
             );
         } else {
             for step in steps {
-                println!("# {}", step.label);
-                println!("{}", step.plan.shell_line());
+                println!("# {}", sanitize_controls(&step.label));
+                println!("{}", sanitize_controls(&step.plan.shell_line()));
             }
         }
         return Ok(());
@@ -113,16 +115,16 @@ pub(super) fn execute_steps_or_preview(
     let mut results: Vec<(String, CommandOutput)> = Vec::new();
     for step in steps {
         if !json {
-            println!("{}", step.plan.shell_line());
+            println!("{}", sanitize_controls(&step.plan.shell_line()));
         }
         let output = step.plan.run(runner);
         let ok = output.success;
         if !json {
             if !output.stdout.trim().is_empty() {
-                print!("{}", output.stdout);
+                print!("{}", sanitize_text_block(&output.stdout));
             }
             if !output.stderr.trim().is_empty() {
-                eprint!("{}", output.stderr);
+                eprint!("{}", sanitize_text_block(&output.stderr));
             }
         }
         let stderr = output.stderr.trim().to_string();
@@ -163,10 +165,10 @@ pub(super) fn execute_steps_or_preview(
 
 pub(super) fn print_output(output: &CommandOutput) -> Result<()> {
     if !output.stdout.trim().is_empty() {
-        print!("{}", output.stdout);
+        print!("{}", sanitize_text_block(&output.stdout));
     }
     if !output.stderr.trim().is_empty() {
-        eprint!("{}", output.stderr);
+        eprint!("{}", sanitize_text_block(&output.stderr));
     }
     if !output.success {
         bail!("command failed with status {:?}", output.code);

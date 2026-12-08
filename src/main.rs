@@ -69,6 +69,15 @@ fn sanitize_path_for_root() {
     std::env::set_var("PATH", DEFAULT_SECURE_PATH);
 }
 
+fn print_clap_error(err: &clap::Error, stderr: bool) {
+    let rendered = volcrypt::render::table::sanitize_text_block(&err.render().to_string());
+    if stderr {
+        eprint!("{rendered}");
+    } else {
+        print!("{rendered}");
+    }
+}
+
 fn try_parse_cli() -> Result<(Cli, bool), clap::Error> {
     let command = Cli::command();
     let matches = command.try_get_matches()?;
@@ -91,7 +100,7 @@ fn main() {
         Ok((cli, explicit_crypttab)) => (cli, explicit_crypttab),
         Err(err) => {
             if !err.use_stderr() {
-                let _ = err.print();
+                print_clap_error(&err, false);
                 return;
             }
             let exit_code = err.exit_code();
@@ -102,7 +111,7 @@ fn main() {
                     serde_json::json!({"error": rendered.trim_end().to_string()})
                 );
             } else {
-                let _ = err.print();
+                print_clap_error(&err, true);
             }
             std::process::exit(exit_code);
         }
@@ -112,7 +121,10 @@ fn main() {
         if json {
             println!("{}", serde_json::json!({"error": format!("{err:#}")}));
         } else {
-            eprintln!("Error: {err:#}");
+            eprintln!(
+                "Error: {}",
+                volcrypt::render::table::sanitize_text_block(&format!("{err:#}"))
+            );
         }
         std::process::exit(1);
     }

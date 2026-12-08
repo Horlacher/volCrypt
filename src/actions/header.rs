@@ -218,29 +218,52 @@ fn temporary_header_backup_path(output: &Path) -> PathBuf {
 }
 
 pub fn header_backup_plan(device: &str, output: &Path) -> CommandPlan {
-    CommandPlan::new(
-        "cryptsetup",
-        vec![
-            "luksHeaderBackup".into(),
-            device.to_string(),
-            "--header-backup-file".into(),
-            output.to_string_lossy().into_owned(),
-        ],
-    )
+    let output = output.to_string_lossy().into_owned();
+    if device.starts_with('-') {
+        CommandPlan::new(
+            "cryptsetup",
+            vec![
+                "luksHeaderBackup".into(),
+                "--header-backup-file".into(),
+                output,
+                "--".into(),
+                device.to_string(),
+            ],
+        )
+    } else {
+        CommandPlan::new(
+            "cryptsetup",
+            vec![
+                "luksHeaderBackup".into(),
+                device.to_string(),
+                "--header-backup-file".into(),
+                output,
+            ],
+        )
+    }
 }
 
 pub fn header_restore_plan(device: &str, input: &Path) -> CommandPlan {
-    CommandPlan::new(
-        "cryptsetup",
+    let input = input.to_string_lossy().into_owned();
+    let args = if device.starts_with('-') {
+        vec![
+            "luksHeaderRestore".into(),
+            "--batch-mode".into(),
+            "--header-backup-file".into(),
+            input,
+            "--".into(),
+            device.to_string(),
+        ]
+    } else {
         vec![
             "luksHeaderRestore".into(),
             "--batch-mode".into(),
             device.to_string(),
             "--header-backup-file".into(),
-            input.to_string_lossy().into_owned(),
-        ],
-    )
-    .with_note("DESTRUCTIVE: replaces the on-disk LUKS header")
+            input,
+        ]
+    };
+    CommandPlan::new("cryptsetup", args).with_note("DESTRUCTIVE: replaces the on-disk LUKS header")
 }
 
 #[cfg(test)]

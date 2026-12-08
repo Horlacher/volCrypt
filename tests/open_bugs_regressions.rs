@@ -1593,3 +1593,291 @@ fn bug46_fstab_unescape_requires_exactly_three_octal_digits() {
         .iter()
         .any(|target| target.chars().any(char::is_control)));
 }
+
+#[test]
+fn bug48_validator_rejects_values_crypttab_cannot_roundtrip() {
+    assert!(validate_crypttab_field("name", "#hash", false).is_err());
+    assert!(validate_crypttab_field("name", "# existing", false).is_err()); // whitespace anyway
+    assert!(validate_crypttab_field("name", "#hash\t", false).is_err());
+    assert!(parse_options_strict("-").is_err());
+    assert!(parse_options_strict("luks,-").is_err());
+    assert!(parse_options_strict("luks, -").is_err()); // trim then token `-`
+}
+
+#[test]
+fn bug48_validator_accepted_values_roundtrip_through_crypttab() {
+    let name = "data_1.extra-2";
+    validate_crypttab_field("name", name, false).unwrap();
+    let keyfile = "/keys/data.key";
+    validate_crypttab_field("keyfile", keyfile, false).unwrap();
+    let options = parse_options_strict("luks,discard,key-slot=1").unwrap();
+    let mut doc = CrypttabDocument::default();
+    doc.upsert(CrypttabEntry {
+        name: name.into(),
+        device: "/dev/sda1".into(),
+        keyfile: keyfile.into(),
+        options,
+    });
+    let serialized = doc.serialize();
+    let reparsed = CrypttabDocument::parse(&serialized);
+    let entries = reparsed.entries();
+    assert_eq!(entries.len(), 1, "{serialized}");
+    assert_eq!(entries[0].name, name);
+    assert_eq!(entries[0].keyfile, keyfile);
+    assert_eq!(entries[0].options, ["luks", "discard", "key-slot=1"]);
+}
+
+#[test]
+fn bug48_cli_rejects_hash_name_and_dash_option() {
+    let dir = TempDir::new().unwrap();
+    let crypttab = dir.path().join("crypttab");
+    let crypttab_arg = crypttab.to_string_lossy().into_owned();
+    for args in [
+        vec![
+            "--crypttab",
+            &crypttab_arg,
+            "crypttab",
+            "add",
+            "#hash",
+            "/dev/sda1",
+            "-",
+            "luks",
+        ],
+        vec![
+            "--crypttab",
+            &crypttab_arg,
+            "crypttab",
+            "add",
+            "dash",
+            "/dev/sdc1",
+            "-",
+            "-",
+        ],
+    ] {
+        let output = run_volcrypt(&args);
+        assert!(!output.status.success());
+    }
+    let contents = if crypttab.exists() {
+        std::fs::read_to_string(&crypttab).unwrap()
+    } else {
+        String::new()
+    };
+    assert!(!contents.contains("#hash"), "{contents}");
+    assert!(!contents.contains("dash"), "{contents}");
+}
+
+#[test]
+fn bug49_open_inserts_positional_terminator_for_leading_dash_device_and_mapping() {
+    let (args, _) = volcrypt::actions::open_args(
+        None,
+        "-disk.img",
+        "-x",
+        None,
+        &[],
+        volcrypt::crypttab::OpenKind::Luks,
+    );
+    let terminator = args.iter().position(|arg| arg == "--").expect("--");
+    assert!(terminator < args.len() - 2);
+    assert_eq!(args[terminator + 1], "-disk.img");
+    assert_eq!(args[terminator + 2], "-x");
+}
+
+#[test]
+fn bug49_plan_manual_open_with_dash_disk_image() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_regular("-disk.img");
+    let ctx = volcrypt::gather::Context::new(&runner, &fs);
+    let plan =
+        volcrypt::actions::plan_manual_open(&ctx, "-disk.img", None, Some(b"secret")).unwrap();
+    let terminator = plan.args.iter().position(|arg| arg == "--").expect("--");
+    assert_eq!(plan.args[terminator + 1], "-disk.img");
+    let mapping = &plan.args[terminator + 2];
+    assert!(!mapping.starts_with('-'), "{plan:?}"); // generated mapping sanitized anyway
+    let keyfile_index = plan
+        .args
+        .iter()
+        .position(|arg| arg.starts_with("--key-file"))
+        .unwrap();
+    assert!(keyfile_index < terminator, "{plan:?}");
+}
+
+#[test]
+fn bug49_crypttab_mapping_named_dash_x_can_open_and_close() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = TempDir::new().unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, "-x /dev/sda1 - luks\n").unwrap();
+    let ctx = volcrypt::gather::Context::new(&runner, &fs).with_crypttab(crypttab);
+    let plan = volcrypt::actions::plan_open(&ctx, "-x", None).unwrap();
+    let terminator = plan.args.iter().position(|arg| arg == "--").expect("--");
+    assert_eq!(plan.args[terminator + 2], "-x");
+}
+
+#[test]
+fn bug49_crypttab_mapping_named_dash_x_with_secret_inserts_options_before_terminator() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = TempDir::new().unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, "-x /dev/sda1 - luks\n").unwrap();
+    let ctx = volcrypt::gather::Context::new(&runner, &fs).with_crypttab(crypttab);
+    let plan = volcrypt::actions::plan_open_with_secret(&ctx, "-x", None, Some(b"secret")).unwrap();
+    let terminator = plan.args.iter().position(|arg| arg == "--").expect("--");
+    let keyfile = plan
+        .args
+        .iter()
+        .position(|arg| arg == "--key-file=-")
+        .unwrap();
+    assert!(keyfile < terminator, "{plan:?}");
+    assert_eq!(plan.args[terminator + 1], "/dev/sda1");
+    assert_eq!(plan.args[terminator + 2], "-x");
+}
+
+#[test]
+fn bug49_rejects_reserved_and_overlong_crypttab_mapping_names() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = TempDir::new().unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(
+        &crypttab,
+        format!(
+            "control /dev/sda1 - luks\n{} /dev/sdc1 - luks\n",
+            "a".repeat(128)
+        ),
+    )
+    .unwrap();
+    let ctx = volcrypt::gather::Context::new(&runner, &fs).with_crypttab(crypttab);
+    for name in ["control".to_string(), "a".repeat(128)] {
+        let err = volcrypt::actions::plan_open(&ctx, &name, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("reserved") || err.contains("exceeds"), "{err}");
+    }
+}
+
+#[test]
+fn bug49_backend_cryptsetup_queries_protect_leading_dash_positionals() {
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    use volcrypt::backend::cryptsetup;
+    cryptsetup::luks_dump(&runner, "-x");
+    cryptsetup::bitlk_dump(&runner, "-x");
+    cryptsetup::tcrypt_dump(&runner, "-x", std::path::Path::new("key"));
+    let _ = cryptsetup::luks_uuid(&runner, "-x");
+    let _ = cryptsetup::config_label(&runner, "-x");
+    let _ = cryptsetup::config_subsystem(&runner, "-x");
+    let _ = cryptsetup::status(&runner, "-x");
+
+    let calls = runner.calls_for("cryptsetup");
+    assert_eq!(calls.len(), 7);
+    for call in calls {
+        let terminator = call
+            .args
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or_else(|| panic!("no terminator: {call}"));
+        assert_eq!(call.args[terminator + 1], "-x", "{call}");
+        assert_eq!(terminator + 2, call.args.len(), "{call}");
+        assert!(
+            !call.args[..terminator].iter().any(|arg| arg == "-x"),
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn bug49_closing_dash_x_inserts_terminator() {
+    let runner = MockRunner::new();
+    runner.on("dmsetup", |_, _| {
+        volcrypt::backend::CommandOutput::ok("-x\n")
+    });
+    runner.on("findmnt", |_, _| volcrypt::backend::CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let ctx = volcrypt::gather::Context::new(&runner, &fs);
+    let (steps, _) = volcrypt::actions::plan_close(&ctx, "-x", false, false).unwrap();
+    let close = steps
+        .iter()
+        .find(|step| step.plan.args.first().map(String::as_str) == Some("luksClose"))
+        .unwrap();
+    let terminator = close
+        .plan
+        .args
+        .iter()
+        .position(|arg| arg == "--")
+        .expect("--");
+    assert_eq!(close.plan.args[terminator + 1], "-x");
+}
+
+#[test]
+fn bug49_mapping_name_sanitizes_leading_dash_and_validates_reserved_and_length() {
+    assert_eq!(volcrypt::actions::mapping_name("-disk.img"), "_disk_img");
+}
+
+#[test]
+fn bug49_rejects_reserved_and_overlong_mapping_names() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new()
+        .with_regular("/tmp/control")
+        .with_regular(format!("/tmp/{}", "a".repeat(128)));
+    let ctx = volcrypt::gather::Context::new(&runner, &fs);
+    let err = volcrypt::actions::plan_manual_open(&ctx, "/tmp/control", None, Some(b"secret"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("reserved"), "{err}");
+    let long = "a".repeat(128);
+    let err =
+        volcrypt::actions::plan_manual_open(&ctx, &format!("/tmp/{long}"), None, Some(b"secret"))
+            .unwrap_err()
+            .to_string();
+    assert!(err.contains("exceeds"), "{err}");
+}
+
+#[test]
+fn bug49_format_inserts_terminator_and_keeps_options_before_it_for_dash_device() {
+    let mut options = volcrypt::actions::FormatOptions::defaults(
+        "-disk.img",
+        volcrypt::actions::LuksVersion::Luks2,
+    );
+    options.key_file = Some(std::path::PathBuf::from("key"));
+    let plan = volcrypt::actions::format_plan(&options);
+    let terminator = plan.args.iter().position(|arg| arg == "--").expect("--");
+    assert_eq!(plan.args.last().map(String::as_str), Some("-disk.img"));
+    let keyfile_index = plan.args.iter().position(|arg| arg == "key").unwrap();
+    assert!(keyfile_index < terminator, "{plan:?}");
+
+    let mut passphrase_options = options.clone();
+    passphrase_options.key_file = None;
+    let plan = volcrypt::actions::format_plan_with_passphrase(&passphrase_options, b"secret");
+    let terminator = plan.args.iter().position(|arg| arg == "--").expect("--");
+    let keyfile_index = plan
+        .args
+        .iter()
+        .position(|arg| arg == "--key-file=-")
+        .unwrap();
+    assert!(keyfile_index < terminator, "{plan:?}");
+    assert_eq!(plan.args[terminator + 1], "-disk.img");
+}
+
+#[test]
+fn bug49_key_slot_commands_protect_leading_dash_device_and_keep_options_before_terminator() {
+    let key = std::path::PathBuf::from("key");
+    let new_key = std::path::PathBuf::from("new-key");
+    let plans = [
+        volcrypt::actions::verify_key_plan("-x", &key),
+        volcrypt::actions::add_key_plan("-x", &key, &new_key, Some(1)),
+        volcrypt::actions::remove_key_plan("-x", &key, 1),
+        volcrypt::actions::wipe_plan("-x"),
+        volcrypt::actions::change_key_plan("-x", &key, &new_key, Some(1)),
+    ];
+    for plan in plans {
+        let terminator = plan.args.iter().position(|arg| arg == "--").expect("--");
+        assert_eq!(plan.args[terminator + 1], "-x", "{plan:?}");
+        for (index, arg) in plan.args.iter().enumerate() {
+            if arg.starts_with("--key-file") || arg == "key" || arg == "existing.key" {
+                assert!(index < terminator, "{plan:?}");
+            }
+        }
+    }
+}

@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::model::{Device, InspectReport, OpenState, Severity, WarningIndicator};
+use crate::render::table::sanitize_controls;
 
 const GREEN: &str = "\x1b[0;32m";
 const RED: &str = "\x1b[0;31m";
@@ -12,17 +13,18 @@ const BOLD: &str = "\x1b[1m";
 const RESET: &str = "\x1b[0m";
 
 fn paint(enabled: bool, color: &str, text: &str) -> String {
+    let text = sanitize_controls(text);
     if enabled {
         format!("{color}{text}{RESET}")
     } else {
-        text.to_string()
+        text
     }
 }
 
 pub(super) fn print_device_table(devices: &[Device], crypttab: &Path, color: bool) {
     println!(
         "=== All Encrypted Volumes (merged from disks and {}) ===",
-        crypttab.display()
+        sanitize_controls(&crypttab.display().to_string())
     );
     println!();
     print!("{}", render_device_table(devices, color, terminal_width()));
@@ -168,18 +170,22 @@ fn terminal_width() -> usize {
         .unwrap_or(100)
 }
 
-pub(super) fn metadata_text(value: Option<&str>) -> &str {
+pub(super) fn metadata_text(value: Option<&str>) -> String {
     match value {
-        Some(value) if !value.is_empty() => value,
-        _ => "(none)",
+        Some(value) if !value.is_empty() => sanitize_controls(value),
+        _ => "(none)".into(),
     }
 }
 
 fn field(color: bool, label: &str, value: &str) -> String {
+    field_rendered(color, label, &sanitize_controls(value))
+}
+
+fn field_rendered(color: bool, label: &str, value: &str) -> String {
     format!(
         "    {}{:<20}{} : {}",
         if color { GREY } else { "" },
-        label,
+        sanitize_controls(label),
         if color { RESET } else { "" },
         value
     )
@@ -235,7 +241,7 @@ fn print_inspect_preamble(report: &InspectReport, color: bool) {
         } else {
             "Device"
         },
-        device.name,
+        sanitize_controls(&device.name),
         if color { RESET } else { "" }
     );
     println!("{}", "-".repeat(60));
@@ -252,11 +258,11 @@ fn print_inspect_preamble(report: &InspectReport, color: bool) {
         OpenState::Closed => paint(color, GREY, "CLOSED"),
         OpenState::Offline => paint(color, RED, "OFFLINE"),
     };
-    println!("{}", field(color, "State", &state));
+    println!("{}", field_rendered(color, "State", &state));
     if let Some(mapper) = &device.mapper {
         println!(
             "{}",
-            field(
+            field_rendered(
                 color,
                 "Mapper",
                 &paint(color, GREEN, &format!("/dev/mapper/{mapper}"))
@@ -268,7 +274,7 @@ fn print_inspect_preamble(report: &InspectReport, color: bool) {
     } else {
         paint(color, GREY, "NO")
     };
-    println!("{}", field(color, "In crypttab", &in_crypttab));
+    println!("{}", field_rendered(color, "In crypttab", &in_crypttab));
     if let Some(entry) = &device.crypttab {
         println!("{}", field(color, "Options", &entry.options.join(",")));
     }
@@ -290,7 +296,7 @@ fn print_inspect_preamble(report: &InspectReport, color: bool) {
         } else {
             paint(color, RED, &format!("{} (missing)", keyfile.path))
         };
-        println!("{}", field(color, "Keyfile", &text));
+        println!("{}", field_rendered(color, "Keyfile", &text));
     }
 }
 
@@ -311,7 +317,7 @@ fn print_backing(color: bool, backing: &crate::model::LsblkInfo) {
     if backing.read_only {
         println!(
             "{}",
-            field(color, "Read-only", &paint(color, YELLOW, "yes"))
+            field_rendered(color, "Read-only", &paint(color, YELLOW, "yes"))
         );
     }
     if let Some(partname) = &backing.partname {
@@ -336,16 +342,25 @@ fn print_volume_header(color: bool, device: &Device) {
         crate::model::HeaderProbe::Tcrypt(header) => print_tcrypt_header(color, header),
         crate::model::HeaderProbe::Plain => print_plain_header(color, device.crypttab.as_ref()),
         crate::model::HeaderProbe::Invalid => {
-            println!("{}", field(color, "Header", &paint(color, RED, "INVALID")));
+            println!(
+                "{}",
+                field_rendered(color, "Header", &paint(color, RED, "INVALID"))
+            );
         }
         crate::model::HeaderProbe::Na => {
-            println!("{}", field(color, "Header", &paint(color, YELLOW, "N/A")));
+            println!(
+                "{}",
+                field_rendered(color, "Header", &paint(color, YELLOW, "N/A"))
+            );
         }
     }
 }
 
 fn print_valid_header(color: bool, header: &crate::model::LuksHeader) {
-    println!("{}", field(color, "Header", &paint(color, GREEN, "VALID")));
+    println!(
+        "{}",
+        field_rendered(color, "Header", &paint(color, GREEN, "VALID"))
+    );
     println!("{}", field(color, "Version", &header.version.to_string()));
     if let Some(cipher) = &header.cipher {
         println!("{}", field(color, "Cipher", cipher));
@@ -398,7 +413,10 @@ fn print_keyslots(color: bool, header: &crate::model::LuksHeader) {
 }
 
 fn print_bitlk_header(color: bool, header: &crate::model::BitlkHeader) {
-    println!("{}", field(color, "Header", &paint(color, GREEN, "BITLK")));
+    println!(
+        "{}",
+        field_rendered(color, "Header", &paint(color, GREEN, "BITLK"))
+    );
     if let Some(version) = &header.version {
         println!("{}", field(color, "Version", version));
     }
@@ -449,7 +467,10 @@ fn print_tcrypt_header(color: bool, header: &crate::model::TcryptHeader) {
             )
         );
     } else {
-        println!("{}", field(color, "Header", &paint(color, GREEN, "TCRYPT")));
+        println!(
+            "{}",
+            field_rendered(color, "Header", &paint(color, GREEN, "TCRYPT"))
+        );
         if let Some(cipher) = &header.cipher {
             println!("{}", field(color, "Cipher", cipher));
         }
@@ -471,7 +492,7 @@ fn print_tcrypt_header(color: bool, header: &crate::model::TcryptHeader) {
 fn print_plain_header(color: bool, entry: Option<&crate::model::CrypttabEntry>) {
     println!(
         "{}",
-        field(
+        field_rendered(
             color,
             "Header",
             &paint(color, GREEN, "PLAIN (no on-disk header)")
@@ -499,7 +520,7 @@ fn print_findings(color: bool, device: &Device) {
             WarningIndicator::Assessed(_) => {
                 println!(
                     "{}",
-                    field(color, "OK", &paint(color, GREEN, "no findings"))
+                    field_rendered(color, "OK", &paint(color, GREEN, "no findings"))
                 );
             }
         }
@@ -513,7 +534,7 @@ fn print_findings(color: bool, device: &Device) {
             let message = format!("[{}] {}", warning.code, warning.message);
             println!(
                 "{}",
-                field(
+                field_rendered(
                     color,
                     warning.severity.label(),
                     &paint(color, severity_color, &message),

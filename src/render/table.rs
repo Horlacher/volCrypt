@@ -2,6 +2,31 @@
 
 use std::cmp::Ordering;
 
+/// Escape terminal control characters for display on one line.
+pub fn sanitize_controls(text: &str) -> String {
+    sanitize_controls_with(text, false)
+}
+
+/// Escape terminal control characters in a multiline text block.
+pub fn sanitize_text_block(text: &str) -> String {
+    sanitize_controls_with(text, true)
+}
+
+fn sanitize_controls_with(text: &str, preserve_tab_newline: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if preserve_tab_newline && (ch == '\t' || ch == '\n') {
+            out.push(ch);
+        } else if ch.is_control() {
+            let code = ch as u32;
+            out.push_str(&format!("\\x{code:02x}"));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Main list columns, in display order (TUI + CLI).
 pub const MAIN_COLUMNS: [&str; 7] = ["Name", "Ctab", "State", "Warn", "Size", "Device", "UUID"];
 
@@ -87,8 +112,9 @@ fn shrink(widths: &mut [usize], index: usize, minimum: usize, deficit: &mut usiz
 
 /// Truncate from the end to `max_width` display cells, appending `…`.
 pub fn truncate_end(text: &str, max_width: usize) -> String {
-    if display_width(text) <= max_width {
-        return text.to_string();
+    let text = sanitize_controls(text);
+    if display_width(&text) <= max_width {
+        return text;
     }
     if max_width == 0 {
         return String::new();
@@ -96,15 +122,16 @@ pub fn truncate_end(text: &str, max_width: usize) -> String {
     if max_width == 1 {
         return ELLIPSIS.to_string();
     }
-    let mut out = take_start_cells(text, max_width - 1);
+    let mut out = take_start_cells(&text, max_width - 1);
     out.push(ELLIPSIS);
     out
 }
 
 /// Middle-clip to `max_width` display cells with `…`.
 pub fn truncate_middle(text: &str, max_width: usize) -> String {
-    if display_width(text) <= max_width {
-        return text.to_string();
+    let text = sanitize_controls(text);
+    if display_width(&text) <= max_width {
+        return text;
     }
     if max_width == 0 {
         return String::new();
@@ -115,14 +142,15 @@ pub fn truncate_middle(text: &str, max_width: usize) -> String {
     let keep = max_width - 1;
     let head = keep / 2;
     let tail = keep - head;
-    let head_part = take_start_cells(text, head);
-    let tail_part = take_end_cells(text, tail);
+    let head_part = take_start_cells(&text, head);
+    let tail_part = take_end_cells(&text, tail);
     format!("{head_part}{ELLIPSIS}{tail_part}")
 }
 
 pub fn pad_right(text: &str, width: usize) -> String {
-    let len = display_width(text);
-    let mut out = text.to_string();
+    let text = sanitize_controls(text);
+    let len = display_width(&text);
+    let mut out = text;
     if len < width {
         out.push_str(&" ".repeat(width - len));
     }
@@ -130,11 +158,12 @@ pub fn pad_right(text: &str, width: usize) -> String {
 }
 
 pub fn pad_left(text: &str, width: usize) -> String {
-    let len = display_width(text);
+    let text = sanitize_controls(text);
+    let len = display_width(&text);
     if len < width {
         format!("{}{}", " ".repeat(width - len), text)
     } else {
-        text.to_string()
+        text
     }
 }
 
@@ -185,13 +214,14 @@ pub fn uuid_display(uuid: Option<&str>, max_width: usize) -> String {
     let Some(uuid) = uuid.filter(|uuid| !uuid.is_empty()) else {
         return "-".to_string();
     };
+    let uuid = sanitize_controls(uuid);
     if max_width == 0 {
         return String::new();
     }
-    if display_width(uuid) <= max_width {
-        return uuid.to_string();
+    if display_width(&uuid) <= max_width {
+        return uuid;
     }
-    let mut out = take_start_cells(uuid, max_width - 1);
+    let mut out = take_start_cells(&uuid, max_width - 1);
     out.push(ELLIPSIS);
     out
 }
@@ -201,19 +231,20 @@ pub fn uuid_display_with_peers(uuid: Option<&str>, max_width: usize, peers: &[&s
     let Some(uuid) = uuid.filter(|uuid| !uuid.is_empty()) else {
         return "-".to_string();
     };
+    let uuid = sanitize_controls(uuid);
     if max_width == 0 {
         return String::new();
     }
-    if display_width(uuid) <= max_width {
-        return uuid.to_string();
+    if display_width(&uuid) <= max_width {
+        return uuid;
     }
     let max_prefix = max_width - 1;
-    let prefix_len = if max_prefix == 0 || prefix_is_unique(uuid, max_prefix, peers) {
+    let prefix_len = if max_prefix == 0 || prefix_is_unique(&uuid, max_prefix, peers) {
         max_prefix
     } else {
-        shortest_unique_prefix_len(uuid, max_prefix, peers)
+        shortest_unique_prefix_len(&uuid, max_prefix, peers)
     };
-    let mut out = take_start_cells(uuid, prefix_len);
+    let mut out = take_start_cells(&uuid, prefix_len);
     out.push(ELLIPSIS);
     out
 }
@@ -221,7 +252,7 @@ pub fn uuid_display_with_peers(uuid: Option<&str>, max_width: usize, peers: &[&s
 /// Normalize a human-readable size to one decimal place (`1T` -> `1.0T`),
 /// so the unit letters line up in a right-aligned column.
 pub fn format_size(size: &str) -> String {
-    let size = size.trim();
+    let size = sanitize_controls(size.trim());
     let number_end = size
         .find(|c: char| !c.is_ascii_digit() && c != '.')
         .unwrap_or(size.len());

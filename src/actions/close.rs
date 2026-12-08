@@ -70,9 +70,14 @@ pub fn plan_close(
             });
         }
     }
+    let mut args = vec!["luksClose".to_string()];
+    if mapping.starts_with('-') {
+        args.push("--".into());
+    }
+    args.push(mapping.clone());
     steps.push(PlanStep {
         label: format!("close {mapping}"),
-        plan: CommandPlan::new("cryptsetup", vec!["luksClose".into(), mapping.to_string()]),
+        plan: CommandPlan::new("cryptsetup", args),
     });
     Ok((steps, mounts))
 }

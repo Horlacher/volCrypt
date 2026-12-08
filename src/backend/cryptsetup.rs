@@ -10,27 +10,46 @@ use crate::model::{
 
 /// Run `cryptsetup luksDump <device>`.
 pub fn luks_dump(runner: &dyn CommandRunner, device: &str) -> CommandOutput {
-    runner.run("cryptsetup", &["luksDump", device])
+    if device.starts_with('-') {
+        runner.run("cryptsetup", &["luksDump", "--", device])
+    } else {
+        runner.run("cryptsetup", &["luksDump", device])
+    }
 }
 
 /// Run `cryptsetup bitlkDump <device>`. Metadata is readable without a key.
 pub fn bitlk_dump(runner: &dyn CommandRunner, device: &str) -> CommandOutput {
-    runner.run("cryptsetup", &["bitlkDump", device])
+    if device.starts_with('-') {
+        runner.run("cryptsetup", &["bitlkDump", "--", device])
+    } else {
+        runner.run("cryptsetup", &["bitlkDump", device])
+    }
 }
 
 /// Run `cryptsetup tcryptDump <device>` with a key file. The TCRYPT header is
 /// encrypted, so this only works with a valid key.
 pub fn tcrypt_dump(runner: &dyn CommandRunner, device: &str, key_file: &Path) -> CommandOutput {
     let key_file = key_file.to_string_lossy();
-    runner.run(
-        "cryptsetup",
-        &["tcryptDump", device, "--key-file", &key_file],
-    )
+    if device.starts_with('-') {
+        runner.run(
+            "cryptsetup",
+            &["tcryptDump", "--key-file", &key_file, "--", device],
+        )
+    } else {
+        runner.run(
+            "cryptsetup",
+            &["tcryptDump", device, "--key-file", &key_file],
+        )
+    }
 }
 
 /// Run `cryptsetup luksUUID <device>` and return the trimmed UUID.
 pub fn luks_uuid(runner: &dyn CommandRunner, device: &str) -> Option<String> {
-    let out = runner.run("cryptsetup", &["luksUUID", device]);
+    let out = if device.starts_with('-') {
+        runner.run("cryptsetup", &["luksUUID", "--", device])
+    } else {
+        runner.run("cryptsetup", &["luksUUID", device])
+    };
     if !out.success {
         return None;
     }
@@ -44,7 +63,11 @@ pub fn luks_uuid(runner: &dyn CommandRunner, device: &str) -> Option<String> {
 
 /// Read the LUKS2 label through `cryptsetup config --label-get`.
 pub fn config_label(runner: &dyn CommandRunner, device: &str) -> Option<String> {
-    let out = runner.run("cryptsetup", &["config", "--label-get", device]);
+    let out = if device.starts_with('-') {
+        runner.run("cryptsetup", &["config", "--label-get", "--", device])
+    } else {
+        runner.run("cryptsetup", &["config", "--label-get", device])
+    };
     if !out.success {
         return None;
     }
@@ -58,7 +81,11 @@ pub fn config_label(runner: &dyn CommandRunner, device: &str) -> Option<String> 
 
 /// Read the LUKS2 subsystem through `cryptsetup config --subsystem-get`.
 pub fn config_subsystem(runner: &dyn CommandRunner, device: &str) -> Option<String> {
-    let out = runner.run("cryptsetup", &["config", "--subsystem-get", device]);
+    let out = if device.starts_with('-') {
+        runner.run("cryptsetup", &["config", "--subsystem-get", "--", device])
+    } else {
+        runner.run("cryptsetup", &["config", "--subsystem-get", device])
+    };
     if !out.success {
         return None;
     }
@@ -451,7 +478,11 @@ pub fn parse_status(text: &str) -> CryptsetupStatus {
 
 /// Query `cryptsetup status <mapper>`.
 pub fn status(runner: &dyn CommandRunner, mapper: &str) -> CryptsetupStatus {
-    let out = runner.run("cryptsetup", &["status", mapper]);
+    let out = if mapper.starts_with('-') {
+        runner.run("cryptsetup", &["status", "--", mapper])
+    } else {
+        runner.run("cryptsetup", &["status", mapper])
+    };
     if !out.success {
         return CryptsetupStatus::default();
     }

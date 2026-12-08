@@ -372,7 +372,10 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             let steps = actions::add_key_steps(&device, existing_key_file, new_key_file, *key_slot);
             execute::execute_steps_or_preview(ctx.runner, &steps, cli.dry_run, cli.json)?;
             if !cli.dry_run && !cli.json {
-                println!("key added to {device}");
+                println!(
+                    "key added to {}",
+                    crate::render::table::sanitize_controls(&device)
+                );
             }
         }
         Command::RemoveKey {
@@ -444,7 +447,10 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                         bail!("command failed with status {:?}", output_result.code);
                     }
                 } else {
-                    println!("{}", plan.shell_line());
+                    println!(
+                        "{}",
+                        crate::render::table::sanitize_controls(&plan.shell_line())
+                    );
                     execute::print_output(&output_result)?;
                 }
             }
@@ -462,7 +468,8 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             if !cli.dry_run {
                 let typed = if std::io::stdin().is_terminal() {
                     rpassword::prompt_password(format!(
-                        "Type the device path to confirm restore into {device}: "
+                        "Type the device path to confirm restore into {}: ",
+                        crate::render::table::sanitize_controls(&device)
                     ))?
                 } else if *yes {
                     let mut line = String::new();

@@ -101,20 +101,19 @@ pub fn open_args(
     extra_options: &[String],
     kind: OpenKind,
 ) -> (Vec<String>, Vec<String>) {
+    let needs_positional_terminator = device.starts_with('-') || mapping.starts_with('-');
     let mut args = match kind {
-        OpenKind::Luks => vec![
-            "luksOpen".to_string(),
-            device.to_string(),
-            mapping.to_string(),
-        ],
+        OpenKind::Luks => vec!["luksOpen".to_string()],
         kind => vec![
             "open".to_string(),
             "--type".to_string(),
             kind.label().to_string(),
-            device.to_string(),
-            mapping.to_string(),
         ],
     };
+    if !needs_positional_terminator {
+        args.push(device.to_string());
+        args.push(mapping.to_string());
+    }
     let mode = parse_crypttab_mode(extra_options);
     if kind == OpenKind::Tcrypt {
         if mode.tcrypt_hidden {
@@ -145,12 +144,25 @@ pub fn open_args(
                 .into(),
         );
     }
+    if needs_positional_terminator {
+        args.push("--".into());
+        args.push(device.to_string());
+        args.push(mapping.to_string());
+    }
     (args, warnings)
+}
+
+fn insert_option_before_terminator(args: &mut Vec<String>, option: String) {
+    if let Some(index) = args.iter().position(|arg| arg == "--") {
+        args.insert(index, option);
+    } else {
+        args.push(option);
+    }
 }
 
 /// Mapping name cryptsetup would create for a device path.
 pub fn mapping_name(device: &str) -> String {
-    device
+    let mut name: String = device
         .rsplit('/')
         .next()
         .unwrap_or(device)
@@ -162,7 +174,26 @@ pub fn mapping_name(device: &str) -> String {
                 '_'
             }
         })
-        .collect()
+        .collect();
+    if name.starts_with('-') {
+        name.replace_range(0..1, "_");
+    }
+    name
+}
+
+const MAX_MAPPING_NAME_LEN: usize = 127;
+
+fn validate_mapping_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        bail!("mapping name must not be empty");
+    }
+    if name == "control" {
+        bail!("mapping name '{name}' is reserved by device mapper");
+    }
+    if name.len() > MAX_MAPPING_NAME_LEN {
+        bail!("mapping name '{name}' exceeds {MAX_MAPPING_NAME_LEN} bytes");
+    }
+    Ok(())
 }
 
 fn validated_mapping_name(device: &str) -> Result<String> {
@@ -170,6 +201,7 @@ fn validated_mapping_name(device: &str) -> Result<String> {
     if name.is_empty() || !name.chars().any(|c| c.is_ascii_alphanumeric()) {
         bail!("cannot derive a valid mapping name from '{device}'");
     }
+    validate_mapping_name(&name)?;
     Ok(name)
 }
 
@@ -218,6 +250,7 @@ pub fn plan_open_typed(
             ctx.crypttab_path.display()
         )
     })?;
+    validate_mapping_name(&entry.name)?;
     let device = ensure_open_target(ctx, &entry.name, &entry.device)?;
     let mode = parse_crypttab_mode(&entry.options);
     let probe = cryptsetup::detect_format(ctx.runner, ctx.fs, &device, Some(mode.format_hint()));
@@ -271,7 +304,7 @@ pub fn plan_open_with_secret_typed(
         let secret = passphrase.unwrap_or_default();
         // An explicitly selected passphrase source overrides a crypttab keyfile.
         plan.args.retain(|arg| !arg.starts_with("--key-file"));
-        plan.args.push("--key-file=-".into());
+        insert_option_before_terminator(&mut plan.args, "--key-file=-".into());
         plan.stdin = Some(secret.to_vec());
         let note = if secret.is_empty() {
             "would read passphrase from stdin at execution time (--key-file=-)"
@@ -339,7 +372,7 @@ pub fn plan_manual_open_typed(
         bail!("no keyfile configured and no passphrase provided for {device}");
     };
     if !has_key {
-        plan.args.push("--key-file=-".into());
+        insert_option_before_terminator(&mut plan.args, "--key-file=-".into());
     }
     plan.stdin = Some(passphrase.to_vec());
     let note = if passphrase.is_empty() {

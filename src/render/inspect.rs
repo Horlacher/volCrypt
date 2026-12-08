@@ -8,6 +8,7 @@ use ratatui::Frame;
 
 use crate::app::{App, Screen};
 use crate::model::{HeaderProbe, OpenState, Severity, WarningIndicator};
+use crate::render::table::sanitize_controls;
 use crate::render::{centered_area, colored};
 
 fn field(app: &App, label: &str, value: &str, color: Option<Color>) -> Line<'static> {
@@ -17,7 +18,7 @@ fn field(app: &App, label: &str, value: &str, color: Option<Color>) -> Line<'sta
             format!("    {:<20} : ", label),
             colored(app, Color::DarkGray),
         ),
-        Span::styled(value.to_string(), value_style),
+        Span::styled(sanitize_controls(value), value_style),
     ])
 }
 
@@ -113,7 +114,7 @@ fn render_inspect_preamble(app: &App, report: &crate::model::InspectReport) -> V
                 } else {
                     "Device:"
                 },
-                device.name
+                sanitize_controls(&device.name)
             ),
             colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
         )),
@@ -483,11 +484,11 @@ fn render_mounts(app: &App, device: &crate::model::Device) -> Vec<Line<'static>>
         };
         lines.push(Line::from(vec![
             Span::styled(
-                format!("    {:<20} : ", mount.target),
+                sanitize_controls(&format!("    {:<20} : ", mount.target)),
                 colored(app, Color::DarkGray),
             ),
             Span::styled(
-                format!(
+                sanitize_controls(&format!(
                     "{:<8} {}{}",
                     mount.fstype.as_deref().unwrap_or("?"),
                     mount
@@ -496,7 +497,7 @@ fn render_mounts(app: &App, device: &crate::model::Device) -> Vec<Line<'static>>
                         .map(|label| format!("[{label}] "))
                         .unwrap_or_default(),
                     usage
-                ),
+                )),
                 style,
             ),
         ]));
@@ -527,11 +528,14 @@ fn render_fstab(
         };
         lines.push(Line::from(vec![
             Span::styled(
-                format!("  {marker} {:<18} : ", entry.target),
+                sanitize_controls(&format!("  {marker} {:<18} : ", entry.target)),
                 colored(app, Color::DarkGray),
             ),
             Span::styled(
-                format!("{} {} {}", entry.spec, entry.fstype, entry.options),
+                sanitize_controls(&format!(
+                    "{} {} {}",
+                    entry.spec, entry.fstype, entry.options
+                )),
                 colored(app, color),
             ),
         ]));
@@ -583,11 +587,11 @@ fn render_keys(
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(Span::styled(
-                format!(" {device}"),
+                format!(" {}", sanitize_controls(device)),
                 Style::default().add_modifier(Modifier::BOLD),
             )),
             Line::from(Span::styled(
-                format!(" {backup_note}"),
+                format!(" {}", sanitize_controls(&backup_note)),
                 if backup_exists {
                     colored(app, Color::DarkGray)
                 } else {
@@ -606,8 +610,8 @@ fn render_keys(
                 .map(|slot| {
                     Row::new(vec![
                         slot.id.to_string(),
-                        slot.kind.clone(),
-                        slot.pbkdf.clone().unwrap_or_default(),
+                        sanitize_controls(&slot.kind),
+                        sanitize_controls(slot.pbkdf.as_deref().unwrap_or_default()),
                         slot.iterations.map(|v| v.to_string()).unwrap_or_default(),
                         slot.memory_kib.map(|v| v.to_string()).unwrap_or_default(),
                         slot.threads.map(|v| v.to_string()).unwrap_or_default(),
@@ -656,7 +660,7 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
     let rows = [
         (
             "crypttab",
-            app.ctx.crypttab_path.to_string_lossy().into_owned(),
+            sanitize_controls(&app.ctx.crypttab_path.display().to_string()),
         ),
         (
             "color",
@@ -684,7 +688,7 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
             ),
             Span::styled(format!("{label:<20} : "), colored(app, Color::DarkGray)),
             Span::styled(
-                value.clone(),
+                sanitize_controls(value),
                 if focused {
                     colored(app, Color::Cyan)
                 } else {

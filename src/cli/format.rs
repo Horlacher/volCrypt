@@ -108,7 +108,10 @@ pub(super) fn run_format(
         if execute {
             actions::create_random_keyfile(path)?;
         } else if cli.dry_run {
-            eprintln!("would create a random key file at {}", path.display());
+            eprintln!(
+                "would create a random key file at {}",
+                crate::render::table::sanitize_controls(&path.display().to_string())
+            );
         }
     }
     if !*passphrase_stdin && options.key_file.is_none() {
@@ -196,11 +199,16 @@ pub(super) fn run_format(
                 if let Some(backup) = backup {
                     eprintln!(
                         "backed up {} -> {}",
-                        ctx.crypttab_path.display(),
-                        backup.display()
+                        crate::render::table::sanitize_controls(
+                            &ctx.crypttab_path.display().to_string()
+                        ),
+                        crate::render::table::sanitize_controls(&backup.display().to_string())
                     );
                 }
-                println!("wrote crypttab entry '{name}'");
+                println!(
+                    "wrote crypttab entry '{}'",
+                    crate::render::table::sanitize_controls(name)
+                );
             }
         } else {
             if let Some(name) = write_crypttab {
@@ -217,11 +225,16 @@ pub(super) fn run_format(
                 let mut preview_doc = crate::crypttab::CrypttabDocument::default();
                 preview_doc.upsert(entry);
                 println!("# crypttab (dry-run, not written)");
-                print!("{}", preview_doc.serialize());
+                print!(
+                    "{}",
+                    crate::render::table::sanitize_text_block(&preview_doc.serialize())
+                );
                 if ctx.crypttab_path.exists() {
                     println!(
                         "# would back up {} before writing",
-                        ctx.crypttab_path.display()
+                        crate::render::table::sanitize_controls(
+                            &ctx.crypttab_path.display().to_string()
+                        )
                     );
                 }
             }

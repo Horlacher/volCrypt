@@ -112,9 +112,13 @@ impl FormatOptions {
 
 pub fn format_plan_with_passphrase(options: &FormatOptions, passphrase: &[u8]) -> CommandPlan {
     let mut plan = format_plan(options);
-    let device = plan.args.pop().expect("format plan ends with the device");
-    plan.args.push("--key-file=-".into());
-    plan.args.push(device);
+    if let Some(index) = plan.args.iter().position(|arg| arg == "--") {
+        plan.args.insert(index, "--key-file=-".into());
+    } else {
+        let device = plan.args.pop().expect("format plan ends with the device");
+        plan.args.push("--key-file=-".into());
+        plan.args.push(device);
+    }
     plan.stdin = Some(passphrase.to_vec());
     plan.note = Some(if passphrase.is_empty() {
         "would read passphrase from stdin at execution time (--key-file=-)".into()
@@ -179,6 +183,9 @@ pub fn format_plan(options: &FormatOptions) -> CommandPlan {
             args.push("--subsystem".into());
             args.push(subsystem.to_string());
         }
+    }
+    if options.device.starts_with('-') {
+        args.push("--".into());
     }
     args.push(options.device.clone());
     let mut plan = CommandPlan::new("cryptsetup", args);

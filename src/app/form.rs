@@ -200,6 +200,9 @@ pub fn validate_crypttab_field(label: &str, value: &str, allow_empty: bool) -> R
         }
         return Err(format!("{label} is required"));
     }
+    if label == "name" && value.starts_with('#') {
+        return Err("name must not start with '#' (crypttab would treat it as a comment)".into());
+    }
     if value.chars().any(char::is_whitespace) {
         return Err(format!("{label} must not contain whitespace"));
     }
@@ -218,6 +221,9 @@ pub fn parse_options_strict(raw: &str) -> Result<Vec<String>, String> {
         let token = token.trim();
         if token.is_empty() {
             return Err("options must not contain empty tokens".into());
+        }
+        if token == "-" {
+            return Err("options must not contain a bare '-' token".into());
         }
         if token.chars().any(char::is_whitespace) {
             return Err(format!("option '{token}' must not contain whitespace"));

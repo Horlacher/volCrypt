@@ -74,6 +74,9 @@ pub fn label_plan(device: &str, change: &LabelChange) -> Result<CommandPlan> {
         args.push("--subsystem".into());
         args.push(subsystem.clone());
     }
+    if device.starts_with('-') {
+        args.push("--".into());
+    }
     args.push(device.to_string());
     Ok(CommandPlan::new("cryptsetup", args))
 }

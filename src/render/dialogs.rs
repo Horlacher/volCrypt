@@ -12,6 +12,7 @@ use ratatui::Frame;
 use crate::actions;
 use crate::app::{App, ConfirmAction, Screen, SortColumn};
 use crate::picker::Browse;
+use crate::render::table::{sanitize_controls, sanitize_text_block};
 use crate::render::{centered_area, colored};
 
 pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
@@ -38,7 +39,7 @@ pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
 
 fn popup_block(title: &str) -> Block<'static> {
     Block::default()
-        .title(format!(" {title} "))
+        .title(format!(" {} ", sanitize_controls(title)))
         .borders(Borders::ALL)
 }
 
@@ -95,6 +96,7 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
     frame.render_widget(Clear, area);
     let mut lines = Vec::new();
     if let Some(note) = &form.note {
+        let note = sanitize_text_block(note);
         for line in note.lines() {
             lines.push(Line::from(Span::styled(
                 format!(" {line}"),
@@ -157,14 +159,14 @@ fn render_form_field(
     let value = render_form_value(field, focused, form.cursor);
     let mut lines = vec![Line::from(vec![
         Span::styled(
-            format!("{marker}{:<label_width$} ", field.label),
+            format!("{marker}{:<label_width$} ", sanitize_controls(&field.label)),
             if focused {
                 colored(app, Color::Cyan)
             } else {
                 colored(app, Color::DarkGray)
             },
         ),
-        Span::raw(value),
+        Span::raw(sanitize_controls(&value)),
     ])];
     if let Some(hint) = render_form_hint(app, form, &field.label) {
         lines.push(hint);
@@ -201,7 +203,7 @@ fn render_form_hint(
 ) -> Option<Line<'static>> {
     rendered_field_hint(form, field_label).map(|hint| {
         Line::from(Span::styled(
-            format!("   {hint}"),
+            format!("   {}", sanitize_controls(&hint)),
             colored(app, Color::Yellow),
         ))
     })
@@ -255,7 +257,11 @@ fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {
     let chunks = Layout::vertical(constraints).split(inner);
 
     frame.render_widget(
-        Paragraph::new(format!(" {}", picker.cwd.display())).style(colored(app, Color::Cyan)),
+        Paragraph::new(format!(
+            " {}",
+            sanitize_controls(&picker.cwd.display().to_string())
+        ))
+        .style(colored(app, Color::Cyan)),
         chunks[0],
     );
 
@@ -282,8 +288,11 @@ fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {
             colored(app, Color::DarkGray)
         };
         frame.render_widget(
-            Paragraph::new(format!(" file: {}", chars.into_iter().collect::<String>()))
-                .style(style),
+            Paragraph::new(format!(
+                " file: {}",
+                sanitize_controls(&chars.into_iter().collect::<String>())
+            ))
+            .style(style),
             chunks[index],
         );
         index += 1;
@@ -298,7 +307,7 @@ fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {
         format!(" /{filter}")
     };
     frame.render_widget(
-        Paragraph::new(filter_line).style(colored(app, Color::Yellow)),
+        Paragraph::new(sanitize_controls(&filter_line)).style(colored(app, Color::Yellow)),
         chunks[index],
     );
     index += 1;
@@ -311,7 +320,7 @@ fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {
     index += 1;
     if let Some(error) = &picker.error {
         frame.render_widget(
-            Paragraph::new(error.clone()).style(colored(app, Color::Red)),
+            Paragraph::new(sanitize_controls(error)).style(colored(app, Color::Red)),
             chunks[index],
         );
     }
@@ -331,7 +340,7 @@ fn render_picker_entry(app: &App, entry: &crate::picker::PickerEntry) -> ListIte
         ""
     };
     ListItem::new(Line::from(vec![
-        Span::styled(format!(" {}", entry.name), style),
+        Span::styled(format!(" {}", sanitize_controls(&entry.name)), style),
         Span::styled(suffix, colored(app, Color::DarkGray)),
     ]))
 }
@@ -370,7 +379,7 @@ fn render_confirm(
     } else {
         Style::default()
     };
-    let mut lines: Vec<Line> = text
+    let mut lines: Vec<Line> = sanitize_text_block(text)
         .lines()
         .map(|line| Line::from(line.to_string()))
         .collect();
@@ -388,7 +397,7 @@ fn render_confirm(
                     colored(app, Color::Yellow)
                 },
             ),
-            Span::raw(typed.to_string()),
+            Span::raw(sanitize_controls(typed)),
             Span::styled("█", colored(app, Color::DarkGray)),
         ]));
     }
@@ -405,7 +414,10 @@ fn render_confirm(
         Paragraph::new(lines)
             .block(
                 Block::default()
-                    .title(Line::from(Span::styled(format!(" {title} "), title_style)))
+                    .title(Line::from(Span::styled(
+                        format!(" {} ", sanitize_controls(title)),
+                        title_style,
+                    )))
                     .borders(Borders::ALL)
                     .border_style(border_style),
             )
@@ -431,7 +443,7 @@ fn render_crypttab(
     frame.render_widget(
         Paragraph::new(format!(
             " volCrypt - crypttab editor: {}",
-            app.ctx.crypttab_path.display()
+            sanitize_controls(&app.ctx.crypttab_path.display().to_string())
         ))
         .style(Style::default().add_modifier(Modifier::BOLD)),
         chunks[0],
@@ -448,10 +460,10 @@ fn render_crypttab(
                 colored(app, Color::Red)
             };
             Row::new(vec![
-                Cell::from(entry.name.clone()),
-                Cell::from(entry.device.clone()),
-                Cell::from(entry.keyfile.clone()).style(keyfile_style),
-                Cell::from(entry.options.join(",")),
+                Cell::from(sanitize_controls(&entry.name)),
+                Cell::from(sanitize_controls(&entry.device)),
+                Cell::from(sanitize_controls(&entry.keyfile)).style(keyfile_style),
+                Cell::from(sanitize_controls(&entry.options.join(","))),
             ])
         })
         .collect();
@@ -495,15 +507,18 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
         Line::from(format!(
             " version: {}   cipher: {}   key size: {}",
             state.version.label(),
-            state.options.cipher,
+            sanitize_controls(&state.options.cipher),
             state.options.key_size
         )),
         Line::from(format!(" pbkdf: {:?}", state.options.pbkdf)),
-        Line::from(format!(" device: {}", state.options.device)),
+        Line::from(format!(
+            " device: {}",
+            sanitize_controls(&state.options.device)
+        )),
         Line::from(format!(
             " label: {}   subsystem: {}",
-            state.options.label.as_deref().unwrap_or("(none)"),
-            state.options.subsystem.as_deref().unwrap_or("(none)")
+            sanitize_controls(state.options.label.as_deref().unwrap_or("(none)")),
+            sanitize_controls(state.options.subsystem.as_deref().unwrap_or("(none)"))
         )),
         Line::from(""),
         Line::from(Span::styled(" partitions:", colored(app, Color::DarkGray))),
@@ -528,7 +543,7 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
         lines.push(Line::from(format!(
             "  {} {}",
             if index == state.selected { "▶" } else { " " },
-            partition
+            sanitize_controls(partition)
         )));
     }
     let below = total.saturating_sub(start + window);
@@ -544,19 +559,19 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
             | crate::benchmark::Recommendation::Pbkdf2 { explanation, .. } => explanation,
         };
         lines.push(Line::from(Span::styled(
-            format!(" recommendation: {text}"),
+            format!(" recommendation: {}", sanitize_controls(text)),
             colored(app, Color::Green),
         )));
     }
     if let Some(warning) = &state.warning {
         lines.push(Line::from(Span::styled(
-            format!(" ⚠ warning: {warning}"),
+            format!(" ⚠ warning: {}", sanitize_controls(warning)),
             colored(app, Color::Yellow),
         )));
     }
     if let Some(error) = &state.error {
         lines.push(Line::from(Span::styled(
-            format!(" ✖ error: {error}"),
+            format!(" ✖ error: {}", sanitize_controls(error)),
             colored(app, Color::Red),
         )));
     }
@@ -574,7 +589,7 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
     frame.render_widget(
         Paragraph::new(format!(
             " plan: {}",
-            actions::format_plan(&state.options).shell_line()
+            sanitize_controls(&actions::format_plan(&state.options).shell_line())
         ))
         .block(Block::default().borders(Borders::TOP))
         .wrap(Wrap { trim: true }),
@@ -602,13 +617,13 @@ fn render_message(frame: &mut Frame, app: &App, title: &str, text: &str) {
         .title(Line::from(vec![
             Span::raw(" "),
             Span::styled(icon, colored(app, color)),
-            Span::styled(title.to_string(), colored(app, color)),
+            Span::styled(sanitize_controls(title), colored(app, color)),
             Span::raw(" "),
         ]))
         .borders(Borders::ALL)
         .border_style(colored(app, color));
 
-    let mut lines: Vec<Line> = text
+    let mut lines: Vec<Line> = sanitize_text_block(text)
         .lines()
         .map(|line| {
             if line.starts_with("$ ") {

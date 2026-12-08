@@ -103,7 +103,11 @@ fn partition_suffix_after_p(name: &str) -> bool {
 }
 
 fn blk_field(runner: &dyn CommandRunner, device: &str, field: &str) -> Option<String> {
-    let out = runner.run("lsblk", &["-rno", field, "-d", device]);
+    let out = if device.starts_with('-') {
+        runner.run("lsblk", &["-rno", field, "-d", "--", device])
+    } else {
+        runner.run("lsblk", &["-rno", field, "-d", device])
+    };
     if !out.success {
         return None;
     }
@@ -134,7 +138,11 @@ pub fn backing_info(runner: &dyn CommandRunner, fs: &dyn FsProbe, device: &str) 
 }
 
 fn blkid_field(runner: &dyn CommandRunner, path: &str, field: &str) -> Option<String> {
-    let out = runner.run("blkid", &["-o", "value", "-s", field, path]);
+    let out = if path.starts_with('-') {
+        runner.run("blkid", &["-o", "value", "-s", field, "--", path])
+    } else {
+        runner.run("blkid", &["-o", "value", "-s", field, path])
+    };
     if !out.success {
         return None;
     }

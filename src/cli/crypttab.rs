@@ -8,6 +8,7 @@ use crate::actions::FormatOptions;
 use crate::app::parse_options_strict;
 use crate::crypttab::CrypttabDocument;
 use crate::gather::Context;
+use crate::render::table::{sanitize_controls, sanitize_text_block};
 
 use super::{Cli, CrypttabCommand};
 
@@ -26,11 +27,14 @@ pub(super) fn run_crypttab(ctx: &Context<'_>, command: &CrypttabCommand, cli: &C
                     let options = if entry.options.is_empty() {
                         String::new()
                     } else {
-                        format!("\t{}", entry.options.join(","))
+                        format!("\t{}", sanitize_controls(&entry.options.join(",")))
                     };
                     println!(
                         "{}\t{}\t{}{}",
-                        entry.name, entry.device, entry.keyfile, options
+                        sanitize_controls(&entry.name),
+                        sanitize_controls(&entry.device),
+                        sanitize_controls(&entry.keyfile),
+                        options
                     );
                 }
             }
@@ -106,7 +110,7 @@ fn save_crypttab(ctx: &Context<'_>, doc: &CrypttabDocument, cli: &Cli) -> Result
         if cli.json {
             println!("{}", serde_json::to_string_pretty(&doc.entries())?);
         } else {
-            print!("{}", doc.serialize());
+            print!("{}", sanitize_text_block(&doc.serialize()));
         }
         return Ok(());
     }
@@ -124,11 +128,14 @@ fn save_crypttab(ctx: &Context<'_>, doc: &CrypttabDocument, cli: &Cli) -> Result
         if let Some(backup) = backup {
             eprintln!(
                 "backed up {} -> {}",
-                ctx.crypttab_path.display(),
-                backup.display()
+                sanitize_controls(&ctx.crypttab_path.display().to_string()),
+                sanitize_controls(&backup.display().to_string())
             );
         }
-        println!("updated {}", ctx.crypttab_path.display());
+        println!(
+            "updated {}",
+            sanitize_controls(&ctx.crypttab_path.display().to_string())
+        );
     }
     Ok(())
 }

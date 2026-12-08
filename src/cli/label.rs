@@ -70,7 +70,10 @@ pub(super) fn run_label(
         if change.label.is_some() {
             if let Some(old_label) = current_label.as_deref().filter(|label| !label.is_empty()) {
                 for reference in actions::label_references(ctx, old_label) {
-                    eprintln!("warning: {reference}");
+                    eprintln!(
+                        "warning: {}",
+                        crate::render::table::sanitize_controls(&reference)
+                    );
                 }
             }
             eprintln!("warning: /dev/disk/by-label consumers may stop resolving after this change");

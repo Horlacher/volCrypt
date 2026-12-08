@@ -12,6 +12,7 @@ use ratatui::widgets::{Clear, Widget};
 use ratatui::Frame;
 
 use crate::app::{is_modal, App, Screen};
+use table::sanitize_controls;
 
 /// Dim overlay drawn over the base screen behind modal dialogs.
 struct Dim;
@@ -47,6 +48,17 @@ pub fn render(frame: &mut Frame, app: &App) {
         }
     } else {
         draw_screen(frame, app, &app.screen);
+    }
+    sanitize_buffer(frame.buffer_mut());
+}
+
+fn sanitize_buffer(buffer: &mut Buffer) {
+    for cell in &mut buffer.content {
+        let symbol = cell.symbol();
+        let sanitized = sanitize_controls(symbol);
+        if sanitized != symbol {
+            cell.set_symbol(&sanitized);
+        }
     }
 }
 
@@ -117,10 +129,11 @@ pub fn render_busy(frame: &mut Frame, color: bool, label: &str) {
         .border_style(style);
     let text = Paragraph::new(vec![
         Line::from(""),
-        Line::from(label.to_string()),
+        Line::from(sanitize_controls(label)),
         Line::from(""),
     ])
     .alignment(Alignment::Center)
     .block(block);
     frame.render_widget(text, area);
+    sanitize_buffer(frame.buffer_mut());
 }

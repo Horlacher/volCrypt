@@ -7,31 +7,32 @@ use crate::backend::CommandRunner;
 use super::{CommandPlan, PlanStep};
 
 pub fn verify_key_plan(device: &str, key_file: &Path) -> CommandPlan {
-    CommandPlan::new(
-        "cryptsetup",
-        vec![
-            "open".into(),
-            "--test-passphrase".into(),
-            "--key-file".into(),
-            key_file.to_string_lossy().into_owned(),
-            device.to_string(),
-        ],
-    )
-    .with_note("verify the key unlocks the device")
+    let mut args = vec![
+        "open".into(),
+        "--test-passphrase".into(),
+        "--key-file".into(),
+        key_file.to_string_lossy().into_owned(),
+    ];
+    if device.starts_with('-') {
+        args.push("--".into());
+    }
+    args.push(device.to_string());
+    CommandPlan::new("cryptsetup", args).with_note("verify the key unlocks the device")
 }
 
 pub fn verify_key_plan_with_secret(device: &str, key: &[u8]) -> CommandPlan {
-    CommandPlan::new(
-        "cryptsetup",
-        vec![
-            "open".into(),
-            "--test-passphrase".into(),
-            "--key-file=-".into(),
-            device.to_string(),
-        ],
-    )
-    .with_stdin(key.to_vec())
-    .with_note("verify the key unlocks the device")
+    let mut args = vec![
+        "open".into(),
+        "--test-passphrase".into(),
+        "--key-file=-".into(),
+    ];
+    if device.starts_with('-') {
+        args.push("--".into());
+    }
+    args.push(device.to_string());
+    CommandPlan::new("cryptsetup", args)
+        .with_stdin(key.to_vec())
+        .with_note("verify the key unlocks the device")
 }
 
 pub fn add_key_plan(
@@ -40,18 +41,32 @@ pub fn add_key_plan(
     new_key: &Path,
     slot: Option<u32>,
 ) -> CommandPlan {
-    let mut args = vec![
-        "luksAddKey".into(),
-        device.to_string(),
-        new_key.to_string_lossy().into_owned(),
-        "--key-file".into(),
-        existing_key.to_string_lossy().into_owned(),
-    ];
-    if let Some(slot) = slot {
-        args.push("--key-slot".into());
-        args.push(slot.to_string());
+    let existing = existing_key.to_string_lossy().into_owned();
+    let new = new_key.to_string_lossy().into_owned();
+    if device.starts_with('-') {
+        let mut args = vec!["luksAddKey".into(), "--key-file".into(), existing];
+        if let Some(slot) = slot {
+            args.push("--key-slot".into());
+            args.push(slot.to_string());
+        }
+        args.push("--".into());
+        args.push(device.to_string());
+        args.push(new);
+        CommandPlan::new("cryptsetup", args)
+    } else {
+        let mut args = vec![
+            "luksAddKey".into(),
+            device.to_string(),
+            new,
+            "--key-file".into(),
+            existing,
+        ];
+        if let Some(slot) = slot {
+            args.push("--key-slot".into());
+            args.push(slot.to_string());
+        }
+        CommandPlan::new("cryptsetup", args)
     }
-    CommandPlan::new("cryptsetup", args)
 }
 
 pub fn add_key_plan_with_new_secret(
@@ -60,20 +75,35 @@ pub fn add_key_plan_with_new_secret(
     new_key: &[u8],
     slot: Option<u32>,
 ) -> CommandPlan {
-    let mut args = vec![
-        "luksAddKey".into(),
-        device.to_string(),
-        "-".into(),
-        "--key-file".into(),
-        existing_key.to_string_lossy().into_owned(),
-    ];
-    if let Some(slot) = slot {
-        args.push("--key-slot".into());
-        args.push(slot.to_string());
+    let existing = existing_key.to_string_lossy().into_owned();
+    if device.starts_with('-') {
+        let mut args = vec!["luksAddKey".into(), "--key-file".into(), existing];
+        if let Some(slot) = slot {
+            args.push("--key-slot".into());
+            args.push(slot.to_string());
+        }
+        args.push("--".into());
+        args.push(device.to_string());
+        args.push("-".into());
+        CommandPlan::new("cryptsetup", args)
+            .with_stdin(new_key.to_vec())
+            .with_note("new key supplied on stdin; existing key read from a path")
+    } else {
+        let mut args = vec![
+            "luksAddKey".into(),
+            device.to_string(),
+            "-".into(),
+            "--key-file".into(),
+            existing,
+        ];
+        if let Some(slot) = slot {
+            args.push("--key-slot".into());
+            args.push(slot.to_string());
+        }
+        CommandPlan::new("cryptsetup", args)
+            .with_stdin(new_key.to_vec())
+            .with_note("new key supplied on stdin; existing key read from a path")
     }
-    CommandPlan::new("cryptsetup", args)
-        .with_stdin(new_key.to_vec())
-        .with_note("new key supplied on stdin; existing key read from a path")
 }
 
 /// Verify-then-add workflow: verify existing key, add, verify new key.
@@ -133,28 +163,40 @@ pub fn enabled_slot_count(runner: &dyn CommandRunner, device: &str) -> Option<us
 }
 
 pub fn remove_key_plan(device: &str, key_file: &Path, slot: u32) -> CommandPlan {
-    CommandPlan::new(
-        "cryptsetup",
-        vec![
-            "luksKillSlot".into(),
-            device.to_string(),
-            slot.to_string(),
-            "--key-file".into(),
-            key_file.to_string_lossy().into_owned(),
-        ],
-    )
+    let keyfile = key_file.to_string_lossy().into_owned();
+    if device.starts_with('-') {
+        CommandPlan::new(
+            "cryptsetup",
+            vec![
+                "luksKillSlot".into(),
+                "--key-file".into(),
+                keyfile,
+                "--".into(),
+                device.to_string(),
+                slot.to_string(),
+            ],
+        )
+    } else {
+        CommandPlan::new(
+            "cryptsetup",
+            vec![
+                "luksKillSlot".into(),
+                device.to_string(),
+                slot.to_string(),
+                "--key-file".into(),
+                keyfile,
+            ],
+        )
+    }
 }
 
 pub fn wipe_plan(device: &str) -> CommandPlan {
-    CommandPlan::new(
-        "cryptsetup",
-        vec![
-            "luksErase".into(),
-            "--batch-mode".into(),
-            device.to_string(),
-        ],
-    )
-    .with_note("DESTRUCTIVE: erases all key slots")
+    let mut args = vec!["luksErase".into(), "--batch-mode".into()];
+    if device.starts_with('-') {
+        args.push("--".into());
+    }
+    args.push(device.to_string());
+    CommandPlan::new("cryptsetup", args).with_note("DESTRUCTIVE: erases all key slots")
 }
 
 pub fn confirm_token(expected: &str, typed: &str) -> bool {
@@ -172,18 +214,32 @@ pub fn change_key_plan(
     new_key: &Path,
     slot: Option<u32>,
 ) -> CommandPlan {
-    let mut args = vec![
-        "luksChangeKey".into(),
-        device.to_string(),
-        new_key.to_string_lossy().into_owned(),
-        "--key-file".into(),
-        old_key.to_string_lossy().into_owned(),
-    ];
-    if let Some(slot) = slot {
-        args.push("--key-slot".into());
-        args.push(slot.to_string());
+    let old = old_key.to_string_lossy().into_owned();
+    let new = new_key.to_string_lossy().into_owned();
+    if device.starts_with('-') {
+        let mut args = vec!["luksChangeKey".into(), "--key-file".into(), old];
+        if let Some(slot) = slot {
+            args.push("--key-slot".into());
+            args.push(slot.to_string());
+        }
+        args.push("--".into());
+        args.push(device.to_string());
+        args.push(new);
+        CommandPlan::new("cryptsetup", args)
+    } else {
+        let mut args = vec![
+            "luksChangeKey".into(),
+            device.to_string(),
+            new,
+            "--key-file".into(),
+            old,
+        ];
+        if let Some(slot) = slot {
+            args.push("--key-slot".into());
+            args.push(slot.to_string());
+        }
+        CommandPlan::new("cryptsetup", args)
     }
-    CommandPlan::new("cryptsetup", args)
 }
 
 pub fn change_key_plan_with_new_secret(
@@ -192,18 +248,33 @@ pub fn change_key_plan_with_new_secret(
     new_key: &[u8],
     slot: Option<u32>,
 ) -> CommandPlan {
-    let mut args = vec![
-        "luksChangeKey".into(),
-        device.to_string(),
-        "-".into(),
-        "--key-file".into(),
-        old_key.to_string_lossy().into_owned(),
-    ];
-    if let Some(slot) = slot {
-        args.push("--key-slot".into());
-        args.push(slot.to_string());
+    let old = old_key.to_string_lossy().into_owned();
+    if device.starts_with('-') {
+        let mut args = vec!["luksChangeKey".into(), "--key-file".into(), old];
+        if let Some(slot) = slot {
+            args.push("--key-slot".into());
+            args.push(slot.to_string());
+        }
+        args.push("--".into());
+        args.push(device.to_string());
+        args.push("-".into());
+        CommandPlan::new("cryptsetup", args)
+            .with_stdin(new_key.to_vec())
+            .with_note("new key supplied on stdin; existing key read from a path")
+    } else {
+        let mut args = vec![
+            "luksChangeKey".into(),
+            device.to_string(),
+            "-".into(),
+            "--key-file".into(),
+            old,
+        ];
+        if let Some(slot) = slot {
+            args.push("--key-slot".into());
+            args.push(slot.to_string());
+        }
+        CommandPlan::new("cryptsetup", args)
+            .with_stdin(new_key.to_vec())
+            .with_note("new key supplied on stdin; existing key read from a path")
     }
-    CommandPlan::new("cryptsetup", args)
-        .with_stdin(new_key.to_vec())
-        .with_note("new key supplied on stdin; existing key read from a path")
 }

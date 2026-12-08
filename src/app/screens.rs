@@ -1671,6 +1671,9 @@ impl<'a> App<'a> {
             args.push("--key-slot".to_string());
             args.push(slot.to_string());
         }
+        if device.starts_with('-') {
+            args.push("--".into());
+        }
         args.push(device.clone());
         let plan = crate::actions::CommandPlan::new("cryptsetup", args)
             .with_note("test whether the key unlocks the device");
