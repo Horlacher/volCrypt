@@ -18,6 +18,7 @@ use crate::testkit::RealFs;
 #[derive(Debug, Parser)]
 #[command(
     name = "volcrypt",
+    display_name = "volCrypt",
     version,
     about = "Manage crypttab volumes (TUI by default, scriptable subcommands)"
 )]
