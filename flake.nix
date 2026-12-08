@@ -10,23 +10,26 @@
         let pkgs = nixpkgs.legacyPackages.${system}; in f { inherit system pkgs; });
     in {
       packages = forSystem ({ pkgs, ... }: {
-        default = pkgs.symlinkJoin {
-          name = "volcrypt";
-          paths = [
-            (pkgs.rustPlatform.buildRustPackage {
-              pname = "volcrypt";
-              version = "0.1.0";
-              src = self;
-              cargoLock.lockFile = ./Cargo.lock;
+        default = pkgs.rustPlatform.buildRustPackage {
+          pname = "volcrypt";
+          version = "0.1.0";
+          src = self;
+          cargoLock.lockFile = ./Cargo.lock;
 
-              meta = {
-                description = "TUI and CLI for crypttab-managed encrypted volumes";
-                mainProgram = "volcrypt";
-              };
-            })
+          nativeBuildInputs = [ pkgs.makeWrapper ];
 
-            pkgs.cryptsetup
-          ];
+          postInstall = ''
+            wrapProgram $out/bin/volcrypt \
+              --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.cryptsetup ]}
+          '';
+
+          meta = {
+            description = "TUI and CLI for crypttab-managed encrypted volumes";
+            license = pkgs.lib.licenses.gpl3Plus;
+            homepage = "https://codeberg.org/horlacher/volCrypt";
+            platforms = pkgs.lib.platforms.linux;
+            mainProgram = "volcrypt";
+          };
         };
       });
 

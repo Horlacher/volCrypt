@@ -53,7 +53,8 @@ $ nix build
 $ sudo ./result/bin/volcrypt
 ```
 
-The package contains `volcrypt` and `cryptsetup`.
+The package provides `volcrypt`; `cryptsetup` is wrapped into its `PATH` as a
+runtime dependency.
 
 ## CLI examples
 
@@ -183,7 +184,7 @@ Layout:
 ```
 src/            Rust TUI + CLI (backend/, render/, gather.rs, crypttab.rs, actions.rs)
 tests/          Rust unit/integration tests and fixtures
-flake.nix       package: volcrypt + cryptsetup
+flake.nix       package + dev shell
 ```
 
 ## License
