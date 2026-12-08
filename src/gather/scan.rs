@@ -1,0 +1,424 @@
+//! Device/partition scan + probe + merge helpers.
+
+use super::util::*;
+use super::*;
+
+/// Container <-> open mapper index (`build_device_index`).
+#[derive(Debug, Default, Clone)]
+pub struct DeviceIndex {
+    pub dev_to_mapper: HashMap<String, String>,
+    pub mapper_to_dev: HashMap<String, String>,
+}
+
+/// Partition scan output plus per-partition probe results.
+struct PartitionProbeScan {
+    partition_sizes: HashMap<String, String>,
+    scanned: HashMap<String, (HeaderProbe, Option<String>)>,
+    scanned_order: Vec<(String, Option<String>)>,
+}
+
+pub fn build_device_index(runner: &dyn CommandRunner, open_names: &[String]) -> DeviceIndex {
+    let mut index = DeviceIndex::default();
+    for name in open_names {
+        if let Some(device) = cryptsetup::status_device(runner, name) {
+            index.mapper_to_dev.insert(name.clone(), device.clone());
+            index.dev_to_mapper.insert(device, name.clone());
+        }
+    }
+
+    let out = runner.run(
+        "lsblk",
+        &["-r", "-n", "-P", "-o", "NAME,TYPE,FSTYPE,UUID,PKNAME"],
+    );
+    if !out.success {
+        return index;
+    }
+    for line in out.stdout.lines() {
+        let name = lsblk_pair_value(line, "NAME");
+        let kind = lsblk_pair_value(line, "TYPE");
+        let pkname = lsblk_pair_value(line, "PKNAME");
+        if name.is_empty() {
+            continue;
+        }
+        if kind == "crypt" {
+            if index.mapper_to_dev.contains_key(&name) || pkname.is_empty() || pkname == name {
+                continue;
+            }
+            let device = format!("/dev/{pkname}");
+            index.mapper_to_dev.insert(name.clone(), device.clone());
+            index.dev_to_mapper.insert(device, name);
+        }
+    }
+    index
+}
+
+pub(super) fn lsblk_pair_value(line: &str, key: &str) -> String {
+    let needle = format!("{key}=\"");
+    let Some(start) = line.find(&needle) else {
+        return String::new();
+    };
+    let value = &line[start + needle.len()..];
+    let Some(end) = value.find('"') else {
+        return String::new();
+    };
+    value[..end].to_string()
+}
+
+/// Probe a path for a volume header and a stable identifier.
+///
+/// `hint` comes from crypttab or an active mapping; it lets plain/TrueCrypt
+/// (which have no readable header before opening) be classified without
+/// guessing.
+pub(super) fn probe_volume(
+    runner: &dyn CommandRunner,
+    fs: &dyn FsProbe,
+    device: &str,
+    hint: Option<VolumeFormat>,
+) -> (HeaderProbe, Option<String>) {
+    if !fs.is_block_device(device) {
+        return (HeaderProbe::Na, None);
+    }
+    let header = cryptsetup::detect_format(runner, fs, device, hint);
+    let uuid = match &header {
+        HeaderProbe::Valid(header) => {
+            if !header.uuid.is_empty() {
+                Some(header.uuid.clone())
+            } else {
+                cryptsetup::luks_uuid(runner, device)
+            }
+        }
+        HeaderProbe::Bitlk(header) => header.guid.clone().filter(|guid| !guid.is_empty()),
+        _ => None,
+    };
+    (header, uuid)
+}
+
+/// Format declared by a crypttab entry, if any.
+pub(super) fn crypttab_format_hint(entry: Option<&CrypttabEntry>) -> Option<VolumeFormat> {
+    entry.map(|entry| crypttab::parse_crypttab_mode(&entry.options).format_hint())
+}
+
+/// Combine a crypttab/status hint with the parsed header.
+pub(super) fn device_format(hint: Option<VolumeFormat>, header: &HeaderProbe) -> VolumeFormat {
+    if header.is_luks() {
+        return header.format();
+    }
+    match hint {
+        Some(format) if !format.is_luks() && format != VolumeFormat::Unknown => format,
+        _ => header.format(),
+    }
+}
+
+/// Probe partitions for LUKS/BitLocker headers, preserving scan order.
+fn scan_probe_partitions(ctx: &Context<'_>, workers: usize) -> PartitionProbeScan {
+    let partition_scan = lsblk::list_partitions_with_sizes(ctx.runner, ctx.fs);
+    let parts = partition_scan.partitions;
+    let partition_sizes = partition_scan.sizes;
+    let probed = parallel_map(&parts, workers, |part| {
+        let (header, uuid) = probe_volume(ctx.runner, ctx.fs, part, None);
+        match header {
+            HeaderProbe::Valid(_) | HeaderProbe::Bitlk(_) => Some((part.clone(), header, uuid)),
+            _ => None,
+        }
+    });
+    let mut scanned: HashMap<String, (HeaderProbe, Option<String>)> = HashMap::new();
+    let mut scanned_order: Vec<(String, Option<String>)> = Vec::new();
+    for item in probed.into_iter().flatten() {
+        let (part, header, uuid) = item;
+        scanned_order.push((part.clone(), uuid.clone()));
+        scanned.insert(part, (header, uuid));
+    }
+
+    PartitionProbeScan {
+        partition_sizes,
+        scanned,
+        scanned_order,
+    }
+}
+
+/// Merge scanned volumes into the crypttab/standalone device maps.
+fn merge_scanned(
+    ctx: &Context<'_>,
+    scanned: &HashMap<String, (HeaderProbe, Option<String>)>,
+    scanned_order: &[(String, Option<String>)],
+    bdev_to_mapper: &HashMap<String, String>,
+    open_names: &[String],
+    crypttab_entries: &mut BTreeMap<String, String>,
+    device_paths: &mut BTreeMap<String, String>,
+) {
+    let crypttab_devices: Vec<String> = crypttab_entries
+        .values()
+        .filter(|mapped_device| !mapped_device.is_empty() && *mapped_device != "-")
+        .map(|mapped_device| resolve_device_spec(ctx.runner, ctx.fs, mapped_device))
+        .collect();
+
+    let crypttab_uuids: Vec<String> = crypttab_entries
+        .values()
+        .filter_map(|mapped_device| {
+            if let Some(uuid) = mapped_device.strip_prefix("UUID=") {
+                return Some(uuid.to_string());
+            }
+            if let Some((_, Some(uuid))) = scanned.get(mapped_device.as_str()) {
+                return Some(uuid.clone());
+            }
+            ctx.fs
+                .is_block_device(mapped_device)
+                .then(|| cryptsetup::luks_uuid(ctx.runner, mapped_device))
+                .flatten()
+        })
+        .collect();
+
+    for (part, uuid) in scanned_order {
+        let uuid_value = uuid.clone().unwrap_or_else(|| "unknown".into());
+        if crypttab_uuids.contains(&uuid_value)
+            || crypttab_devices.iter().any(|resolved| resolved == part)
+        {
+            continue;
+        }
+
+        let mut mapper_name = bdev_to_mapper.get(part).cloned().unwrap_or_default();
+        if mapper_name.is_empty() {
+            mapper_name = open_names
+                .iter()
+                .find(|name| name.contains(&uuid_value))
+                .cloned()
+                .unwrap_or_default();
+        }
+        let key = if mapper_name.is_empty() {
+            part.clone()
+        } else {
+            mapper_name
+        };
+        if crypttab_entries.contains_key(&key) {
+            continue;
+        }
+        crypttab_entries.insert(key.clone(), "-".to_string());
+        device_paths.insert(key, part.clone());
+    }
+}
+
+/// Merge crypttab entries and the disk scan into one deduplicated device list.
+pub fn gather_devices(ctx: &Context<'_>) -> Result<Vec<Device>> {
+    gather_devices_workers(ctx, ctx.workers)
+}
+
+/// Like [`gather_devices`], with an explicit probe worker count.
+pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<Device>> {
+    let entries = ctx.entries()?;
+    let open_names = dmsetup::open_mappings(ctx.runner);
+
+    let mut bdev_to_mapper: HashMap<String, String> = HashMap::new();
+    for name in &open_names {
+        if let Some(device) = cryptsetup::status_device(ctx.runner, name) {
+            bdev_to_mapper.insert(device, name.clone());
+        }
+    }
+
+    let mut crypttab_entries: BTreeMap<String, String> = BTreeMap::new();
+    let mut device_paths: BTreeMap<String, String> = BTreeMap::new();
+    for entry in &entries {
+        crypttab_entries.insert(entry.name.clone(), entry.device.clone());
+        device_paths.insert(entry.name.clone(), entry.device.clone());
+    }
+
+    let PartitionProbeScan {
+        partition_sizes,
+        scanned,
+        scanned_order,
+    } = scan_probe_partitions(ctx, workers);
+    merge_scanned(
+        ctx,
+        &scanned,
+        &scanned_order,
+        &bdev_to_mapper,
+        &open_names,
+        &mut crypttab_entries,
+        &mut device_paths,
+    );
+
+    let mut devices = Vec::new();
+    for (mapping, device) in crypttab_entries {
+        let mut device_path = device_paths
+            .get(&mapping)
+            .cloned()
+            .unwrap_or_else(|| "-".to_string());
+        let mut open = if open_names.contains(&mapping) {
+            OpenState::Opened
+        } else {
+            OpenState::Closed
+        };
+        let in_crypttab = device != "-" && !device.is_empty();
+        let display_name;
+        let mut inspect;
+        let mut probe_alternates: Vec<String> = Vec::new();
+
+        if !in_crypttab {
+            display_name = if open == OpenState::Opened {
+                mapping.clone()
+            } else {
+                "-".to_string()
+            };
+            inspect = device_path.clone();
+        } else {
+            display_name = mapping.clone();
+            let supported_spec = device.starts_with("UUID=")
+                || device.starts_with("LABEL=")
+                || device.starts_with("PARTUUID=")
+                || device.starts_with("PARTLABEL=");
+            if supported_spec {
+                inspect = if let Some(uuid) = device.strip_prefix("UUID=") {
+                    format!("/dev/disk/by-uuid/{uuid}")
+                } else {
+                    device.clone()
+                };
+                let original_inspect = inspect.clone();
+                let resolved = resolve_device_spec(ctx.runner, ctx.fs, &device);
+                let source_present =
+                    ctx.fs.path_exists(&original_inspect) || ctx.fs.path_exists(&resolved);
+                if resolved != device && source_present {
+                    probe_alternates.push(original_inspect.clone());
+                    device_path = resolved.clone();
+                    inspect = resolved;
+                } else {
+                    device_path = "-".to_string();
+                    if open != OpenState::Opened {
+                        open = OpenState::Offline;
+                    }
+                }
+            } else {
+                inspect = device.clone();
+                if !ctx.fs.path_exists(&device) && open != OpenState::Opened {
+                    open = OpenState::Offline;
+                }
+            }
+        }
+
+        let mut mapper_name = open_names.contains(&mapping).then(|| mapping.clone());
+        if mapper_name.is_none() && in_crypttab {
+            let mut candidate_keys = vec![device.clone(), device_path.clone(), inspect.clone()];
+            candidate_keys.dedup();
+            for key in candidate_keys {
+                if let Some(actual_mapper) = bdev_to_mapper.get(&key).cloned() {
+                    mapper_name = Some(actual_mapper);
+                    break;
+                }
+            }
+        }
+        if mapper_name.is_some() {
+            open = OpenState::Opened;
+        }
+
+        let entry_hint = entries
+            .iter()
+            .find(|entry| entry.name == mapping)
+            .and_then(|entry| crypttab_format_hint(Some(entry)));
+        let scanned_match = scanned
+            .get(&inspect)
+            .cloned()
+            .or_else(|| {
+                probe_alternates
+                    .iter()
+                    .find_map(|alternate| scanned.get(alternate).cloned())
+            })
+            .or_else(|| scanned.get(&device_path).cloned());
+        let (header, mut uid) = if let Some((header, uid)) = scanned_match {
+            (header, uid)
+        } else {
+            let mut result = probe_volume(ctx.runner, ctx.fs, &inspect, entry_hint);
+            if result.0 == HeaderProbe::Na {
+                for alternate in &probe_alternates {
+                    let alternate_result = probe_volume(ctx.runner, ctx.fs, alternate, entry_hint);
+                    if alternate_result.0 != HeaderProbe::Na {
+                        result = alternate_result;
+                        break;
+                    }
+                }
+            }
+            result
+        };
+        let format = device_format(entry_hint, &header);
+        if uid.is_none() {
+            if let Some(uuid) = inspect.strip_prefix("/dev/disk/by-uuid/") {
+                uid = Some(uuid.to_string());
+            }
+        }
+        if let HeaderProbe::Valid(ref header) = header {
+            if uid.is_none() && !header.uuid.is_empty() {
+                uid = Some(header.uuid.clone());
+            }
+        }
+
+        let crypttab = if in_crypttab {
+            entries.iter().find(|entry| entry.name == mapping).cloned()
+        } else {
+            None
+        };
+        let container = (!inspect.is_empty() && inspect != "-").then(|| inspect.clone());
+        let mount_mapper = mapper_name.clone().unwrap_or_else(|| mapping.clone());
+        let mounts = if open == OpenState::Opened {
+            findmnt_df::mount_targets(ctx.runner, &format!("/dev/mapper/{mount_mapper}"))
+                .into_iter()
+                .map(|target| MountPoint {
+                    target,
+                    source: format!("/dev/mapper/{mount_mapper}"),
+                    fstype: None,
+                    options: None,
+                    label: None,
+                    df: None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let keyfile_checked = crypttab.as_ref().and_then(|entry| {
+            entry
+                .has_keyfile()
+                .then(|| keyfile_info(ctx.runner, ctx.fs, &entry.keyfile))
+        });
+        let keyfile_missing = keyfile_checked.as_ref().map(|keyfile| !keyfile.exists);
+        let keyfile_insecure = keyfile_checked.as_ref().map(|keyfile| keyfile.insecure);
+        let device_path = (device_path != "-").then_some(device_path);
+        let backing_size = device_path.as_deref().and_then(|device| {
+            let resolved = ctx
+                .fs
+                .resolve_link(device)
+                .unwrap_or_else(|| device.to_string());
+            partition_sizes
+                .get(device)
+                .or_else(|| partition_sizes.get(&resolved))
+                .cloned()
+                .or_else(|| lsblk::device_size(ctx.runner, ctx.fs, &resolved))
+                .or_else(|| lsblk::device_size(ctx.runner, ctx.fs, device))
+        });
+        let backing = backing_size.map(|size| LsblkInfo {
+            size: Some(size),
+            ..Default::default()
+        });
+        let mut row = Device {
+            key: mapping.clone(),
+            name: display_name,
+            source: if in_crypttab {
+                DeviceSource::Crypttab(mapping.clone())
+            } else {
+                DeviceSource::Standalone
+            },
+            container,
+            device_path,
+            crypttab,
+            mapper: (open == OpenState::Opened).then_some(mount_mapper),
+            open,
+            header,
+            format,
+            uid,
+            backing,
+            fs: None,
+            mounts,
+            lvm: LvmInfo::None,
+            warnings: Vec::new(),
+        };
+        row.warnings =
+            compute_warnings_with_keyfile_status(&row, keyfile_missing, keyfile_insecure);
+        devices.push(row);
+    }
+    Ok(devices)
+}
