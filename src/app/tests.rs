@@ -61,7 +61,7 @@ fn destructive_classification_covers_data_loss_actions_only() {
     assert!(ConfirmAction::RunPlan {
         title: "remove key".into(),
         plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
-        token: "remove".into(),
+        token: Some("remove".into()),
         secrets: Vec::new(),
     }
     .is_destructive());
@@ -77,10 +77,32 @@ fn destructive_classification_covers_data_loss_actions_only() {
     assert!(!ConfirmAction::RunPlan {
         title: "change".into(),
         plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
-        token: "change".into(),
+        token: Some("change".into()),
         secrets: Vec::new(),
     }
     .is_destructive());
+    // The unlock preview is tokenless: Enter runs the previewed command.
+    assert!(!ConfirmAction::RunPlan {
+        title: "unlock".into(),
+        plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
+        token: None,
+        secrets: Vec::new(),
+    }
+    .is_destructive());
+    assert!(!ConfirmAction::RunPlan {
+        title: "unlock".into(),
+        plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
+        token: None,
+        secrets: Vec::new(),
+    }
+    .requires_token());
+    assert!(ConfirmAction::RunPlan {
+        title: "remove key".into(),
+        plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
+        token: Some("remove".into()),
+        secrets: Vec::new(),
+    }
+    .requires_token());
 }
 
 #[test]
@@ -1233,6 +1255,48 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
         err.error.as_deref(),
         Some("new passphrase must not be empty")
     );
+}
+
+#[test]
+fn unlock_submission_offers_a_tokenless_command_preview() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = tempfile::tempdir().unwrap();
+    let crypttab_path = dir.path().join("crypttab");
+    std::fs::write(&crypttab_path, "data /dev/sda1 - luks\n").unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(&crypttab_path);
+    let mut app = App::new(&ctx);
+    app.devices = vec![test_device(None)];
+
+    let Screen::Form(mut form) = app.unlock_form("data".into()) else {
+        panic!("expected unlock form");
+    };
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "passphrase")
+        .unwrap()
+        .value = "secret".into();
+    let screen = app.submit_form(form).unwrap().unwrap();
+    let Screen::Confirm { text, action, .. } = screen else {
+        panic!("expected unlock confirmation: {screen:?}");
+    };
+    assert!(text.contains("cryptsetup"), "{text}");
+    assert!(!text.contains("Type 'open'"), "{text}");
+    let ConfirmAction::RunPlan { token, .. } = &action else {
+        panic!("expected a run-plan confirmation");
+    };
+    assert_eq!(token.as_deref(), None);
+    assert!(!action.requires_token());
+    assert!(!action.is_destructive());
+
+    // Tokenless: Enter runs the previewed plan; typed input is not required.
+    let Screen::Message { title, text, .. } = app.run_confirmed(action, "not-the-token").unwrap()
+    else {
+        panic!("expected unlock message");
+    };
+    assert_eq!(title, "unlock ok");
+    assert!(text.contains("cryptsetup"), "{text}");
 }
 
 #[test]

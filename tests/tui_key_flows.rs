@@ -116,7 +116,7 @@ fn crypttab_context<'a>(runner: &'a MockRunner, fs: &'a FakeFs, dir: &TempDir) -
     Context::new(runner, fs).with_crypttab(path)
 }
 
-fn run_plan(app: &App<'_>) -> (String, CommandPlan, String, Vec<Arc<SecretFile>>) {
+fn run_plan(app: &App<'_>) -> (String, CommandPlan, Option<String>, Vec<Arc<SecretFile>>) {
     match &app.screen {
         Screen::Confirm {
             action:
@@ -196,7 +196,7 @@ fn unlock_flow_uses_only_the_selected_source() {
     );
 
     runner.clear_calls();
-    type_text(&mut app, "open");
+    // Tokenless unlock confirm: Enter runs the previewed plan, no token to type.
     enter(&mut app);
     let calls = runner.calls_for("cryptsetup");
     let open = calls
@@ -300,7 +300,7 @@ fn remove_key_flow_works_for_both_sources() {
     enter(&mut app);
 
     let (_, plan, token, secrets) = run_plan(&app);
-    assert_eq!(token, "remove");
+    assert_eq!(token.as_deref(), Some("remove"));
     assert_eq!(plan.args[0], "luksKillSlot");
     assert_eq!(plan.args[1], "/dev/sda1");
     assert_eq!(plan.args[2], "1");
@@ -354,7 +354,7 @@ fn change_key_flow_works_for_both_sources() {
     enter(&mut app);
 
     let (_, plan, token, secrets) = run_plan(&app);
-    assert_eq!(token, "change");
+    assert_eq!(token.as_deref(), Some("change"));
     assert_eq!(plan.args[0], "luksChangeKey");
     assert_eq!(plan.args[1], "/dev/sda1");
     assert_eq!(plan.args[2], "-");

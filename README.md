@@ -139,6 +139,8 @@ Features above pick up [luks-utils](https://codeberg.org/horlacher/luks-utils) i
 
 - Destructive operations (`remove-key`, `wipe`, `restore-header`, `format`)
   require a typed confirmation token or an explicit `--yes`.
+- Unlocking needs no confirmation token: the TUI shows the generated command
+  and runs it on Enter; the CLI requires key/passphrase authentication only.
 - Restoring a header additionally requires `--i-know-this-device` and a
   device-path read-back.
 - Locking refuses while mounts are active; use `--lazy-unmount` or `--force`.

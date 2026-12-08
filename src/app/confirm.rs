@@ -11,7 +11,8 @@ pub enum ConfirmAction {
     RunPlan {
         title: String,
         plan: crate::actions::CommandPlan,
-        token: String,
+        /// Typed confirmation token; `None` confirms without typing (preview + Enter).
+        token: Option<String>,
         secrets: Vec<std::sync::Arc<SecretFile>>,
     },
     CreateCrypttabKeyfile {
@@ -51,8 +52,16 @@ impl ConfirmAction {
             | ConfirmAction::RestoreHeader { .. }
             | ConfirmAction::Format { .. } => true,
             // Removing a key slot can lock the user out when it is the wrong one.
-            ConfirmAction::RunPlan { token, .. } => token == "remove",
+            ConfirmAction::RunPlan { token, .. } => token.as_deref() == Some("remove"),
             _ => false,
         }
+    }
+
+    /// Whether the user must type a confirmation before the action runs.
+    ///
+    /// Tokenless confirmations (e.g. the unlock command preview) take no typed
+    /// input and run straight from the confirm screen's Enter key.
+    pub fn requires_token(&self) -> bool {
+        !matches!(self, ConfirmAction::RunPlan { token: None, .. })
     }
 }
