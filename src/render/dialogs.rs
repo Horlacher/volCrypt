@@ -392,7 +392,7 @@ fn render_crypttab(
     .split(area);
     frame.render_widget(
         Paragraph::new(format!(
-            " volcrypt - crypttab editor: {}",
+            " volCrypt - crypttab editor: {}",
             app.ctx.crypttab_path.display()
         ))
         .style(Style::default().add_modifier(Modifier::BOLD)),

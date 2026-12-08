@@ -892,7 +892,7 @@ fn settings_dialog_renders_over_the_main_screen() {
     assert!(text.contains("probe workers"));
     assert!(text.contains("crypttab"));
     assert!(
-        text.contains("volcrypt"),
+        text.contains("volCrypt"),
         "main screen missing behind dialog:\n{text}"
     );
     assert!(

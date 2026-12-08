@@ -62,7 +62,7 @@ pub fn render_main(frame: &mut Frame, app: &App) {
         .unwrap_or_default();
     let count = app.devices.len();
     let title = format!(
-        " volcrypt  {count} volume{}  {filter} ",
+        " volCrypt  {count} volume{}  {filter} ",
         if count == 1 { "" } else { "s" },
     );
     let global_actions = " c crypttab · f format volume ";

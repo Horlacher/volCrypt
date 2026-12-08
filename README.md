@@ -1,4 +1,4 @@
-# volcrypt
+# volCrypt
 
 Crypttab-aware management for encrypted Linux volumes: a keyboard-driven TUI
 and a scriptable CLI on top of the same `cryptsetup`/`dmsetup`/`lsblk` tools the

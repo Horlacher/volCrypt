@@ -484,55 +484,58 @@
 <rect x='1254.75' y='314.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='324.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='332.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
-<text x='27.00' y='338.00' fill='rgb(108,231,206)' font-weight='bold' textLength='90.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Filesystem</text>
+<text x='27.00' y='338.00' fill='rgb(108,231,206)' font-weight='bold' textLength='72.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Findings</text>
 <rect x='1254.75' y='324.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='1254.75' y='332.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='342.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='350.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
-<text x='45.00' y='356.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Type                 :</text>
-<text x='252.00' y='356.00' fill='rgb(212,212,212)' textLength='36.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>ext4</text>
+<text x='45.00' y='356.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>OK                   :</text>
+<text x='252.00' y='356.00' fill='rgb(106,153,85)' textLength='99.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>no findings</text>
 <rect x='1254.75' y='342.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='1254.75' y='350.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='360.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='368.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
-<text x='45.00' y='374.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>FS UUID              :</text>
-<text x='252.00' y='374.00' fill='rgb(212,212,212)' textLength='63.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>fs-uuid</text>
+<text x='27.00' y='374.00' fill='rgb(108,231,206)' font-weight='bold' textLength='90.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Filesystem</text>
 <rect x='1254.75' y='360.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='1254.75' y='368.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='378.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='386.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
-<text x='45.00' y='392.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>FS Label             :</text>
-<text x='252.00' y='392.00' fill='rgb(212,212,212)' textLength='36.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>data</text>
+<text x='45.00' y='392.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Type                 :</text>
+<text x='252.00' y='392.00' fill='rgb(212,212,212)' textLength='36.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>ext4</text>
 <rect x='1254.75' y='378.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='1254.75' y='386.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='396.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='404.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
-<text x='27.00' y='410.00' fill='rgb(108,231,206)' font-weight='bold' textLength='54.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Mounts</text>
+<text x='45.00' y='410.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>FS UUID              :</text>
+<text x='252.00' y='410.00' fill='rgb(212,212,212)' textLength='63.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>fs-uuid</text>
 <rect x='1254.75' y='396.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='1254.75' y='404.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='414.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='422.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
-<text x='45.00' y='428.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>/mnt/data            :</text>
-<text x='252.00' y='428.00' fill='rgb(106,153,85)' textLength='450.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>ext4     [data] 120G used (26%) of 500G, 355G free</text>
+<text x='45.00' y='428.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>FS Label             :</text>
+<text x='252.00' y='428.00' fill='rgb(212,212,212)' textLength='36.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>data</text>
 <rect x='1254.75' y='414.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='1254.75' y='422.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='432.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='440.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
-<text x='27.00' y='446.00' fill='rgb(108,231,206)' font-weight='bold' textLength='45.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>fstab</text>
+<text x='27.00' y='446.00' fill='rgb(108,231,206)' font-weight='bold' textLength='54.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>Mounts</text>
 <rect x='1254.75' y='432.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='1254.75' y='440.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='450.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='458.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
-<text x='27.00' y='464.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>▶ /mnt/data          :</text>
-<text x='234.00' y='464.00' fill='rgb(78,201,176)' textLength='234.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>UUID=fs-uuid ext4 defaults</text>
+<text x='45.00' y='464.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>/mnt/data            :</text>
+<text x='252.00' y='464.00' fill='rgb(106,153,85)' textLength='450.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>ext4     [data] 120G used (26%) of 500G, 355G free</text>
 <rect x='1254.75' y='450.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='1254.75' y='458.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='468.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='476.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='27.00' y='482.00' fill='rgb(108,231,206)' font-weight='bold' textLength='45.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>fstab</text>
 <rect x='1254.75' y='468.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='1254.75' y='476.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='486.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='494.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<text x='27.00' y='500.00' fill='rgb(128,128,128)' textLength='198.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>▶ /mnt/data          :</text>
+<text x='234.00' y='500.00' fill='rgb(78,201,176)' textLength='234.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>UUID=fs-uuid ext4 defaults</text>
 <rect x='1254.75' y='486.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='1254.75' y='494.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='504.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
