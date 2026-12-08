@@ -17,9 +17,67 @@ use crate::model::{Device, HeaderProbe, InspectReport, LuksHeader, OpenState};
 use crate::picker::{Browse, Picker, PickerOutcome};
 
 #[derive(Debug, Clone, Default)]
-pub struct AppOptions {}
+pub struct AppOptions {
+    pub no_color: bool,
+    pub explicit_crypttab: bool,
+}
 
 /// Run the interactive TUI until the user quits.
+fn settings_config_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+        })?;
+    Some(base.join("volcrypt").join("settings.json"))
+}
+
+fn load_persisted_settings(app: &mut App<'_>, explicit_crypttab: bool) {
+    let Some(path) = settings_config_path() else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    if !explicit_crypttab {
+        if let Some(v) = value.get("crypttab_path").and_then(|v| v.as_str()) {
+            app.crypttab_path = std::path::PathBuf::from(v);
+        }
+    }
+    if let Some(v) = value.get("target_unlock_secs").and_then(|v| v.as_f64()) {
+        app.settings.target_unlock_secs = v;
+    }
+    if let Some(v) = value.get("worker_count").and_then(|v| v.as_u64()) {
+        app.settings.worker_count = (v as usize).max(1);
+    }
+    if let Some(v) = value.get("df_units").and_then(|v| v.as_str()) {
+        app.settings.df_units = v.to_string();
+    }
+    if let Some(v) = value.get("color").and_then(|v| v.as_bool()) {
+        app.settings.color = v;
+    }
+}
+
+fn save_persisted_settings(app: &App<'_>) {
+    let Some(path) = settings_config_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let value = serde_json::json!({
+        "crypttab_path": app.crypttab_path.to_string_lossy(),
+        "target_unlock_secs": app.settings.target_unlock_secs,
+        "worker_count": app.settings.worker_count,
+        "df_units": app.settings.df_units,
+        "color": app.settings.color,
+    });
+    let _ = std::fs::write(path, value.to_string());
+}
+
 pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -34,7 +92,10 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
 
     let mut guard = TerminalGuard::enter()?;
     let mut app = App::new(ctx);
-    let _ = options;
+    load_persisted_settings(&mut app, options.explicit_crypttab);
+    if options.no_color {
+        app.settings.color = false;
+    }
     app.refresh();
     maybe_show_unprivileged_empty_warning(&mut app, current_user_is_root());
     loop {
@@ -47,6 +108,7 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
             }
         }
     }
+    save_persisted_settings(&app);
     Ok(())
 }
 
@@ -690,7 +752,9 @@ impl<'a> App<'a> {
             Screen::Form(form) => match self.handle_form_key(form, key) {
                 Ok(Some(new_screen)) => screen = new_screen,
                 Ok(None) => {}
-                Err(err) => screen = self.message("action failed", err.to_string()),
+                Err(err) => {
+                    form.error = Some(err.to_string());
+                }
             },
             Screen::Confirm {
                 title,
@@ -1431,6 +1495,9 @@ impl<'a> App<'a> {
                         1_048_576 => 2_097_152,
                         _ => 262_144,
                     };
+                    state.error = None;
+                } else {
+                    state.error = Some("memory is only applicable to LUKS2 (argon2id)".into());
                 }
             }
             KeyCode::Char('t') => {
@@ -1440,6 +1507,9 @@ impl<'a> App<'a> {
                     } else {
                         *iter_time_ms + 500
                     };
+                    state.error = None;
+                } else {
+                    state.error = Some("time cost is only applicable to LUKS2 (argon2id)".into());
                 }
             }
             KeyCode::Char('i') => {
@@ -1449,6 +1519,9 @@ impl<'a> App<'a> {
                     } else {
                         *iterations * 2
                     };
+                    state.error = None;
+                } else {
+                    state.error = Some("iterations are only applicable to LUKS1 (PBKDF2)".into());
                 }
             }
             KeyCode::Char('b') => {
@@ -1962,6 +2035,7 @@ impl<'a> App<'a> {
             FormPurpose::HeaderBackup { device } => {
                 let output = PathBuf::from(form.value(0));
                 actions::prepare_header_dir(&output)?;
+                actions::precreate_header_backup(&output)?;
                 let plan = actions::header_backup_plan(&device, &output);
                 let result = plan.run(self.ctx.runner);
                 if result.success {

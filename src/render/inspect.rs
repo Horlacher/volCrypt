@@ -53,6 +53,9 @@ pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
     }
 }
 
+// NOTE: Inspect rendering is intentionally duplicated between the CLI text
+// output and the TUI renderer. Both consume InspectReport but target different
+// output media (plain/ANSI lines vs ratatui widgets). Keep fields in sync.
 fn render_inspect(
     frame: &mut Frame,
     app: &App,

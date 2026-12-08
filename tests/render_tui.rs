@@ -1050,6 +1050,12 @@ fn format_wizard_shows_selected_partition_beyond_first_window() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    assert!(text.contains("▶ /dev/disk16"), "selected partition should be visible:\n{text}");
-    assert!(!text.contains("/dev/disk01"), "top of long list should be scrolled out:\n{text}");
+    assert!(
+        text.contains("▶ /dev/disk16"),
+        "selected partition should be visible:\n{text}"
+    );
+    assert!(
+        !text.contains("/dev/disk01"),
+        "top of long list should be scrolled out:\n{text}"
+    );
 }

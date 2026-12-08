@@ -98,6 +98,7 @@ for chroots and tests.
 | `S` / `R` | cycle sort column / reverse |
 | `r` | re-probe |
 | `,` | settings |
+| `F2` / `Ctrl-O` | file browser in path fields |
 | `h` / `F1` / `?` | all commands |
 | `q` | quit |
 
@@ -114,12 +115,35 @@ built-in file browser with `F2` (or `Ctrl-O`) — no external file manager neede
 - Header backups default to `/var/backups/disk-headers/` (directory `0700`, files `0600`).
 - Re-encryption, resizing and SMART disk health are deliberately out of scope.
 
+## Threat model
+
+- **Trusted:** the running host, root/administrator, kernel, block devices,
+  `/etc/crypttab` and `/etc/fstab`, and system tools in trusted absolute `PATH`
+  locations (`cryptsetup`, `lsblk`, `blkid`, `findmnt`, ...).
+- **When running as root:** inherited `$CRYPTTAB` is ignored (use `--crypttab`)
+  and empty/relative `PATH` entries are dropped before command execution.
+- **Refuses/guards:** ambiguous UUID prefixes, destructive operations without
+  explicit confirmation, header backup into non-private directories, keyfiles in
+  non-private directories, and mounts still in use during lock.
+- **Does not protect against:** a compromised root environment, malicious system
+  binaries, hostile kernel/storage, physical attacks, or secrets already exposed
+  in process memory/core dumps/swap before zeroization.
+
+## JSON and exit codes
+
+- `--json` prints machine-readable JSON to stdout for supported subcommands.
+- The JSON shape is currently a project contract but is not versioned yet;
+  treat breaking changes as release-note/CHANGELOG items. Errors with `--json`
+  are emitted as a JSON object: `{"error":"..."}`.
+- Exit code `0` means success; non-zero means the command failed (including
+  confirmation/validation failures).
+
 ## Development
 
 ```console
 $ cargo fmt --check
-$ cargo clippy -- -D warnings
-$ cargo test
+$ cargo clippy --all-targets -- -D warnings
+$ cargo test --all-targets
 ```
 
 The Rust suite covers the 11 merged-list integration scenarios (including

@@ -234,7 +234,22 @@ pub fn run(cli: Cli) -> Result<()> {
     let ctx = Context::new(&runner, &fs).with_crypttab(crypttab_path);
 
     match &cli.command {
-        None => crate::app::run(&ctx, crate::app::AppOptions::default()),
+        None => {
+            if !std::io::IsTerminal::is_terminal(&std::io::stdin())
+                || !std::io::IsTerminal::is_terminal(&std::io::stdout())
+            {
+                anyhow::bail!(
+                    "TUI requires a terminal; try a subcommand such as `volcrypt list` or `volcrypt inspect <name>`"
+                );
+            }
+            crate::app::run(
+                &ctx,
+                crate::app::AppOptions {
+                    no_color: cli.no_color,
+                    explicit_crypttab: cli.crypttab.is_some(),
+                },
+            )
+        }
         Some(command) => run_command(&ctx, command, &cli),
     }
 }
@@ -363,8 +378,12 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             let plan = actions::header_backup_plan(&device, &output);
             if !cli.dry_run {
                 actions::prepare_header_dir(&output)?;
+                actions::precreate_header_backup(&output)?;
             }
             execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
+            if !cli.dry_run {
+                actions::restrict_header_backup(&output)?;
+            }
         }
         Command::RestoreHeader {
             device,
@@ -1055,6 +1074,9 @@ fn section(color: bool, title: &str) -> String {
     )
 }
 
+// NOTE: Inspect rendering is intentionally duplicated between the CLI text
+// output and the TUI renderer. Both consume InspectReport but target different
+// output media (plain/ANSI lines vs ratatui widgets). Keep fields in sync.
 fn print_inspect(report: &InspectReport, color: bool) {
     let device = &report.device;
     println!();

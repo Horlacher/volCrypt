@@ -2,8 +2,13 @@
 name = "volcrypt"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.75"
 description = "TUI and CLI for crypttab-managed encrypted volumes"
 license = "GPL-3.0-or-later"
+repository = "https://codeberg.org/horlacher/volCrypt"
+homepage = "https://codeberg.org/horlacher/volCrypt"
+keywords = ["luks", "cryptsetup", "crypttab", "tui", "linux"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 anyhow = "1"
@@ -22,3 +27,5 @@ tempfile = "3"
 
 [profile.release]
 lto = true
+codegen-units = 1
+strip = true

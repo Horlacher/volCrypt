@@ -94,20 +94,17 @@ impl SecretFile {
     pub fn create(secret: &[u8]) -> Result<Self> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let name = format!(
-            "volcrypt-secret-{}-{nanos}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
+        let name = format!("volcrypt-secret-{}-{nanos}-{counter}", std::process::id());
         let base = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
-        let dir = base.join(format!("volcrypt-{}", std::process::id()));
+        let dir = base.join(format!("volcrypt-{}-{nanos}-{counter}", std::process::id()));
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("creating secret directory {}", dir.display()))?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
@@ -643,6 +640,20 @@ pub fn restrict_header_backup(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Pre-create a header backup file as 0600 so cryptsetup does not create it
+/// with a permissive umask.
+pub fn precreate_header_backup(path: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("pre-creating {}", path.display()))?;
+    Ok(())
+}
+
 pub fn header_backup_plan(device: &str, output: &Path) -> CommandPlan {
     CommandPlan::new(
         "cryptsetup",
@@ -973,7 +984,10 @@ mod tests {
             "cryptroot",
             &["/dev/sda2", "cryptroot"]
         ));
-        assert!(confirm_token_matches("cryptroot\n", &["/dev/sda2", "cryptroot"]));
+        assert!(confirm_token_matches(
+            "cryptroot\n",
+            &["/dev/sda2", "cryptroot"]
+        ));
         assert!(!confirm_token_matches("wrong", &["/dev/sda2", "cryptroot"]));
     }
 }
