@@ -1069,6 +1069,32 @@ fn luks_only_actions_are_gated_by_volume_format() {
 }
 
 #[test]
+fn crypttab_editor_delete_key_removes_selected_entry() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let doc = CrypttabDocument::parse("root\tUUID=abc\tnone\tluks\n");
+    app.screen = Screen::Crypttab {
+        doc,
+        selected: 0,
+        dirty: false,
+    };
+
+    app.handle_key(KeyEvent::new(
+        KeyCode::Delete,
+        crossterm::event::KeyModifiers::NONE,
+    ))
+    .unwrap();
+
+    let Screen::Crypttab { doc, dirty, .. } = &app.screen else {
+        panic!("expected crypttab editor, got {:?}", app.screen);
+    };
+    assert!(doc.entries().is_empty());
+    assert!(*dirty);
+}
+
+#[test]
 fn h_opens_help() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();

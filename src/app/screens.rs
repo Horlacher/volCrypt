@@ -355,7 +355,7 @@ impl<'a> App<'a> {
                     next = Some(self.crypttab_form_from_doc(doc, Some(name)));
                 }
             }
-            KeyCode::Char('d') => {
+            KeyCode::Char('d') | KeyCode::Delete => {
                 let name = doc.entries().get(*selected).map(|entry| entry.name.clone());
                 if let Some(name) = name {
                     doc.remove(&name);
