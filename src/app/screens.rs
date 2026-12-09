@@ -983,47 +983,50 @@ impl<'a> App<'a> {
         name: Option<String>,
     ) -> Screen {
         let existing = name.as_deref().and_then(|name| doc.find(name).cloned());
-        Screen::Form(Form::new(
-            match &existing {
-                Some(entry) => format!("Edit {}", entry.name),
-                None => "Add crypttab entry".into(),
-            },
-            FormPurpose::CrypttabEntry {
-                original: existing.as_ref().map(|entry| entry.name.clone()),
-            },
-            vec![
-                FormField::text(
-                    "name",
-                    existing
-                        .as_ref()
-                        .map(|e| e.name.clone())
-                        .unwrap_or_default(),
-                ),
-                FormField::text(
-                    "device",
-                    existing
-                        .as_ref()
-                        .map(|e| e.device.clone())
-                        .unwrap_or_default(),
-                ),
-                crypttab_create_keyfile_field(),
-                FormField::text(
-                    "key file",
-                    existing
-                        .as_ref()
-                        .map(|e| e.keyfile.clone())
-                        .unwrap_or_else(|| "-".into()),
-                )
-                .with_browse(Browse::OpenFile),
-                FormField::text(
-                    "options",
-                    existing
-                        .as_ref()
-                        .map(|e| e.options.join(","))
-                        .unwrap_or_default(),
-                ),
-            ],
-        ))
+        Screen::Form(
+            Form::new(
+                match &existing {
+                    Some(entry) => format!("Edit {}", entry.name),
+                    None => "Add crypttab entry".into(),
+                },
+                FormPurpose::CrypttabEntry {
+                    original: existing.as_ref().map(|entry| entry.name.clone()),
+                },
+                vec![
+                    FormField::text(
+                        "name",
+                        existing
+                            .as_ref()
+                            .map(|e| e.name.clone())
+                            .unwrap_or_default(),
+                    ),
+                    FormField::text(
+                        "device",
+                        existing
+                            .as_ref()
+                            .map(|e| e.device.clone())
+                            .unwrap_or_default(),
+                    ),
+                    crypttab_create_keyfile_field(),
+                    FormField::text(
+                        "key file",
+                        existing
+                            .as_ref()
+                            .map(|e| e.keyfile.clone())
+                            .unwrap_or_else(|| "-".into()),
+                    )
+                    .with_browse(Browse::OpenFile),
+                    FormField::text(
+                        "options",
+                        existing
+                            .as_ref()
+                            .map(|e| e.options.join(","))
+                            .unwrap_or_default(),
+                    ),
+                ],
+            )
+            .with_note(CRYPTTAB_COMMON_OPTIONS_NOTE),
+        )
     }
 
     /// Edit the crypttab entry of the selected volume, or create one prefilled
@@ -1080,23 +1083,26 @@ impl<'a> App<'a> {
                 format!("Add crypttab entry for {identity}")
             }
         };
-        Ok(Screen::Form(Form::new(
-            title,
-            FormPurpose::CrypttabEntry { original: None },
-            vec![
-                FormField::text("name", name),
-                FormField::text(
-                    "device",
-                    device
-                        .device_path
-                        .clone()
-                        .unwrap_or_else(|| device.key.clone()),
-                ),
-                crypttab_create_keyfile_field(),
-                FormField::text("key file", "-").with_browse(Browse::OpenFile),
-                FormField::text("options", default_options),
-            ],
-        )))
+        Ok(Screen::Form(
+            Form::new(
+                title,
+                FormPurpose::CrypttabEntry { original: None },
+                vec![
+                    FormField::text("name", name),
+                    FormField::text(
+                        "device",
+                        device
+                            .device_path
+                            .clone()
+                            .unwrap_or_else(|| device.key.clone()),
+                    ),
+                    crypttab_create_keyfile_field(),
+                    FormField::text("key file", "-").with_browse(Browse::OpenFile),
+                    FormField::text("options", default_options),
+                ],
+            )
+            .with_note(CRYPTTAB_COMMON_OPTIONS_NOTE),
+        ))
     }
 
     pub(super) fn edit_crypttab(&self) -> Result<Option<Screen>> {

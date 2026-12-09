@@ -244,6 +244,11 @@ pub const CREATE_KEYFILE_LABEL: &str = "create keyfile";
 pub const CREATE_KEYFILE_NO: &str = "no";
 pub const CREATE_KEYFILE_YES: &str = "yes";
 pub const VOLUME_KEYS_DIR: &str = "/etc/volume-keys";
+pub const CRYPTTAB_COMMON_OPTIONS_NOTE: &str = "\
+Commonly used options (comma-separated; not exhaustive):
+luks, plain, swap, discard, readonly, noauto, nofail, _netdev
+tries=3, timeout=30, keyfile-offset=0, keyfile-size=4096, key-slot=0
+header=/path, x-systemd.device-timeout=30s";
 
 pub fn field_len(form: &Form) -> usize {
     form.fields

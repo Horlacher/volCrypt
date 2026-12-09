@@ -217,18 +217,10 @@ fn rendered_field_hint(form: &crate::app::Form, field_label: &str) -> Option<Str
     match field_label {
         "key file" => Some("Key file '-' means *no* key file.".into()),
         "existing source" => Some("Required to authorize adding the new key slot.".into()),
-        "create keyfile" => {
-            let name = form
-                .fields
-                .iter()
-                .find(|field| field.label == "name")
-                .map(|field| field.value.trim())
-                .filter(|name| !name.is_empty())
-                .unwrap_or("cryptroot");
-            Some(format!(
-                "Create an additional key slot with a random keyfile in /etc/volume-keys for use in {name}"
-            ))
-        }
+        "create keyfile" => Some(
+            "Create an additional key slot with a random keyfile in /etc/volume-keys for use in crypttab"
+                .into(),
+        ),
         _ => None,
     }
 }

@@ -1165,7 +1165,7 @@ fn crypttab_keyfile_and_create_keyfile_have_yellow_per_field_hints() {
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        rendered_create_hint.contains("for use in cryptroot"),
+        rendered_create_hint.contains("for use in crypttab"),
         "{text}"
     );
     assert!(!lines
