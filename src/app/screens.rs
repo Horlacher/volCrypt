@@ -1827,6 +1827,57 @@ impl<'a> App<'a> {
         }))
     }
 
+    fn resolve_header_device(&self, key: &str) -> String {
+        let row = self.devices.iter().find(|row| row.key == key);
+        if let Some(row) = row {
+            if let Some(device_path) = row
+                .device_path
+                .as_deref()
+                .filter(|device_path| device_path.starts_with('/'))
+            {
+                return self
+                    .ctx
+                    .fs
+                    .resolve_link(device_path)
+                    .unwrap_or_else(|| device_path.to_string());
+            }
+            if let Some(container) = row
+                .container
+                .as_deref()
+                .filter(|container| !container.is_empty() && *container != "-" && *container != ".")
+            {
+                if container.starts_with('/') {
+                    return self
+                        .ctx
+                        .fs
+                        .resolve_link(container)
+                        .unwrap_or_else(|| container.to_string());
+                }
+                return crate::crypttab::resolve_device_spec(
+                    self.ctx.runner,
+                    self.ctx.fs,
+                    container,
+                );
+            }
+            if let Some(source) = row
+                .crypttab
+                .as_ref()
+                .map(|entry| entry.device.trim())
+                .filter(|source| !source.is_empty() && *source != "-")
+            {
+                if source.starts_with('/') {
+                    return self
+                        .ctx
+                        .fs
+                        .resolve_link(source)
+                        .unwrap_or_else(|| source.to_string());
+                }
+                return crate::crypttab::resolve_device_spec(self.ctx.runner, self.ctx.fs, source);
+            }
+        }
+        actions::resolve_target_device(&self.ctx, key).unwrap_or_else(|_| key.to_string())
+    }
+
     pub(super) fn submit_header_backup(
         &mut self,
         form: Form,
@@ -1834,12 +1885,12 @@ impl<'a> App<'a> {
     ) -> Result<Option<Screen>> {
         let output = PathBuf::from(form.value(0));
         actions::prepare_header_dir(&output)?;
-        let plan = actions::header_backup_plan(&device, &output);
+        let target_device = self.resolve_header_device(&device);
+        let plan = actions::header_backup_plan(&target_device, &output);
         let runner = self.ctx.runner;
-        let device_for_run = device.clone();
         let output_path = output.clone();
         let result = self.run_animated("Backing up header...", move || {
-            actions::run_header_backup(runner, &device_for_run, &output_path)
+            actions::run_header_backup(runner, &target_device, &output_path)
         })?;
         self.after_command("backup header", &plan.shell_line(), &result)
     }
@@ -1866,14 +1917,18 @@ impl<'a> App<'a> {
                 ..form
             })));
         }
+        let target_device = self.resolve_header_device(&device);
         Ok(Some(Screen::Confirm {
             title: "Restore header".into(),
             text: format!(
-                "Restore {} into {device}?\nType 'RESTORE' to confirm.",
+                "Restore {} into {target_device}?\nType 'RESTORE' to confirm.",
                 input.display()
             ),
             typed: String::new(),
-            action: ConfirmAction::RestoreHeader { device, input },
+            action: ConfirmAction::RestoreHeader {
+                device: target_device,
+                input,
+            },
         }))
     }
 

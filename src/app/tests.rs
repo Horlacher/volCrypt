@@ -238,6 +238,86 @@ fn destructive_classification_covers_data_loss_actions_only() {
 }
 
 #[test]
+fn header_backup_targets_container_device_not_crypttab_name() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let crypttab_path = dir.path().join("crypttab");
+    std::fs::write(&crypttab_path, "").unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab_path);
+    let mut app = App::new(&ctx);
+    app.devices = vec![test_device(None)];
+
+    let output = dir.path().join("data.bak");
+    let form = Form::new(
+        "Backup header",
+        FormPurpose::HeaderBackup {
+            device: "data".into(),
+        },
+        vec![FormField::text(
+            "output path",
+            output.to_string_lossy().into_owned(),
+        )],
+    );
+    let result = app
+        .submit_header_backup(form, "data".into())
+        .unwrap()
+        .unwrap();
+
+    let backup = runner
+        .calls_for("cryptsetup")
+        .into_iter()
+        .find(|call| call.args.first().map(String::as_str) == Some("luksHeaderBackup"))
+        .unwrap_or_else(|| panic!("no luksHeaderBackup call: {:?}", runner.calls()));
+    assert_eq!(backup.args[1], "/dev/sda1");
+    assert_ne!(backup.args[1], "data");
+    let Screen::Message { text, .. } = result else {
+        panic!("expected message, got {result:?}");
+    };
+    assert!(text.contains("luksHeaderBackup /dev/sda1"), "{text}");
+    assert!(!text.contains("luksHeaderBackup data"), "{text}");
+}
+
+#[test]
+fn restore_header_targets_container_device_not_crypttab_name() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.devices = vec![test_device(None)];
+
+    let form = Form::new(
+        "Restore header",
+        FormPurpose::HeaderRestore {
+            device: "data".into(),
+        },
+        vec![
+            FormField::text("backup path", "/tmp/data.bak"),
+            FormField::text("type the device path to confirm", "/dev/sda1"),
+        ],
+    );
+    let result = app
+        .submit_header_restore(form, "data".into())
+        .unwrap()
+        .unwrap();
+
+    let Screen::Confirm { action, text, .. } = result else {
+        panic!("expected confirmation, got {result:?}");
+    };
+    let ConfirmAction::RestoreHeader { device, .. } = action else {
+        panic!("expected restore action");
+    };
+    assert_eq!(device, "/dev/sda1");
+    assert!(!text.contains("into data?"), "{text}");
+}
+
+#[test]
 fn restore_header_form_warns_before_overwriting_the_header() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
