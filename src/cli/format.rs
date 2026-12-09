@@ -7,7 +7,9 @@ use anyhow::{bail, Result};
 use crate::actions::{self, FormatOptions, FormatPbkdf, LuksVersion};
 use crate::gather::Context;
 
-use super::benchmark::{recommend_from_benchmark, run_benchmark_raw};
+use super::benchmark::{
+    recommend_from_benchmark, resolve_target_seconds, run_benchmark_raw, validate_target_seconds,
+};
 use super::crypttab::write_format_crypttab;
 use super::execute::{execute_or_preview, plan_value};
 use super::open::read_passphrase;
@@ -23,7 +25,7 @@ pub(super) fn run_format(
     label: &Option<String>,
     subsystem: &Option<String>,
     run_benchmark: &bool,
-    target_seconds: &f64,
+    target_seconds: &Option<f64>,
     memory_kib: &Option<u64>,
     iter_time: &Option<u64>,
     threads: &Option<u32>,
@@ -34,6 +36,9 @@ pub(super) fn run_format(
     write_crypttab: &Option<String>,
     yes: &bool,
 ) -> Result<()> {
+    if let Some(value) = *target_seconds {
+        validate_target_seconds(value)?;
+    }
     let execute = *yes && !cli.dry_run;
     if iterations.is_some() && (memory_kib.is_some() || iter_time.is_some() || threads.is_some()) {
         bail!(
@@ -118,11 +123,12 @@ pub(super) fn run_format(
         bail!("format requires a key source: pass --key-file, --create-keyfile, or --passphrase-stdin");
     }
     if *run_benchmark {
+        let target_seconds = resolve_target_seconds(*target_seconds)?;
         let bench = run_benchmark_raw(ctx.runner)?;
         options.pbkdf = recommend_from_benchmark(
             &bench,
             version,
-            *target_seconds,
+            target_seconds,
             *memory_kib,
             *iter_time,
             *threads,

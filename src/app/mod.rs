@@ -226,6 +226,8 @@ fn next_workers(count: usize) -> usize {
 mod form;
 pub use form::*;
 
+pub use settings::{shared_target_unlock_secs, shared_worker_count};
+
 mod confirm;
 pub use confirm::ConfirmAction;
 

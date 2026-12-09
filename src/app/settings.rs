@@ -45,7 +45,9 @@ fn apply_settings(
         }
     }
     if let Some(v) = value.get("target_unlock_secs").and_then(|v| v.as_f64()) {
-        app.settings.target_unlock_secs = v;
+        if v.is_finite() && v > 0.0 {
+            app.settings.target_unlock_secs = v;
+        }
     }
     if let Some(v) = value.get("worker_count").and_then(|v| v.as_u64()) {
         app.ctx.workers = (v as usize).max(1);
@@ -58,36 +60,79 @@ fn apply_settings(
     }
 }
 
-/// Apply package-level settings supplied by Nix at build time.
-fn apply_nix_defined_settings(app: &mut App<'_>, explicit_crypttab: bool) {
-    let Some(rendered) = option_env!("VOLCRYPT_CONFIG_JSON") else {
-        return;
-    };
+/// Package-level settings supplied by Nix at build time.
+fn read_nix_defined_settings() -> Option<serde_json::Value> {
+    let rendered = option_env!("VOLCRYPT_CONFIG_JSON")?;
     if rendered.trim().is_empty() {
-        return;
+        return None;
     }
 
-    let value = serde_json::from_str::<serde_json::Value>(rendered)
-        .expect("VOLCRYPT_CONFIG_JSON must contain valid JSON");
-    apply_settings(app, &value, explicit_crypttab, true);
+    Some(
+        serde_json::from_str::<serde_json::Value>(rendered)
+            .expect("VOLCRYPT_CONFIG_JSON must contain valid JSON"),
+    )
+}
+
+/// Apply package-level settings supplied by Nix at build time.
+fn apply_nix_defined_settings(app: &mut App<'_>, explicit_crypttab: bool) {
+    if let Some(value) = read_nix_defined_settings() {
+        apply_settings(app, &value, explicit_crypttab, true);
+    }
+}
+
+/// Read trusted per-user settings, if a valid settings file is present.
+fn read_persisted_settings() -> Option<serde_json::Value> {
+    let path = settings_config_path()?;
+    if !settings_file_is_trusted(&path) {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok()
 }
 
 pub(super) fn load_persisted_settings(app: &mut App<'_>, explicit_crypttab: bool) {
     apply_nix_defined_settings(app, explicit_crypttab);
 
-    let Some(path) = settings_config_path() else {
-        return;
-    };
-    if !settings_file_is_trusted(&path) {
-        return;
+    if let Some(value) = read_persisted_settings() {
+        apply_settings(app, &value, explicit_crypttab, false);
     }
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return;
-    };
-    apply_settings(app, &value, explicit_crypttab, false);
+}
+
+/// Shared setting value after package-level then per-user overrides.
+fn shared_f64(key: &str) -> Option<f64> {
+    let mut result = None;
+    if let Some(value) = read_nix_defined_settings() {
+        if let Some(v) = value.get(key).and_then(|v| v.as_f64()) {
+            result = Some(v);
+        }
+    }
+    if let Some(value) = read_persisted_settings() {
+        if let Some(v) = value.get(key).and_then(|v| v.as_f64()) {
+            result = Some(v);
+        }
+    }
+    result
+}
+
+/// Shared `target_unlock_secs`, when configured by Nix or per-user settings.
+pub fn shared_target_unlock_secs() -> Option<f64> {
+    shared_f64("target_unlock_secs")
+}
+
+/// Shared `worker_count`, clamped to at least one, when configured.
+pub fn shared_worker_count() -> Option<usize> {
+    let mut result = None;
+    if let Some(value) = read_nix_defined_settings() {
+        if let Some(v) = value.get("worker_count").and_then(|v| v.as_u64()) {
+            result = Some((v as usize).max(1));
+        }
+    }
+    if let Some(value) = read_persisted_settings() {
+        if let Some(v) = value.get("worker_count").and_then(|v| v.as_u64()) {
+            result = Some((v as usize).max(1));
+        }
+    }
+    result
 }
 
 pub(super) fn save_persisted_settings(app: &App<'_>) {
@@ -338,6 +383,37 @@ mod tests {
 
         assert_eq!(app.ctx.crypttab_path, PathBuf::from("/original/crypttab"));
         assert_eq!(app.ctx.workers, 1);
+    }
+
+    #[test]
+    fn invalid_target_unlock_values_do_not_replace_valid_setting() {
+        let runner = crate::testkit::MockRunner::new();
+        let fs = crate::testkit::FakeFs::default();
+        let ctx = crate::gather::Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+        app.settings.target_unlock_secs = 6.0;
+
+        for invalid in [
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!("8"),
+        ] {
+            apply_settings(
+                &mut app,
+                &serde_json::json!({ "target_unlock_secs": invalid }),
+                false,
+                true,
+            );
+            assert_eq!(app.settings.target_unlock_secs, 6.0);
+        }
+
+        apply_settings(
+            &mut app,
+            &serde_json::json!({ "target_unlock_secs": 0.5 }),
+            false,
+            true,
+        );
+        assert_eq!(app.settings.target_unlock_secs, 0.5);
     }
 
     #[test]

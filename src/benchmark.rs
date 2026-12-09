@@ -111,7 +111,7 @@ impl Recommendation {
     }
 }
 
-/// Choose argon2id parameters for a target unlock time.
+/// Choose argon2id parameters for a target key-derivation time.
 pub fn recommend_argon2id(
     speed: &Argon2Speed,
     target_secs: f64,
@@ -139,7 +139,7 @@ pub fn recommend_argon2id(
     }
 }
 
-/// Choose PBKDF2 iterations for a target unlock time.
+/// Choose PBKDF2 iterations for a target key-derivation time.
 pub fn recommend_pbkdf2(iterations_per_sec: u64, target_secs: f64) -> Recommendation {
     let iterations = ((target_secs * iterations_per_sec as f64).round() as u64).max(1_000);
     let estimated = iterations

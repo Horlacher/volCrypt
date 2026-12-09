@@ -167,8 +167,9 @@ pub enum Command {
         /// Run `cryptsetup benchmark` and recommend PBKDF parameters.
         #[arg(long)]
         benchmark: bool,
-        #[arg(long, default_value_t = 6.0)]
-        target_seconds: f64,
+        /// Target key-derivation time in seconds for benchmark recommendations.
+        #[arg(long)]
+        target_seconds: Option<f64>,
         #[arg(long)]
         memory_kib: Option<u64>,
         /// Argon2 target derivation time in milliseconds.
@@ -193,7 +194,11 @@ pub enum Command {
         yes: bool,
     },
     /// Run `cryptsetup benchmark` and show the recommendation.
-    Benchmark,
+    Benchmark {
+        /// Target key-derivation time in seconds for recommendations.
+        #[arg(long)]
+        target_seconds: Option<f64>,
+    },
     /// Generate shell completions.
     Completions {
         #[arg(value_enum)]
@@ -285,7 +290,10 @@ pub fn run_with_explicit_crypttab(cli: Cli, explicit_crypttab: bool) -> Result<(
     let runner = crate::backend::SystemRunner;
     let fs = RealFs;
     let crypttab_path = cli.crypttab.clone().unwrap_or_else(default_crypttab_path);
-    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab_path);
+    let workers = crate::app::shared_worker_count().unwrap_or(4);
+    let ctx = Context::new(&runner, &fs)
+        .with_crypttab(crypttab_path)
+        .with_workers(workers);
 
     match &cli.command {
         None => {
@@ -531,7 +539,9 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             write_crypttab,
             yes,
         )?,
-        Command::Benchmark => benchmark::run_benchmark(ctx.runner, cli.json)?,
+        Command::Benchmark { target_seconds } => {
+            benchmark::run_benchmark(ctx.runner, cli.json, *target_seconds)?
+        }
         Command::Completions { shell } => {
             let mut command = Cli::command();
             let name = command.get_name().to_string();

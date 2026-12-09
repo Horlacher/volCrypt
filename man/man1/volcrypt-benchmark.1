@@ -4,13 +4,16 @@
 .SH NAME
 volcrypt\-benchmark \- Run `cryptsetup benchmark` and show the recommendation
 .SH SYNOPSIS
-\fBvolcrypt benchmark\fR [\fB\-\-crypttab\fR] [\fB\-\-json\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR]
+\fBvolcrypt benchmark\fR [\fB\-\-crypttab\fR] [\fB\-\-target\-seconds\fR] [\fB\-\-json\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR]
 .SH DESCRIPTION
 Run `cryptsetup benchmark` and show the recommendation
 .SH OPTIONS
 .TP
 \fB\-\-crypttab\fR \fI<PATH>\fR
 Alternate crypttab file (also honors $CRYPTTAB when not running as root)
+.TP
+\fB\-\-target\-seconds\fR \fI<TARGET_SECONDS>\fR
+Target key\-derivation time in seconds for recommendations
 .TP
 \fB\-\-json\fR
 Emit JSON (no color)

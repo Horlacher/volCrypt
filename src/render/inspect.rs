@@ -671,8 +671,8 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
             if app.ctx.df_human { "human" } else { "bytes" }.into(),
         ),
         (
-            "target unlock (s)",
-            format!("{:.0}", settings.target_unlock_secs),
+            "new LUKS key derivation (s)",
+            settings.target_unlock_secs.to_string(),
         ),
         ("probe workers", app.ctx.workers.to_string()),
     ];
@@ -696,6 +696,12 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
                 },
             ),
         ]));
+        if *label == "probe workers" {
+            lines.push(Line::from(Span::styled(
+                "   Concurrent checks; output order is preserved.",
+                colored(app, Color::DarkGray),
+            )));
+        }
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(

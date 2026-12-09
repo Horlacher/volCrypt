@@ -33,9 +33,9 @@ keys, or edit the table — without retyping device paths every time.
 - **Safety first**: `--dry-run`; verify→add→verify; remove/wipe/restore
   confirmation; `--force` last slot; keyfile checks; atomic backed-up crypttab.
 - **Benchmark-driven PBKDF**: `cryptsetup benchmark` recommends Argon2id /
-  PBKDF2 parameters for a target unlock time (CLI `benchmark`,
-  `format --benchmark`, TUI format wizard); memory/time/parallel or iteration
-  overrides.
+  PBKDF2 parameters for a target key-derivation time (CLI `benchmark`,
+  `format --benchmark`, TUI format wizard); shared `target_unlock_secs`;
+  per-command `--target-seconds`; memory/time/parallel or iteration overrides.
 
 ## Quick start
 
@@ -67,7 +67,7 @@ volcrypt.lib.mkVolcrypt pkgs {
   settings = {
     crypttab_path = "/etc/crypttab";   # string; default /etc/crypttab
     color = true;                       # bool; default true
-    target_unlock_secs = 6.0;          # number; default 6
+    target_unlock_secs = 6.0;          # positive number; default 6
     worker_count = 4;                  # positive integer; default 4
     df_units = "human";                # "human" or "bytes"; default "human"
   };
@@ -77,8 +77,11 @@ volcrypt.lib.mkVolcrypt pkgs {
 `volcrypt` here is the flake input. Any subset of `settings` may be given.
 Built-ins are overridden by these Nix values; per-user persisted
 `settings.json` values, explicit `--crypttab` / `--no-color`, and non-root
-`$CRYPTTAB` can still take precedence at runtime. Omit `mkVolcrypt`'s argument
-or use `packages.<system>.default` when no Nix-defined values are needed.
+`$CRYPTTAB` can still take precedence at runtime. `target_unlock_secs` is the
+fallback target for `format --benchmark` and `benchmark`, and `worker_count`
+applies to TUI and CLI scans; per-command `--target-seconds` takes precedence.
+Omit `mkVolcrypt`'s argument or use `packages.<system>.default` when no
+Nix-defined values are needed.
 
 ## Manual page
 

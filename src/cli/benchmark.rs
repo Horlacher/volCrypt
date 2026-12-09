@@ -6,6 +6,22 @@ use crate::actions::{FormatPbkdf, LuksVersion};
 use crate::backend::CommandRunner;
 use crate::benchmark;
 
+pub(super) fn validate_target_seconds(value: f64) -> Result<f64> {
+    if value.is_finite() && value > 0.0 {
+        Ok(value)
+    } else {
+        bail!("target seconds must be a finite number greater than zero")
+    }
+}
+
+pub(super) fn resolve_target_seconds(explicit: Option<f64>) -> Result<f64> {
+    validate_target_seconds(
+        explicit
+            .or_else(crate::app::shared_target_unlock_secs)
+            .unwrap_or(6.0),
+    )
+}
+
 pub(super) fn recommendation_text(rec: &benchmark::Recommendation) -> String {
     match rec {
         benchmark::Recommendation::Argon2id { explanation, .. }
@@ -66,15 +82,20 @@ pub(super) fn recommend_from_benchmark(
 }
 
 /// `benchmark` subcommand: run `cryptsetup benchmark`, print recommendation.
-pub(super) fn run_benchmark(runner: &dyn CommandRunner, json: bool) -> Result<()> {
+pub(super) fn run_benchmark(
+    runner: &dyn CommandRunner,
+    json: bool,
+    target_seconds: Option<f64>,
+) -> Result<()> {
+    let target_seconds = resolve_target_seconds(target_seconds)?;
     let bench = run_benchmark_raw(runner)?;
     let argon = bench
         .argon2id
         .as_ref()
-        .map(|argon| crate::benchmark::recommend_argon2id(argon, 6.0, None, None));
+        .map(|argon| crate::benchmark::recommend_argon2id(argon, target_seconds, None, None));
     let pbkdf2 = bench
         .pbkdf2_sha512
-        .map(|iters| crate::benchmark::recommend_pbkdf2(iters, 6.0));
+        .map(|iters| crate::benchmark::recommend_pbkdf2(iters, target_seconds));
     if json {
         println!(
             "{}",
@@ -94,4 +115,61 @@ pub(super) fn run_benchmark(runner: &dyn CommandRunner, json: bool) -> Result<()
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::benchmark::{Argon2Speed, Benchmark};
+
+    #[test]
+    fn target_seconds_must_be_finite_and_positive() {
+        assert_eq!(validate_target_seconds(0.25).unwrap(), 0.25);
+        assert_eq!(validate_target_seconds(12.0).unwrap(), 12.0);
+
+        for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(validate_target_seconds(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn explicit_target_seconds_takes_precedence() {
+        assert_eq!(resolve_target_seconds(Some(4.0)).unwrap(), 4.0);
+        assert!(resolve_target_seconds(Some(0.0)).is_err());
+        assert!(resolve_target_seconds(Some(f64::NAN)).is_err());
+    }
+
+    #[test]
+    fn explicit_pbkdf_overrides_take_precedence_over_target_seconds() {
+        let bench = Benchmark {
+            argon2id: Some(Argon2Speed {
+                iterations_per_sec: 4.0,
+                memory_kib: 1_048_576,
+                threads: 4,
+            }),
+            pbkdf2_sha512: Some(3_000),
+            ..Benchmark::default()
+        };
+        let pbkdf = recommend_from_benchmark(
+            &bench,
+            LuksVersion::Luks2,
+            12.0,
+            Some(262_144),
+            Some(3_000),
+            Some(2),
+        );
+
+        match pbkdf {
+            FormatPbkdf::Argon2id {
+                memory_kib,
+                iter_time_ms,
+                threads,
+            } => {
+                assert_eq!(memory_kib, 262_144);
+                assert_eq!(iter_time_ms, 3_000);
+                assert_eq!(threads, 2);
+            }
+            _ => panic!("wrong PBKDF"),
+        }
+    }
 }

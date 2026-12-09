@@ -893,8 +893,9 @@ fn settings_dialog_renders_over_the_main_screen() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    assert!(text.contains("target unlock"));
+    assert!(text.contains("new LUKS key derivation (s)"));
     assert!(text.contains("probe workers"));
+    assert!(text.contains("Concurrent checks; output order is preserved."));
     assert!(text.contains("crypttab"));
     assert!(
         text.contains("volCrypt"),
