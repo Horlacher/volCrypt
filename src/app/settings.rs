@@ -30,22 +30,16 @@ fn settings_config_path() -> Option<std::path::PathBuf> {
     Some(base.join("volcrypt").join("settings.json"))
 }
 
-pub(super) fn load_persisted_settings(app: &mut App<'_>, explicit_crypttab: bool) {
-    let Some(path) = settings_config_path() else {
-        return;
-    };
-    if !settings_file_is_trusted(&path) {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return;
-    };
+/// Apply shared settings values without discarding fields the source omits.
+fn apply_settings(
+    app: &mut App<'_>,
+    value: &serde_json::Value,
+    explicit_crypttab: bool,
+    trusted_crypttab_path: bool,
+) {
     if !explicit_crypttab {
         if let Some(v) = value.get("crypttab_path").and_then(|v| v.as_str()) {
-            if persisted_crypttab_path_is_trusted(v) {
+            if !v.is_empty() && (trusted_crypttab_path || persisted_crypttab_path_is_trusted(v)) {
                 app.ctx.crypttab_path = PathBuf::from(v);
             }
         }
@@ -62,6 +56,38 @@ pub(super) fn load_persisted_settings(app: &mut App<'_>, explicit_crypttab: bool
     if let Some(v) = value.get("color").and_then(|v| v.as_bool()) {
         app.settings.color = v;
     }
+}
+
+/// Apply package-level settings supplied by Nix at build time.
+fn apply_nix_defined_settings(app: &mut App<'_>, explicit_crypttab: bool) {
+    let Some(rendered) = option_env!("VOLCRYPT_CONFIG_JSON") else {
+        return;
+    };
+    if rendered.trim().is_empty() {
+        return;
+    }
+
+    let value = serde_json::from_str::<serde_json::Value>(rendered)
+        .expect("VOLCRYPT_CONFIG_JSON must contain valid JSON");
+    apply_settings(app, &value, explicit_crypttab, true);
+}
+
+pub(super) fn load_persisted_settings(app: &mut App<'_>, explicit_crypttab: bool) {
+    apply_nix_defined_settings(app, explicit_crypttab);
+
+    let Some(path) = settings_config_path() else {
+        return;
+    };
+    if !settings_file_is_trusted(&path) {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    apply_settings(app, &value, explicit_crypttab, false);
 }
 
 pub(super) fn save_persisted_settings(app: &App<'_>) {
@@ -245,5 +271,105 @@ mod tests {
             settings_base_dir(false, None, Some(home.clone())),
             Some(home.join(".config"))
         );
+    }
+
+    #[test]
+    fn shared_settings_apply_all_supported_values_and_preserve_omitted_values() {
+        let runner = crate::testkit::MockRunner::new();
+        let fs = crate::testkit::FakeFs::default();
+        let ctx = crate::gather::Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+        app.settings.color = true;
+        app.settings.target_unlock_secs = 6.0;
+        app.ctx.workers = 4;
+        app.ctx.df_human = true;
+
+        apply_settings(
+            &mut app,
+            &serde_json::json!({
+                "crypttab_path": "/tmp/volcrypt-crypttab",
+                "target_unlock_secs": 8.5,
+                "worker_count": 2,
+                "df_units": "bytes",
+                "color": false,
+                "unknown_setting": "ignored",
+            }),
+            false,
+            true,
+        );
+
+        assert_eq!(
+            app.ctx.crypttab_path,
+            PathBuf::from("/tmp/volcrypt-crypttab")
+        );
+        assert_eq!(app.settings.target_unlock_secs, 8.5);
+        assert_eq!(app.ctx.workers, 2);
+        assert!(!app.ctx.df_human);
+        assert!(!app.settings.color);
+
+        apply_settings(&mut app, &serde_json::json!({}), false, true);
+        assert_eq!(
+            app.ctx.crypttab_path,
+            PathBuf::from("/tmp/volcrypt-crypttab")
+        );
+        assert_eq!(app.settings.target_unlock_secs, 8.5);
+        assert_eq!(app.ctx.workers, 2);
+        assert!(!app.ctx.df_human);
+        assert!(!app.settings.color);
+    }
+
+    #[test]
+    fn shared_settings_explicit_crypttab_wins_and_worker_count_is_at_least_one() {
+        let runner = crate::testkit::MockRunner::new();
+        let fs = crate::testkit::FakeFs::default();
+        let ctx = crate::gather::Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+        app.ctx.crypttab_path = PathBuf::from("/original/crypttab");
+
+        apply_settings(
+            &mut app,
+            &serde_json::json!({
+                "crypttab_path": "/nix/defined/crypttab",
+                "worker_count": 0,
+            }),
+            true,
+            true,
+        );
+
+        assert_eq!(app.ctx.crypttab_path, PathBuf::from("/original/crypttab"));
+        assert_eq!(app.ctx.workers, 1);
+    }
+
+    #[test]
+    fn per_user_settings_override_package_defaults() {
+        let runner = crate::testkit::MockRunner::new();
+        let fs = crate::testkit::FakeFs::default();
+        let ctx = crate::gather::Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+
+        apply_settings(
+            &mut app,
+            &serde_json::json!({
+                "color": true,
+                "target_unlock_secs": 6.0,
+                "df_units": "human",
+            }),
+            false,
+            true,
+        );
+        apply_settings(
+            &mut app,
+            &serde_json::json!({
+                "color": false,
+                "target_unlock_secs": 12.0,
+                "df_units": "bytes",
+            }),
+            false,
+            false,
+        );
+
+        assert!(!app.settings.color);
+        assert_eq!(app.settings.target_unlock_secs, 12.0);
+        assert!(!app.ctx.df_human);
     }
 }

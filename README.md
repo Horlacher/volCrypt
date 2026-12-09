@@ -57,6 +57,29 @@ $ sudo ./result/bin/volcrypt
 The package provides `volcrypt`; `cryptsetup` is wrapped into its `PATH` as a
 runtime dependency.
 
+### Nix-defined configuration
+
+Build with package-level defaults through `mkVolcrypt`. Instead of
+`volcrypt.lib.mkVolcrypt pkgs { }`, use:
+
+```nix
+volcrypt.lib.mkVolcrypt pkgs {
+  settings = {
+    crypttab_path = "/etc/crypttab";   # string; default /etc/crypttab
+    color = true;                       # bool; default true
+    target_unlock_secs = 6.0;          # number; default 6
+    worker_count = 4;                  # positive integer; default 4
+    df_units = "human";                # "human" or "bytes"; default "human"
+  };
+}
+```
+
+`volcrypt` here is the flake input. Any subset of `settings` may be given.
+Built-ins are overridden by these Nix values; per-user persisted
+`settings.json` values, explicit `--crypttab` / `--no-color`, and non-root
+`$CRYPTTAB` can still take precedence at runtime. Omit `mkVolcrypt`'s argument
+or use `packages.<system>.default` when no Nix-defined values are needed.
+
 ## Manual page
 
 Render `man/man1/volcrypt.1` from a checkout, or run `man volcrypt` when

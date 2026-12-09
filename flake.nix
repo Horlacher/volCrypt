@@ -8,15 +8,26 @@
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forSystem = f: nixpkgs.lib.genAttrs systems (system:
         let pkgs = nixpkgs.legacyPackages.${system}; in f { inherit system pkgs; });
-    in {
-      packages = forSystem ({ pkgs, ... }: {
-        default = pkgs.rustPlatform.buildRustPackage {
+
+      mkVolcrypt =
+        pkgs:
+        {
+          # Package-level defaults. Supported keys: crypttab_path, color,
+          # target_unlock_secs, worker_count, df_units. Per-user settings can
+          # override these unless the caller explicitly selects another source.
+          settings ? { },
+        }:
+        pkgs.rustPlatform.buildRustPackage {
           pname = "volcrypt";
           version = "0.1.0";
           src = self;
           cargoLock.lockFile = ./Cargo.lock;
 
           nativeBuildInputs = [ pkgs.makeWrapper ];
+
+          env = {
+            VOLCRYPT_CONFIG_JSON = builtins.toJSON settings;
+          };
 
           postInstall = ''
             wrapProgram $out/bin/volcrypt \
@@ -34,6 +45,11 @@
             mainProgram = "volcrypt";
           };
         };
+    in {
+      lib = { inherit mkVolcrypt; };
+
+      packages = forSystem ({ pkgs, ... }: {
+        default = mkVolcrypt pkgs { };
       });
 
       apps = forSystem ({ pkgs, ... }: {
