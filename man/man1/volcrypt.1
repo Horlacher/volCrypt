@@ -1,0 +1,192 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH volcrypt 1  "volcrypt 0.1.0"
+.SH NAME
+volcrypt \- Manage crypttab volumes (TUI by default, scriptable subcommands)
+.SH SYNOPSIS
+\fBvolcrypt\fR [\fB\-\-crypttab\fR] [\fB\-\-json\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
+.SH DESCRIPTION
+Manage crypttab volumes (TUI by default, scriptable subcommands)
+.SH OPTIONS
+.TP
+\fB\-\-crypttab\fR \fI<PATH>\fR
+Alternate crypttab file (also honors $CRYPTTAB when not running as root)
+.TP
+\fB\-\-json\fR
+Emit JSON (no color)
+.TP
+\fB\-\-no\-color\fR
+Disable color
+.TP
+\fB\-\-dry\-run\fR
+Preview mutating commands instead of executing them
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+volcrypt\-list(1)
+List merged crypttab + disk\-scan devices
+.TP
+volcrypt\-status(1)
+Show one volume (or all when no target is given)
+.TP
+volcrypt\-inspect(1)
+Detailed panel for one volume
+.TP
+volcrypt\-open(1)
+Unlock a crypttab mapping (or a device spec without an entry)
+.TP
+volcrypt\-close(1)
+Lock an open mapping (by mapping name, device path, or UUID=/LABEL=)
+.TP
+volcrypt\-add\-key(1)
+Verify\-then\-add a new key slot
+.TP
+volcrypt\-remove\-key(1)
+Remove a key slot (destructive)
+.TP
+volcrypt\-wipe(1)
+Erase all key slots (destructive)
+.TP
+volcrypt\-change\-key(1)
+Change a passphrase/key
+.TP
+volcrypt\-backup\-header(1)
+Back up a LUKS header
+.TP
+volcrypt\-restore\-header(1)
+Restore a LUKS header (destructive)
+.TP
+volcrypt\-crypttab(1)
+Inspect or edit crypttab entries
+.TP
+volcrypt\-label(1)
+Show or edit the LUKS2 label/subsystem
+.TP
+volcrypt\-format(1)
+Format a device as LUKS (destructive)
+.TP
+volcrypt\-benchmark(1)
+Run `cryptsetup benchmark` and show the recommendation
+.TP
+volcrypt\-completions(1)
+Generate shell completions
+.SH VERSION
+v0.1.0
+
+.SH FILES
+.TP
+.I /etc/crypttab
+Source-of-truth crypttab table. Use
+.B \-\-crypttab
+.I PATH
+to select an alternate file.
+.TP
+.I /var/backups/disk-headers
+Default directory for
+.B backup-header
+output, using
+.IR name .bak ;
+the output can be overridden with
+.B \-\-output
+.IR PATH .
+The directory is created with mode
+.BR 0700 ,
+and backups are written with mode
+.BR 0600 .
+.SH ENVIRONMENT
+.TP
+.B CRYPTTAB
+Alternate crypttab file when not running as root.
+.B \-\-crypttab
+takes precedence. When running as root, inherited
+.B CRYPTTAB
+is ignored; use
+.B \-\-crypttab
+.IR PATH .
+.TP
+.B NO_COLOR
+If set, disable color output.
+.TP
+.B PATH
+Used to find required system tools. When running as root, inherited
+.B PATH
+is replaced with verified trusted tool directories.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B non-zero
+Failure, including validation or confirmation failures, or a command failure.
+With
+.BR \-\-json ,
+errors are emitted as a JSON object with an
+.B error
+field where supported.
+.SH SAFETY
+.B \-\-dry-run
+previews mutating commands instead of executing them.
+.B format,
+.BR remove-key ,
+.B wipe,
+and
+.B restore-header
+are destructive. Check the target carefully.
+.B format
+requires
+.BR \-\-yes ;
+.B remove-key
+requires
+.BR \-\-yes ;
+removing the last usable key slot additionally requires
+.BR \-\-force .
+.B wipe
+requires
+.B \-\-confirm
+.IR TOKEN .
+.B restore-header
+requires
+.BR \-\-i-know-this-device ,
+.BR \-\-yes
+when standard input is not interactive, and a device-path read-back. Other
+operations have their own confirmation and safety checks; see the generated
+subcommand pages.
+.SH EXAMPLES
+.EX
+sudo volcrypt list
+sudo volcrypt inspect cryptroot
+sudo volcrypt \-\-dry-run close cryptroot
+sudo volcrypt add-key /dev/sda1 \-\-existing-key-file old.key \-\-new-key-file new.key
+sudo volcrypt remove-key /dev/sda1 \-\-key-file old.key \-\-key-slot 1 \-\-yes
+sudo volcrypt crypttab add data UUID=abcd none luks,discard
+sudo volcrypt format /dev/sda1 \-\-benchmark
+volcrypt completions bash
+.EE
+.SH SEE ALSO
+.BR volcrypt-list (1),
+.BR volcrypt-status (1),
+.BR volcrypt-inspect (1),
+.BR volcrypt-open (1),
+.BR volcrypt-close (1),
+.BR volcrypt-add-key (1),
+.BR volcrypt-remove-key (1),
+.BR volcrypt-wipe (1),
+.BR volcrypt-change-key (1),
+.BR volcrypt-backup-header (1),
+.BR volcrypt-restore-header (1),
+.BR volcrypt-crypttab (1),
+.BR volcrypt-label (1),
+.BR volcrypt-format (1),
+.BR volcrypt-benchmark (1),
+.BR volcrypt-completions (1),
+.BR cryptsetup (8),
+.BR crypttab (5),
+.BR lsblk (8),
+.BR dmsetup (8),
+.BR findmnt (8),
+.BR mount (8)

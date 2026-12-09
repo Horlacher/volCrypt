@@ -1,0 +1,39 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH volcrypt-remove-key 1  "remove-key "
+.SH NAME
+volcrypt\-remove\-key \- Remove a key slot (destructive)
+.SH SYNOPSIS
+\fBvolcrypt remove\-key\fR [\fB\-\-crypttab\fR] [\fB\-\-json\fR] [\fB\-\-no\-color\fR] [\fB\-\-yes\fR] [\fB\-\-dry\-run\fR] [\fB\-\-force\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fB\-\-key\-file\fR> <\fB\-\-key\-slot\fR> <\fIDEVICE\fR>
+.SH DESCRIPTION
+Remove a key slot (destructive)
+.SH OPTIONS
+.TP
+\fB\-\-crypttab\fR \fI<PATH>\fR
+Alternate crypttab file (also honors $CRYPTTAB when not running as root)
+.TP
+\fB\-\-key\-file\fR \fI<KEY_FILE>\fR
+
+.TP
+\fB\-\-json\fR
+Emit JSON (no color)
+.TP
+\fB\-\-key\-slot\fR \fI<KEY_SLOT>\fR
+
+.TP
+\fB\-\-no\-color\fR
+Disable color
+.TP
+\fB\-\-yes\fR
+
+.TP
+\fB\-\-dry\-run\fR
+Preview mutating commands instead of executing them
+.TP
+\fB\-\-force\fR
+Allow removing the last usable key slot
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIDEVICE\fR>

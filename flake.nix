@@ -21,6 +21,9 @@
           postInstall = ''
             wrapProgram $out/bin/volcrypt \
               --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.cryptsetup ]}
+
+            mkdir -p "$out/share/man/man1"
+            cp man/man1/*.1 "$out/share/man/man1/"
           '';
 
           meta = {

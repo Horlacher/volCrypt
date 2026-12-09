@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH volcrypt-inspect 1  "inspect "
+.SH NAME
+volcrypt\-inspect \- Detailed panel for one volume
+.SH SYNOPSIS
+\fBvolcrypt inspect\fR [\fB\-\-crypttab\fR] [\fB\-\-json\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fITARGET\fR>
+.SH DESCRIPTION
+Detailed panel for one volume
+.SH OPTIONS
+.TP
+\fB\-\-crypttab\fR \fI<PATH>\fR
+Alternate crypttab file (also honors $CRYPTTAB when not running as root)
+.TP
+\fB\-\-json\fR
+Emit JSON (no color)
+.TP
+\fB\-\-no\-color\fR
+Disable color
+.TP
+\fB\-\-dry\-run\fR
+Preview mutating commands instead of executing them
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fITARGET\fR>

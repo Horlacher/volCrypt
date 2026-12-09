@@ -1,0 +1,50 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH volcrypt-open 1  "open "
+.SH NAME
+volcrypt\-open \- Unlock a crypttab mapping (or a device spec without an entry)
+.SH SYNOPSIS
+\fBvolcrypt open\fR [\fB\-\-crypttab\fR] [\fB\-\-key\-file\fR] [\fB\-\-json\fR] [\fB\-\-passphrase\-stdin\fR] [\fB\-\-no\-color\fR] [\fB\-\-type\fR] [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fINAME\fR>
+.SH DESCRIPTION
+Unlock a crypttab mapping (or a device spec without an entry)
+.SH OPTIONS
+.TP
+\fB\-\-crypttab\fR \fI<PATH>\fR
+Alternate crypttab file (also honors $CRYPTTAB when not running as root)
+.TP
+\fB\-\-key\-file\fR \fI<KEY_FILE>\fR
+
+.TP
+\fB\-\-json\fR
+Emit JSON (no color)
+.TP
+\fB\-\-passphrase\-stdin\fR
+Read the passphrase from stdin instead of prompting
+.TP
+\fB\-\-no\-color\fR
+Disable color
+.TP
+\fB\-\-type\fR \fI<TYPE>\fR
+Override the detected volume type
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+luks
+.IP \(bu 2
+plain
+.IP \(bu 2
+bitlk
+.IP \(bu 2
+tcrypt
+.RE
+.TP
+\fB\-\-dry\-run\fR
+Preview mutating commands instead of executing them
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fINAME\fR>

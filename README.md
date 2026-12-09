@@ -57,6 +57,12 @@ $ sudo ./result/bin/volcrypt
 The package provides `volcrypt`; `cryptsetup` is wrapped into its `PATH` as a
 runtime dependency.
 
+## Manual page
+
+Render `man/man1/volcrypt.1` from a checkout, or run `man volcrypt` when
+installed. Generated `volcrypt-*(1)` pages cover subcommands. Regenerate with
+`cargo run --example gen-man`. The Nix package installs all manual pages.
+
 ## CLI examples
 
 ```console

@@ -1,0 +1,37 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH volcrypt-label 1  "label "
+.SH NAME
+volcrypt\-label \- Show or edit the LUKS2 label/subsystem
+.SH SYNOPSIS
+\fBvolcrypt label\fR [\fB\-\-crypttab\fR] [\fB\-\-subsystem\fR] [\fB\-\-clear\fR] [\fB\-\-json\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fITARGET\fR> [\fILABEL\fR]
+.SH DESCRIPTION
+Show or edit the LUKS2 label/subsystem
+.SH OPTIONS
+.TP
+\fB\-\-crypttab\fR \fI<PATH>\fR
+Alternate crypttab file (also honors $CRYPTTAB when not running as root)
+.TP
+\fB\-\-subsystem\fR \fI<SUBSYSTEM>\fR
+New subsystem; an empty string clears it
+.TP
+\fB\-\-clear\fR
+Clear the label (equivalent to an empty label argument)
+.TP
+\fB\-\-json\fR
+Emit JSON (no color)
+.TP
+\fB\-\-no\-color\fR
+Disable color
+.TP
+\fB\-\-dry\-run\fR
+Preview mutating commands instead of executing them
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fITARGET\fR>
+Mapping name, device path, or UUID=/LABEL= specifier
+.TP
+[\fILABEL\fR]
+New label (omit to leave it unchanged)

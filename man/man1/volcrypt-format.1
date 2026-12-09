@@ -1,0 +1,75 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH volcrypt-format 1  "format "
+.SH NAME
+volcrypt\-format \- Format a device as LUKS (destructive)
+.SH SYNOPSIS
+\fBvolcrypt format\fR [\fB\-\-crypttab\fR] [\fB\-\-luks1\fR] [\fB\-\-cipher\fR] [\fB\-\-json\fR] [\fB\-\-key\-size\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-\-label\fR] [\fB\-\-subsystem\fR] [\fB\-\-benchmark\fR] [\fB\-\-target\-seconds\fR] [\fB\-\-memory\-kib\fR] [\fB\-\-iter\-time\fR] [\fB\-\-threads\fR] [\fB\-\-iterations\fR] [\fB\-\-key\-file\fR] [\fB\-\-passphrase\-stdin\fR] [\fB\-\-create\-keyfile\fR] [\fB\-\-write\-crypttab\fR] [\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIDEVICE\fR>
+.SH DESCRIPTION
+Format a device as LUKS (destructive)
+.SH OPTIONS
+.TP
+\fB\-\-crypttab\fR \fI<PATH>\fR
+Alternate crypttab file (also honors $CRYPTTAB when not running as root)
+.TP
+\fB\-\-luks1\fR
+
+.TP
+\fB\-\-cipher\fR \fI<CIPHER>\fR
+
+.TP
+\fB\-\-json\fR
+Emit JSON (no color)
+.TP
+\fB\-\-key\-size\fR \fI<KEY_SIZE>\fR
+
+.TP
+\fB\-\-no\-color\fR
+Disable color
+.TP
+\fB\-\-dry\-run\fR
+Preview mutating commands instead of executing them
+.TP
+\fB\-\-label\fR \fI<LABEL>\fR
+LUKS2 header label
+.TP
+\fB\-\-subsystem\fR \fI<SUBSYSTEM>\fR
+LUKS2 header subsystem
+.TP
+\fB\-\-benchmark\fR
+Run `cryptsetup benchmark` and recommend PBKDF parameters
+.TP
+\fB\-\-target\-seconds\fR \fI<TARGET_SECONDS>\fR [default: 6]
+
+.TP
+\fB\-\-memory\-kib\fR \fI<MEMORY_KIB>\fR
+
+.TP
+\fB\-\-iter\-time\fR \fI<MS>\fR
+Argon2 target derivation time in milliseconds
+.TP
+\fB\-\-threads\fR \fI<THREADS>\fR
+
+.TP
+\fB\-\-iterations\fR \fI<ITERATIONS>\fR
+
+.TP
+\fB\-\-key\-file\fR \fI<KEY_FILE>\fR
+
+.TP
+\fB\-\-passphrase\-stdin\fR
+Read the volume passphrase from stdin instead of a key file
+.TP
+\fB\-\-create\-keyfile\fR \fI<CREATE_KEYFILE>\fR
+Create a random 0600 keyfile at this path and use it
+.TP
+\fB\-\-write\-crypttab\fR \fI<WRITE_CRYPTTAB>\fR
+After a successful format, add/replace this crypttab entry name
+.TP
+\fB\-\-yes\fR
+
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIDEVICE\fR>
