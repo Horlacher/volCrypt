@@ -111,12 +111,39 @@ pub fn centered_area(
         .split(vertical[1])[1]
 }
 
+const BUSY_DISK_FRAMES: &[&str] = &[
+    r"   .---.
+  /     \
+  |  |  |
+  \     /
+   `---'",
+    r"   .---.
+  /     \
+  |  /  |
+  \     /
+   `---'",
+    r"   .---.
+  /     \
+  |  -  |
+  \     /
+   `---'",
+    r"   .---.
+  /     \
+  |  \  |
+  \     /
+   `---'",
+];
+
 pub fn render_busy(frame: &mut Frame, color: bool, label: &str) {
+    render_busy_frame(frame, color, label, 0);
+}
+
+pub fn render_busy_frame(frame: &mut Frame, color: bool, label: &str, tick: usize) {
     use ratatui::layout::Alignment;
     use ratatui::text::Line;
     use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
     frame.render_widget(Clear, frame.area());
-    let area = centered_area(frame.area(), 50, 20);
+    let area = centered_area(frame.area(), 50, 30);
     let style = if color {
         Style::default().fg(Color::Yellow)
     } else {
@@ -124,16 +151,18 @@ pub fn render_busy(frame: &mut Frame, color: bool, label: &str) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .title(" Working ")
         .border_style(style);
-    let text = Paragraph::new(vec![
-        Line::from(""),
-        Line::from(sanitize_controls(label)),
-        Line::from(""),
-    ])
-    .alignment(Alignment::Center)
-    .block(block);
+    let art = BUSY_DISK_FRAMES[tick % BUSY_DISK_FRAMES.len()];
+    let mut lines = vec![Line::from("")];
+    lines.extend(art.lines().map(|line| Line::from(line.to_string())));
+    lines.push(Line::from(""));
+    lines.push(Line::from(sanitize_controls(label)));
+    lines.push(Line::from(""));
+    let text = Paragraph::new(lines)
+        .alignment(Alignment::Center)
+        .block(block);
     frame.render_widget(text, area);
     sanitize_buffer(frame.buffer_mut());
 }

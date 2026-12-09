@@ -59,9 +59,13 @@ impl ConfirmAction {
 
     /// Whether the user must type a confirmation before the action runs.
     ///
-    /// Tokenless confirmations (e.g. the unlock command preview) take no typed
-    /// input and run straight from the confirm screen's Enter key.
+    /// Tokenless confirmations take no typed input and run straight from the
+    /// confirm screen's Enter key.
     pub fn requires_token(&self) -> bool {
-        !matches!(self, ConfirmAction::RunPlan { token: None, .. })
+        match self {
+            ConfirmAction::RunPlan { token: None, .. } => false,
+            ConfirmAction::ForceClose { mapping, force } => *force || mapping == "__discard__",
+            _ => true,
+        }
     }
 }

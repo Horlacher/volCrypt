@@ -139,11 +139,15 @@ Features above pick up [luks-utils](https://codeberg.org/horlacher/luks-utils) i
 
 - Destructive operations (`remove-key`, `wipe`, `restore-header`, `format`)
   require a typed confirmation token or an explicit `--yes`.
-- Unlocking needs no confirmation token: the TUI shows the generated command
-  and runs it on Enter; the CLI requires key/passphrase authentication only.
+- Unlocking needs no confirmation token: the TUI starts unlock immediately
+  after passphrase/keyfile submission; the CLI requires key/passphrase
+  authentication only. Slow TUI actions show an animated ASCII disk.
 - Restoring a header additionally requires `--i-know-this-device` and a
   device-path read-back.
-- Locking refuses while mounts are active; use `--lazy-unmount` or `--force`.
+- Ordinary locking requires Enter rather than a typed token and refreshes the
+  table afterward; Esc cancels. Locking refuses while mounts are active; use
+  `--lazy-unmount` or `--force` (in the TUI, explicitly choose `lazy` or
+  `force`).
 - Header backups default to `/var/backups/disk-headers/` (directory `0700`, files `0600`).
 - Re-encryption, resizing and SMART disk health are deliberately out of scope.
 

@@ -4,12 +4,129 @@ use crate::testkit::{FakeFs, MockRunner};
 use crossterm::event::{KeyCode, KeyModifiers};
 
 #[test]
+fn run_animated_renders_multiple_ticks_and_restores_progress() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let rendered = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let rendered_for_hook = rendered.clone();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_tx = std::sync::Mutex::new(Some(release_tx));
+    let release_tx = std::sync::Arc::new(release_tx);
+    let release_tx_for_hook = release_tx.clone();
+
+    app.progress = Some(Box::new(move |label: &str, tick: usize| {
+        rendered_for_hook
+            .lock()
+            .unwrap()
+            .push((label.to_string(), tick));
+        if !label.is_empty() && tick == 1 {
+            if let Some(release) = release_tx_for_hook.lock().unwrap().take() {
+                release.send(()).unwrap();
+            }
+        }
+    }));
+
+    let output = app.run_animated("Working...", move || {
+        release_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+        42
+    });
+    assert_eq!(output, 42);
+    let rendered = rendered.lock().unwrap();
+    assert!(rendered.contains(&("Working...".into(), 0)));
+    assert!(rendered.contains(&("Working...".into(), 1)));
+    assert!(rendered.contains(&(String::new(), 0)));
+    assert!(app.progress.is_some(), "progress hook was not restored");
+}
+
+#[test]
+fn ordinary_lock_is_a_simple_confirmation() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let screen = app.lock_screen("cryptroot".into());
+    let Screen::Confirm {
+        text,
+        typed,
+        action,
+        ..
+    } = screen
+    else {
+        panic!("expected confirm screen");
+    };
+    assert_eq!(text, "Close cryptroot?");
+    assert!(typed.is_empty());
+    assert!(!action.requires_token());
+}
+
+#[test]
+fn ordinary_lock_refreshes_table_after_close() {
+    let runner = MockRunner::new();
+    runner.on("dmsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("info") {
+            crate::backend::CommandOutput::ok("cryptroot\n")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let screen = app
+        .confirm_force_close("cryptroot".into(), false, "")
+        .unwrap();
+    assert!(matches!(screen, Screen::Message { .. }), "{screen:?}");
+    assert!(
+        runner
+            .calls_for("cryptsetup")
+            .iter()
+            .any(|call| call.args.first().map(String::as_str) == Some("luksClose")),
+        "luksClose was not run"
+    );
+    assert!(
+        !runner.calls_for("lsblk").is_empty(),
+        "devices were not re-gathered after locking"
+    );
+}
+
+#[test]
+fn active_mount_lock_still_requires_explicit_force_or_lazy_choice() {
+    let runner = MockRunner::new();
+    runner.on_ok("findmnt", "/mnt\n");
+    runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let Screen::Confirm { action, .. } = app.lock_screen("cryptroot".into()) else {
+        panic!("expected confirm screen");
+    };
+    assert!(action.requires_token());
+    let rejected = app
+        .confirm_force_close("cryptroot".into(), true, "")
+        .unwrap();
+    assert!(matches!(rejected, Screen::Message { .. }));
+    assert!(!runner.calls_for("cryptsetup").iter().any(|call| call
+        .args
+        .first()
+        .map(String::as_str)
+        == Some("luksClose")));
+}
+
+#[test]
 fn lock_screen_formats_active_mounts_and_instruction() {
     let runner = MockRunner::new();
     runner.on_ok("findmnt", "/\n/nix\n/home\n");
     let fs = FakeFs::new();
     let ctx = Context::new(&runner, &fs);
-    let app = App::new(&ctx);
+    let mut app = App::new(&ctx);
 
     let screen = app.lock_screen("cryptroot".into());
     let Screen::Confirm { text, title, .. } = screen else {
@@ -74,6 +191,21 @@ fn destructive_classification_covers_data_loss_actions_only() {
         force: true,
     }
     .is_destructive());
+    assert!(!ConfirmAction::ForceClose {
+        mapping: "cryptroot".into(),
+        force: false,
+    }
+    .requires_token());
+    assert!(ConfirmAction::ForceClose {
+        mapping: "cryptroot".into(),
+        force: true,
+    }
+    .requires_token());
+    assert!(ConfirmAction::ForceClose {
+        mapping: "__discard__".into(),
+        force: false,
+    }
+    .requires_token());
     assert!(!ConfirmAction::RunPlan {
         title: "change".into(),
         plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
@@ -81,7 +213,7 @@ fn destructive_classification_covers_data_loss_actions_only() {
         secrets: Vec::new(),
     }
     .is_destructive());
-    // The unlock preview is tokenless: Enter runs the previewed command.
+    // Tokenless confirmations run straight from Enter.
     assert!(!ConfirmAction::RunPlan {
         title: "unlock".into(),
         plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
@@ -1262,7 +1394,7 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
 }
 
 #[test]
-fn unlock_submission_offers_a_tokenless_command_preview() {
+fn unlock_submission_runs_immediately_after_key_or_passphrase() {
     let runner = MockRunner::new();
     runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
     let fs = FakeFs::new().with_block("/dev/sda1");
@@ -1282,25 +1414,61 @@ fn unlock_submission_offers_a_tokenless_command_preview() {
         .unwrap()
         .value = "secret".into();
     let screen = app.submit_form(form).unwrap().unwrap();
-    let Screen::Confirm { text, action, .. } = screen else {
-        panic!("expected unlock confirmation: {screen:?}");
-    };
-    assert!(text.contains("cryptsetup"), "{text}");
-    assert!(!text.contains("Type 'open'"), "{text}");
-    let ConfirmAction::RunPlan { token, .. } = &action else {
-        panic!("expected a run-plan confirmation");
-    };
-    assert_eq!(token.as_deref(), None);
-    assert!(!action.requires_token());
-    assert!(!action.is_destructive());
-
-    // Tokenless: Enter runs the previewed plan; typed input is not required.
-    let Screen::Message { title, text, .. } = app.run_confirmed(action, "not-the-token").unwrap()
-    else {
-        panic!("expected unlock message");
+    let Screen::Message { title, text, .. } = screen else {
+        panic!("expected unlock message: {screen:?}");
     };
     assert_eq!(title, "unlock ok");
     assert!(text.contains("cryptsetup"), "{text}");
+    assert!(!text.contains("Press Enter to unlock"), "{text}");
+    assert!(
+        runner
+            .calls_for("cryptsetup")
+            .iter()
+            .any(|call| call.args.first().map(String::as_str) == Some("luksOpen")),
+        "unlock did not run"
+    );
+}
+
+#[test]
+fn keyfile_unlock_submission_runs_immediately_without_another_confirmation() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = tempfile::tempdir().unwrap();
+    let crypttab_path = dir.path().join("crypttab");
+    std::fs::write(&crypttab_path, "data /dev/sda1 - luks\n").unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(&crypttab_path);
+    let mut app = App::new(&ctx);
+    app.devices = vec![test_device(None)];
+
+    let Screen::Form(mut form) = app.unlock_form("data".into()) else {
+        panic!("expected unlock form");
+    };
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "source")
+        .unwrap()
+        .value = SOURCE_KEY_FILE.into();
+    sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "key file path")
+        .unwrap()
+        .value = "/tmp/unlock.key".into();
+    let screen = app.submit_form(form).unwrap().unwrap();
+    assert!(matches!(screen, Screen::Message { .. }), "{screen:?}");
+    let calls = runner.calls_for("cryptsetup");
+    let open = calls
+        .iter()
+        .find(|call| call.args.first().map(String::as_str) == Some("luksOpen"))
+        .unwrap_or_else(|| panic!("no luksOpen call: {calls:?}"));
+    assert!(
+        open.args
+            .iter()
+            .any(|arg| arg == "--key-file=/tmp/unlock.key"),
+        "{:?}",
+        open.args
+    );
 }
 
 #[test]

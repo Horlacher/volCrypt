@@ -235,8 +235,7 @@ impl<'a> App<'a> {
         action: &ConfirmAction,
         key: KeyEvent,
     ) -> Result<Option<Screen>> {
-        // Tokenless confirmations (e.g. the unlock preview) need no typed input:
-        // Enter runs the previewed command, Esc cancels.
+        // Tokenless confirmations need no typed input: Enter runs, Esc cancels.
         let tokenless = !action.requires_token();
         let mut next = None;
         match key.code {
@@ -632,11 +631,13 @@ impl<'a> App<'a> {
         Ok(None)
     }
 
-    pub(super) fn open_inspect(&self) -> Result<Option<Screen>> {
+    pub(super) fn open_inspect(&mut self) -> Result<Option<Screen>> {
         let Some(device) = self.selected_device() else {
             return Ok(None);
         };
-        match gather::inspect_target(&self.ctx, &device.key) {
+        let key = device.key.clone();
+        let ctx = self.ctx.clone();
+        match self.run_animated("Inspecting...", move || gather::inspect_target(&ctx, &key)) {
             Ok(report) => Ok(Some(Screen::Inspect {
                 report: Box::new(report),
                 scroll: 0,
@@ -711,11 +712,8 @@ impl<'a> App<'a> {
             Ok(plan) => plan,
             Err(err) => return Ok(Some(self.message("unlock failed", err.to_string()))),
         };
-        let output = self.blocking("Unlocking...", |app| {
-            let output = plan.run(app.ctx.runner);
-            app.refresh();
-            output
-        });
+        let output = self.run_plan("Unlocking...", &plan);
+        self.refresh();
         Ok(Some(self.message(
             if output.success {
                 "unlock ok"
@@ -755,8 +753,12 @@ impl<'a> App<'a> {
         Screen::Form(form)
     }
 
-    pub(super) fn lock_screen(&self, mapping: String) -> Screen {
-        let mounts = mapping_mounts(self.ctx.runner, &mapping);
+    pub(super) fn lock_screen(&mut self, mapping: String) -> Screen {
+        let runner = self.ctx.runner;
+        let mapping_for_mounts = mapping.clone();
+        let mounts = self.run_animated("Checking mounts...", move || {
+            mapping_mounts(runner, &mapping_for_mounts)
+        });
         let force = !mounts.is_empty();
         let text = if force {
             format!(
@@ -764,7 +766,7 @@ impl<'a> App<'a> {
                 mounts.join(", ")
             )
         } else {
-            format!("Close {mapping}?\nType 'close' to confirm.")
+            format!("Close {mapping}?")
         };
         Screen::Confirm {
             title: format!("Lock {mapping}"),
@@ -774,8 +776,18 @@ impl<'a> App<'a> {
         }
     }
 
-    pub(super) fn run_steps_screen(&self, title: &str, steps: &[PlanStep]) -> Screen {
-        match actions::run_steps(self.ctx.runner, steps) {
+    pub(super) fn run_steps_screen(&mut self, title: &str, steps: &[PlanStep]) -> Screen {
+        let runner = self.ctx.runner;
+        let progress_label = match title {
+            "close" => "Locking...".into(),
+            "add key" => "Adding key...".into(),
+            _ => format!("{title}..."),
+        };
+        let result = self.run_animated(progress_label.as_str(), move || {
+            actions::run_steps(runner, steps)
+        });
+        self.refresh();
+        match result {
             Ok(results) => {
                 let text = results
                     .iter()
@@ -799,8 +811,12 @@ impl<'a> App<'a> {
         }
     }
 
-    pub(super) fn keys_screen(&self, device: String) -> Screen {
-        let header = match gather::inspect_target(&self.ctx, &device) {
+    pub(super) fn keys_screen(&mut self, device: String) -> Screen {
+        let ctx = self.ctx.clone();
+        let device_for_probe = device.clone();
+        let header = match self.run_animated("Reading keys...", move || {
+            gather::inspect_target(&ctx, &device_for_probe)
+        }) {
             Ok(report) => report.device.header.header().cloned(),
             Err(err) => return self.message("key probe failed", err.to_string()),
         };
@@ -1103,20 +1119,31 @@ impl<'a> App<'a> {
         }))
     }
 
-    pub(super) fn format_screen(&self) -> Result<Option<Screen>> {
-        let partitions = format_partitions(self.ctx.runner, self.ctx.fs);
+    pub(super) fn format_screen(&mut self) -> Result<Option<Screen>> {
+        let runner = self.ctx.runner;
+        let fs = self.ctx.fs;
+        let partitions = self.run_animated("Scanning partitions...", move || {
+            format_partitions(runner, fs)
+        });
         let selected = 0;
         let version = LuksVersion::Luks2;
         let options =
             FormatOptions::defaults(partitions.first().cloned().unwrap_or_default(), version);
-        let warning = partitions.first().and_then(|device| {
-            crate::backend::lsblk::fs_identity(self.ctx.runner, device).map(|fs| {
-                format!(
-                    "{device} looks used ({}) - formatting destroys it",
-                    fs.fstype
-                )
-            })
-        });
+        let warning = match partitions.first().cloned() {
+            Some(device) => {
+                let identity_device = device.clone();
+                self.run_animated("Inspecting partition...", move || {
+                    crate::backend::lsblk::fs_identity(runner, &identity_device)
+                })
+                .map(|fs| {
+                    format!(
+                        "{device} looks used ({}) - formatting destroys it",
+                        fs.fstype
+                    )
+                })
+            }
+            None => None,
+        };
         Ok(Some(Screen::Format(FormatState {
             partitions,
             selected,
@@ -1239,7 +1266,10 @@ impl<'a> App<'a> {
                 }
             }
             KeyCode::Char('b') => {
-                let out = self.ctx.runner.run("cryptsetup", &["benchmark"]);
+                let runner = self.ctx.runner;
+                let out = self.run_animated("Benchmarking...", move || {
+                    runner.run("cryptsetup", &["benchmark"])
+                });
                 if out.success {
                     let bench = benchmark::parse(&out.stdout);
                     let rec = match state.version {
@@ -1291,16 +1321,24 @@ impl<'a> App<'a> {
         Ok(None)
     }
 
-    pub(super) fn sync_format_device(&self, state: &mut FormatState) {
-        if let Some(device) = state.partitions.get(state.selected) {
-            state.options.device = device.clone();
-            state.warning = crate::backend::lsblk::fs_identity(self.ctx.runner, device).map(|fs| {
+    pub(super) fn sync_format_device(&mut self, state: &mut FormatState) {
+        let device = match state.partitions.get(state.selected).cloned() {
+            Some(device) => device,
+            None => return,
+        };
+        state.options.device = device.clone();
+        let runner = self.ctx.runner;
+        let identity_device = device.clone();
+        state.warning = self
+            .run_animated("Inspecting partition...", move || {
+                crate::backend::lsblk::fs_identity(runner, &identity_device)
+            })
+            .map(|fs| {
                 format!(
                     "{device} looks used ({}) - formatting destroys it",
                     fs.fstype
                 )
             });
-        }
     }
 
     pub(super) fn sync_format_options(&self, state: &mut FormatState) {
@@ -1486,17 +1524,13 @@ impl<'a> App<'a> {
                 actions::plan_manual_open(&self.ctx, &target, None, Some(&passphrase))?
             }
         };
-        Ok(Some(Screen::Confirm {
-            title: "Unlock".into(),
-            text: format!("{}\nPress Enter to unlock.", plan.shell_line()),
-            typed: String::new(),
-            action: ConfirmAction::RunPlan {
-                title: "unlock".into(),
-                plan,
-                token: None,
-                secrets: Vec::new(),
-            },
-        }))
+        Ok(Some(self.confirm_run_plan(
+            "unlock".into(),
+            plan,
+            None,
+            Vec::new(),
+            "",
+        )?))
     }
 
     pub(super) fn submit_add_key(&mut self, form: Form, device: String) -> Result<Option<Screen>> {
@@ -1795,7 +1829,12 @@ impl<'a> App<'a> {
         let output = PathBuf::from(form.value(0));
         actions::prepare_header_dir(&output)?;
         let plan = actions::header_backup_plan(&device, &output);
-        let result = actions::run_header_backup(self.ctx.runner, &device, &output)?;
+        let runner = self.ctx.runner;
+        let device_for_run = device.clone();
+        let output_path = output.clone();
+        let result = self.run_animated("Backing up header...", move || {
+            actions::run_header_backup(runner, &device_for_run, &output_path)
+        })?;
         self.after_command("backup header", &plan.shell_line(), &result)
     }
 
@@ -2265,18 +2304,15 @@ impl<'a> App<'a> {
                     });
                 }
             }
-        } else if typed == "close" {
-            (false, false)
         } else {
-            return Ok(Screen::Message {
-                title: "not closed".into(),
-                text: "confirmation text did not match".into(),
-                next: Some(Box::new(Screen::Main)),
-            });
+            (false, false)
         };
         match actions::plan_close(&self.ctx, &mapping, force_close, lazy) {
             Ok((steps, _)) => Ok(self.run_steps_screen("close", &steps)),
-            Err(err) => Ok(self.message("lock failed", err.to_string())),
+            Err(err) => {
+                self.refresh();
+                Ok(self.message("lock failed", err.to_string()))
+            }
         }
     }
 
@@ -2285,7 +2321,7 @@ impl<'a> App<'a> {
             return Ok(self.message("not wiped", "confirmation text did not match"));
         }
         let plan = actions::wipe_plan(&device);
-        let output = plan.run(self.ctx.runner);
+        let output = self.run_plan("Wiping keys...", &plan);
         self.refresh();
         Ok(self.message(
             if output.success {
@@ -2307,7 +2343,7 @@ impl<'a> App<'a> {
             return Ok(self.message("not restored", "confirmation text did not match"));
         }
         let plan = actions::header_restore_plan(&device, &input);
-        let output = plan.run(self.ctx.runner);
+        let output = self.run_plan("Restoring header...", &plan);
         self.refresh();
         Ok(self.message(
             if output.success {
@@ -2336,7 +2372,14 @@ impl<'a> App<'a> {
                 ));
             }
         }
-        let output = plan.run(self.ctx.runner);
+        let progress_label = match title.as_str() {
+            "unlock" => "Unlocking...".into(),
+            "remove key" => "Removing key...".into(),
+            "test key" => "Testing key...".into(),
+            "edit keyslot" => "Editing keyslot...".into(),
+            _ => format!("{title}..."),
+        };
+        let output = self.run_plan(progress_label.as_str(), &plan);
         self.refresh();
         Ok(self.message(
             if output.success {
@@ -2377,7 +2420,7 @@ impl<'a> App<'a> {
 
         let steps = actions::add_key_steps(&keyslot_device, &existing_key, &keyfile, None);
         for step in steps {
-            let output = step.plan.run(self.ctx.runner);
+            let output = self.run_plan("Creating keyfile + key slot...", &step.plan);
             if !output.success {
                 let rendered = command_message_text(&step.plan.shell_line(), &output);
                 return Ok(self.message(
@@ -2432,7 +2475,7 @@ impl<'a> App<'a> {
             return Ok(self.message("not mounted", "confirmation text did not match"));
         }
         let plan = actions::mount_plan(&target);
-        let output = plan.run(self.ctx.runner);
+        let output = self.run_plan("Mounting...", &plan);
         self.refresh();
         Ok(self.message(
             if output.success {
@@ -2453,7 +2496,7 @@ impl<'a> App<'a> {
         if typed.trim() != "label" {
             return Ok(self.message("label change cancelled", "confirmation text did not match"));
         }
-        let output = plan.run(self.ctx.runner);
+        let output = self.run_plan("Editing label...", &plan);
         if !output.success {
             let mut form = *form;
             form.error = Some(if output.stderr.trim().is_empty() {
@@ -2486,7 +2529,7 @@ impl<'a> App<'a> {
             }
         }
         let plan = actions::format_plan(&options);
-        let output = plan.run(self.ctx.runner);
+        let output = self.run_plan("Formatting...", &plan);
         self.refresh();
         if !output.success {
             return Ok(self.message(

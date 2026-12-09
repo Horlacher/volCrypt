@@ -1246,6 +1246,54 @@ fn existing_source_explains_key_slot_authorization() {
 }
 
 #[test]
+fn ordinary_lock_confirmation_has_no_typed_token() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Confirm {
+        title: "Lock cryptroot".into(),
+        text: "Close cryptroot?".into(),
+        typed: String::new(),
+        action: volcrypt::app::ConfirmAction::ForceClose {
+            mapping: "cryptroot".into(),
+            force: false,
+        },
+    };
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(!text.contains("confirm: "), "{text}");
+    assert!(!text.contains("Type 'close'"), "{text}");
+    assert!(text.contains("Enter to confirm"), "{text}");
+}
+
+#[test]
+fn busy_dialog_cycles_ascii_disk_frames() {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render_busy_frame(frame, false, "Working...", 0))
+        .unwrap();
+    let first = render_to_text(&terminal);
+    terminal
+        .draw(|frame| volcrypt::render::render_busy_frame(frame, false, "Working...", 1))
+        .unwrap();
+    let second = render_to_text(&terminal);
+    terminal
+        .draw(|frame| volcrypt::render::render_busy_frame(frame, false, "Working...", 2))
+        .unwrap();
+    let third = render_to_text(&terminal);
+
+    assert_ne!(first, second);
+    assert_ne!(second, third);
+    assert!(second.contains("|  /  |"), "{second}");
+    assert!(third.contains("|  -  |"), "{third}");
+}
+
+#[test]
 fn confirm_dialog_preserves_multiline_message() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

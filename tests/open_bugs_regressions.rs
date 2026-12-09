@@ -274,7 +274,7 @@ fn bug25_tokenless_confirm_renders_no_typed_input() {
     let plan = CommandPlan::new("cryptsetup", vec!["luksOpen".into()]);
     let text = render_screen(Screen::Confirm {
         title: "Unlock".into(),
-        text: "cryptsetup luksOpen /dev/sda1 data\nPress Enter to unlock.".into(),
+        text: "cryptsetup luksOpen /dev/sda1 data".into(),
         typed: "not-read".into(),
         action: ConfirmAction::RunPlan {
             title: "unlock".into(),

@@ -166,45 +166,42 @@ fn unlock_flow_uses_only_the_selected_source() {
     choose_next(&mut app);
     tab(&mut app);
     type_text(&mut app, "/tmp/unlock.key");
+    runner.clear_calls();
     enter(&mut app);
 
-    let (_, plan, _, secrets) = run_plan(&app);
-    assert!(secrets.is_empty());
+    let calls = runner.calls_for("cryptsetup");
+    let open = calls
+        .iter()
+        .find(|call| call.args.first().map(String::as_str) == Some("luksOpen"))
+        .unwrap_or_else(|| panic!("no luksOpen call: {calls:?}"));
     assert!(
-        plan.args
+        open.args
             .iter()
             .any(|arg| arg == "--key-file=/tmp/unlock.key"),
         "{:?}",
-        plan.args
+        open.args
     );
-    assert_eq!(plan.stdin, None, "stale passphrase leaked into the plan");
+    assert_eq!(open.stdin, None, "stale passphrase leaked into the plan");
 
     press(&mut app, KeyCode::Esc);
-    backtab(&mut app);
-    press(&mut app, KeyCode::Left);
+    press(&mut app, KeyCode::Char('O'));
     tab(&mut app);
     type_text(&mut app, "fresh-pass");
-    enter(&mut app);
-
-    let (_, plan, _, _) = run_plan(&app);
-    assert_eq!(plan.stdin.as_deref(), Some(b"fresh-pass".as_slice()));
-    assert!(plan.args.iter().any(|arg| arg == "--key-file=-"));
-    assert!(
-        !plan.args.iter().any(|arg| arg.contains("/tmp/unlock.key")),
-        "stale key file leaked into the plan: {:?}",
-        plan.args
-    );
-
     runner.clear_calls();
-    // Tokenless unlock confirm: Enter runs the previewed plan, no token to type.
     enter(&mut app);
+
     let calls = runner.calls_for("cryptsetup");
     let open = calls
         .iter()
         .find(|call| call.args.first().map(String::as_str) == Some("luksOpen"))
         .unwrap_or_else(|| panic!("no luksOpen call: {calls:?}"));
     assert_eq!(open.stdin.as_deref(), Some(b"fresh-pass".as_slice()));
-    assert!(!open.args.iter().any(|arg| arg.contains("/tmp/unlock.key")));
+    assert!(open.args.iter().any(|arg| arg == "--key-file=-"));
+    assert!(
+        !open.args.iter().any(|arg| arg.contains("/tmp/unlock.key")),
+        "stale key file leaked into the plan: {:?}",
+        open.args
+    );
 }
 
 #[test]

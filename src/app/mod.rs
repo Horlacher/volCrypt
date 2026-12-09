@@ -47,13 +47,13 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
     }
     let progress_terminal = guard.terminal.clone();
     let progress_color = app.settings.color;
-    app.progress = Some(Box::new(move |label: &str| {
+    app.progress = Some(Box::new(move |label: &str, tick: usize| {
         if label.is_empty() {
             return;
         }
         let _ = progress_terminal
             .borrow_mut()
-            .draw(|frame| crate::render::render_busy(frame, progress_color, label));
+            .draw(|frame| crate::render::render_busy_frame(frame, progress_color, label, tick));
     }));
     app.refresh();
     maybe_show_unprivileged_empty_warning(&mut app, current_user_is_root());
@@ -318,7 +318,7 @@ impl ActionItem {
     }
 }
 
-type ProgressHook = Box<dyn FnMut(&str)>;
+type ProgressHook = Box<dyn FnMut(&str, usize)>;
 
 pub struct App<'a> {
     pub ctx: Context<'a>,
@@ -436,40 +436,88 @@ impl<'a> App<'a> {
         }
     }
 
-    fn blocking<T>(&mut self, label: &str, op: impl FnOnce(&mut Self) -> T) -> T {
-        if let Some(mut hook) = self.progress.take() {
-            hook(label);
-            self.progress = Some(hook);
-        }
-        let out = op(self);
-        if let Some(mut hook) = self.progress.take() {
-            hook("");
-            self.progress = Some(hook);
-        }
-        out
+    pub(crate) fn run_animated<T: Send>(
+        &mut self,
+        label: &str,
+        work: impl FnOnce() -> T + Send,
+    ) -> T {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let frame_interval = std::time::Duration::from_millis(90);
+
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                let output = work();
+                let _ = sender.send(output);
+            });
+            let mut tick = 0;
+
+            if let Some(hook) = self.progress.as_mut() {
+                hook(label, tick);
+            }
+
+            let output = loop {
+                match receiver.recv_timeout(frame_interval) {
+                    Ok(output) => break output,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        tick = tick.saturating_add(1);
+                        if let Some(hook) = self.progress.as_mut() {
+                            hook(label, tick);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        if let Some(hook) = self.progress.as_mut() {
+                            hook("", 0);
+                        }
+                        match worker.join() {
+                            Ok(()) => panic!("worker exited without producing output"),
+                            Err(payload) => std::panic::resume_unwind(payload),
+                        }
+                    }
+                }
+            };
+
+            match worker.join() {
+                Ok(()) => {}
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+            if let Some(hook) = self.progress.as_mut() {
+                hook("", 0);
+            }
+            output
+        })
+    }
+
+    fn run_plan(
+        &mut self,
+        label: &str,
+        plan: &crate::actions::CommandPlan,
+    ) -> crate::backend::CommandOutput {
+        let runner = self.ctx.runner;
+        self.run_animated(label, move || plan.run(runner))
     }
 
     pub fn refresh(&mut self) {
-        self.blocking(
-            "Refreshing devices...",
-            |app| match gather::gather_devices(&app.ctx) {
-                Ok(devices) => {
-                    app.devices = devices;
-                    app.clamp_selection();
+        let ctx = self.ctx.clone();
+        let result = self.run_animated("Refreshing devices...", move || {
+            gather::gather_devices(&ctx)
+        });
+        match result {
+            Ok(devices) => {
+                self.devices = devices;
+                self.clamp_selection();
+            }
+            Err(err) => {
+                self.devices.clear();
+                self.clamp_selection();
+                if matches!(self.screen, Screen::Main) {
+                    self.screen = Screen::Message {
+                        title: "refresh failed".into(),
+                        text: err.to_string(),
+                        next: Some(Box::new(Screen::Main)),
+                    };
                 }
-                Err(err) => {
-                    app.devices.clear();
-                    app.clamp_selection();
-                    if matches!(app.screen, Screen::Main) {
-                        app.screen = Screen::Message {
-                            title: "refresh failed".into(),
-                            text: err.to_string(),
-                            next: Some(Box::new(Screen::Main)),
-                        };
-                    }
-                }
-            },
-        );
+            }
+        }
     }
 
     fn clamp_selection(&mut self) {
