@@ -893,9 +893,8 @@ fn quick_unlock_then_upper_u_opens_the_dialog() {
             ActionItem::Inspect,
             ActionItem::Unlock,
             ActionItem::UnlockDialog,
-            ActionItem::RestoreHeader,
             ActionItem::EditCrypttab,
-            ActionItem::Wipe,
+            ActionItem::RestoreHeader,
         ]
     );
 
@@ -987,7 +986,6 @@ fn luks_only_actions_are_gated_by_volume_format() {
     app.devices = vec![test_device(Some(entry))];
     let items = app.action_items();
     assert!(items.contains(&ActionItem::RestoreHeader), "{items:?}");
-    assert!(items.contains(&ActionItem::Wipe), "{items:?}");
 }
 
 #[test]

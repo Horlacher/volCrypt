@@ -776,7 +776,31 @@ fn actions_menu_is_context_sensitive() {
         !text.contains("Settings"),
         "settings is a global action, not a device action"
     );
-    assert_eq!(app.action_items().last(), Some(&ActionItem::Wipe));
+    assert_eq!(app.action_items().last(), Some(&ActionItem::RestoreHeader));
+}
+
+#[test]
+fn actions_menu_order_keeps_related_volume_actions_together() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+
+    assert_eq!(
+        app.action_items(),
+        vec![
+            ActionItem::Inspect,
+            ActionItem::Lock,
+            ActionItem::EditLabel,
+            ActionItem::Keys,
+            ActionItem::EditCrypttab,
+            ActionItem::BackupHeader,
+            ActionItem::RestoreHeader,
+        ]
+    );
+    assert!(!app.action_items().contains(&ActionItem::Wipe));
 }
 
 #[test]
@@ -795,19 +819,19 @@ fn destructive_actions_are_marked_even_without_color() {
         .unwrap();
     let text = render_to_text(&terminal);
     let buffer = terminal.backend().buffer();
-    for needle in ["Restore header (destructive)", "Wipe keys (destructive)"] {
-        let (row, line) = text
-            .lines()
-            .enumerate()
-            .find(|(_, line)| line.contains(needle))
-            .unwrap_or_else(|| panic!("missing {needle}:\n{text}"));
-        let column = line.find(needle).unwrap();
-        assert_eq!(
-            buffer.cell((column as u16, row as u16)).unwrap().fg,
-            Color::Red,
-            "{needle} is not red:\n{text}"
-        );
-    }
+    let needle = "Restore header (destructive)";
+    let (row, line) = text
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains(needle))
+        .unwrap_or_else(|| panic!("missing {needle}:\n{text}"));
+    let column = line.find(needle).unwrap();
+    assert_eq!(
+        buffer.cell((column as u16, row as u16)).unwrap().fg,
+        Color::Red,
+        "{needle} is not red:\n{text}"
+    );
+    assert!(!text.contains("Wipe keys (destructive)"), "{text}");
 
     app.settings.color = false;
     terminal
@@ -815,7 +839,7 @@ fn destructive_actions_are_marked_even_without_color() {
         .unwrap();
     let text = render_to_text(&terminal);
     assert!(text.contains("Restore header (destructive)"), "{text}");
-    assert!(text.contains("Wipe keys (destructive)"), "{text}");
+    assert!(!text.contains("Wipe keys (destructive)"), "{text}");
 }
 
 #[test]

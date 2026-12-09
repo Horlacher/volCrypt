@@ -630,20 +630,22 @@ impl<'a> App<'a> {
             items.push(ActionItem::Lock);
         }
         if luks {
-            if header_valid {
-                // Key changes live in the keys screen; `p` stays as a shortcut.
-                items.extend([ActionItem::Keys, ActionItem::BackupHeader]);
-            }
             if device.editable_labels() {
                 items.push(ActionItem::EditLabel);
             }
-            // Restore and wipe stay available for a damaged header: they are
-            // the recovery path when the header cannot be read.
-            items.push(ActionItem::RestoreHeader);
+            if header_valid {
+                // Key changes live in the keys screen; `p` stays as a shortcut.
+                items.push(ActionItem::Keys);
+            }
         }
         items.push(ActionItem::EditCrypttab);
         if luks {
-            items.push(ActionItem::Wipe);
+            if header_valid {
+                items.push(ActionItem::BackupHeader);
+            }
+            // Restore stays available for a damaged header: it is the
+            // recovery path when the header cannot be read.
+            items.push(ActionItem::RestoreHeader);
         }
         items
     }
