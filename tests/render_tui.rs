@@ -727,6 +727,7 @@ fn secret_form_fields_are_masked() {
             secret: true,
             choices: None,
             browse: volcrypt::picker::Browse::None,
+            placeholder: None,
         }],
         focus: 0,
         purpose: FormPurpose::Unlock {
@@ -749,6 +750,43 @@ fn secret_form_fields_are_masked() {
         "single-field form shows field hint:\n{text}"
     );
     assert!(text.contains("Enter submit"), "{text}");
+}
+
+#[test]
+fn form_placeholders_show_only_for_unfocused_empty_fields() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Form(Form {
+        title: "Edit label".into(),
+        fields: vec![
+            FormField::text("label", "").with_placeholder("(no label)"),
+            FormField::text("notes", "").with_placeholder("(no notes)"),
+        ],
+        focus: 0,
+        purpose: FormPurpose::EditLabel {
+            device: "cryptroot".into(),
+        },
+        error: None,
+        note: None,
+        cursor: 0,
+        picker: None,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(
+        !text.contains("(no label)"),
+        "focused field hides its placeholder:\n{text}"
+    );
+    assert!(
+        text.contains("(no notes)"),
+        "unfocused empty field shows its placeholder:\n{text}"
+    );
 }
 
 #[test]
@@ -978,6 +1016,7 @@ fn smaller_dialog_does_not_keep_old_dialog_text() {
                 secret: false,
                 choices: None,
                 browse: volcrypt::picker::Browse::None,
+                placeholder: None,
             })
             .collect(),
         focus: 0,

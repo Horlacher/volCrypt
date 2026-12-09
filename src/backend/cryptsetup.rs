@@ -72,7 +72,7 @@ pub fn config_label(runner: &dyn CommandRunner, device: &str) -> Option<String> 
         return None;
     }
     let label = out.stdout.trim();
-    if label.is_empty() {
+    if label.is_empty() || is_unset_placeholder(label) {
         None
     } else {
         Some(label.to_string())
@@ -90,7 +90,7 @@ pub fn config_subsystem(runner: &dyn CommandRunner, device: &str) -> Option<Stri
         return None;
     }
     let subsystem = out.stdout.trim();
-    if subsystem.is_empty() {
+    if subsystem.is_empty() || is_unset_placeholder(subsystem) {
         None
     } else {
         Some(subsystem.to_string())
@@ -253,7 +253,7 @@ fn field_is_yes(text: &str, key: &str) -> bool {
 pub fn parse_luks_dump(text: &str) -> Option<LuksHeader> {
     let version: u8 = get_field(text, "Version")?.trim().parse().ok()?;
     let uuid = get_field(text, "UUID").unwrap_or_default();
-    let label = get_field(text, "Label");
+    let label = get_optional_field(text, "Label");
     let mut header = LuksHeader {
         version,
         uuid,
@@ -323,7 +323,7 @@ fn parse_luks1(text: &str, header: &mut LuksHeader) {
 }
 
 fn parse_luks2(text: &str, header: &mut LuksHeader) {
-    header.subsystem = get_field(text, "Subsystem");
+    header.subsystem = get_optional_field(text, "Subsystem");
     header.cipher = get_field(text, "Cipher").or_else(|| get_field(text, "cipher"));
     header.key_size = get_field(text, "Cipher key").or_else(|| get_field(text, "Key"));
     let pbkdf = get_field(text, "PBKDF");
@@ -423,6 +423,16 @@ pub fn get_field(text: &str, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// First `key: value` line, treating cryptsetup's `(no ...)` placeholders as unset.
+fn get_optional_field(text: &str, key: &str) -> Option<String> {
+    get_field(text, key).filter(|value| !is_unset_placeholder(value))
+}
+
+/// cryptsetup prints `(no label)` / `(no subsystem)` when a LUKS2 field is unset.
+fn is_unset_placeholder(value: &str) -> bool {
+    value == "(none)" || (value.starts_with("(no ") && value.ends_with(')'))
 }
 
 /// Parsed `cryptsetup status <mapper>` output.

@@ -136,7 +136,7 @@ for chroots and tests.
 | `K` | key slots |
 | `p` | change passphrase |
 | `b` | header backup |
-| `L` | edit LUKS2 label/subsystem |
+| `L` | edit LUKS2 label |
 | `c` | crypttab editor |
 | `f` | format wizard |
 | `/` | filter |

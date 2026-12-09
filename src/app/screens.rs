@@ -897,21 +897,24 @@ impl<'a> App<'a> {
                 )
             })
             .unwrap_or_default();
+        let subsystem = if subsystem.is_empty() {
+            "(no subsystem)".to_string()
+        } else {
+            subsystem
+        };
         Screen::Form(
             Form::new(
                 format!("Edit label of {device}"),
                 FormPurpose::EditLabel {
                     device: device.clone(),
                 },
-                vec![
-                    FormField::text("label", label),
-                    FormField::text("subsystem", subsystem),
-                ],
+                vec![FormField::text("label", label).with_placeholder("(no label)")],
             )
-            .with_note(
-                "Empty fields clear the value. Changing a label can break crypttab/fstab \
-                 LABEL= references, initramfs and /dev/disk/by-label symlinks.",
-            ),
+            .with_note(format!(
+                "Subsystem: {subsystem} (read-only, set by tooling).\n\
+                 An empty field clears the label. Changing a label can break crypttab/fstab \
+                 LABEL= references, initramfs and /dev/disk/by-label symlinks."
+            )),
         )
     }
 
@@ -1207,29 +1210,24 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('L') => {
                 if state.version != LuksVersion::Luks2 {
-                    state.error = Some("label/subsystem are only supported on LUKS2".into());
+                    state.error = Some("label is only supported on LUKS2".into());
                 } else {
                     state.error = None;
                     return Ok(Some(Screen::Form(
                         Form::new(
-                            "LUKS2 label/subsystem",
+                            "LUKS2 label",
                             FormPurpose::FormatLabels {
                                 state: Box::new(state.clone()),
                             },
-                            vec![
-                                FormField::text(
-                                    "label",
-                                    state.options.label.clone().unwrap_or_default(),
-                                ),
-                                FormField::text(
-                                    "subsystem",
-                                    state.options.subsystem.clone().unwrap_or_default(),
-                                ),
-                            ],
+                            vec![FormField::text(
+                                "label",
+                                state.options.label.clone().unwrap_or_default(),
+                            )
+                            .with_placeholder("(no label)")],
                         )
                         .with_note(
-                            "Both fields are optional and limited to 48 bytes. \
-                             Empty fields leave the header value unset.",
+                            "The label is optional and limited to 48 bytes. \
+                             An empty field leaves the header label unset.",
                         ),
                     )));
                 }
@@ -1967,14 +1965,11 @@ impl<'a> App<'a> {
         device: String,
     ) -> Result<Option<Screen>> {
         let label = form.value_by_label("label").to_string();
-        let subsystem = form.value_by_label("subsystem").to_string();
-        for (kind, value) in [("label", label.as_str()), ("subsystem", subsystem.as_str())] {
-            if let Err(err) = actions::validate_label_value(kind, value) {
-                return Ok(Some(Screen::Form(Form {
-                    error: Some(err),
-                    ..form
-                })));
-            }
+        if let Err(err) = actions::validate_label_value("label", &label) {
+            return Ok(Some(Screen::Form(Form {
+                error: Some(err),
+                ..form
+            })));
         }
         let Some(row) = self.devices.iter().find(|row| row.key == device) else {
             return Ok(Some(Screen::Form(Form {
@@ -1989,14 +1984,11 @@ impl<'a> App<'a> {
             })));
         };
         let current_label = row.luks_label().unwrap_or("").to_string();
-        let current_subsystem = row.luks_subsystem().unwrap_or("").to_string();
-        let change = actions::LabelChange::new(
-            (label != current_label).then_some(label.as_str()),
-            (subsystem != current_subsystem).then_some(subsystem.as_str()),
-        );
+        let change =
+            actions::LabelChange::new((label != current_label).then_some(label.as_str()), None);
         if change.is_empty() {
             return Ok(Some(Screen::Form(Form {
-                error: Some("label and subsystem are unchanged".into()),
+                error: Some("label is unchanged".into()),
                 ..form
             })));
         }
@@ -2015,13 +2007,6 @@ impl<'a> App<'a> {
                 "label: {} -> {}\n",
                 metadata_display(&current_label),
                 metadata_display(&label)
-            ));
-        }
-        if change.subsystem.is_some() {
-            text.push_str(&format!(
-                "subsystem: {} -> {}\n",
-                metadata_display(&current_subsystem),
-                metadata_display(&subsystem)
             ));
         }
         let references = actions::label_references(&self.ctx, &current_label);
@@ -2264,18 +2249,14 @@ impl<'a> App<'a> {
             })));
         }
         let label = form.value_by_label("label").to_string();
-        let subsystem = form.value_by_label("subsystem").to_string();
-        for (kind, value) in [("label", label.as_str()), ("subsystem", subsystem.as_str())] {
-            if let Err(err) = actions::validate_label_value(kind, value) {
-                return Ok(Some(Screen::Form(Form {
-                    error: Some(err),
-                    ..form
-                })));
-            }
+        if let Err(err) = actions::validate_label_value("label", &label) {
+            return Ok(Some(Screen::Form(Form {
+                error: Some(err),
+                ..form
+            })));
         }
         let mut state = *state;
         state.options.label = (!label.is_empty()).then_some(label);
-        state.options.subsystem = (!subsystem.is_empty()).then_some(subsystem);
         Ok(Some(Screen::Format(state)))
     }
 

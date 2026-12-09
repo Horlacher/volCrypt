@@ -304,7 +304,7 @@ impl ActionItem {
             ActionItem::Keys => "Manage keys",
             ActionItem::ChangePassphrase => "Change passphrase",
             ActionItem::BackupHeader => "Backup header",
-            ActionItem::EditLabel => "Edit label/subsystem",
+            ActionItem::EditLabel => "Edit label",
             ActionItem::RestoreHeader => "Restore header (destructive)",
             ActionItem::Wipe => "Wipe keys (destructive)",
             ActionItem::EditCrypttab => "Crypttab entry",

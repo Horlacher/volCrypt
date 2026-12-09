@@ -1768,7 +1768,12 @@ fn edit_label_form_prefills_and_rejects_too_long_values() {
         panic!("expected form");
     };
     assert_eq!(form.value_by_label("label"), "old");
-    assert_eq!(form.value_by_label("subsystem"), "crypt");
+    assert_eq!(form.fields.len(), 1);
+    assert!(
+        form.note.as_deref().unwrap_or("").contains("Subsystem: crypt"),
+        "{:?}",
+        form.note
+    );
 
     form.fields
         .iter_mut()
@@ -1783,6 +1788,35 @@ fn edit_label_form_prefills_and_rejects_too_long_values() {
         form.error.as_deref().unwrap_or("").contains("48"),
         "{:?}",
         form.error
+    );
+}
+
+#[test]
+fn edit_label_form_leaves_unset_value_empty_with_placeholder() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.header = HeaderProbe::Valid(luks_header(2, None, None));
+    device.format = crate::model::VolumeFormat::Luks2;
+    app.devices = vec![device];
+
+    let Screen::Form(form) = app.edit_label_form("data".into()) else {
+        panic!("expected form");
+    };
+    let label = form
+        .fields
+        .iter()
+        .find(|field| field.label == "label")
+        .unwrap();
+    assert_eq!(label.value, "");
+    assert_eq!(label.placeholder.as_deref(), Some("(no label)"));
+    assert_eq!(form.fields.len(), 1);
+    assert!(
+        form.note.as_deref().unwrap_or("").contains("(no subsystem)"),
+        "{:?}",
+        form.note
     );
 }
 

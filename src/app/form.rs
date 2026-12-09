@@ -15,6 +15,8 @@ pub struct FormField {
     pub choices: Option<Vec<String>>,
     /// When set, the field value can be picked with the built-in file browser.
     pub browse: Browse,
+    /// Hint shown in place of an empty value while the field is unfocused.
+    pub placeholder: Option<String>,
 }
 
 impl std::fmt::Debug for FormField {
@@ -30,6 +32,7 @@ impl std::fmt::Debug for FormField {
             .field("secret", &self.secret)
             .field("choices", &self.choices)
             .field("browse", &self.browse)
+            .field("placeholder", &self.placeholder)
             .finish()
     }
 }
@@ -48,6 +51,7 @@ impl FormField {
             secret: false,
             choices: None,
             browse: Browse::None,
+            placeholder: None,
         }
     }
     pub fn secret(label: impl Into<String>) -> Self {
@@ -57,6 +61,7 @@ impl FormField {
             secret: true,
             choices: None,
             browse: Browse::None,
+            placeholder: None,
         }
     }
     pub fn choice(label: impl Into<String>, choices: Vec<String>, selected: usize) -> Self {
@@ -67,11 +72,17 @@ impl FormField {
             secret: false,
             choices: Some(choices),
             browse: Browse::None,
+            placeholder: None,
         }
     }
     /// Allow the built-in picker to fill this field.
     pub fn with_browse(mut self, browse: Browse) -> Self {
         self.browse = browse;
+        self
+    }
+    /// Show a dimmed hint while the field is empty and unfocused.
+    pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
+        self.placeholder = Some(placeholder.into());
         self
     }
     pub fn is_choice(&self) -> bool {

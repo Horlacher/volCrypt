@@ -49,6 +49,22 @@ fn parses_luks2_fixture_with_slots_and_tokens() {
 }
 
 #[test]
+fn luks2_placeholders_parse_as_unset() {
+    let text = "\
+LUKS header information
+Version:        2
+UUID:           uuid-2-42
+Label:          (no label)
+Subsystem:      (no subsystem)
+Cipher:         aes-xts-plain64
+Cipher key:     512 bits
+";
+    let header = parse_luks_dump(text).unwrap();
+    assert_eq!(header.label, None);
+    assert_eq!(header.subsystem, None);
+}
+
+#[test]
 fn parses_status_fixture() {
     let status = parse_status(&fixture("cryptsetup_status.txt"));
     assert_eq!(status.device.as_deref(), Some("/dev/sda2"));

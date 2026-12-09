@@ -156,7 +156,12 @@ fn render_form_field(
 ) -> Vec<Line<'static>> {
     let focused = index == form.focus;
     let marker = if focused { "▶ " } else { "  " };
-    let value = render_form_value(field, focused, form.cursor);
+    let (value, placeholder) = render_form_value(field, focused, form.cursor);
+    let value_span = if placeholder {
+        Span::styled(sanitize_controls(&value), colored(app, Color::DarkGray))
+    } else {
+        Span::raw(sanitize_controls(&value))
+    };
     let mut lines = vec![Line::from(vec![
         Span::styled(
             format!("{marker}{:<label_width$} ", sanitize_controls(&field.label)),
@@ -166,7 +171,7 @@ fn render_form_field(
                 colored(app, Color::DarkGray)
             },
         ),
-        Span::raw(sanitize_controls(&value)),
+        value_span,
     ])];
     if let Some(hint) = render_form_hint(app, form, &field.label) {
         lines.push(hint);
@@ -175,25 +180,36 @@ fn render_form_field(
     lines
 }
 
-fn render_form_value(field: &crate::app::FormField, focused: bool, cursor: usize) -> String {
+/// Render a field value; the flag marks a placeholder shown for an empty,
+/// unfocused field.
+fn render_form_value(
+    field: &crate::app::FormField,
+    focused: bool,
+    cursor: usize,
+) -> (String, bool) {
     if field.is_choice() {
-        if focused {
+        let value = if focused {
             format!("◀ {} ▶  (space/←→ to change)", field.value)
         } else {
             format!("  {}  ", field.value)
-        }
-    } else {
-        let mut chars: Vec<char> = if field.secret {
-            "•".repeat(field.value.chars().count()).chars().collect()
-        } else {
-            field.value.chars().collect()
         };
-        if focused {
-            let cursor = cursor.min(chars.len());
-            chars.insert(cursor, '█');
-        }
-        chars.into_iter().collect()
+        return (value, false);
     }
+    if !focused && !field.secret && field.value.is_empty() {
+        if let Some(placeholder) = &field.placeholder {
+            return (placeholder.clone(), true);
+        }
+    }
+    let mut chars: Vec<char> = if field.secret {
+        "•".repeat(field.value.chars().count()).chars().collect()
+    } else {
+        field.value.chars().collect()
+    };
+    if focused {
+        let cursor = cursor.min(chars.len());
+        chars.insert(cursor, '█');
+    }
+    (chars.into_iter().collect(), false)
 }
 
 fn render_form_hint(
@@ -670,7 +686,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("K", "manage keys"),
             ("p", "change key"),
             ("b", "backup header"),
-            ("L", "edit label/subsystem"),
+            ("L", "edit label"),
         ],
     ),
     (

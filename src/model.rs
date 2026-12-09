@@ -502,7 +502,7 @@ impl Device {
         }
     }
 
-    /// Whether `cryptsetup config` can edit label/subsystem on this row.
+    /// Whether `cryptsetup config` can edit the label on this row.
     ///
     /// Only a valid LUKS2 header is safe to edit; a damaged or unknown header
     /// would make the command fail anyway.
