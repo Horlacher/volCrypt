@@ -6,18 +6,29 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: codeberg-medium
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: https://codeberg.org/wackbyte/rust-toolchain@trunk
         with:
+          toolchain: stable
           components: rustfmt, clippy
+          profile: minimal
+          default: true
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: https://code.forgejo.org/actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
 
       - name: Format
         run: cargo fmt --check
