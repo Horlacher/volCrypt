@@ -81,7 +81,7 @@ sudo volcrypt backup-header cryptroot
 sudo volcrypt crypttab add data UUID=abcd none luks,discard
 sudo volcrypt crypttab remove data
 
-# LUKS2 label/subsystem (shown in the Name column when there is no mapping)
+# LUKS2 label/subsystem (label is shown in the Label column)
 sudo volcrypt label /dev/sda1 backup --subsystem cryptsetup
 sudo volcrypt --dry-run label backup --clear
 

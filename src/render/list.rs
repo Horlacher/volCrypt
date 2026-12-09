@@ -98,6 +98,7 @@ fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
     let warn_width = widths[3];
     let size_width = widths[4];
     let device_width = widths[5];
+    let label_width = layout.label_width;
     let uuid_width = layout.uuid_width;
 
     let indices = app.visible_indices();
@@ -144,6 +145,9 @@ fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
                     device_width,
                 )),
             ];
+            if let Some(label_width) = label_width {
+                cells.push(Cell::from(truncate_end(&device.label_text(), label_width)));
+            }
             if let Some(uuid_width) = uuid_width {
                 cells.push(Cell::from(uuid_display_with_peers(
                     device.uid.as_deref(),
@@ -155,33 +159,35 @@ fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
         })
         .collect();
 
-    let mut headers: Vec<Cell> = Vec::new();
-    let sort_columns = [
-        SortColumn::Mapping,
-        SortColumn::Crypttab,
-        SortColumn::Status,
-        SortColumn::Warn,
-        SortColumn::Size,
-        SortColumn::Device,
-        SortColumn::Uid,
+    let mut columns: Vec<(&str, usize, SortColumn)> = vec![
+        (MAIN_COLUMNS[0], widths[0], SortColumn::Mapping),
+        (MAIN_COLUMNS[1], widths[1], SortColumn::Crypttab),
+        (MAIN_COLUMNS[2], widths[2], SortColumn::Status),
+        (MAIN_COLUMNS[3], widths[3], SortColumn::Warn),
+        (MAIN_COLUMNS[4], widths[4], SortColumn::Size),
+        (MAIN_COLUMNS[5], widths[5], SortColumn::Device),
     ];
-    for (index, label) in MAIN_COLUMNS.iter().enumerate() {
-        if index == 6 && uuid_width.is_none() {
-            break;
-        }
-        let column = sort_columns[index];
-        let width = widths[index];
-        let active = app.sort == column;
-        let mut text = (*label).to_string();
-        if active {
-            text.push(if app.sort_desc { '↓' } else { '↑' });
-        }
-        let mut style = Style::default().add_modifier(Modifier::BOLD);
-        if active {
-            style = style.add_modifier(Modifier::REVERSED);
-        }
-        headers.push(Cell::from(truncate_end(&text, width)).style(style));
+    if let Some(width) = label_width {
+        columns.push((MAIN_COLUMNS[6], width, SortColumn::Label));
     }
+    if let Some(width) = uuid_width {
+        columns.push((MAIN_COLUMNS[7], width, SortColumn::Uid));
+    }
+    let headers: Vec<Cell> = columns
+        .into_iter()
+        .map(|(label, width, column)| {
+            let active = app.sort == column;
+            let mut text = label.to_string();
+            if active {
+                text.push(if app.sort_desc { '↓' } else { '↑' });
+            }
+            let mut style = Style::default().add_modifier(Modifier::BOLD);
+            if active {
+                style = style.add_modifier(Modifier::REVERSED);
+            }
+            Cell::from(truncate_end(&text, width)).style(style)
+        })
+        .collect();
 
     let constraints: Vec<Constraint> = widths
         .iter()

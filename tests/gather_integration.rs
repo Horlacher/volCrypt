@@ -516,7 +516,8 @@ fn scenario_12_luks2_label_and_subsystem_are_exposed() {
     let device = &devices[0];
     assert_eq!(device.luks_label(), Some("backup"));
     assert_eq!(device.luks_subsystem(), Some("cryptsetup"));
-    assert_eq!(device.display_name(), "backup");
+    assert_eq!(device.display_name(), "-");
+    assert_eq!(device.label_text(), "backup");
 }
 
 #[test]

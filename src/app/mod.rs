@@ -165,6 +165,7 @@ pub enum SortColumn {
     Crypttab,
     Warn,
     Size,
+    Label,
     Uid,
 }
 
@@ -176,7 +177,8 @@ impl SortColumn {
             SortColumn::Status => SortColumn::Warn,
             SortColumn::Warn => SortColumn::Size,
             SortColumn::Size => SortColumn::Device,
-            SortColumn::Device => SortColumn::Uid,
+            SortColumn::Device => SortColumn::Label,
+            SortColumn::Label => SortColumn::Uid,
             SortColumn::Uid => SortColumn::Mapping,
         }
     }
@@ -189,6 +191,7 @@ impl SortColumn {
             SortColumn::Crypttab => "ctab",
             SortColumn::Warn => "warn",
             SortColumn::Size => "size",
+            SortColumn::Label => "label",
             SortColumn::Uid => "uuid",
         }
     }
@@ -497,9 +500,10 @@ impl<'a> App<'a> {
                         .unwrap_or("-"),
                 );
                 let haystack = format!(
-                    "{} {} {} {} {} {} {} {} {} {} {}",
+                    "{} {} {} {} {} {} {} {} {} {} {} {}",
                     device.name,
                     device.display_name(),
+                    device.fs_label().unwrap_or(""),
                     device.luks_label().unwrap_or(""),
                     device.luks_subsystem().unwrap_or(""),
                     device.device_path.as_deref().unwrap_or("-"),
@@ -533,6 +537,7 @@ impl<'a> App<'a> {
                     .rank()
                     .cmp(&right.warning_indicator().rank()),
                 SortColumn::Size => size_cmp(left, right),
+                SortColumn::Label => left.label_text().cmp(&right.label_text()),
                 SortColumn::Uid => left.uid.cmp(&right.uid),
             };
             if self.sort_desc {

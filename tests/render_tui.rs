@@ -103,7 +103,9 @@ fn main_table_has_all_columns() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    let columns = ["Name", "Ctab", "State", "Warn", "Size", "Device", "UUID"];
+    let columns = [
+        "Name", "Ctab", "State", "Warn", "Size", "Device", "Label", "UUID",
+    ];
     let header = text
         .lines()
         .find(|line| columns.iter().all(|column| line.contains(column)))
@@ -150,6 +152,7 @@ fn main_table_shortens_uuid_and_responsive_width_never_hard_clips() {
 
     let hidden = render_at(76);
     assert!(!hidden.contains("UUID"), "{hidden}");
+    assert!(!hidden.contains("Label"), "{hidden}");
     assert!(!hidden.contains("3f2a"), "{hidden}");
     for column in ["Name", "Ctab", "State", "Warn", "Size", "Device"] {
         assert!(hidden.contains(column), "missing {column}:\n{hidden}");

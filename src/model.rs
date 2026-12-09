@@ -468,7 +468,10 @@ impl Device {
         }
     }
 
-    /// Text for the Name column: mapping name first, then the LUKS2 label.
+    /// Text for the Name column: mapping name first, then the open mapper.
+    ///
+    /// Labels are deliberately not used here: the Name column is the argument
+    /// accepted by the CLI, and a descriptive label would be misleading.
     pub fn display_name(&self) -> &str {
         if !self.name.is_empty() && self.name != "-" {
             return &self.name;
@@ -476,7 +479,27 @@ impl Device {
         if let Some(mapper) = &self.mapper {
             return mapper;
         }
-        self.luks_label().unwrap_or("-")
+        "-"
+    }
+
+    /// Filesystem label of the decrypted mapper (only known while opened).
+    pub fn fs_label(&self) -> Option<&str> {
+        self.fs
+            .as_ref()
+            .and_then(|fs| fs.label.as_deref())
+            .filter(|label| !label.is_empty())
+    }
+
+    /// Label column: filesystem label and header label, the header label in
+    /// `[...]` when both exist and differ.
+    pub fn label_text(&self) -> String {
+        let header = self.luks_label().filter(|label| !label.is_empty());
+        match (self.fs_label(), header) {
+            (Some(fs), Some(header)) if fs == header => fs.to_string(),
+            (Some(fs), Some(header)) => format!("{fs} [{header}]"),
+            (Some(label), None) | (None, Some(label)) => label.to_string(),
+            (None, None) => "-".to_string(),
+        }
     }
 
     /// Whether `cryptsetup config` can edit label/subsystem on this row.
@@ -730,4 +753,67 @@ pub struct InspectReport {
     pub open_mode: Option<OpenMode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fstab: Vec<FstabRef>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device_with(fs_label: Option<&str>, header_label: Option<&str>) -> Device {
+        Device {
+            key: "data".into(),
+            name: "data".into(),
+            source: DeviceSource::Crypttab("data".into()),
+            container: None,
+            device_path: None,
+            crypttab: None,
+            mapper: None,
+            open: OpenState::Opened,
+            header: HeaderProbe::Valid(LuksHeader {
+                version: 2,
+                uuid: "uuid".into(),
+                label: header_label.map(str::to_string),
+                subsystem: None,
+                cipher: None,
+                key_size: None,
+                pbkdf: None,
+                keyslots: Vec::new(),
+                tokens: Vec::new(),
+            }),
+            format: VolumeFormat::Luks2,
+            uid: None,
+            backing: None,
+            fs: fs_label.map(|label| FsInfo {
+                fstype: "ext4".into(),
+                uuid: None,
+                label: Some(label.to_string()),
+            }),
+            mounts: Vec::new(),
+            lvm: LvmInfo::None,
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn label_text_combines_fs_and_header_labels() {
+        assert_eq!(device_with(Some("data"), None).label_text(), "data");
+        assert_eq!(device_with(None, Some("backup")).label_text(), "backup");
+        assert_eq!(device_with(Some("data"), Some("data")).label_text(), "data");
+        assert_eq!(
+            device_with(Some("data"), Some("backup")).label_text(),
+            "data [backup]"
+        );
+        assert_eq!(device_with(None, None).label_text(), "-");
+    }
+
+    #[test]
+    fn display_name_never_uses_labels() {
+        assert_eq!(
+            device_with(Some("fs-label"), Some("header-label")).display_name(),
+            "data"
+        );
+        let mut locked = device_with(Some("fs-label"), Some("header-label"));
+        locked.name = "-".into();
+        assert_eq!(locked.display_name(), "-");
+    }
 }

@@ -28,7 +28,9 @@ fn sanitize_controls_with(text: &str, preserve_tab_newline: bool) -> String {
 }
 
 /// Main list columns, in display order (TUI + CLI).
-pub const MAIN_COLUMNS: [&str; 7] = ["Name", "Ctab", "State", "Warn", "Size", "Device", "UUID"];
+pub const MAIN_COLUMNS: [&str; 8] = [
+    "Name", "Ctab", "State", "Warn", "Size", "Device", "Label", "UUID",
+];
 
 /// Width of a canonical UUID (`8-4-4-4-12`).
 pub const UUID_FULL_WIDTH: usize = 36;
@@ -38,6 +40,11 @@ pub const ELLIPSIS: char = '…';
 /// Comfortable base widths for Name, Ctab, State, Warn, Size and Device.
 const BASE_WIDTHS: [usize; 6] = [20, 5, 8, 5, 8, 20];
 
+/// Label column: preferred, minimum and maximum width.
+const LABEL_WIDTH: usize = 12;
+const LABEL_MIN_WIDTH: usize = 8;
+const LABEL_MAX_WIDTH: usize = 24;
+
 /// Spare width past a full UUID is only used to make names readable; beyond
 /// this the table stays compact instead of stretching a column into a large
 /// empty gap before the next one.
@@ -46,12 +53,16 @@ const NAME_MAX_WIDTH: usize = 36;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableLayout {
     pub widths: Vec<usize>,
+    pub label_width: Option<usize>,
     pub uuid_width: Option<usize>,
 }
 
 impl TableLayout {
     pub fn all_widths(&self) -> Vec<usize> {
         let mut widths = self.widths.clone();
+        if let Some(label_width) = self.label_width {
+            widths.push(label_width);
+        }
         if let Some(uuid_width) = self.uuid_width {
             widths.push(uuid_width);
         }
@@ -59,32 +70,43 @@ impl TableLayout {
     }
 }
 
-/// Responsive layout; `UUID` is last and shrinks/hides before other columns.
+/// Responsive layout; `Label` and `UUID` are the trailing optional columns.
 ///
-/// The UUID grows from a short unique prefix up to its full length before any
-/// other column receives spare width, so the table stays compact instead of
-/// pushing the UUID to the far right.
+/// The Label is allocated before the UUID: a readable label identifies the
+/// volume better than a clipped UUID. Both optional columns shrink/hide before
+/// the core columns lose their minimum width.
 pub fn responsive_layout(total_width: usize) -> TableLayout {
     let mut widths = BASE_WIDTHS.to_vec();
-    let sum_other: usize = widths.iter().sum();
-    // One separator between each pair of columns while the UUID is visible.
-    let uuid_space = total_width.saturating_sub(sum_other + widths.len());
+    let core: usize = widths.iter().sum();
+    let core_separators = widths.len() - 1;
+    let mut available = total_width.saturating_sub(core + core_separators);
 
-    if uuid_space >= UUID_MIN_WIDTH {
-        let uuid_width = uuid_space.min(UUID_FULL_WIDTH);
-        grow(&mut widths, uuid_space - uuid_width);
-        return TableLayout {
-            widths,
-            uuid_width: Some(uuid_width),
-        };
+    let mut label_width = None;
+    // One separator plus at least the minimum column width.
+    if available > LABEL_MIN_WIDTH {
+        let width = (available - 1).min(LABEL_WIDTH);
+        label_width = Some(width);
+        available -= 1 + width;
     }
 
-    // UUID hidden: six columns, five separators.
-    let sum_without_uuid = sum_other + widths.len() - 1;
-    if total_width >= sum_without_uuid {
-        grow(&mut widths, total_width - sum_without_uuid);
-    } else {
-        let mut deficit = sum_without_uuid - total_width;
+    let mut uuid_width = None;
+    if available > UUID_MIN_WIDTH {
+        let width = (available - 1).min(UUID_FULL_WIDTH);
+        uuid_width = Some(width);
+        available -= 1 + width;
+    }
+
+    if available > 0 {
+        let room = NAME_MAX_WIDTH.saturating_sub(widths[0]);
+        let grown = room.min(available);
+        widths[0] += grown;
+        available -= grown;
+        if let (Some(label_width), true) = (label_width.as_mut(), available > 0) {
+            let room = LABEL_MAX_WIDTH.saturating_sub(*label_width);
+            *label_width += room.min(available);
+        }
+    } else if total_width < core + core_separators {
+        let mut deficit = core + core_separators - total_width;
         shrink(&mut widths, 5, 8, &mut deficit); // Device
         shrink(&mut widths, 0, 4, &mut deficit); // Name
         shrink(&mut widths, 4, 4, &mut deficit); // Size
@@ -95,13 +117,9 @@ pub fn responsive_layout(total_width: usize) -> TableLayout {
 
     TableLayout {
         widths,
-        uuid_width: None,
+        label_width,
+        uuid_width,
     }
-}
-
-fn grow(widths: &mut [usize], extra: usize) {
-    let room = NAME_MAX_WIDTH.saturating_sub(widths[0]);
-    widths[0] += room.min(extra);
 }
 
 fn shrink(widths: &mut [usize], index: usize, minimum: usize, deficit: &mut usize) {
@@ -406,12 +424,23 @@ mod tests {
     fn layout_expands_uuid_before_other_columns() {
         assert_eq!(responsive_layout(77).uuid_width, Some(5));
         assert_eq!(responsive_layout(76).uuid_width, None);
-        assert_eq!(responsive_layout(100).uuid_width, Some(28));
-        assert_eq!(responsive_layout(108).uuid_width, Some(36));
-        let wide = responsive_layout(120);
-        assert_eq!(wide.uuid_width, Some(36));
-        assert!(wide.widths[0] > responsive_layout(108).widths[0]);
-        assert_eq!(wide.widths[5], responsive_layout(108).widths[5]);
+        assert_eq!(responsive_layout(100).uuid_width, Some(15));
+        assert_eq!(responsive_layout(121).uuid_width, Some(36));
+        let wide = responsive_layout(130);
+        assert!(wide.widths[0] > responsive_layout(121).widths[0]);
+        assert_eq!(wide.widths[5], responsive_layout(121).widths[5]);
+    }
+
+    #[test]
+    fn layout_prefers_label_over_uuid() {
+        assert_eq!(responsive_layout(79).label_width, None);
+        assert_eq!(responsive_layout(80).label_width, Some(8));
+        assert_eq!(responsive_layout(80).uuid_width, None);
+        assert_eq!(responsive_layout(84).label_width, Some(12));
+        let both = responsive_layout(90);
+        assert_eq!(both.label_width, Some(12));
+        assert_eq!(both.uuid_width, Some(5));
+        assert_eq!(both.all_widths().len(), 8);
     }
 
     #[test]

@@ -1054,7 +1054,15 @@ impl<'a> App<'a> {
         };
         let title = match label {
             Some(label) => format!("Add crypttab entry for {label}"),
-            None => format!("Add crypttab entry for {}", device.display_name()),
+            None => {
+                let identity = device.display_name();
+                let identity = if identity == "-" {
+                    device.device_path.as_deref().unwrap_or(&device.key)
+                } else {
+                    identity
+                };
+                format!("Add crypttab entry for {identity}")
+            }
         };
         Ok(Screen::Form(Form::new(
             title,

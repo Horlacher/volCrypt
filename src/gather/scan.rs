@@ -370,6 +370,11 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
         } else {
             Vec::new()
         };
+        let fs = if open == OpenState::Opened && ctx.fs.is_mapper_present(&mount_mapper) {
+            lsblk::fs_identity(ctx.runner, &format!("/dev/mapper/{mount_mapper}"))
+        } else {
+            None
+        };
         let keyfile_checked = crypttab.as_ref().and_then(|entry| {
             entry
                 .has_keyfile()
@@ -411,7 +416,7 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             format,
             uid,
             backing,
-            fs: None,
+            fs,
             mounts,
             lvm: LvmInfo::None,
             warnings: Vec::new(),

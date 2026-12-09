@@ -756,7 +756,7 @@ fn render_help(frame: &mut Frame, app: &App, scroll: u16) {
 }
 
 /// Exposed for tests: the main-table column labels in order.
-pub fn main_columns() -> [&'static str; 7] {
+pub fn main_columns() -> [&'static str; 8] {
     crate::render::table::MAIN_COLUMNS
 }
 

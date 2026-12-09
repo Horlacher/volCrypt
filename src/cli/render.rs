@@ -34,6 +34,9 @@ pub(super) fn print_device_table(devices: &[Device], crypttab: &Path, color: boo
     println!("  Ctab:  YES (green) / NO (grey); filter `/yes` matches in-crypttab rows");
     println!("  Warn:  OK / WARN / ERROR; findings are listed in Inspect");
     println!("  Size:  container size; `-` when the backing device is absent");
+    println!(
+        "  Label: FS label and/or volume header label; header label in [brackets] when both differ"
+    );
     println!("  UUID:  expands with width, shortened with `…` when tight; full value in inspect / --json");
     println!("  Format: LUKS1/LUKS2/BITLK/TCRYPT/PLAIN; shown in Inspect and --json");
 }
@@ -54,11 +57,15 @@ pub fn render_device_table(devices: &[Device], color: bool, total_width: usize) 
     let warn_width = widths[3];
     let size_width = widths[4];
     let device_width = widths[5];
+    let label_width = layout.label_width;
     let uuid_width = layout.uuid_width;
 
-    let mut visible_columns: Vec<&str> = MAIN_COLUMNS.to_vec();
-    if uuid_width.is_none() {
-        visible_columns.pop();
+    let mut visible_columns: Vec<&str> = MAIN_COLUMNS[..6].to_vec();
+    if label_width.is_some() {
+        visible_columns.push(MAIN_COLUMNS[6]);
+    }
+    if uuid_width.is_some() {
+        visible_columns.push(MAIN_COLUMNS[7]);
     }
     let header_cells: Vec<String> = visible_columns
         .iter()
@@ -141,6 +148,12 @@ pub fn render_device_table(devices: &[Device], color: bool, total_width: usize) 
             size_cell,
             device_cell,
         ];
+        if let Some(label_width) = label_width {
+            cells.push(pad_right(
+                &truncate_end(&device.label_text(), label_width),
+                label_width,
+            ));
+        }
         if let Some(uuid_width) = uuid_width {
             cells.push(pad_right(
                 &uuid_display_with_peers(device.uid.as_deref(), uuid_width, &uuid_peers),

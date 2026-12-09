@@ -62,10 +62,7 @@ fn long_device_and_full_uuid_do_not_shift_columns_and_rule_matches() {
         );
     }
     assert!(rendered.contains('…'), "{rendered}");
-    assert!(
-        rendered.contains("3f2a9c1d-1234-5678-9abc-def…"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("3f2a9c1d-1234-…"), "{rendered}");
     assert!(!rendered.contains("def012345678"), "{rendered}");
     assert!(!rendered.contains(&"x".repeat(60)), "{rendered}");
     assert!(!rendered.contains("not printed in list"), "{rendered}");
@@ -92,7 +89,9 @@ fn column_order_and_default_mapping_order_match_tui() {
     let lines: Vec<&str> = rendered.lines().collect();
     let header_index = lines.iter().position(|line| line.contains("Ctab")).unwrap();
     let header = lines[header_index];
-    let columns = ["Name", "Ctab", "State", "Warn", "Size", "Device", "UUID"];
+    let columns = [
+        "Name", "Ctab", "State", "Warn", "Size", "Device", "Label", "UUID",
+    ];
     let mut previous = 0;
     for column in columns {
         let position = header.find(column).unwrap();
@@ -108,17 +107,17 @@ fn column_order_and_default_mapping_order_match_tui() {
 #[test]
 fn uuid_shrinks_then_hides_at_narrow_widths_without_bare_prefixes() {
     let row = device("data", "/dev/sda1", "3f2a9c1d-1234-5678-9abc-def012345678");
-    let shortened = render_device_table(std::slice::from_ref(&row), false, 80);
-    assert!(shortened.contains("3f2a9c1…"), "{shortened}");
+    let shortened = render_device_table(std::slice::from_ref(&row), false, 79);
+    assert!(shortened.contains("3f2a9c…"), "{shortened}");
     let hidden = render_device_table(std::slice::from_ref(&row), false, 74);
     assert!(!hidden.contains("UUID"), "{hidden}");
     assert!(!hidden.contains("3f2a9c1"), "{hidden}");
 
     // No emitted prefix is ever truncated without its visual cue.
     for rendered in [shortened, hidden] {
-        if rendered.contains("3f2a9c1") {
+        if rendered.contains("3f2a9c") {
             assert!(
-                rendered.contains("3f2a9c1…"),
+                rendered.contains("3f2a9c…"),
                 "bare truncated UUID:\n{rendered}"
             );
         }
@@ -126,18 +125,34 @@ fn uuid_shrinks_then_hides_at_narrow_widths_without_bare_prefixes() {
 }
 
 #[test]
+fn label_column_shows_fs_label() {
+    let mut row = device("data", "/dev/sda1", "uuid");
+    row.fs = Some(volcrypt::model::FsInfo {
+        fstype: "ext4".into(),
+        uuid: None,
+        label: Some("mydata".into()),
+    });
+    let rendered = render_device_table(&[row], false, 120);
+    assert!(rendered.contains("Label"), "{rendered}");
+    assert!(rendered.contains("mydata"), "{rendered}");
+}
+
+#[test]
 fn responsive_layout_expands_uuid_before_other_columns() {
     assert_eq!(responsive_layout(77).uuid_width, Some(5));
     assert!(responsive_layout(76).uuid_width.is_none());
-    assert_eq!(responsive_layout(100).uuid_width, Some(28));
-    let full = responsive_layout(108);
-    assert_eq!(full.uuid_width, Some(36));
+    assert_eq!(responsive_layout(100).uuid_width, Some(15));
+    assert_eq!(responsive_layout(121).uuid_width, Some(36));
 
-    let wide = responsive_layout(120);
+    let wide = responsive_layout(130);
     assert_eq!(wide.uuid_width, Some(36));
     assert!(
-        wide.widths[0] > full.widths[0],
+        wide.widths[0] > responsive_layout(121).widths[0],
         "name should absorb spare width"
     );
-    assert_eq!(wide.widths[5], full.widths[5], "device stays compact");
+    assert_eq!(
+        wide.widths[5],
+        responsive_layout(121).widths[5],
+        "device stays compact"
+    );
 }
