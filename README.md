@@ -189,13 +189,19 @@ cannot create BitLocker or TrueCrypt/VeraCrypt volumes.
 
 Features above pick up my ideas like using crypttab as a source-of-truth from [luks-utils](https://codeberg.org/horlacher/luks-utils), reimplemented in Rust with a TUI as an addition.
 
-## Safety model
+## Safety and confirmations
 
 - Destructive operations (`remove-key`, `wipe`, `restore-header`, `format`)
   require a typed confirmation token or an explicit `--yes`.
 - Unlocking needs no confirmation token: the TUI starts unlock immediately
   after passphrase/keyfile submission; the CLI requires key/passphrase
   authentication only. Slow TUI actions show an animated ASCII disk.
+- Passphrases never appear in process arguments: CLI unlocks and formats feed
+  `cryptsetup` the secret on stdin (`--key-file=-`), so it is not visible in
+  `ps` or `/proc/<pid>/cmdline`. Interactive prompts are no-echo;
+  `--passphrase-stdin` reads a pipe (`--key-file -` is rejected).
+- TUI dialogs pass secrets to `cryptsetup` through temporary `0600` files in a
+  `0700` directory (removed on drop); input buffers are zeroized.
 - Restoring a header additionally requires `--i-know-this-device` and a
   device-path read-back.
 - Ordinary locking requires Enter rather than a typed token and refreshes the
@@ -205,11 +211,13 @@ Features above pick up my ideas like using crypttab as a source-of-truth from [l
 - Header backups default to `/var/backups/disk-headers/` (directory `0700`, files `0600`).
 - Re-encryption, resizing and SMART disk health are deliberately out of scope.
 
-## Threat model
+## Trust model and non-goals
 
 - **Trusted:** the running host, root/administrator, kernel, block devices,
   `/etc/crypttab` and `/etc/fstab`, and system tools in trusted absolute `PATH`
   locations (`cryptsetup`, `lsblk`, `blkid`, `findmnt`, ...).
+- **Root is trusted as the administrator, not as an attacker:** if root is
+  already compromised, the tool cannot protect key material (see below).
 - **When running as root:** inherited `$CRYPTTAB` is ignored (use `--crypttab`)
   and `PATH` is replaced with verified trusted tool directories before command
   execution.
