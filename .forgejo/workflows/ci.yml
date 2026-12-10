@@ -38,3 +38,6 @@ jobs:
 
       - name: Test
         run: cargo test --all-targets
+
+      - name: Test without system crypt tools
+        run: ./scripts/test-without-system-tools.sh

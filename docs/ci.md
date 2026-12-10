@@ -12,8 +12,10 @@ self-hosted runner.
 
 `.forgejo/workflows/ci.yml` runs on pushes and pull requests:
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and
-`cargo test --all-targets`. There is no shell/bats suite; the Rust suite is the
-only test suite. Cargo registry, Git, and `target` caches are restored from
+`cargo test --all-targets`, then re-runs the suite through
+`scripts/test-without-system-tools.sh` with `cryptsetup`, `lsblk` and `dmsetup`
+removed from `PATH`. There is no shell/bats suite; the Rust suite is the only
+test suite. Cargo registry, Git, and `target` caches are restored from
 `Cargo.lock`. Rust `stable`, `rustfmt`, and `clippy` are installed by the
 workflow.
 
