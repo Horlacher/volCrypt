@@ -100,10 +100,10 @@ impl<'a> App<'a> {
                     screen = new_screen;
                 }
             }
-            Screen::Message { next, .. } => {
-                if let Some(new_screen) = self.handle_message(next) {
-                    screen = new_screen;
-                }
+            Screen::Message { .. } => {
+                // Messages are transient overlays: dismissing one returns to
+                // the screen it was raised from.
+                screen = Screen::Back;
             }
             Screen::Back => {} // resolved by App::navigate
         }
@@ -147,7 +147,6 @@ impl<'a> App<'a> {
                     next = Some(Screen::Message {
                         title: "nothing to mount".into(),
                         text: "No matching fstab entry for this volume.".into(),
-                        next: Some(Box::new(Screen::Main)),
                     });
                 }
             }
@@ -300,7 +299,6 @@ impl<'a> App<'a> {
                     next = Some(Screen::Message {
                         title: "refusing to remove the last key".into(),
                         text: "This is the only usable key slot. Add another key first.".into(),
-                        next: Some(Box::new(Screen::Main)),
                     });
                 } else if let Some(slot) = slot {
                     next = Some(self.remove_key_form(device.to_string(), slot));
@@ -389,18 +387,12 @@ impl<'a> App<'a> {
                         next = Some(Screen::Message {
                             title: "crypttab saved".into(),
                             text,
-                            next: Some(Box::new(Screen::Main)),
                         });
                     }
                     Err(err) => {
                         next = Some(Screen::Message {
                             title: "save failed".into(),
                             text: err.to_string(),
-                            next: Some(Box::new(Screen::Crypttab {
-                                doc: doc.clone(),
-                                selected: *selected,
-                                dirty: *dirty,
-                            })),
                         });
                     }
                 }
@@ -498,11 +490,6 @@ impl<'a> App<'a> {
             _ => {}
         }
         next
-    }
-
-    pub(super) fn handle_message(&mut self, next: &mut Option<Box<Screen>>) -> Option<Screen> {
-        let next_screen = next.take().map(|screen| *screen).unwrap_or(Screen::Main);
-        Some(next_screen)
     }
 
     pub(super) fn handle_main_key(&mut self, key: KeyEvent) -> Result<Option<Screen>> {
@@ -651,7 +638,6 @@ impl<'a> App<'a> {
         Screen::Message {
             title: title.into(),
             text: text.into(),
-            next: Some(Box::new(Screen::Main)),
         }
     }
 
@@ -804,7 +790,6 @@ impl<'a> App<'a> {
                 Screen::Message {
                     title: title.into(),
                     text,
-                    next: Some(Box::new(Screen::Main)),
                 }
             }
             Err(err) => self.message("action failed", err.to_string()),
@@ -2316,7 +2301,6 @@ impl<'a> App<'a> {
             return Ok(Screen::Message {
                 title: "not discarded".into(),
                 text: "confirmation text did not match".into(),
-                next: Some(Box::new(Screen::Main)),
             });
         }
         let typed = typed.trim();
@@ -2328,7 +2312,6 @@ impl<'a> App<'a> {
                     return Ok(Screen::Message {
                         title: "not closed".into(),
                         text: "type 'force' or 'lazy'".into(),
-                        next: Some(Box::new(Screen::Main)),
                     });
                 }
             }

@@ -363,6 +363,109 @@ fn navigation_stack_returns_to_the_parent_screen() {
 }
 
 #[test]
+fn dismissing_a_message_returns_to_the_screen_below_instead_of_main() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let current = app.screen.clone();
+    app.screen = app.navigate(
+        &current,
+        Screen::Crypttab {
+            doc: CrypttabDocument::default(),
+            selected: 0,
+            dirty: false,
+        },
+    );
+    let message = app.message("crypttab saved", "done");
+    let current = app.screen.clone();
+    app.screen = app.navigate(&current, message);
+    assert_eq!(app.back_stack.len(), 2);
+
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    assert!(
+        matches!(app.screen, Screen::Crypttab { .. }),
+        "{:?}",
+        app.screen
+    );
+    assert_eq!(app.back_stack.len(), 1);
+}
+
+#[test]
+fn dismissing_a_submitted_forms_message_does_not_restore_the_form() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let current = app.screen.clone();
+    app.screen = app.navigate(&current, Screen::Actions { selected: 0 });
+    let current = app.screen.clone();
+    app.screen = app.navigate(
+        &current,
+        Screen::Form(Form::new(
+            "unlock",
+            FormPurpose::Unlock {
+                target: "data".into(),
+            },
+            Vec::new(),
+        )),
+    );
+    let message = app.message("unlock ok", "done");
+    let current = app.screen.clone();
+    app.screen = app.navigate(&current, message);
+
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    assert!(
+        matches!(app.screen, Screen::Actions { .. }),
+        "{:?}",
+        app.screen
+    );
+}
+
+#[test]
+fn dismissing_a_result_message_does_not_restore_the_consumed_confirmation() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let current = app.screen.clone();
+    app.screen = app.navigate(&current, Screen::Actions { selected: 0 });
+    let current = app.screen.clone();
+    app.screen = app.navigate(
+        &current,
+        Screen::Confirm {
+            title: "Mount".into(),
+            text: "mount /mnt".into(),
+            typed: String::new(),
+            action: ConfirmAction::Mount {
+                target: "/mnt".into(),
+            },
+        },
+    );
+    let message = app.message("mount ok", "done");
+    let current = app.screen.clone();
+    app.screen = app.navigate(&current, message);
+    // The confirmation already ran, so it is not kept underneath the message.
+    assert_eq!(app.back_stack.len(), 2);
+
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    assert!(
+        matches!(app.screen, Screen::Actions { .. }),
+        "{:?}",
+        app.screen
+    );
+}
+
+#[test]
 fn unprivileged_empty_tui_shows_privilege_hint() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();

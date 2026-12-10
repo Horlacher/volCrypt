@@ -1195,7 +1195,6 @@ fn smaller_dialog_does_not_keep_old_dialog_text() {
     app.screen = Screen::Message {
         title: "Small".into(),
         text: "done".into(),
-        next: None,
     };
     terminal
         .draw(|frame| volcrypt::render::render(frame, &app))

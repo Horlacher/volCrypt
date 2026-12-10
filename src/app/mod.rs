@@ -92,7 +92,6 @@ fn maybe_show_unprivileged_empty_warning(app: &mut App<'_>, running_as_root: boo
             "equivalent permissions.\nRe-run with `sudo volcrypt`, or check `--crypttab`."
         )
         .into(),
-        next: Some(Box::new(Screen::Main)),
     };
 }
 
@@ -275,7 +274,6 @@ pub enum Screen {
     Message {
         title: String,
         text: String,
-        next: Option<Box<Screen>>,
     },
 }
 
@@ -515,7 +513,6 @@ impl<'a> App<'a> {
                     self.screen = Screen::Message {
                         title: "refresh failed".into(),
                         text: err.to_string(),
-                        next: Some(Box::new(Screen::Main)),
                     };
                 }
             }
@@ -684,6 +681,15 @@ impl<'a> App<'a> {
             }
         ) && matches!(next, Screen::Form(_))
         {
+            return next;
+        }
+        // A confirmation that already ran must not remain underneath its
+        // result message and be re-entered with Enter.
+        if matches!(previous, Screen::Confirm { .. }) && matches!(next, Screen::Message { .. }) {
+            return next;
+        }
+        // Likewise for a form that was already submitted.
+        if matches!(previous, Screen::Form(_)) && matches!(next, Screen::Message { .. }) {
             return next;
         }
         // Leaving a modal for a full-screen view replaces its parent, e.g.
