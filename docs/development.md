@@ -1,0 +1,49 @@
+# Development
+
+## Build and run
+
+```console
+$ cargo build --release
+$ sudo ./target/release/volcrypt            # TUI
+$ sudo ./target/release/volcrypt list       # table
+$ sudo ./target/release/volcrypt --json list
+$ sudo ./target/release/volcrypt inspect cryptroot
+```
+
+With Nix:
+
+```console
+$ nix build
+$ sudo ./result/bin/volcrypt
+```
+
+The package provides `volcrypt`; `cryptsetup` is wrapped into its `PATH` as a
+runtime dependency.
+
+## Checks
+
+```console
+$ cargo fmt --check
+$ cargo clippy --all-targets -- -D warnings
+$ cargo test --all-targets
+```
+
+The same commands run in CI on every push and pull request
+(`.forgejo/workflows/ci.yml`). The suite also runs with `cryptsetup`, `lsblk`
+and `dmsetup` removed from `PATH`
+(`scripts/test-without-system-tools.sh`), because tests inject system access
+through `CommandRunner`/`FsProbe` (`MockRunner` + `FakeFs`, see
+`src/testkit.rs`) instead of invoking real tools. The only tests that call a
+real `cryptsetup` are the `#[ignore]`d drift tests in
+`tests/cryptsetup_defaults.rs`, run weekly by `.forgejo/workflows/drift.yml`.
+
+See [Testing and verification](testing.md) for the claim-to-test map and the
+limits of the suite.
+
+## Layout
+
+```
+src/            Rust TUI + CLI (app/, backend/, cli/, render/, gather/, crypttab.rs, actions/)
+tests/          Rust unit/integration tests and fixtures
+flake.nix       package + dev shell
+```
