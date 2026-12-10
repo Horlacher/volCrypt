@@ -6,6 +6,8 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-10
+
 ### Status
 
 Early beta (`0.1.0`): CLI flags, JSON output and behavior may change between
