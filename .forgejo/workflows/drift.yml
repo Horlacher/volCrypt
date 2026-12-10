@@ -58,6 +58,9 @@ jobs:
       - name: Drift tests
         run: cargo test --test cryptsetup_defaults -- --include-ignored --nocapture --test-threads=1
 
+      - name: System tests against real cryptsetup
+        run: cargo test --test system_cryptsetup -- --ignored --nocapture --test-threads=1
+
       - name: Drift review guidance
         if: failure()
         run: |
@@ -67,6 +70,7 @@ jobs:
             - src/actions/format.rs        FormatOptions::defaults (cipher, key size, PBKDF)
             - src/benchmark.rs             benchmark parsing and PBKDF recommendations
             - tests/cryptsetup_defaults.rs the pinned fixture and drift assertions
+            - tests/system_cryptsetup.rs  end-to-end behavior against the real tools
             - README.md / man/             documented defaults
           Decide deliberately whether to follow the upstream change or pin our
           own values; a drift failure does not mean volcrypt should change.
