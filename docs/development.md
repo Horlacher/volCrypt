@@ -28,6 +28,10 @@ $ cargo clippy --all-targets -- -D warnings
 $ cargo test --all-targets
 ```
 
+These are the test gate: the Nix package builds with its check phase disabled,
+because re-running the suite in the release+LTO build links every test target
+with fat LTO.
+
 The same commands run in CI on every push and pull request
 (`.forgejo/workflows/ci.yml`). The suite also runs with `cryptsetup`, `lsblk`
 and `dmsetup` removed from `PATH`
@@ -47,5 +51,6 @@ limits of the suite.
 ```
 src/            Rust TUI + CLI (app/, backend/, cli/, render/, gather/, crypttab.rs, actions/)
 tests/          Rust unit/integration tests and fixtures
+scripts/        test and packaging helpers
 flake.nix       package + dev shell
 ```

@@ -39,7 +39,21 @@ For a quick one-off test, source the output directly, for example
 
 ### Distro packaging
 
-Distro packages can install the generated scripts system-wide:
+CI builds Debian, Arch and Nix artifacts from a release binary (see
+[CI](ci.md#releases-and-packages)):
+
+- Debian: `sudo dpkg -i volcrypt_<version>_<arch>.deb`, then
+  `sudo apt-get -f install` if a dependency is missing. The package installs
+  the binary, man pages and completions under `/usr` and depends on
+  `cryptsetup`.
+- Arch: `sudo pacman -U volcrypt-<version>-1-<arch>.pkg.tar.zst`.
+- Fedora/RPM: `sudo dnf install ./volcrypt-<version>-1.<arch>.rpm`.
+- Nix: the flake stays the supported install path. The CI artifact is an
+  unsigned binary cache for a no-check build of the runtime closure; extract
+  `volcrypt-<version>-nix-cache.tar.gz` and follow its `README.md` to
+  substitute the closure.
+
+Distro packages install the generated scripts system-wide:
 
 - `/usr/share/bash-completion/completions/volcrypt`
 - `/usr/share/zsh/site-functions/_volcrypt`

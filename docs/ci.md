@@ -10,7 +10,9 @@ self-hosted runner.
 
 ## Test workflow
 
-`.forgejo/workflows/ci.yml` runs on pushes and pull requests:
+`.forgejo/workflows/ci.yml` runs on branch pushes and pull requests (tag
+pushes are excluded: the tagged commit was already tested, and the release
+workflow does not repeat the suite):
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and
 `cargo test --all-targets`, then re-runs the suite through
 `scripts/test-without-system-tools.sh` with `cryptsetup`, `lsblk` and `dmsetup`
@@ -34,28 +36,57 @@ installed `cryptsetup`:
 A failure is a review trigger, not an automatic policy change. Run the system
 tests locally with `./scripts/test-system.sh`.
 
-## Releases
+## Releases and packages
 
-`.forgejo/workflows/release.yml` runs when a `v*` tag is pushed, for example:
+`.forgejo/workflows/release.yml` runs when a `v*` tag is pushed, and on demand
+through `workflow_dispatch`:
 
 ```sh
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
-It builds the binary with `cargo build --release --locked`, packages
-`volcrypt-<version>-<target>.tar.gz` (binary, README, LICENSE, CHANGELOG and man
-pages) with a `.sha256` checksum, and creates the Forgejo release for the tag
-with `forgejo-release`. Release notes come from the matching `## [<version>]`
-section of `CHANGELOG.md`, falling back to a short pointer if there is none.
-The workflow uses the job's automatic Forgejo token; no secret needs to be
-configured. Draft or pre-release flags can be added to the `forgejo-release`
-step if needed.
+The `release` job builds the binary once with `cargo build --release --locked`
+and reuses it for every artifact:
 
-`codeberg-medium` is capped at 10 minutes per job. A cold LTO build is the
-tight part; the cargo cache only avoids re-downloading crates. If the first run
-does not fit, use a self-hosted runner or a less expensive release profile
-rather than splitting the job (the build itself is what must fit).
+- `volcrypt-<version>-<target>.tar.gz` (binary, README, LICENSE, CHANGELOG and
+  man pages) with a `.sha256` checksum.
+- `volcrypt_<version>_<arch>.deb` from `scripts/package-deb.sh` (`dpkg-deb`).
+- `volcrypt-<version>-1-<arch>.pkg.tar.zst` from `scripts/package-arch.sh`
+  (`bsdtar` + `zstd`). The script writes `.PKGINFO` and `.MTREE` itself because
+  the runner is Debian-based and has no `makepkg`.
+- `volcrypt-<version>-1.<arch>.rpm` from `scripts/package-rpm.sh`
+  (`rpmbuild`).
+- The `nix` job builds `packages.<system>.default` and exports its runtime
+  closure as an unsigned binary cache tarball,
+  `volcrypt-<version>-nix-cache.tar.gz`. The Nix package skips its check phase;
+  the cargo checks are the test gate.
+
+On a tag, the release job uploads everything in `dist/` to the Forgejo release
+with `forgejo-release`. Manual runs upload the same files as workflow artifacts
+without creating a release. Release notes come from the matching
+`## [<version>]` section of `CHANGELOG.md`, falling back to a short pointer if
+there is none.
+
+The version is printed by `scripts/version.sh`: the exact tag without its
+leading `v`, or `<Cargo version>+<short sha>` for a manual run. The workflow
+uses the job's automatic Forgejo token; no secret needs to be configured. Draft
+or pre-release flags can be added to the `forgejo-release` step if needed.
+
+### Runner limits
+
+`codeberg-medium` gives 4 CPUs, 8 GB RAM and 10 minutes per job. On the
+4-core development machine, a cold LTO build took 2m19s and a cold
+`nix build .#default` took 6m45s, 3m28s of it in the check phase. The test
+suite itself runs in about 5s; the time goes into linking 15 test targets with
+fat LTO. With the check phase disabled, the Nix build is the remaining ~3m17s.
+The release job (build plus deb/arch packaging) therefore fits. The Nix job is
+the tight one: it also has to install Nix first, and the hosted 4 CPUs can be
+slower than the development machine's. Its build step is capped at 8 minutes
+with step-level `continue-on-error` (Forgejo ignores the job-level form); a
+timeout leaves the release artifacts in place but uploads no `volcrypt-nix`
+artifact. Use a self-hosted runner or wait for the binary cache work if the Nix
+artifact is needed. The Nix package still builds normally outside CI.
 
 ## On-demand build artifact
 
