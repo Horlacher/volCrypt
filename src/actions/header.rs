@@ -169,8 +169,16 @@ pub fn run_header_backup(
             output.display()
         );
     }
+    // cryptsetup refuses to write into an existing file, so it must create the
+    // temporary file itself. The private parent directory keeps the header
+    // unreadable by others until restrict_header_backup runs below.
+    prepare_header_dir(output)?;
     let temp = temporary_header_backup_path(output);
-    create_private_empty_file(&temp)?;
+    if let Err(err) = std::fs::remove_file(&temp) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            return Err(err).with_context(|| format!("clearing stale {}", temp.display()));
+        }
+    }
     let plan = header_backup_plan(device, &temp);
     let command_output = plan.run(runner);
     if !command_output.success {
@@ -185,18 +193,6 @@ pub fn run_header_backup(
         return Err(err);
     }
     Ok(command_output)
-}
-
-fn create_private_empty_file(path: &Path) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .with_context(|| format!("creating temporary header backup {}", path.display()))?;
-    drop(file);
-    restrict_header_backup(path)
 }
 
 fn temporary_header_backup_path(output: &Path) -> PathBuf {

@@ -240,7 +240,16 @@ fn destructive_classification_covers_data_loss_actions_only() {
 #[test]
 fn header_backup_targets_container_device_not_crypttab_name() {
     let runner = MockRunner::new();
-    runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksHeaderBackup") {
+            let flag = args
+                .iter()
+                .position(|arg| arg == "--header-backup-file")
+                .unwrap();
+            std::fs::write(&args[flag + 1], b"backup").unwrap();
+        }
+        crate::backend::CommandOutput::ok("")
+    });
     let fs = FakeFs::new();
     let dir = tempfile::tempdir().unwrap();
     #[cfg(unix)]

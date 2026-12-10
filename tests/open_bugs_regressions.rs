@@ -554,7 +554,15 @@ fn bug03_header_backup_uses_temp_and_preserves_existing_backup_on_failure() {
             .iter()
             .position(|arg| arg == "--header-backup-file")
             .unwrap();
-        std::fs::write(&args[flag + 1], b"new backup").unwrap();
+        let path = std::path::Path::new(&args[flag + 1]);
+        // Real cryptsetup refuses to overwrite an existing backup target.
+        if path.exists() {
+            return volcrypt::backend::CommandOutput::fail(
+                1,
+                "Requested header backup file already exists.",
+            );
+        }
+        std::fs::write(path, b"new backup").unwrap();
         volcrypt::backend::CommandOutput::ok("")
     });
     let output_result =
