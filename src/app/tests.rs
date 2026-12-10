@@ -362,10 +362,7 @@ fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
         .unwrap()
         .value = "new".into();
     let screen = app.submit_form(form).unwrap().unwrap();
-    let Screen::Confirm {
-        action, text, ..
-    } = screen
-    else {
+    let Screen::Confirm { action, text, .. } = screen else {
         panic!("expected change confirmation, got {screen:?}");
     };
     assert!(!action.requires_token());
@@ -904,7 +901,10 @@ fn submitting_create_keyfile_prepares_confirmation_without_mutating_yet() {
     let Screen::Confirm { action, text, .. } = screen else {
         panic!("expected confirmation: {screen:?}");
     };
-    assert!(text.contains("Add new LUKS key slot on: /dev/sda2"), "{text}");
+    assert!(
+        text.contains("Add new LUKS key slot on: /dev/sda2"),
+        "{text}"
+    );
     assert!(!text.contains("Type 'create keyfile'"), "{text}");
     let ConfirmAction::CreateCrypttabKeyfile {
         name,
@@ -2057,7 +2057,10 @@ fn edit_label_form_prefills_and_rejects_too_long_values() {
     assert_eq!(form.value_by_label("label"), "old");
     assert_eq!(form.fields.len(), 1);
     assert!(
-        form.note.as_deref().unwrap_or("").contains("Subsystem: crypt"),
+        form.note
+            .as_deref()
+            .unwrap_or("")
+            .contains("Subsystem: crypt"),
         "{:?}",
         form.note
     );
@@ -2101,7 +2104,10 @@ fn edit_label_form_leaves_unset_value_empty_with_placeholder() {
     assert_eq!(label.placeholder.as_deref(), Some("(no label)"));
     assert_eq!(form.fields.len(), 1);
     assert!(
-        form.note.as_deref().unwrap_or("").contains("(no subsystem)"),
+        form.note
+            .as_deref()
+            .unwrap_or("")
+            .contains("(no subsystem)"),
         "{:?}",
         form.note
     );

@@ -90,9 +90,7 @@ fn is_boot_time_check_option(option: &str) -> bool {
 }
 
 fn boot_time_check_warning(option: &str) -> String {
-    format!(
-        "ignoring boot-time crypttab option '{option}': volCrypt does not run boot-time checks"
-    )
+    format!("ignoring boot-time crypttab option '{option}': volCrypt does not run boot-time checks")
 }
 
 /// Choose how to activate a volume from crypttab mode plus header detection.

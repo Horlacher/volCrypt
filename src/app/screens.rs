@@ -2113,8 +2113,8 @@ impl<'a> App<'a> {
 
             // The keyslot lives on the container device; a bare mapping name
             // must be resolved to its backing device first.
-            let keyslot_device = actions::resolve_target_device(&self.ctx, &device)
-                .unwrap_or_else(|_| {
+            let keyslot_device =
+                actions::resolve_target_device(&self.ctx, &device).unwrap_or_else(|_| {
                     crate::crypttab::resolve_device_spec(self.ctx.runner, self.ctx.fs, &device)
                 });
             let source_description = if is_key_file_source(existing_source) {

@@ -98,7 +98,9 @@ fn boot_only_options_are_reported_not_forwarded() {
     assert!(args.is_empty(), "{args:?}");
     assert_eq!(warnings.len(), 5, "{warnings:?}");
     assert!(warnings[0].contains("keyscript"), "{warnings:?}");
-    assert!(warnings.iter().any(|warning| warning.contains("check=ext2")));
+    assert!(warnings
+        .iter()
+        .any(|warning| warning.contains("check=ext2")));
     assert!(warnings.iter().any(|warning| warning.contains("precheck")));
     assert!(warnings
         .iter()

@@ -152,7 +152,12 @@ fn sample_devices() -> Vec<Device> {
             )),
             mapper: Some("cryptroot".into()),
             open: OpenState::Opened,
-            header: luks2("0f8e-1111-2222-3333", Some("root"), "argon2id", &[(0, 1048576, 4)]),
+            header: luks2(
+                "0f8e-1111-2222-3333",
+                Some("root"),
+                "argon2id",
+                &[(0, 1048576, 4)],
+            ),
             format: VolumeFormat::Luks2,
             uid: Some("0f8e-1111-2222-3333".into()),
             backing: size("64.0G"),
@@ -245,7 +250,12 @@ fn sample_devices() -> Vec<Device> {
             source: DeviceSource::Crypttab("olddisk".into()),
             container: Some("/dev/sdf1".into()),
             device_path: Some("/dev/sdf1".into()),
-            crypttab: Some(ctab("olddisk", "/dev/sdf1", "/etc/keys/olddisk.key", &["luks"])),
+            crypttab: Some(ctab(
+                "olddisk",
+                "/dev/sdf1",
+                "/etc/keys/olddisk.key",
+                &["luks"],
+            )),
             header: HeaderProbe::Invalid,
             backing: size("40.0G"),
             warnings: vec![Warning {
@@ -259,7 +269,12 @@ fn sample_devices() -> Vec<Device> {
             name: "portable".into(),
             container: Some("/dev/sdd1".into()),
             device_path: Some("/dev/sdd1".into()),
-            header: luks2("9999-8888-7777-6666", Some("portable"), "argon2id", &[(0, 1048576, 4)]),
+            header: luks2(
+                "9999-8888-7777-6666",
+                Some("portable"),
+                "argon2id",
+                &[(0, 1048576, 4)],
+            ),
             format: VolumeFormat::Luks2,
             uid: Some("9999-8888-7777-6666".into()),
             backing: size("128.0G"),
@@ -644,7 +659,11 @@ fn buffer_to_svg(buf: &ratatui::buffer::Buffer) -> String {
                 continue;
             }
 
-            let wanted = (fg, style.contains(Modifier::BOLD), style.contains(Modifier::DIM));
+            let wanted = (
+                fg,
+                style.contains(Modifier::BOLD),
+                style.contains(Modifier::DIM),
+            );
             if open != Some(wanted) {
                 close_text_group(&mut out, &mut open);
                 let (color, bold, dim) = wanted;
