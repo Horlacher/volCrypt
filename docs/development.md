@@ -33,9 +33,11 @@ The same commands run in CI on every push and pull request
 and `dmsetup` removed from `PATH`
 (`scripts/test-without-system-tools.sh`), because tests inject system access
 through `CommandRunner`/`FsProbe` (`MockRunner` + `FakeFs`, see
-`src/testkit.rs`) instead of invoking real tools. The only tests that call a
-real `cryptsetup` are the `#[ignore]`d drift tests in
-`tests/cryptsetup_defaults.rs`, run weekly by `.forgejo/workflows/drift.yml`.
+`src/testkit.rs`) instead of invoking real tools. The tests that call a real
+`cryptsetup` are `#[ignore]`d: the drift tests in
+`tests/cryptsetup_defaults.rs` and the end-to-end system tests in
+`tests/system_cryptsetup.rs`. Run the system tests with
+`./scripts/test-system.sh`; the drift workflow runs both suites weekly.
 
 See [Testing and verification](testing.md) for the claim-to-test map and the
 limits of the suite.

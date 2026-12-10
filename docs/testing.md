@@ -19,6 +19,22 @@ while the tests marked `#[ignore]` format disposable images with a real
 against the installed cryptsetup and reports upstream default changes for
 review.
 
+`tests/system_cryptsetup.rs` is the end-to-end system suite. Its `#[ignore]`d
+tests drive the built `volcrypt` binary against a real `cryptsetup` on
+disposable file images: formatting (LUKS1/LUKS2, keyfile, passphrase on stdin,
+generated keyfile + crypttab entry), adding/removing key slots (including the
+last-slot guard), changing a passphrase, header backup/restore, LUKS2
+label/subsystem edits, wipe, and open/close of a real mapping when root and
+device-mapper are available. Run them with:
+
+```console
+$ ./scripts/test-system.sh
+$ ./scripts/test-system.sh header_backup   # filter
+```
+
+The drift workflow runs them weekly as well. They are ignored by default
+because they need real tools and take about a minute.
+
 ## Claim-to-test map
 
 | Area | Test file |
@@ -36,12 +52,14 @@ review.
 | CLI table layout | `tests/cli_table.rs` |
 | inspect integration | `tests/inspect_integration.rs` |
 | fixed regressions | `tests/open_bugs_regressions.rs` |
+| real cryptsetup workflows (format, key slots, header backup/restore, label, wipe, open/close) | `tests/system_cryptsetup.rs` |
 | upstream cryptsetup drift | `tests/cryptsetup_defaults.rs`, `.forgejo/workflows/drift.yml` |
 
 ## What is not covered
 
 - Real block devices, kernels, mounted filesystems, or suspend/resume.
-- Real LUKS headers and a real `cryptsetup`, outside the ignored drift tests.
+- Real LUKS headers and a real `cryptsetup`, outside the ignored drift and
+  system tests.
 - A real terminal: TUI tests render into a ratatui test backend and assert
   buffer contents and planned commands, not interactive hardware behavior.
 - Non-Linux platforms.

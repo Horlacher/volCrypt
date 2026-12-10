@@ -123,8 +123,9 @@ lifecycle above, not just unlocking.
 - Re-encryption, resizing and SMART disk health are deliberately out of scope.
 
 The command-level guarantees above are covered by the tests listed in
-[Testing and verification](docs/testing.md); behavior on real hardware is not
-part of the automated suite.
+[Testing and verification](docs/testing.md), including an ignored end-to-end
+suite against real `cryptsetup` (`./scripts/test-system.sh`); behavior on real
+hardware is not part of the automated suite.
 
 ## Trust model
 

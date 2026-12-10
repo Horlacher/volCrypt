@@ -19,6 +19,21 @@ test suite. Cargo registry, Git, and `target` caches are restored from
 `Cargo.lock`. Rust `stable`, `rustfmt`, and `clippy` are installed by the
 workflow.
 
+## Weekly drift and system tests
+
+`.forgejo/workflows/drift.yml` runs weekly (and on demand) against the
+installed `cryptsetup`:
+
+- `tests/cryptsetup_defaults.rs` (with `--include-ignored`) flags upstream
+  default or output-format changes that volcrypt's format/benchmark code relies
+  on.
+- `tests/system_cryptsetup.rs` exercises the real binary end to end: format,
+  key slots, passphrase change, header backup/restore, label edits, wipe, and
+  open/close when root and device-mapper are available.
+
+A failure is a review trigger, not an automatic policy change. Run the system
+tests locally with `./scripts/test-system.sh`.
+
 ## On-demand build artifact
 
 `.forgejo/workflows/build.yml` is triggered manually (`workflow_dispatch`).
