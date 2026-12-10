@@ -651,8 +651,28 @@ impl<'a> App<'a> {
         if key.kind == crossterm::event::KeyEventKind::Release {
             return Ok(Flow::Continue);
         }
-        let screen = std::mem::replace(&mut self.screen, Screen::Main);
+        let mut screen = std::mem::replace(&mut self.screen, Screen::Main);
         let previous = screen.clone();
+
+        // The crypttab handler mutates its document, selection and dirty flag
+        // in place before returning a modal transition. Navigate using the
+        // mutated screen, not the pre-key snapshot, when leaving the editor.
+        if let Screen::Crypttab {
+            doc,
+            selected,
+            dirty,
+        } = &mut screen
+        {
+            let replacement = self.handle_crypttab(doc, selected, dirty, key)?;
+            let screen_before_transition = screen.clone();
+            let next = match replacement {
+                Some(next) => next,
+                None => screen,
+            };
+            self.screen = self.navigate(&screen_before_transition, next);
+            return Ok(Flow::Continue);
+        }
+
         let (screen, flow) = self.handle_screen(screen, key)?;
         self.screen = self.navigate(&previous, screen);
         Ok(flow)

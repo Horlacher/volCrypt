@@ -2034,3 +2034,55 @@ fn edit_label_confirmation_warns_about_label_references() {
     assert!(text.contains("old -> new"), "{text}");
     assert!(matches!(action, ConfirmAction::EditLabel { .. }));
 }
+
+#[test]
+fn crypttab_saved_changes_do_not_trigger_discard_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let crypttab_path = dir.path().join("crypttab");
+    std::fs::write(&crypttab_path, "root\tUUID=abc\tnone\tluks\n").unwrap();
+
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab_path.clone());
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Crypttab {
+        doc: CrypttabDocument::read(&crypttab_path).unwrap(),
+        selected: 0,
+        dirty: false,
+    };
+
+    // Make an unsaved change, then save it.
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE))
+        .unwrap();
+    let Screen::Crypttab { dirty, .. } = &app.screen else {
+        panic!("expected crypttab editor, got {:?}", app.screen);
+    };
+    assert!(*dirty);
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        matches!(app.screen, Screen::Message { .. }),
+        "{:?}",
+        app.screen
+    );
+
+    // Dismiss the "saved" message; the editor must not report unsaved changes.
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    let Screen::Crypttab { dirty, .. } = &app.screen else {
+        panic!("expected crypttab editor, got {:?}", app.screen);
+    };
+    assert!(!*dirty, "saved changes still marked dirty");
+
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        !matches!(
+            app.screen,
+            Screen::Confirm { ref title, .. } if title == "Discard changes?"
+        ),
+        "discard prompt shown after saving: {:?}",
+        app.screen
+    );
+}
