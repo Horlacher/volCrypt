@@ -668,17 +668,12 @@ impl CrypttabDocument {
             existing_dir = PathBuf::from(".");
         }
         let probe = existing_dir.join(format!(".volcrypt-write-check-{}", std::process::id()));
-        match std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&probe)
-        {
-            Ok(file) => {
-                drop(file);
-                let _ = std::fs::remove_file(&probe);
-            }
-            Err(err) => return Err(err),
-        }
+            .open(&probe)?;
+        drop(file);
+        let _ = std::fs::remove_file(&probe);
         Ok(())
     }
 
