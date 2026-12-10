@@ -1000,22 +1000,24 @@ mod tests {
 
     #[test]
     fn save_failure_leaves_original_intact() {
-        use std::os::unix::fs::PermissionsExt;
+        // A read-only directory does not stop root, and CI runs as root, so
+        // fail the save through the lock file instead: a symlink there is
+        // rejected regardless of privileges.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("crypttab");
         std::fs::write(&path, "original\n").unwrap();
-        let mut perms = std::fs::metadata(dir.path()).unwrap().permissions();
-        perms.set_mode(0o555);
-        std::fs::set_permissions(dir.path(), perms.clone()).unwrap();
+        std::os::unix::fs::symlink("/nonexistent", dir.path().join(".crypttab.lock")).unwrap();
 
         let doc = CrypttabDocument::parse("new /dev/sda1 - luks\n");
         let result = doc.save_with_backup(&path);
 
-        perms.set_mode(0o755);
-        std::fs::set_permissions(dir.path(), perms).unwrap();
-
         assert!(result.is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "original\n");
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 2, "no backup should be written: {entries:?}");
     }
 
     #[test]
