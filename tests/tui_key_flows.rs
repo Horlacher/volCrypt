@@ -510,8 +510,6 @@ fn label_edit_flow_targets_the_container_and_runs_cryptsetup_config() {
 
     press(&mut app, KeyCode::Char('L'));
     type_text(&mut app, "-new");
-    tab(&mut app);
-    type_text(&mut app, "crypt");
     enter(&mut app);
 
     let plan = match &app.screen {
@@ -521,17 +519,7 @@ fn label_edit_flow_targets_the_container_and_runs_cryptsetup_config() {
         } => plan.clone(),
         other => panic!("expected label confirmation, got {other:?}"),
     };
-    assert_eq!(
-        plan.args,
-        [
-            "config",
-            "--label",
-            "old-new",
-            "--subsystem",
-            "crypt",
-            "/dev/sda1"
-        ]
-    );
+    assert_eq!(plan.args, ["config", "--label", "old-new", "/dev/sda1"]);
 
     runner.clear_calls();
     type_text(&mut app, "label");
