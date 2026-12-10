@@ -295,4 +295,4 @@ flake.nix       package + dev shell
 
 ## License
 
-GPL-3.0-or-later.
+GNU Affero General Public License v3.0 - [@horlacher](https://codeberg.org/horlacher)
