@@ -1,4 +1,4 @@
-//! volcrypt: crypttab-aware volume management, TUI and scriptable CLI.
+//! volCrypt: crypttab-aware volume management, TUI and scriptable CLI.
 
 pub mod actions;
 pub mod app;

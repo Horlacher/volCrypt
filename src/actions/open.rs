@@ -71,12 +71,12 @@ pub fn cryptsetup_args_for_mode(mode: &CrypttabMode) -> (Vec<String>, Vec<String
                 || opt.starts_with("link-volume-key=")
                 || opt.starts_with("fixate-volume-key=") => {}
             _ if opt.starts_with("keyscript=") => warnings.push(format!(
-                "ignoring Debian boot keyscript option '{opt}': volcrypt cannot run keyscripts; use a keyfile or passphrase"
+                "ignoring Debian boot keyscript option '{opt}': volCrypt cannot run keyscripts; use a keyfile or passphrase"
             )),
             _ if is_boot_time_check_option(opt) => warnings.push(boot_time_check_warning(opt)),
             "precheck" => warnings.push(boot_time_check_warning(opt)),
             "keyfile-erase" => warnings.push(
-                "ignoring crypttab option 'keyfile-erase': volcrypt does not erase keyfiles after use"
+                "ignoring crypttab option 'keyfile-erase': volCrypt does not erase keyfiles after use"
                     .into(),
             ),
             _ => warnings.push(format!("ignoring unsupported crypttab option: {opt}")),
@@ -91,7 +91,7 @@ fn is_boot_time_check_option(option: &str) -> bool {
 
 fn boot_time_check_warning(option: &str) -> String {
     format!(
-        "ignoring boot-time crypttab option '{option}': volcrypt does not run boot-time checks"
+        "ignoring boot-time crypttab option '{option}': volCrypt does not run boot-time checks"
     )
 }
 
@@ -159,7 +159,7 @@ pub fn open_args(
     args.append(&mut option_args);
     if mode.random_key {
         warnings.push(
-            "crypttab swap/tmp mode normally uses an ephemeral random key; volcrypt requires a supplied key"
+            "crypttab swap/tmp mode normally uses an ephemeral random key; volCrypt requires a supplied key"
                 .into(),
         );
     }
