@@ -10,9 +10,12 @@ Crypttab-aware management for encrypted Linux volumes: a keyboard-driven TUI
 and a scriptable CLI on top of the same `cryptsetup`/`dmsetup`/`lsblk` tools the
 system already trusts.
 
-`/etc/crypttab` is the source of truth. `volcrypt` reads it the way `mount`
-reads `/etc/fstab`: resolve a volume by name, unlock it, inspect it, rotate its
-keys, or edit the table — without retyping device paths every time.
+`/etc/crypttab` is the table `volcrypt` manages. It reads the file the way
+`mount` reads `/etc/fstab`: pick a volume by name, then unlock, inspect, rotate
+keys or edit the table without retyping device paths. Like `fstab`, `crypttab`
+is a convention, not a standard. See
+[crypttab compatibility](docs/crypttab.md) for the exact rules `volcrypt`
+follows.
 
 ![volcrypt TUI](docs/media/preview.webp)
 
@@ -184,6 +187,16 @@ built-in file browser with `F2` (or `Ctrl-O`) — no external file manager neede
 Key-slot management, header backup/restore, wiping and passphrase changes remain
 LUKS-only. The format wizard creates LUKS volumes only, because cryptsetup
 cannot create BitLocker or TrueCrypt/VeraCrypt volumes.
+
+## crypttab compatibility
+
+`/etc/crypttab` has no formal standard. `cryptsetup` does not read it, and
+systemd, Debian's `cryptdisks` scripts and initramfs generators all parse it a
+little differently. volcrypt reads the parts they share: whitespace-separated
+fields, comma- or whitespace-separated options, `-`/`none` for a passphrase, and
+the usual LUKS/plain/swap/tmp/BitLocker/TrueCrypt mode keywords. It warns about
+boot-only options it cannot honor and never runs `keyscript=` hooks. See
+[crypttab compatibility](docs/crypttab.md) for details.
 
 ## Origin
 

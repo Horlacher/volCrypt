@@ -57,7 +57,7 @@ pub fn cryptsetup_args_for_mode(mode: &CrypttabMode) -> (Vec<String>, Vec<String
                 args.push(format!("--{opt}"));
             }
             "luks" | "noauto" | "nofail" | "noearly" | "late" | "_netdev" | "verify"
-            | "keyfile-erase" => {}
+            | "loud" | "initramfs" => {}
             _ if opt.starts_with("x-")
                 || opt.starts_with("password-cache=")
                 || opt.starts_with("password-cache-ttl=")
@@ -70,10 +70,29 @@ pub fn cryptsetup_args_for_mode(mode: &CrypttabMode) -> (Vec<String>, Vec<String
                 || opt.starts_with("pkcs11-")
                 || opt.starts_with("link-volume-key=")
                 || opt.starts_with("fixate-volume-key=") => {}
+            _ if opt.starts_with("keyscript=") => warnings.push(format!(
+                "ignoring Debian boot keyscript option '{opt}': volcrypt cannot run keyscripts; use a keyfile or passphrase"
+            )),
+            _ if is_boot_time_check_option(opt) => warnings.push(boot_time_check_warning(opt)),
+            "precheck" => warnings.push(boot_time_check_warning(opt)),
+            "keyfile-erase" => warnings.push(
+                "ignoring crypttab option 'keyfile-erase': volcrypt does not erase keyfiles after use"
+                    .into(),
+            ),
             _ => warnings.push(format!("ignoring unsupported crypttab option: {opt}")),
         }
     }
     (args, warnings)
+}
+
+fn is_boot_time_check_option(option: &str) -> bool {
+    option.starts_with("check=") || option.starts_with("checkargs=") || option.starts_with("try=")
+}
+
+fn boot_time_check_warning(option: &str) -> String {
+    format!(
+        "ignoring boot-time crypttab option '{option}': volcrypt does not run boot-time checks"
+    )
 }
 
 /// Choose how to activate a volume from crypttab mode plus header detection.

@@ -1,0 +1,58 @@
+# crypttab compatibility
+
+`/etc/crypttab` is a convention, not a standard. There is no GNU, POSIX or other
+formal specification, and `cryptsetup` itself never reads the file. It is parsed
+independently by every boot-time consumer, and they do not agree on all details:
+
+- systemd (`systemd-cryptsetup-generator`, `crypttab(5)`)
+- Debian's `cryptdisks-*` scripts (`crypttab(5)` from the cryptsetup package)
+- `initramfs-tools`, `dracut` and `mkinitcpio` in the initramfs
+
+They agree on the four-field layout (`name device keyfile options`), but differ
+on quoting, key handling, option names and what happens to unknown options.
+`volcrypt` is not a boot-time implementation and does not try to replace any of
+them.
+
+## What volcrypt parses
+
+- **Fields** are whitespace-separated. Word splitting follows systemd's rules:
+  single and double quotes group text, and backslash escapes the next character,
+  including three-digit octal escapes such as `\040` for a space. Debian's shell
+  scripts split fields with shell `read`, which handles backslash escapes but
+  not quotes, so a *quoted* crypttab line is systemd-style.
+- **Key file** `-`, `none` or an empty field means "prompt for a passphrase".
+- **Options** are separated by commas or whitespace. Mode keywords accept the
+  common Debian and systemd spellings: `luks`, `plain`, `swap`, `tmp=`, `bitlk`,
+  `tcrypt`, `tcrypt-hidden`, `tcrypt-system`, `tcrypt-veracrypt` and
+  `veracrypt*`.
+- **Comments** start with `#` as the first non-whitespace character only. A
+  trailing `#` is ordinary option data, as it is for systemd and Debian.
+- **Duplicate mapping names**: the first entry wins.
+- **Device specifiers**: `UUID=`, `LABEL=`, `PARTUUID=` and `PARTLABEL=` are
+  resolved (the same set systemd handles). Other specifiers are passed through.
+
+When volcrypt writes crypttab, it backslash-escapes whitespace, backslashes and a
+leading `#`, so entries round-trip through the parser above.
+
+## Option handling
+
+Options fall into three groups:
+
+| Group | Examples | Behavior |
+| ----- | -------- | -------- |
+| Passed to `cryptsetup` | `discard`, `read-only`, `key-slot=`, `header=`, `keyfile-size=`, `sector-size=`, plain-mode `cipher=`/`size=`/`offset=`/`hash=` | Translated to cryptsetup arguments |
+| Ignored (boot, scheduling or UI) | `luks`, `noauto`, `nofail`, `noearly`, `late`, `_netdev`, `initramfs`, `loud`, `x-systemd.*`, `password-cache*`, `tpm2-*`, `fido2-*`, `pkcs11-*`, `token-timeout=`, `headless=` | No effect; volcrypt does its own scheduling and UI |
+| Reported and ignored | `keyscript=`, `check=`, `checkargs=`, `try=`, `precheck`, `keyfile-erase`, unknown options | A warning is shown; the option is not executed |
+
+`keyscript=` is a Debian boot-script feature: volcrypt cannot execute arbitrary
+keyscripts. Supply a key file or a passphrase instead.
+
+`swap` and `tmp=` entries normally use an ephemeral random key at boot. volcrypt
+reports this and still requires a supplied key.
+
+## Limitations
+
+- volcrypt does not run `keyscript=`, filesystem checks or other boot hooks.
+- It does not replicate initramfs behavior; it manages volumes on a running host.
+- Both `crypttab` and `fstab` are conventions. The README's "source of truth"
+  means "the table volcrypt manages", not "a standardized syntax".

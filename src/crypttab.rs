@@ -126,16 +126,122 @@ pub fn parse_options(raw: &str) -> Vec<String> {
         .collect()
 }
 
+/// Split one line into fields using systemd-style word splitting: whitespace
+/// separates fields, single and double quotes group text, and backslash escapes
+/// the next character (including three-digit octal escapes such as `\040`).
+fn tokenize_fields(line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {
+                if started {
+                    tokens.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            '\\' => {
+                started = true;
+                push_escaped(&mut chars, &mut current);
+            }
+            '\'' => {
+                started = true;
+                for inner in chars.by_ref() {
+                    if inner == '\'' {
+                        break;
+                    }
+                    current.push(inner);
+                }
+            }
+            '"' => {
+                started = true;
+                while let Some(inner) = chars.next() {
+                    match inner {
+                        '"' => break,
+                        '\\' => push_escaped(&mut chars, &mut current),
+                        other => current.push(other),
+                    }
+                }
+            }
+            other => {
+                started = true;
+                current.push(other);
+            }
+        }
+    }
+    if started {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Append one backslash escape, decoding three-digit ASCII octal escapes.
+fn push_escaped(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, out: &mut String) {
+    let Some(first) = chars.next() else {
+        out.push('\\');
+        return;
+    };
+    if !('0'..='7').contains(&first) {
+        out.push(first);
+        return;
+    }
+    let mut digits = String::from(first);
+    while digits.len() < 3 {
+        match chars.peek() {
+            Some(next) if ('0'..='7').contains(next) => {
+                digits.push(chars.next().unwrap());
+            }
+            _ => break,
+        }
+    }
+    if digits.len() == 3 {
+        let value = u32::from_str_radix(&digits, 8).unwrap_or(0);
+        match char::from_u32(value).filter(|c| u32::from(*c) <= 0x7f) {
+            Some(decoded) => out.push(decoded),
+            None => {
+                out.push('\\');
+                out.push_str(&digits);
+            }
+        }
+        return;
+    }
+    out.push(first);
+    out.push_str(&digits[first.len_utf8()..]);
+}
+
+/// Escape a crypttab field so it survives [`tokenize_fields`]: backslashes and
+/// whitespace are backslash-escaped, and a leading `#` cannot start a comment.
+fn escape_field(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for (index, c) in value.chars().enumerate() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            ' ' | '\t' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '#' if index == 0 => out.push_str("\\#"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// Parse one crypttab line. Returns `None` for comments and blank lines.
+///
+/// Only a `#` as the first non-whitespace character starts a comment; a
+/// trailing `#` is ordinary option data, matching systemd and Debian.
 pub fn parse_line(line: &str) -> Option<CrypttabEntry> {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
     }
-    let mut fields = trimmed.split_whitespace();
-    let name = fields.next()?.to_string();
-    let device = fields.next()?.to_string();
-    let keyfile = fields.next().unwrap_or("-").to_string();
+    let mut fields = tokenize_fields(trimmed).into_iter();
+    let name = fields.next()?;
+    let device = fields.next()?;
+    let keyfile = fields.next().unwrap_or_else(|| "-".to_string());
     let options_raw = fields.collect::<Vec<_>>().join(" ");
     Some(CrypttabEntry {
         name,
@@ -462,14 +568,14 @@ impl CrypttabDocument {
             match line {
                 CrypttabLine::Raw(raw) => out.push_str(raw),
                 CrypttabLine::Entry(entry) => {
-                    out.push_str(&entry.name);
+                    out.push_str(&escape_field(&entry.name));
                     out.push('\t');
-                    out.push_str(&entry.device);
+                    out.push_str(&escape_field(&entry.device));
                     out.push('\t');
-                    out.push_str(&entry.keyfile);
+                    out.push_str(&escape_field(&entry.keyfile));
                     if !entry.options.is_empty() {
                         out.push('\t');
-                        out.push_str(&entry.options.join(","));
+                        out.push_str(&escape_field(&entry.options.join(",")));
                     }
                 }
             }
@@ -799,6 +905,50 @@ mod tests {
         assert_eq!(reparsed.entries(), doc.entries());
         assert!(doc.serialize().starts_with("# header\n"));
         assert!(doc.serialize().contains("cryptroot\tUUID=abc\tnone\tluks"));
+    }
+
+    #[test]
+    fn tokenizes_quoted_and_escaped_fields() {
+        let entry = parse_line("quoted UUID=abc \"/etc/keys/my key\" luks").unwrap();
+        assert_eq!(entry.keyfile, "/etc/keys/my key");
+        let entry = parse_line("escaped UUID=abc /etc/keys/my\\ key luks").unwrap();
+        assert_eq!(entry.keyfile, "/etc/keys/my key");
+        let entry = parse_line("octal UUID=abc /etc/keys/my\\040key luks").unwrap();
+        assert_eq!(entry.keyfile, "/etc/keys/my key");
+        let entry = parse_line("single UUID=abc '/etc/keys/my key' luks").unwrap();
+        assert_eq!(entry.keyfile, "/etc/keys/my key");
+        let entry = parse_line("high UUID=abc /etc/keys/\\377 luks").unwrap();
+        assert_eq!(entry.keyfile, "/etc/keys/\\377");
+    }
+
+    #[test]
+    fn serialized_entries_roundtrip_quoted_fields() {
+        let entry = CrypttabEntry {
+            name: "data".into(),
+            device: "UUID=abc".into(),
+            keyfile: "/etc/keys/my key".into(),
+            options: vec!["luks".into()],
+        };
+        let mut doc = CrypttabDocument::default();
+        doc.upsert(entry);
+        let reparsed = CrypttabDocument::parse(&doc.serialize());
+        assert_eq!(reparsed.entries(), doc.entries());
+        assert_eq!(reparsed.entries()[0].keyfile, "/etc/keys/my key");
+    }
+
+    #[test]
+    fn only_full_line_comments_are_stripped() {
+        let entry = parse_line("data /dev/sda1 - luks # not-a-comment").unwrap();
+        assert_eq!(entry.options, ["luks", "#", "not-a-comment"]);
+    }
+
+    #[test]
+    fn duplicate_names_keep_the_first_entry() {
+        let entries: Vec<_> = ["dup /dev/sda1 - luks", "dup /dev/sdb1 - luks"]
+            .iter()
+            .filter_map(|line| parse_line(line))
+            .collect();
+        assert_eq!(find_by_name(&entries, "dup").unwrap().device, "/dev/sda1");
     }
 
     #[test]

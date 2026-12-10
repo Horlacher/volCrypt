@@ -98,6 +98,26 @@ The directory is created with mode
 .BR 0700 ,
 and backups are written with mode
 .BR 0600 .
+.SH CRYPTTAB COMPATIBILITY
+.I /etc/crypttab
+is a convention, not a standard: no GNU or POSIX specification defines it, and
+.B cryptsetup
+does not read it. systemd, Debian's cryptdisks scripts and initramfs generators
+parse it independently with slightly different semantics.
+.B volcrypt
+parses the common subset: whitespace-separated fields, comma- or
+whitespace-separated options, and a key file of
+.B -
+or
+.B none
+meaning a passphrase. Only full-line comments are recognized. Duplicate mapping
+names keep the first entry. Boot-only options that
+.B volcrypt
+cannot honor, such as
+.BR keyscript= ,
+are reported and ignored. Unknown options are reported and not passed to
+.BR cryptsetup .
+See the project documentation for the complete list.
 .SH ENVIRONMENT
 .TP
 .B CRYPTTAB

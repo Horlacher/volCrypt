@@ -1,0 +1,20 @@
+# Debian cryptdisks style
+cryptroot	UUID=1111-aaaa	none	luks,keyscript=/lib/cryptsetup/scripts/passdev,check=ext2
+# systemd style
+home	UUID=2222-bbbb	/etc/keys/home.key	luks,discard,x-systemd.device-timeout=10s,password-cache=no
+# key file with a quoted space
+quoted	UUID=3333-cccc	"/etc/keys/my key"	luks
+# key file with a backslash-escaped space
+escaped	UUID=4444-dddd	/etc/keys/my\ key	luks
+# ephemeral swap and tmp
+swapdev	/dev/sda3	-	swap
+tmpswap	/dev/urandom	-	tmp=ext4
+# TrueCrypt/VeraCrypt flags
+tcv	/dev/sdb1	-	tcrypt-veracrypt,tcrypt-hidden
+# legacy whitespace-separated options
+legacy	/dev/sdc1	-	luks discard
+# trailing hash is data, not a comment
+trailing	/dev/sdd1	-	luks # not-a-comment
+# duplicate name: first wins
+dup	/dev/sde1	-	luks
+dup	/dev/sdf1	-	luks
