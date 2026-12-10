@@ -5,77 +5,203 @@ use ratatui::backend::TestBackend;
 use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
 
-use volcrypt::app::{App, Form, FormPurpose, Screen};
+use volcrypt::actions::{FormatOptions, LuksVersion};
+use volcrypt::app::{App, ConfirmAction, Form, FormPurpose, FormatState, Screen};
+use volcrypt::benchmark::Recommendation;
+use volcrypt::crypttab::CrypttabDocument;
 use volcrypt::gather::Context;
 use volcrypt::model::{
-    Device, DeviceSource, DfUsage, FsInfo, HeaderProbe, InspectReport, KeySlot, LuksHeader,
-    MountPoint, OpenState,
+    BitlkHeader, CrypttabEntry, Device, DeviceSource, DfUsage, FsInfo, HeaderProbe, InspectReport,
+    KeySlot, KeyfileInfo, LsblkInfo, LuksHeader, MountPoint, OpenState, Severity, VolumeFormat,
+    Warning,
 };
+use volcrypt::picker::{Browse, Picker, PickerEntry};
 use volcrypt::testkit::{FakeFs, MockRunner};
 
 fn empty_context<'a>(runner: &'a MockRunner, fs: &'a FakeFs, dir: &Path) -> Context<'a> {
     let path = dir.join("crypttab");
     fs::write(
         &path,
-        "data UUID=1111-2222 /etc/keys/data.key luks,discard\nbackup /dev/sdb1 none luks\n",
+        "backup /dev/sdb1 none luks\n\
+         cryptroot UUID=0f8e-1111 /etc/keys/cryptroot.key luks,discard\n\
+         data UUID=1111-2222 /etc/keys/data.key luks,discard\n\
+         media UUID=5555-6666 none luks\n\
+         offline UUID=dead-beef none luks\n\
+         olddisk /dev/sdf1 /etc/keys/olddisk.key luks\n\
+         vault /dev/sde1 /etc/keys/vault.key luks\n",
     )
     .unwrap();
     Context::new(runner, fs).with_crypttab(path)
 }
 
+fn base_device(key: &str) -> Device {
+    Device {
+        key: key.into(),
+        name: key.into(),
+        source: DeviceSource::Standalone,
+        container: None,
+        device_path: None,
+        crypttab: None,
+        mapper: None,
+        open: OpenState::Closed,
+        header: HeaderProbe::Na,
+        format: VolumeFormat::Unknown,
+        uid: None,
+        backing: None,
+        fs: None,
+        mounts: Vec::new(),
+        lvm: Default::default(),
+        warnings: Vec::new(),
+    }
+}
+
+fn ctab(name: &str, device: &str, keyfile: &str, options: &[&str]) -> CrypttabEntry {
+    CrypttabEntry {
+        name: name.into(),
+        device: device.into(),
+        keyfile: keyfile.into(),
+        options: options.iter().map(|option| (*option).into()).collect(),
+    }
+}
+
+fn luks2(uuid: &str, label: Option<&str>, pbkdf: &str, slots: &[(u32, u64, u32)]) -> HeaderProbe {
+    HeaderProbe::Valid(LuksHeader {
+        version: 2,
+        uuid: uuid.into(),
+        label: label.map(str::to_string),
+        subsystem: None,
+        cipher: Some("aes-xts-plain64".into()),
+        key_size: Some("512 bits".into()),
+        pbkdf: Some(pbkdf.into()),
+        keyslots: slots
+            .iter()
+            .map(|&(id, memory_kib, threads)| KeySlot {
+                id,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: Some(pbkdf.into()),
+                iterations: None,
+                memory_kib: Some(memory_kib),
+                threads: Some(threads),
+            })
+            .collect(),
+        tokens: Vec::new(),
+    })
+}
+
+fn luks1(uuid: &str) -> HeaderProbe {
+    HeaderProbe::Valid(LuksHeader {
+        version: 1,
+        uuid: uuid.into(),
+        label: None,
+        subsystem: None,
+        cipher: Some("aes-cbc-essiv:sha256".into()),
+        key_size: Some("256 bits".into()),
+        pbkdf: Some("pbkdf2".into()),
+        keyslots: vec![KeySlot {
+            id: 0,
+            kind: "ENABLED".into(),
+            enabled: true,
+            pbkdf: None,
+            iterations: Some(123456),
+            memory_kib: None,
+            threads: None,
+        }],
+        tokens: Vec::new(),
+    })
+}
+
+fn size(size: &str) -> Option<LsblkInfo> {
+    Some(LsblkInfo {
+        size: Some(size.into()),
+        ..Default::default()
+    })
+}
+
+fn picker_entry(name: &str, is_dir: bool) -> PickerEntry {
+    PickerEntry {
+        name: name.into(),
+        is_dir,
+    }
+}
+
 fn sample_devices() -> Vec<Device> {
     vec![
         Device {
-            key: "data".into(),
+            name: "backup".into(),
+            source: DeviceSource::Crypttab("backup".into()),
+            container: Some("/dev/sdb1".into()),
+            device_path: Some("/dev/sdb1".into()),
+            crypttab: Some(ctab("backup", "/dev/sdb1", "none", &["luks"])),
+            header: luks2("aaaa-bbbb-cccc-dddd", None, "argon2id", &[(0, 1048576, 4)]),
+            format: VolumeFormat::Luks2,
+            uid: Some("aaaa-bbbb-cccc-dddd".into()),
+            backing: size("2.0T"),
+            ..base_device("backup")
+        },
+        Device {
+            name: "cryptroot".into(),
+            source: DeviceSource::Crypttab("cryptroot".into()),
+            container: Some("/dev/disk/by-uuid/0f8e-1111".into()),
+            device_path: Some("/dev/nvme0n1p2".into()),
+            crypttab: Some(ctab(
+                "cryptroot",
+                "UUID=0f8e-1111",
+                "/etc/keys/cryptroot.key",
+                &["luks", "discard"],
+            )),
+            mapper: Some("cryptroot".into()),
+            open: OpenState::Opened,
+            header: luks2("0f8e-1111-2222-3333", Some("root"), "argon2id", &[(0, 1048576, 4)]),
+            format: VolumeFormat::Luks2,
+            uid: Some("0f8e-1111-2222-3333".into()),
+            backing: size("64.0G"),
+            fs: Some(FsInfo {
+                fstype: "ext4".into(),
+                label: Some("root".into()),
+                uuid: Some("root-fs-uuid".into()),
+            }),
+            mounts: vec![MountPoint {
+                target: "/".into(),
+                source: "/dev/mapper/cryptroot".into(),
+                fstype: Some("ext4".into()),
+                options: Some("rw,relatime".into()),
+                label: Some("root".into()),
+                df: Some(DfUsage {
+                    size: "64G".into(),
+                    used: "21G".into(),
+                    avail: "40G".into(),
+                    percent: "35%".into(),
+                }),
+            }],
+            ..base_device("cryptroot")
+        },
+        Device {
             name: "data".into(),
             source: DeviceSource::Crypttab("data".into()),
             container: Some("/dev/disk/by-uuid/1111-2222".into()),
             device_path: Some("/dev/sda1".into()),
-            crypttab: Some(volcrypt::model::CrypttabEntry {
-                name: "data".into(),
-                device: "UUID=1111-2222".into(),
-                keyfile: "/etc/keys/data.key".into(),
-                options: vec!["luks".into(), "discard".into()],
-            }),
+            crypttab: Some(ctab(
+                "data",
+                "UUID=1111-2222",
+                "/etc/keys/data.key",
+                &["luks", "discard"],
+            )),
             mapper: Some("data".into()),
             open: OpenState::Opened,
-            header: HeaderProbe::Valid(LuksHeader {
-                version: 2,
-                uuid: "1111-2222-3333-4444".into(),
-                label: Some("data".into()),
-                subsystem: None,
-                cipher: Some("aes-xts-plain64".into()),
-                key_size: Some("512 bits".into()),
-                pbkdf: Some("argon2id".into()),
-                keyslots: vec![
-                    KeySlot {
-                        id: 0,
-                        kind: "luks2".into(),
-                        enabled: true,
-                        pbkdf: Some("argon2id".into()),
-                        iterations: None,
-                        memory_kib: Some(1048576),
-                        threads: Some(4),
-                    },
-                    KeySlot {
-                        id: 1,
-                        kind: "luks2".into(),
-                        enabled: true,
-                        pbkdf: Some("argon2id".into()),
-                        iterations: None,
-                        memory_kib: Some(524288),
-                        threads: Some(4),
-                    },
-                ],
-                tokens: Vec::new(),
-            }),
-            format: volcrypt::model::VolumeFormat::Luks2,
+            header: luks2(
+                "1111-2222-3333-4444",
+                Some("data"),
+                "argon2id",
+                &[(0, 1048576, 4), (1, 524288, 4)],
+            ),
+            format: VolumeFormat::Luks2,
             uid: Some("1111-2222-3333-4444".into()),
-            backing: None,
+            backing: size("500.0G"),
             fs: Some(FsInfo {
                 fstype: "ext4".into(),
                 label: Some("data".into()),
-                uuid: Some("fs-uuid".into()),
+                uuid: Some("data-fs-uuid".into()),
             }),
             mounts: vec![MountPoint {
                 target: "/mnt/data".into(),
@@ -90,51 +216,113 @@ fn sample_devices() -> Vec<Device> {
                     percent: "26%".into(),
                 }),
             }],
-            lvm: Default::default(),
-            warnings: Vec::new(),
+            ..base_device("data")
         },
         Device {
-            key: "backup".into(),
-            name: "backup".into(),
-            source: DeviceSource::Crypttab("backup".into()),
-            container: Some("/dev/sdb1".into()),
-            device_path: Some("/dev/sdb1".into()),
-            crypttab: Some(volcrypt::model::CrypttabEntry {
-                name: "backup".into(),
-                device: "/dev/sdb1".into(),
-                keyfile: "none".into(),
-                options: vec!["luks".into()],
+            name: "media".into(),
+            source: DeviceSource::Crypttab("media".into()),
+            container: Some("/dev/sdc1".into()),
+            device_path: Some("/dev/sdc1".into()),
+            crypttab: Some(ctab("media", "UUID=5555-6666", "none", &["luks"])),
+            mapper: Some("media".into()),
+            open: OpenState::Opened,
+            header: luks1("5555-6666-7777-8888"),
+            format: VolumeFormat::Luks1,
+            uid: Some("5555-6666-7777-8888".into()),
+            backing: size("1.0T"),
+            ..base_device("media")
+        },
+        Device {
+            name: "offline".into(),
+            source: DeviceSource::Crypttab("offline".into()),
+            crypttab: Some(ctab("offline", "UUID=dead-beef", "none", &["luks"])),
+            open: OpenState::Offline,
+            uid: Some("dead-beef".into()),
+            ..base_device("offline")
+        },
+        Device {
+            name: "olddisk".into(),
+            source: DeviceSource::Crypttab("olddisk".into()),
+            container: Some("/dev/sdf1".into()),
+            device_path: Some("/dev/sdf1".into()),
+            crypttab: Some(ctab("olddisk", "/dev/sdf1", "/etc/keys/olddisk.key", &["luks"])),
+            header: HeaderProbe::Invalid,
+            backing: size("40.0G"),
+            warnings: vec![Warning {
+                code: "invalid-header".into(),
+                severity: Severity::Error,
+                message: "no supported encryption header found".into(),
+            }],
+            ..base_device("olddisk")
+        },
+        Device {
+            name: "portable".into(),
+            container: Some("/dev/sdd1".into()),
+            device_path: Some("/dev/sdd1".into()),
+            header: luks2("9999-8888-7777-6666", Some("portable"), "argon2id", &[(0, 1048576, 4)]),
+            format: VolumeFormat::Luks2,
+            uid: Some("9999-8888-7777-6666".into()),
+            backing: size("128.0G"),
+            ..base_device("portable")
+        },
+        Device {
+            name: "scratch".into(),
+            device_path: Some("/dev/loop0".into()),
+            mapper: Some("scratch".into()),
+            open: OpenState::Opened,
+            header: HeaderProbe::Plain,
+            format: VolumeFormat::Plain,
+            backing: size("8.0G"),
+            ..base_device("scratch")
+        },
+        Device {
+            name: "vault".into(),
+            source: DeviceSource::Crypttab("vault".into()),
+            container: Some("/dev/sde1".into()),
+            device_path: Some("/dev/sde1".into()),
+            crypttab: Some(ctab("vault", "/dev/sde1", "/etc/keys/vault.key", &["luks"])),
+            mapper: Some("vault".into()),
+            open: OpenState::Opened,
+            header: luks2("3333-4444-5555-6666", Some("vault"), "pbkdf2", &[(0, 0, 1)]),
+            format: VolumeFormat::Luks2,
+            uid: Some("3333-4444-5555-6666".into()),
+            backing: size("250.0G"),
+            fs: Some(FsInfo {
+                fstype: "ext4".into(),
+                label: Some("vault".into()),
+                uuid: Some("vault-fs-uuid".into()),
             }),
-            mapper: None,
-            open: OpenState::Closed,
-            header: HeaderProbe::Valid(LuksHeader {
-                version: 2,
-                uuid: "aaaa-bbbb-cccc".into(),
-                label: None,
-                subsystem: None,
-                cipher: Some("aes-xts-plain64".into()),
-                key_size: Some("512 bits".into()),
-                pbkdf: Some("argon2id".into()),
-                keyslots: vec![KeySlot {
-                    id: 0,
-                    kind: "luks2".into(),
-                    enabled: true,
-                    pbkdf: Some("argon2id".into()),
-                    iterations: None,
-                    memory_kib: Some(1048576),
-                    threads: Some(4),
-                }],
-                tokens: Vec::new(),
+            warnings: vec![Warning {
+                code: "luks2-pbkdf2".into(),
+                severity: Severity::Warn,
+                message: "LUKS2 uses pbkdf2; prefer argon2id".into(),
+            }],
+            ..base_device("vault")
+        },
+        Device {
+            name: "win".into(),
+            container: Some("/dev/nvme1n1p2".into()),
+            device_path: Some("/dev/nvme1n1p2".into()),
+            header: HeaderProbe::Bitlk(BitlkHeader {
+                version: Some("2".into()),
+                guid: Some("b7d1e2a4-...".into()),
+                description: Some("Windows".into()),
+                cipher: Some("aes-xts".into()),
+                key_size: Some("128 bits".into()),
+                ..Default::default()
             }),
-            format: volcrypt::model::VolumeFormat::Luks2,
-            uid: Some("aaaa-bbbb-cccc".into()),
-            backing: None,
-            fs: None,
-            mounts: Vec::new(),
-            lvm: Default::default(),
-            warnings: Vec::new(),
+            format: VolumeFormat::Bitlk,
+            backing: size("476.9G"),
+            ..base_device("win")
         },
     ]
+}
+
+fn device_by_key<'a>(devices: &'a [Device], key: &str) -> &'a Device {
+    devices
+        .iter()
+        .find(|device| device.key == key)
+        .expect("sample device")
 }
 
 fn render_screen(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
@@ -146,7 +334,7 @@ fn render_screen(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer 
     terminal.backend().buffer().clone()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Rgb(u8, u8, u8);
 
 fn color_to_rgb(color: Color, fg: bool) -> Rgb {
@@ -188,9 +376,8 @@ fn color_to_rgb(color: Color, fg: bool) -> Rgb {
 fn cell_colors(cell: &ratatui::buffer::Cell) -> (Rgb, Rgb) {
     let mut fg = color_to_rgb(cell.fg, true);
     let mut bg = color_to_rgb(cell.bg, false);
-    if cell.modifier.contains(Modifier::REVERSED) {
-        std::mem::swap(&mut fg, &mut bg);
-    }
+    // Modifiers apply to the foreground before a reverse video swap, like a
+    // terminal computes them.
     if cell.modifier.contains(Modifier::DIM) {
         fg = Rgb(fg.0 / 2 + 40, fg.1 / 2 + 40, fg.2 / 2 + 40);
     }
@@ -200,6 +387,9 @@ fn cell_colors(cell: &ratatui::buffer::Cell) -> (Rgb, Rgb) {
             fg.1.saturating_add(30),
             fg.2.saturating_add(30),
         );
+    }
+    if cell.modifier.contains(Modifier::REVERSED) {
+        std::mem::swap(&mut fg, &mut bg);
     }
     (fg, bg)
 }
@@ -327,10 +517,6 @@ fn block_shape(c: char) -> Option<(f64, f64, f64, f64, f64)> {
     }
 }
 
-fn is_shape_char(c: char) -> bool {
-    box_dirs(c).is_some() || block_shape(c).is_some()
-}
-
 fn push_rect(out: &mut String, x: f64, y: f64, w: f64, h: f64, color: Rgb, opacity: f64) {
     let alpha = if opacity < 1.0 {
         format!(" fill-opacity='{opacity:.2}'")
@@ -397,6 +583,12 @@ fn draw_shape(out: &mut String, x: u16, y: u16, c: char, color: Rgb) -> bool {
     true
 }
 
+fn close_text_group(out: &mut String, open: &mut Option<(Rgb, bool, bool)>) {
+    if open.take().is_some() {
+        out.push_str("</g>\n");
+    }
+}
+
 fn buffer_to_svg(buf: &ratatui::buffer::Buffer) -> String {
     let area = buf.area;
     let width = f64::from(area.width) * CELL_W;
@@ -407,7 +599,7 @@ fn buffer_to_svg(buf: &ratatui::buffer::Buffer) -> String {
     ));
     out.push_str("<rect width='100%' height='100%' fill='rgb(30,30,30)'/>\n");
     out.push_str(&format!(
-        "<g font-family='DejaVu Sans Mono, monospace' font-size='{FONT_SIZE}'>\n"
+        "<g font-family='DejaVu Sans Mono, monospace' font-size='{FONT_SIZE}' xml:space='preserve'>\n"
     ));
 
     // Background rectangles per cell (only non-default).
@@ -428,18 +620,21 @@ fn buffer_to_svg(buf: &ratatui::buffer::Buffer) -> String {
         }
     }
 
-    // Foreground: box/block characters as geometry, everything else as text
-    // runs pinned to the cell grid.
+    // Foreground: box/block characters as geometry, everything else as one
+    // text element per cell. Per-cell positioning keeps columns aligned even
+    // in renderers that ignore `textLength` and per-glyph `x` lists.
     for y in 0..area.height {
         let mut x = 0u16;
+        let mut open: Option<(Rgb, bool, bool)> = None;
         while x < area.width {
             let cell = &buf[(x, y)];
-            let (fg, bg) = cell_colors(cell);
+            let (fg, _bg) = cell_colors(cell);
             let style = cell.modifier;
             let symbol = cell.symbol();
 
             if let Some(c) = single_char(symbol) {
                 if draw_shape(&mut out, x, y, c, fg) {
+                    close_text_group(&mut out, &mut open);
                     x += 1;
                     continue;
                 }
@@ -449,49 +644,27 @@ fn buffer_to_svg(buf: &ratatui::buffer::Buffer) -> String {
                 continue;
             }
 
-            let start = x;
-            let mut text = String::new();
-            while x < area.width {
-                let next = &buf[(x, y)];
-                let (nfg, nbg) = cell_colors(next);
-                if nfg != fg || nbg != bg || next.modifier != style {
-                    break;
-                }
-                let next_symbol = next.symbol();
-                if single_char(next_symbol).is_some_and(is_shape_char) {
-                    break;
-                }
-                text.push_str(next_symbol);
-                x += 1;
+            let wanted = (fg, style.contains(Modifier::BOLD), style.contains(Modifier::DIM));
+            if open != Some(wanted) {
+                close_text_group(&mut out, &mut open);
+                let (color, bold, dim) = wanted;
+                let weight = if bold { " font-weight='bold'" } else { "" };
+                let opacity = if dim { " opacity='0.75'" } else { "" };
+                out.push_str(&format!(
+                    "<g fill='rgb({},{},{})'{weight}{opacity}>\n",
+                    color.0, color.1, color.2
+                ));
+                open = Some(wanted);
             }
-
-            let trimmed = text.trim_end();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let trimmed_cells = text.chars().count() - trimmed.chars().count();
-            let cells = usize::from(x - start) - trimmed_cells;
-            let weight = if style.contains(Modifier::BOLD) {
-                " font-weight='bold'"
-            } else {
-                ""
-            };
-            let opacity = if style.contains(Modifier::DIM) {
-                " opacity='0.75'"
-            } else {
-                ""
-            };
             out.push_str(&format!(
-                "<text x='{:.2}' y='{:.2}' fill='rgb({},{},{})'{weight}{opacity} textLength='{:.2}' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>{}</text>\n",
-                f64::from(start) * CELL_W,
+                "<text x='{:.2}' y='{:.2}'>{}</text>\n",
+                f64::from(x) * CELL_W,
                 f64::from(y) * CELL_H + BASELINE,
-                fg.0,
-                fg.1,
-                fg.2,
-                cells as f64 * CELL_W,
-                xml_escape(trimmed)
+                xml_escape(symbol)
             ));
+            x += 1;
         }
+        close_text_group(&mut out, &mut open);
     }
 
     out.push_str("</g>\n</svg>\n");
@@ -503,6 +676,16 @@ fn write_svg(path: &Path, buf: &ratatui::buffer::Buffer) -> std::io::Result<()> 
         fs::create_dir_all(parent)?;
     }
     fs::write(path, buffer_to_svg(buf))
+}
+
+const WIDTH: u16 = 100;
+const HEIGHT: u16 = 35;
+
+fn shot(out_dir: &Path, app: &App, name: &str) {
+    let buf = render_screen(app, WIDTH, HEIGHT);
+    let path = out_dir.join(format!("{name}.svg"));
+    write_svg(&path, &buf).unwrap();
+    println!("wrote {}", path.display());
 }
 
 fn main() {
@@ -519,23 +702,38 @@ fn main() {
     let fs_fake = FakeFs::new()
         .with_block("/dev/sda1")
         .with_block("/dev/sdb1")
-        .with_exists("/etc/keys/data.key");
+        .with_block("/dev/sdc1")
+        .with_block("/dev/sdd1")
+        .with_block("/dev/sde1")
+        .with_block("/dev/sdf1")
+        .with_block("/dev/loop0")
+        .with_block("/dev/nvme0n1p2")
+        .with_block("/dev/nvme1n1p2")
+        .with_exists("/etc/keys/cryptroot.key")
+        .with_exists("/etc/keys/data.key")
+        .with_exists("/etc/keys/vault.key");
     let ctx = empty_context(&runner, &fs_fake, &dir);
     let mut app = App::new(&ctx);
     app.devices = sample_devices();
+    app.selected = 2; // data, opened and mounted
 
     // 1. Main table
-    let buf = render_screen(&app, 140, 36);
-    write_svg(&out_dir.join("main.svg"), &buf).unwrap();
-    println!("wrote {}", out_dir.join("main.svg").display());
+    app.screen = Screen::Main;
+    shot(&out_dir, &app, "main");
 
-    // 2. Inspect panel (opened device)
+    // 2. Inspect panel (opened device), a full-screen view without dimming.
     let report = InspectReport {
-        device: app.devices[0].clone(),
-        keyfile: None,
+        device: device_by_key(&app.devices, "data").clone(),
+        keyfile: Some(KeyfileInfo {
+            path: "/etc/keys/data.key".into(),
+            exists: true,
+            mode: Some("0600".into()),
+            perms: None,
+            insecure: false,
+        }),
         open_mode: None,
         fstab: vec![volcrypt::model::FstabRef {
-            spec: "UUID=fs-uuid".into(),
+            spec: "UUID=data-fs-uuid".into(),
             target: "/mnt/data".into(),
             fstype: "ext4".into(),
             options: "defaults".into(),
@@ -546,11 +744,116 @@ fn main() {
         scroll: 0,
         fstab_selected: 0,
     };
-    let buf = render_screen(&app, 140, 36);
-    write_svg(&out_dir.join("inspect.svg"), &buf).unwrap();
-    println!("wrote {}", out_dir.join("inspect.svg").display());
+    shot(&out_dir, &app, "inspect");
 
-    // 3. Key dialog showing source selector (relevant feature)
+    // 3. Actions popup over the dimmed main screen.
+    app.back_stack = vec![Screen::Main];
+    app.screen = Screen::Actions { selected: 3 };
+    shot(&out_dir, &app, "actions");
+
+    // 4. Key slots for the opened data volume.
+    let keys_header = match &device_by_key(&app.devices, "data").header {
+        HeaderProbe::Valid(header) => Some(header.clone()),
+        _ => None,
+    };
+    app.back_stack = vec![Screen::Main];
+    app.screen = Screen::Keys {
+        device: "/dev/sda1".into(),
+        header: keys_header,
+        selected: 0,
+        backup_exists: false,
+    };
+    shot(&out_dir, &app, "keys");
+
+    // 5. Unlock story: pick a closed volume, open its menu, unlock it.
+    app.selected = 0; // backup
+    app.screen = Screen::Main;
+    shot(&out_dir, &app, "story-unlock-main");
+
+    app.back_stack = vec![Screen::Main];
+    app.screen = Screen::Actions { selected: 1 };
+    shot(&out_dir, &app, "story-unlock-actions");
+
+    let mut form = Form::new(
+        "Unlock backup",
+        FormPurpose::Unlock {
+            target: "backup".into(),
+        },
+        Vec::new(),
+    );
+    volcrypt::app::sync_key_form(&mut form);
+    form.focus = 1;
+    if let Some(field) = form.fields.iter_mut().find(|f| f.label == "passphrase") {
+        field.value = "correct horse battery staple".into();
+    }
+    app.back_stack = vec![Screen::Main];
+    app.screen = Screen::Form(form);
+    shot(&out_dir, &app, "unlock");
+
+    app.screen = Screen::Message {
+        title: "unlock ok".into(),
+        text: "$ cryptsetup open /dev/sdb1 backup --key-file=-\n\nbackup: ok".into(),
+    };
+    shot(&out_dir, &app, "story-unlock-ok");
+    app.selected = 2; // data, for the remaining screens
+
+    // 6. Destructive confirmation with the typed token.
+    let confirm_text = "This erases ALL key slots on /dev/sde1.\n\
+                        The data stays but becomes unreadable without a header backup.\n\
+                        Type 'WIPE' to confirm.";
+    app.back_stack = vec![Screen::Main];
+    app.screen = Screen::Confirm {
+        title: "Wipe keys".into(),
+        text: confirm_text.into(),
+        typed: "WIPE".into(),
+        action: ConfirmAction::Wipe {
+            device: "/dev/sde1".into(),
+        },
+    };
+    shot(&out_dir, &app, "confirm");
+
+    // 7. Crypttab editor with a modified document.
+    let crypttab_text = "\
+# /etc/crypttab: encrypted volumes
+cryptroot UUID=0f8e-1111 /etc/keys/cryptroot.key luks,discard
+data UUID=1111-2222 /etc/keys/data.key luks,discard
+backup /dev/sdb1 none luks
+vault /dev/sde1 /etc/keys/vault.key luks
+olddisk /dev/sdf1 /etc/keys/olddisk.key luks
+";
+    app.screen = Screen::Crypttab {
+        doc: CrypttabDocument::parse(crypttab_text),
+        selected: 1,
+        dirty: true,
+    };
+    shot(&out_dir, &app, "crypttab");
+
+    // 8. Format wizard with a benchmark recommendation.
+    let mut options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+    options.label = Some("data".into());
+    app.screen = Screen::Format(FormatState {
+        partitions: vec![
+            "/dev/sda1       500.0G  ext4   data".into(),
+            "/dev/nvme0n1p2   64.0G  LUKS2  root".into(),
+            "/dev/sdb1        2.0T  LUKS2  backup".into(),
+        ],
+        selected: 0,
+        version: LuksVersion::Luks2,
+        options,
+        recommendation: Some(Recommendation::Argon2id {
+            memory_kib: 1048576,
+            time_cost: 6,
+            threads: 4,
+            estimated_secs: 2,
+            explanation: "argon2id: 1 GiB memory, 6 iterations, 4 threads (~2 s)".into(),
+        }),
+        benchmark: None,
+        warning: None,
+        error: None,
+    });
+    shot(&out_dir, &app, "format");
+
+    // 9. Key dialog over the dimmed main screen.
     let mut form = Form {
         title: "Remove key".into(),
         fields: Vec::new(),
@@ -565,12 +868,38 @@ fn main() {
         picker: None,
     };
     volcrypt::app::sync_key_form(&mut form);
+    if let Some(field) = form.fields.iter_mut().find(|f| f.label == "passphrase") {
+        field.value = "correct horse battery staple".into();
+    }
+    app.back_stack = vec![Screen::Main];
     app.screen = Screen::Form(form);
-    let buf = render_screen(&app, 140, 36);
-    write_svg(&out_dir.join("key-dialog.svg"), &buf).unwrap();
-    println!("wrote {}", out_dir.join("key-dialog.svg").display());
+    shot(&out_dir, &app, "key-dialog");
 
-    // 4. Add-key dialog with mixed sources selected
+    // 10. Confirm removing the key slot.
+    let remove_plan =
+        volcrypt::actions::remove_key_plan("/dev/sda1", Path::new("/etc/keys/data.key"), 1);
+    app.back_stack = vec![Screen::Main];
+    app.screen = Screen::Confirm {
+        title: "Remove key slot 1".into(),
+        text: format!("{}\nType 'remove' to confirm.", remove_plan.shell_line()),
+        typed: "remove".into(),
+        action: ConfirmAction::RunPlan {
+            title: "remove key".into(),
+            plan: remove_plan,
+            token: Some("remove".into()),
+            secrets: Vec::new(),
+        },
+    };
+    shot(&out_dir, &app, "key-confirm");
+
+    // 11. Removal result.
+    app.screen = Screen::Message {
+        title: "remove key ok".into(),
+        text: "key slot 1 removed from /dev/sda1".into(),
+    };
+    shot(&out_dir, &app, "key-removed");
+
+    // 12. Add-key dialog with mixed sources selected.
     let mut form = Form {
         title: "Add key".into(),
         fields: Vec::new(),
@@ -610,23 +939,108 @@ fn main() {
     {
         field.value = "/etc/keys/data.key".into();
     }
+    app.back_stack = vec![Screen::Main];
     app.screen = Screen::Form(form);
-    let buf = render_screen(&app, 140, 36);
-    write_svg(&out_dir.join("add-key-dialog.svg"), &buf).unwrap();
-    println!("wrote {}", out_dir.join("add-key-dialog.svg").display());
+    shot(&out_dir, &app, "add-key-dialog");
 
-    // 5. Help
+    // 13. Built-in file picker inside a form.
+    let picker = Picker {
+        mode: Browse::OpenFile,
+        cwd: PathBuf::from("/etc/keys"),
+        entries: vec![
+            picker_entry("..", true),
+            picker_entry("backup.img", false),
+            picker_entry("cryptroot.key", false),
+            picker_entry("data.key", false),
+            picker_entry("headers", true),
+            picker_entry("notes.txt", false),
+            picker_entry("vault.key", false),
+        ],
+        selected: 3,
+        show_hidden: false,
+        filter: String::new(),
+        filter_input: None,
+        name: String::new(),
+        name_cursor: 0,
+        name_focus: false,
+        save_dir: None,
+        error: None,
+    };
+    app.back_stack = vec![Screen::Main];
+    app.screen = Screen::Form(Form {
+        title: "Unlock data".into(),
+        fields: Vec::new(),
+        focus: 0,
+        purpose: FormPurpose::Unlock {
+            target: "data".into(),
+        },
+        error: None,
+        note: None,
+        cursor: 0,
+        picker: Some(picker),
+    });
+    shot(&out_dir, &app, "picker");
+
+    // 14. Help popup over the dimmed main screen.
+    app.back_stack = vec![Screen::Main];
     app.screen = Screen::Help { scroll: 0 };
-    let buf = render_screen(&app, 140, 36);
-    write_svg(&out_dir.join("help.svg"), &buf).unwrap();
-    println!("wrote {}", out_dir.join("help.svg").display());
+    shot(&out_dir, &app, "help");
 
-    // 6. Settings
+    // 15. Settings popup over the dimmed main screen.
     app.screen = Screen::Settings { selected: 0 };
-    let buf = render_screen(&app, 140, 36);
-    write_svg(&out_dir.join("settings.svg"), &buf).unwrap();
-    println!("wrote {}", out_dir.join("settings.svg").display());
+    shot(&out_dir, &app, "settings");
+
+    // 16. Result message over the dimmed main screen.
+    let message_text = "$ cryptsetup luksHeaderBackup /dev/sda1 \
+                        --header-backup-file /var/backups/disk-headers/data.img\n\n\
+                        Header backup: /var/backups/disk-headers/data.img (0600, root)";
+    app.screen = Screen::Message {
+        title: "Backup ok".into(),
+        text: message_text.into(),
+    };
+    shot(&out_dir, &app, "message");
 
     let _ = fs::remove_dir_all(&dir);
     println!("done");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::style::Style;
+
+    #[test]
+    fn modifiers_apply_before_reverse_video() {
+        let mut cell = ratatui::buffer::Cell::default();
+        cell.set_fg(Color::Red);
+        cell.set_bg(Color::Blue);
+        cell.modifier = Modifier::BOLD | Modifier::REVERSED;
+        let (fg, bg) = cell_colors(&cell);
+        // The bold red foreground becomes the background after the swap.
+        assert_eq!(fg, color_to_rgb(Color::Blue, true));
+        assert_eq!(bg, Rgb(255, 101, 101));
+    }
+
+    #[test]
+    fn text_is_positioned_per_cell() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
+        buf.set_string(0, 0, "ab", Style::default());
+        buf.set_string(2, 0, "c", Style::default().fg(Color::Red));
+        let svg = buffer_to_svg(&buf);
+        assert!(!svg.contains("textLength"));
+        assert!(svg.contains("<text x='0.00' y='14.00'>a</text>"));
+        assert!(svg.contains("<text x='9.00' y='14.00'>b</text>"));
+        assert!(svg.contains("<text x='18.00' y='14.00'>c</text>"));
+        for fragment in svg.split("<text x='").skip(1) {
+            let x: f64 = fragment
+                .split('\'')
+                .next()
+                .expect("x coordinate")
+                .parse()
+                .expect("numeric x coordinate");
+            assert_eq!(x % CELL_W, 0.0, "text x {x} is off the cell grid");
+        }
+    }
 }
