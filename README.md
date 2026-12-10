@@ -89,6 +89,11 @@ Render `man/man1/volcrypt.1` from a checkout, or run `man volcrypt` when
 installed. Generated `volcrypt-*(1)` pages cover subcommands. Regenerate with
 `cargo run --example gen-man`. The Nix package installs all manual pages.
 
+## Shell completions
+
+The Nix package installs them automatically. For manual shell setup and
+packaging, see [Advanced installation](docs/installation.md).
+
 ## CLI examples
 
 ```console

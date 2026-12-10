@@ -23,7 +23,7 @@
           src = self;
           cargoLock.lockFile = ./Cargo.lock;
 
-          nativeBuildInputs = [ pkgs.makeWrapper ];
+          nativeBuildInputs = [ pkgs.makeWrapper pkgs.installShellFiles ];
 
           env = {
             VOLCRYPT_CONFIG_JSON = builtins.toJSON settings;
@@ -35,6 +35,17 @@
 
             mkdir -p "$out/share/man/man1"
             cp man/man1/*.1 "$out/share/man/man1/"
+
+            # Shell completions are picked up automatically by bash-completion,
+            # fish and zsh when the package is on the profile.
+            installShellCompletion --cmd volcrypt \
+              --bash <($out/bin/volcrypt completions bash) \
+              --zsh <($out/bin/volcrypt completions zsh) \
+              --fish <($out/bin/volcrypt completions fish)
+
+            # installShellCompletion has no elvish/powershell helpers.
+            install -Dm644 <($out/bin/volcrypt completions elvish) \
+              "$out/share/elvish/lib/volcrypt.elv"
           '';
 
           meta = {
