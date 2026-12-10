@@ -6,6 +6,12 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Failed crypttab keyfile creation now removes the generated keyfile when key
+  slot creation fails, so retrying with correct credentials does not hit an
+  existing-keyfile error.
+
 ### Status
 
 Early beta (`0.1.0`): CLI flags, JSON output and behavior may change between

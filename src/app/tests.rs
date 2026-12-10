@@ -1084,9 +1084,123 @@ fn create_keyfile_runs_without_token_and_reports_failed_key_slot() {
     assert_eq!(title, "create keyfile failed");
     assert!(text.contains("verify existing key"), "{text}");
     assert!(text.contains("no existing key"), "{text}");
-    assert!(keyfile.exists());
+    assert!(!keyfile.exists());
     assert!(!dir.path().join("crypttab").exists());
     assert_eq!(runner.calls_for("cryptsetup").len(), 1);
+}
+
+#[test]
+fn create_keyfile_failure_does_not_remove_a_preexisting_keyfile() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    let keyfile = dir.path().join("cryptroot.key");
+    let existing_key = dir.path().join("existing.key");
+    std::fs::write(&keyfile, b"pre-existing key material").unwrap();
+    std::fs::write(&existing_key, b"secret").unwrap();
+
+    let screen = app
+        .run_confirmed(
+            ConfirmAction::CreateCrypttabKeyfile {
+                name: "cryptroot".into(),
+                device: "/dev/sda2".into(),
+                keyslot_device: "/dev/sda2".into(),
+                keyfile: keyfile.clone(),
+                options: vec!["luks".into()],
+                original: None,
+                existing_key,
+                secrets: Vec::new(),
+            },
+            "",
+        )
+        .unwrap();
+
+    let Screen::Message { title, .. } = screen else {
+        panic!("expected failure message, got {screen:?}");
+    };
+    assert_eq!(title, "create keyfile failed");
+    assert_eq!(
+        std::fs::read(&keyfile).unwrap(),
+        b"pre-existing key material"
+    );
+    assert!(runner.calls_for("cryptsetup").is_empty());
+}
+
+#[test]
+fn failed_create_keyfile_leaves_no_keyfile_and_retry_with_correct_password_succeeds() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    let keyfile = dir.path().join("cryptroot.key");
+    let existing_key = dir.path().join("existing.key");
+    std::fs::write(&existing_key, b"secret").unwrap();
+
+    let password_ok = Arc::new(AtomicBool::new(false));
+    let password_ok_for_handler = password_ok.clone();
+    runner.on("cryptsetup", move |args, _| {
+        let is_verify_existing = args.first().map(String::as_str) == Some("open")
+            && args.iter().any(|arg| arg.ends_with("existing.key"));
+        if is_verify_existing && !password_ok_for_handler.load(Ordering::SeqCst) {
+            crate::backend::CommandOutput::fail(1, "wrong password")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+
+    let action = |keyfile: &std::path::Path, existing_key: &std::path::Path| {
+        ConfirmAction::CreateCrypttabKeyfile {
+            name: "cryptroot".into(),
+            device: "/dev/sda2".into(),
+            keyslot_device: "/dev/sda2".into(),
+            keyfile: keyfile.to_path_buf(),
+            options: vec!["luks".into()],
+            original: None,
+            existing_key: existing_key.to_path_buf(),
+            secrets: Vec::new(),
+        }
+    };
+
+    // First attempt: wrong password for an existing key slot.
+    let screen = app
+        .run_confirmed(action(&keyfile, &existing_key), "")
+        .unwrap();
+    let Screen::Message { title, text, .. } = screen else {
+        panic!("expected failure message, got {screen:?}");
+    };
+    assert_eq!(title, "create keyfile failed");
+    assert!(text.contains("wrong password"), "{text}");
+    assert!(
+        !keyfile.exists(),
+        "failed attempt left keyfile behind: {}",
+        keyfile.display()
+    );
+
+    // Second attempt: correct password, same keyfile path.
+    password_ok.store(true, Ordering::SeqCst);
+    let screen = app
+        .run_confirmed(action(&keyfile, &existing_key), "")
+        .unwrap();
+    let Screen::Crypttab { doc, dirty, .. } = screen else {
+        panic!("expected crypttab editor on retry, got {screen:?}");
+    };
+    assert!(dirty);
+    let entry = doc.find("cryptroot").expect("crypttab entry");
+    assert_eq!(entry.keyfile, keyfile.to_string_lossy());
+    let keyfile_bytes = std::fs::read(&keyfile).unwrap();
+    assert_eq!(keyfile_bytes.len(), 64);
 }
 
 fn test_device(crypttab: Option<crate::model::CrypttabEntry>) -> Device {

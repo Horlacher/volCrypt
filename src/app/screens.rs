@@ -2432,14 +2432,23 @@ impl<'a> App<'a> {
             let output = self.run_plan("Creating keyfile + key slot...", &step.plan);
             if !output.success {
                 let rendered = command_message_text(&step.plan.shell_line(), &output);
+                let keyfile_cleanup = match std::fs::remove_file(&keyfile) {
+                    Ok(()) => format!("Generated keyfile {} was removed.", keyfile.display()),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        format!("Generated keyfile {} was removed.", keyfile.display())
+                    }
+                    Err(err) => format!(
+                        "Generated keyfile {} could not be removed: {err}.",
+                        keyfile.display(),
+                    ),
+                };
                 return Ok(self.message(
                     "create keyfile failed",
                     format!(
                         "step '{}' failed\n{rendered}\n\
-                                 Generated keyfile {} remains; no crypttab change was made. \
+                                 {keyfile_cleanup} No crypttab change was made. \
                                  Check existing LUKS key slots before retrying.",
                         step.label,
-                        keyfile.display(),
                     ),
                 ));
             }
