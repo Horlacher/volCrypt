@@ -642,11 +642,11 @@ fn render_keys(
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(Span::styled(
-                " a add · e edit · t test · b backup header · Esc back",
+                " a add · e/Enter edit keyslot · t test · b backup header · Esc back",
                 colored(app, Color::DarkGray),
             )),
             Line::from(vec![
-                Span::styled(" r remove (destructive)", colored(app, Color::Red)),
+                Span::styled(" r/Del remove (destructive)", colored(app, Color::Red)),
                 Span::styled(" · ", colored(app, Color::DarkGray)),
                 Span::styled("w wipe all (destructive)", colored(app, Color::Red)),
             ]),

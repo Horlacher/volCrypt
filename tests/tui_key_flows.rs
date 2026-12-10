@@ -281,6 +281,80 @@ fn add_key_flow_drops_a_hidden_passphrase_when_switching_to_key_file() {
 }
 
 #[test]
+fn f2_opens_label_editor() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+
+    press(&mut app, KeyCode::F(2));
+
+    match &app.screen {
+        Screen::Form(form) => assert!(
+            matches!(&form.purpose, volcrypt::app::FormPurpose::EditLabel { .. }),
+            "{form:?}"
+        ),
+        other => panic!("expected label editor, got {other:?}"),
+    }
+}
+
+#[test]
+fn f5_refreshes_volumes() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    press(&mut app, KeyCode::F(5));
+
+    assert!(!runner.calls().is_empty(), "refresh issued no probes");
+}
+
+#[test]
+fn enter_opens_keyslot_editor() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Enter);
+
+    match &app.screen {
+        Screen::Form(form) => assert!(
+            matches!(&form.purpose, volcrypt::app::FormPurpose::ChangeKey { .. }),
+            "{form:?}"
+        ),
+        other => panic!("expected keyslot editor, got {other:?}"),
+    }
+}
+
+#[test]
+fn delete_removes_selected_keyslot() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Delete);
+
+    match &app.screen {
+        Screen::Form(form) => match &form.purpose {
+            volcrypt::app::FormPurpose::RemoveKey { slot, .. } => assert_eq!(*slot, 1),
+            other => panic!("expected remove key form, got {other:?}"),
+        },
+        other => panic!("expected remove key form, got {other:?}"),
+    }
+}
+
+#[test]
 fn remove_key_flow_works_for_both_sources() {
     let runner = MockRunner::new();
     runner.on("cryptsetup", |_, _| CommandOutput::ok(""));

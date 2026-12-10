@@ -277,7 +277,7 @@ impl<'a> App<'a> {
             KeyCode::Char('a') => {
                 next = Some(self.add_key_form(device.to_string()));
             }
-            KeyCode::Char('e') => {
+            KeyCode::Char('e') | KeyCode::Enter => {
                 next = Some(self.change_key_form(device.to_string()));
             }
             KeyCode::Char('t') => {
@@ -287,7 +287,7 @@ impl<'a> App<'a> {
                     .map(|slot| slot.id);
                 next = Some(self.test_key_form(device.to_string(), slot));
             }
-            KeyCode::Char('r') => {
+            KeyCode::Char('r') | KeyCode::Delete => {
                 let enabled = header
                     .as_ref()
                     .map(|header| header.enabled_slots().len())
@@ -555,7 +555,7 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('S') => self.sort = self.sort.next(),
             KeyCode::Char('R') => self.sort_desc = !self.sort_desc,
-            KeyCode::Char('r') => self.refresh(),
+            KeyCode::Char('r') | KeyCode::F(5) => self.refresh(),
             KeyCode::Enter => {
                 return Ok(Some(Screen::Actions { selected: 0 }));
             }
@@ -607,7 +607,7 @@ impl<'a> App<'a> {
                     }
                 }
             }
-            KeyCode::Char('L') => {
+            KeyCode::Char('L') | KeyCode::F(2) => {
                 if let Some(device) = self.selected_device() {
                     if device.editable_labels() {
                         let key = device.key.clone();

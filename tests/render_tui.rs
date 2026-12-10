@@ -480,7 +480,7 @@ fn keys_screen_renders_as_a_dialog() {
     assert!(text.contains("Key slots"), "{text}");
     assert!(text.contains("/dev/sda1"), "{text}");
     assert!(text.contains("header backup: present"), "{text}");
-    assert!(text.contains("r remove (destructive)"), "{text}");
+    assert!(text.contains("r/Del remove (destructive)"), "{text}");
     assert!(text.contains("w wipe all (destructive)"), "{text}");
     assert!(
         terminal

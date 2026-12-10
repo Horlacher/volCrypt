@@ -672,7 +672,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Enter", "actions"),
             ("/", "filter"),
             ("S / R", "sort / reverse"),
-            ("r", "refresh"),
+            ("r / F5", "refresh"),
             ("q", "quit"),
         ],
     ),
@@ -686,7 +686,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("K", "manage keys"),
             ("p", "change key"),
             ("b", "backup header"),
-            ("L", "edit label"),
+            ("L / F2", "edit label"),
         ],
     ),
     (
@@ -702,8 +702,8 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Keys screen",
         &[
             ("a", "add key"),
-            ("e", "edit keyslot"),
-            ("r", "remove key (destructive)"),
+            ("e / Enter", "edit keyslot"),
+            ("r / Del", "remove key (destructive)"),
             ("b", "backup header"),
             ("w", "wipe all keys (destructive)"),
         ],
