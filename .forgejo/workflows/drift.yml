@@ -1,0 +1,73 @@
+name: Upstream drift
+
+# Cryptsetup's defaults and output formats are upstream dependencies. This
+# rarely changes, so it runs weekly instead of per push. A failure is a review
+# trigger, not an automatic policy change.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  cryptsetup-drift:
+    runs-on: codeberg-medium
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: https://codeberg.org/wackbyte/rust-toolchain@trunk
+        with:
+          toolchain: stable
+          profile: minimal
+          default: true
+
+      - name: Cache cargo
+        uses: https://code.forgejo.org/actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-drift-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-drift-cargo-
+
+      - name: Install cryptsetup
+        run: |
+          if command -v cryptsetup >/dev/null 2>&1; then
+            exit 0
+          fi
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "::error::cryptsetup is missing and apt-get is unavailable; install it on the runner image"
+            exit 1
+          fi
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+          $SUDO apt-get update
+          $SUDO apt-get install -y cryptsetup-bin
+
+      - name: Require a real cryptsetup
+        run: |
+          cryptsetup --version
+          cryptsetup --help | grep -q 'Default compiled-in' || {
+            echo "::error::cryptsetup is missing or does not report compiled-in defaults"
+            exit 1
+          }
+
+      - name: Drift tests
+        run: cargo test --test cryptsetup_defaults -- --include-ignored --nocapture --test-threads=1
+
+      - name: Drift review guidance
+        if: failure()
+        run: |
+          cat <<'EOF'
+          Upstream cryptsetup drifted from volcrypt's assumptions.
+          Review before changing anything:
+            - src/actions/format.rs        FormatOptions::defaults (cipher, key size, PBKDF)
+            - src/benchmark.rs             benchmark parsing and PBKDF recommendations
+            - tests/cryptsetup_defaults.rs the pinned fixture and drift assertions
+            - README.md / man/             documented defaults
+          Decide deliberately whether to follow the upstream change or pin our
+          own values; a drift failure does not mean volcrypt should change.
+          EOF
