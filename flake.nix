@@ -23,6 +23,10 @@
           src = self;
           cargoLock.lockFile = ./Cargo.lock;
 
+          # The cargo checks are the test gate. Re-running the suite in the
+          # release+LTO build links every test target with fat LTO.
+          doCheck = false;
+
           nativeBuildInputs = [ pkgs.makeWrapper pkgs.installShellFiles ];
 
           env = {
