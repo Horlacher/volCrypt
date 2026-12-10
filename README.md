@@ -150,6 +150,15 @@ sudo volcrypt format /dev/sda1 --benchmark
 `--crypttab <path>` (or `$CRYPTTAB`) points every command at an alternate file
 for chroots and tests.
 
+## JSON and exit codes
+
+- `--json` prints machine-readable JSON to stdout for supported subcommands.
+- The JSON shape is currently a project contract but is not versioned yet;
+  treat breaking changes as release-note/CHANGELOG items. Errors with `--json`
+  are emitted as a JSON object: `{"error":"..."}`.
+- Exit code `0` means success; non-zero means the command failed (including
+  confirmation/validation failures).
+
 ## TUI keys
 
 | Key              | Action                      |
@@ -257,15 +266,6 @@ lifecycle above, not just unlocking.
 - **Does not protect against:** a compromised root environment, malicious system
   binaries, hostile kernel/storage, physical attacks, or secrets already exposed
   in process memory/core dumps/swap before zeroization.
-
-## JSON and exit codes
-
-- `--json` prints machine-readable JSON to stdout for supported subcommands.
-- The JSON shape is currently a project contract but is not versioned yet;
-  treat breaking changes as release-note/CHANGELOG items. Errors with `--json`
-  are emitted as a JSON object: `{"error":"..."}`.
-- Exit code `0` means success; non-zero means the command failed (including
-  confirmation/validation failures).
 
 ## Development
 
