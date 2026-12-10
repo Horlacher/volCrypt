@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  release:
+    runs-on: codeberg-medium
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: https://codeberg.org/wackbyte/rust-toolchain@trunk
+        with:
+          toolchain: stable
+          profile: minimal
+          default: true
+
+      - name: Cache cargo
+        uses: https://code.forgejo.org/actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-release-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-release-cargo-
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package release assets
+        run: |
+          set -euo pipefail
+          TAG="${{ forge.ref_name }}"
+          VERSION="${TAG#v}"
+          TARGET="$(rustc -vV | sed -n 's/^host: //p')"
+          NAME="volcrypt-${VERSION}-${TARGET}"
+
+          mkdir -p "dist/${NAME}"
+          install -m755 target/release/volcrypt "dist/${NAME}/volcrypt"
+          install -m644 README.md LICENSE CHANGELOG.md "dist/${NAME}/"
+          cp -R man "dist/${NAME}/"
+          (
+            cd dist
+            tar -czf "${NAME}.tar.gz" "${NAME}"
+            rm -rf "${NAME}"
+            sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
+          )
+
+          # Release notes: the matching CHANGELOG section, if there is one.
+          awk -v ver="[${VERSION}]" '
+            /^## / {
+              if (found) exit
+              if (index($0, ver) == 4) { found = 1; next }
+            }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            printf 'Release %s.\n\nSee CHANGELOG.md for the full history.\n' "$TAG" > release-notes.md
+          fi
+
+      - name: Create Forgejo release
+        uses: https://code.forgejo.org/actions/forgejo-release@v2
+        with:
+          direction: upload
+          url: https://codeberg.org
+          repo: ${{ forge.repository }}
+          tag: ${{ forge.ref_name }}
+          release-dir: dist
+          release-notes-file: release-notes.md

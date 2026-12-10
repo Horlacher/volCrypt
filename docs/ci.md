@@ -34,9 +34,33 @@ installed `cryptsetup`:
 A failure is a review trigger, not an automatic policy change. Run the system
 tests locally with `./scripts/test-system.sh`.
 
+## Releases
+
+`.forgejo/workflows/release.yml` runs when a `v*` tag is pushed, for example:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+It builds the binary with `cargo build --release --locked`, packages
+`volcrypt-<version>-<target>.tar.gz` (binary, README, LICENSE, CHANGELOG and man
+pages) with a `.sha256` checksum, and creates the Forgejo release for the tag
+with `forgejo-release`. Release notes come from the matching `## [<version>]`
+section of `CHANGELOG.md`, falling back to a short pointer if there is none.
+The workflow uses the job's automatic Forgejo token; no secret needs to be
+configured. Draft or pre-release flags can be added to the `forgejo-release`
+step if needed.
+
+`codeberg-medium` is capped at 10 minutes per job. A cold LTO build is the
+tight part; the cargo cache only avoids re-downloading crates. If the first run
+does not fit, use a self-hosted runner or a less expensive release profile
+rather than splitting the job (the build itself is what must fit).
+
 ## On-demand build artifact
 
-`.forgejo/workflows/build.yml` is triggered manually (`workflow_dispatch`).
+`.forgejo/workflows/build.yml` is triggered manually (`workflow_dispatch`) and
+does not create a release; it only uploads a workflow artifact.
 
 - In Codeberg: **Actions → Build → Run workflow**.
 - Inputs: `target` (default `x86_64-unknown-linux-gnu`) and `profile`
