@@ -85,6 +85,7 @@ EOF
 )
 
 mkdir -p "$out"
+out=$(cd "$out" && pwd)
 pkgfile="${pkgname}-${pkgver}-${pkgrel}-${arch}.pkg.tar.zst"
 (
     cd "$stage"
