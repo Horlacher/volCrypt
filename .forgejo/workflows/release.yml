@@ -1,16 +1,23 @@
 name: Release
 
+# One release binary feeds the release tarball and the Debian/Arch packages.
+# Manual runs build the same artifacts without creating a release.
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 jobs:
   release:
     runs-on: codeberg-medium
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Install Rust
         uses: https://codeberg.org/wackbyte/rust-toolchain@trunk
@@ -29,14 +36,19 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-release-cargo-
 
+      - name: Version
+        id: meta
+        run: |
+          version=$(./scripts/version.sh)
+          echo "version=$version" >> "$FORGEJO_OUTPUT"
+
       - name: Build release binary
         run: cargo build --release --locked
 
       - name: Package release assets
         run: |
           set -euo pipefail
-          TAG="${{ forge.ref_name }}"
-          VERSION="${TAG#v}"
+          VERSION="${{ steps.meta.outputs.version }}"
           TARGET="$(rustc -vV | sed -n 's/^host: //p')"
           NAME="volcrypt-${VERSION}-${TARGET}"
 
@@ -51,7 +63,36 @@ jobs:
             sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
           )
 
-          # Release notes: the matching CHANGELOG section, if there is one.
+      - name: Install packaging tools
+        run: |
+          missing=""
+          command -v dpkg-deb >/dev/null 2>&1 || missing="$missing dpkg"
+          command -v bsdtar >/dev/null 2>&1 || missing="$missing libarchive-tools"
+          command -v zstd >/dev/null 2>&1 || missing="$missing zstd"
+          command -v rpmbuild >/dev/null 2>&1 || missing="$missing rpm"
+          if [ -z "$missing" ]; then
+            exit 0
+          fi
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "::error::packaging tools are missing and apt-get is unavailable"
+            exit 1
+          fi
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+          $SUDO apt-get update
+          $SUDO apt-get install -y $missing
+
+      - name: Build distribution packages
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          ./scripts/package-deb.sh target/release/volcrypt "$VERSION" dist
+          ./scripts/package-arch.sh target/release/volcrypt "$VERSION" dist
+          ./scripts/package-rpm.sh target/release/volcrypt "$VERSION" dist
+
+      - name: Release notes
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
           awk -v ver="[${VERSION}]" '
             /^## / {
               if (found) exit
@@ -60,10 +101,18 @@ jobs:
             found { print }
           ' CHANGELOG.md > release-notes.md
           if [ ! -s release-notes.md ]; then
-            printf 'Release %s.\n\nSee CHANGELOG.md for the full history.\n' "$TAG" > release-notes.md
+            printf 'Release v%s.\n\nSee CHANGELOG.md for the full history.\n' "$VERSION" > release-notes.md
           fi
 
+      - name: Upload packages
+        uses: https://code.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: volcrypt-packages
+          path: dist/*
+          if-no-files-found: error
+
       - name: Create Forgejo release
+        if: forge.event_name == 'push'
         uses: https://code.forgejo.org/actions/forgejo-release@v2
         with:
           direction: upload
@@ -72,3 +121,67 @@ jobs:
           tag: ${{ forge.ref_name }}
           release-dir: dist
           release-notes-file: release-notes.md
+
+  nix:
+    runs-on: codeberg-medium
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Version
+        id: meta
+        run: |
+          version=$(./scripts/version.sh)
+          echo "version=$version" >> "$FORGEJO_OUTPUT"
+
+      # A cold Nix build is close to (or over) the 10-minute hosted-runner
+      # cap. Forgejo has no job-level continue-on-error, so cap the step and
+      # let the job continue without a Nix artifact if it does not finish.
+      - name: Build Nix package
+        id: nix-build
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          if ! command -v nix >/dev/null 2>&1; then
+            if command -v curl >/dev/null 2>&1; then
+              curl -fsSL https://nixos.org/nix/install -o /tmp/install-nix.sh
+            else
+              wget -qO /tmp/install-nix.sh https://nixos.org/nix/install
+            fi
+            sh /tmp/install-nix.sh --no-daemon --yes
+          fi
+          if [ -f "$HOME/.nix-profile/etc/profile.d/nix.sh" ]; then
+            . "$HOME/.nix-profile/etc/profile.d/nix.sh"
+          fi
+          export NIX_CONFIG="experimental-features = nix-command flakes"
+          version="${{ steps.meta.outputs.version }}"
+
+          nix build --option sandbox false --print-build-logs \
+            --out-link result .#default
+
+          mkdir -p dist
+          nix copy --to "file://$PWD/dist/nix-cache" ./result
+          cat > dist/nix-cache/README.md <<'EOF'
+          Unsigned Nix binary cache for volcrypt.
+
+          Extract this tarball and build with the cache as a substituter:
+
+            nix build --substituters "file://$PWD/nix-cache" \
+              --option require-sigs false .#default
+
+          The paths are unsigned, so require-sigs must be disabled (or the
+          cache explicitly trusted). Only the volcrypt runtime closure is
+          included.
+          EOF
+          tar -czf "dist/volcrypt-${version}-nix-cache.tar.gz" -C dist nix-cache
+
+      - name: Upload Nix package
+        if: always()
+        uses: https://code.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: volcrypt-nix
+          path: dist/volcrypt-*-nix-cache.tar.gz
+          if-no-files-found: warn

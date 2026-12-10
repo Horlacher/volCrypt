@@ -2,6 +2,10 @@ name: CI
 
 on:
   push:
+    # Tags are excluded: the tagged commit was already tested as a branch
+    # push, and the release/package workflows do not repeat the suite.
+    branches:
+      - "**"
   pull_request:
 
 jobs:
