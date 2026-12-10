@@ -17,6 +17,18 @@ is a convention, not a standard. See
 [crypttab compatibility](docs/crypttab.md) for the exact rules `volcrypt`
 follows.
 
+## Design
+
+- **crypttab is the table.** A name from `/etc/crypttab` carries its device,
+  keyfile and options, so `volcrypt open cryptroot` reads like `mount /data`.
+  Devices without an entry are still addressable by path, `UUID=`, `LABEL=`
+  or mapper name.
+- **One action layer, two frontends.** The TUI and the CLI build the same
+  operations; the CLI adds `--json` and `--dry-run` on top.
+- **Lifecycle in one place.** Unlock/lock, key slots, header backup/restore,
+  LUKS2 labels, crypttab editing and formatting live in the same tool instead
+  of separate scripts.
+
 ![volcrypt TUI](docs/media/preview.webp)
 
 ## Features
@@ -198,9 +210,13 @@ the usual LUKS/plain/swap/tmp/BitLocker/TrueCrypt mode keywords. It warns about
 boot-only options it cannot honor and never runs `keyscript=` hooks. See
 [crypttab compatibility](docs/crypttab.md) for details.
 
-## Origin
+## Prior art
 
-Features above pick up my ideas like using crypttab as a source-of-truth from [luks-utils](https://codeberg.org/horlacher/luks-utils), reimplemented in Rust with a TUI as an addition.
+The crypttab-as-entry-point idea comes from
+[luks-utils](https://codeberg.org/horlacher/luks-utils); volcrypt reimplements
+it in Rust and adds an interactive TUI. `cryptsetup` provides the low-level
+commands but no volume manager or TUI. The TUI here is meant to cover the whole
+lifecycle above, not just unlocking.
 
 ## Safety and confirmations
 
