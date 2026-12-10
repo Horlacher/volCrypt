@@ -23,6 +23,10 @@
 | `h` / `F1` / `?` | all commands                |
 | `q`              | quit                        |
 
+Unlocking a closed volume, end to end:
+
+![Unlock walkthrough](media/story-unlock.webp)
+
 ## Keys screen (`K`)
 
 | Key           | Action                      |
@@ -33,6 +37,10 @@
 | `t`           | test key slot               |
 | `b`           | backup header               |
 | `w`           | wipe all keys (destructive) |
+
+Removing a key slot, end to end:
+
+![Key removal walkthrough](media/story-keys.webp)
 
 Path fields in dialogs (key files, header backup/restore, crypttab path) open a
 built-in file browser with `F2` (or `Ctrl-O`) — no external file manager needed.

@@ -1,21 +1,131 @@
 # Screenshots
 
-Static SVG screenshots are generated deterministically from `ratatui::TestBackend` + fixture data (no real devices).
+The TUI rendered from fixture data at 100×35 cells (`ratatui::TestBackend`). No real
+device is touched, but the widgets, layout and popup layering are the real ones:
+dialogs are drawn over the dimmed screen below them, exactly as in the running TUI.
+
+![Animated preview](media/preview.webp)
+
+## Main screen
+
+![Main screen](media/main.svg)
+
+The merged crypttab + disk-scan table. Ten volumes cover the interesting states:
+`OPENED`, `CLOSED` and `OFFLINE`; LUKS1, LUKS2, BitLocker and plain; crypttab-managed
+(`YES`) and standalone (`NO`) rows; and `OK`, `WARN`, `ERROR` and `N/A` findings. The
+selected `data` volume is mounted, so the footer shows its format, mount point and the
+`lock` action.
+
+## Actions
+
+![Actions popup](media/actions.svg)
+
+`Enter` on a volume opens the context menu. It only lists actions that apply to the
+selection (`Unlock` for closed volumes, `Lock` for opened ones, LUKS-only entries for
+LUKS headers), and destructive entries are marked.
+
+## Inspect
+
+![Inspect panel](media/inspect.svg)
+
+`i` shows everything known about one volume: backing device, header details and key
+slots, findings, filesystem, mounts with `df` usage, and matching `fstab` rows.
+
+## Key slots
+
+![Key slots](media/keys.svg)
+
+`K` lists the header's key slots with their PBKDF parameters. The yellow line warns
+when no header backup exists yet.
+
+## Unlock
+
+![Unlock dialog](media/unlock.svg)
+
+`u` unlocks a closed volume with a passphrase or a key file. The source field switches
+between the two, and the passphrase is masked.
+
+## Remove key
+
+![Remove key dialog](media/key-dialog.svg)
+
+`r` on the keys screen removes one slot. An existing key (passphrase or key file) has
+to authorize the removal.
+
+![Remove key confirmation](media/key-confirm.svg)
+
+Removing a slot is destructive, so the resolved command is shown and `remove` has to
+be typed.
+
+![Remove key result](media/key-removed.svg)
+
+The result message reports the outcome once the command ran.
+
+## Add key
+
+![Add key dialog](media/add-key-dialog.svg)
+
+`a` adds a slot. The existing and the new key can each come from a passphrase or a key
+file, so a new key file can be written while authorizing with the old passphrase.
+
+## File picker
+
+![File picker](media/picker.svg)
+
+`F2` in a path field opens the built-in browser; directories are cyan and the filter
+works like the main table's `/` search.
+
+## Destructive confirmation
+
+![Wipe keys confirmation](media/confirm.svg)
+
+Wiping keys, restoring a header or formatting require typing a confirmation token.
+The dialog names the device and explains what is lost.
+
+## Format wizard
+
+![Format wizard](media/format.svg)
+
+`f` formats a new volume: choose the partition, switch LUKS version, and see the
+benchmark-derived Argon2id parameters plus the resulting command plan.
+
+## Crypttab editor
+
+![Crypttab editor](media/crypttab.svg)
+
+`c` edits `/etc/crypttab` in place. Key files are colored by existence, and a modified
+document is marked `[modified]` until saved (with an automatic backup).
+
+## Help
+
+![Help](media/help.svg)
+
+`h` (or `F1`/`?`) lists every shortcut, grouped by screen.
+
+## Settings
+
+![Settings](media/settings.svg)
+
+`,` edits the crypttab path, color mode, `df` units, the target unlock time for new
+LUKS keys and the probe worker count.
+
+## Result messages
+
+![Result message](media/message.svg)
+
+Command results and errors are shown as a popup with the relevant output; `$` lines
+are the commands that were run.
+
+## Regenerating
 
 ```sh
-cargo run --bin gen-screenshots          # writes docs/media/*.svg
-cargo run --bin gen-screenshots out/dir  # custom output dir
+cargo run --bin gen-screenshots      # writes docs/media/*.svg
+scripts/gen-preview.sh              # rebuilds all WebP animations
+scripts/gen-preview.sh preview      # only docs/media/preview.webp
+scripts/gen-preview.sh story-keys   # only docs/media/story-keys.webp
+scripts/gen-preview.sh story-unlock # only docs/media/story-unlock.webp
 ```
 
-The animated `docs/media/preview.webp` is assembled from those SVGs with external tools (not required for normal tests):
-
-```sh
-for name in main inspect key-dialog add-key-dialog help; do
-  rsvg-convert -o "/tmp/$name.png" "docs/media/$name.svg"
-done
-img2webp -loop 0 -d 2500 /tmp/main.png -d 2500 /tmp/inspect.png \
-  -d 2500 /tmp/key-dialog.png -d 2500 /tmp/add-key-dialog.png \
-  -d 2500 /tmp/help.png -o docs/media/preview.webp
-```
-
-Requires `rsvg-convert` (librsvg) and `img2webp` (libwebp).
+The frame lists live at the bottom of `gen-preview.sh`; keep each animation a
+teaser rather than a tour of every screen. It needs `rsvg-convert` and
+`img2webp` (`RSVG_CONVERT` / `IMG2WEBP` override the binaries).
