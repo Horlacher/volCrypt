@@ -278,7 +278,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
     let footer = vec![
         Line::from(device_line),
         Line::from(Span::styled(
-            " ↑↓ move · / filter · S sort · r/F5 refresh · h help · q quit",
+            " ↑↓ move · / filter · S sort · r refresh · h help · q quit",
             colored(app, Color::DarkGray),
         )),
     ];

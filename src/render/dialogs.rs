@@ -508,7 +508,7 @@ fn render_crypttab(
     frame.render_stateful_widget(table, chunks[1], &mut state);
     frame.render_widget(
         Paragraph::new(format!(
-            " a add · e/Enter edit · d/Del delete · s save (auto-backup) · Esc back{}",
+            " a add · e/Enter edit · d delete · s save (auto-backup) · Esc back{}",
             if dirty { "  [modified]" } else { "" }
         ))
         .style(colored(app, Color::DarkGray))
@@ -719,6 +719,16 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("r / Del", "remove key (destructive)"),
             ("b", "backup header"),
             ("w", "wipe all keys (destructive)"),
+        ],
+    ),
+    (
+        "Crypttab editor",
+        &[
+            ("a", "add entry"),
+            ("e / Enter", "edit"),
+            ("d / Del", "delete"),
+            ("s", "save with backup"),
+            ("Esc", "back"),
         ],
     ),
     (
