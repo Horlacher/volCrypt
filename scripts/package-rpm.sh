@@ -84,7 +84,8 @@ cp -a %{_sourcedir}/payload/. %{buildroot}/
 
 %files
 %{_bindir}/volcrypt
-%{_mandir}/man1/*.1
+# brp-compress gzips man pages before %files is checked, so match both.
+%{_mandir}/man1/*
 %{_datadir}/bash-completion/completions/volcrypt
 %{_datadir}/zsh/site-functions/_volcrypt
 %{_datadir}/fish/vendor_completions.d/volcrypt.fish
