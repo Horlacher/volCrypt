@@ -137,9 +137,7 @@ impl<'a> App<'a> {
                     let options = entry.options.clone();
                     next = Some(Screen::Confirm {
                         title: "Mount".into(),
-                        text: format!(
-                            "mount {target} ({spec} {fstype}, options {options})\nType 'mount' to confirm."
-                        ),
+                        text: format!("mount {target} ({spec} {fstype}, options {options})"),
                         typed: String::new(),
                         action: ConfirmAction::Mount { target },
                     });
@@ -1694,17 +1692,14 @@ impl<'a> App<'a> {
         args.push(device.clone());
         let plan = crate::actions::CommandPlan::new("cryptsetup", args)
             .with_note("test whether the key unlocks the device");
-        Ok(Some(Screen::Confirm {
-            title: "Test key".into(),
-            text: format!("{}\nType 'test' to confirm.", plan.shell_line()),
-            typed: String::new(),
-            action: ConfirmAction::RunPlan {
-                title: "test key".into(),
-                plan,
-                token: Some("test".into()),
-                secrets,
-            },
-        }))
+        // Read-only: the submitted form is confirmation enough.
+        Ok(Some(self.confirm_run_plan(
+            "test key".into(),
+            plan,
+            None,
+            secrets,
+            "",
+        )?))
     }
 
     pub(super) fn submit_change_key(
@@ -1785,12 +1780,12 @@ impl<'a> App<'a> {
         };
         Ok(Some(Screen::Confirm {
             title: "Edit keyslot".into(),
-            text: format!("{}\nType 'change' to confirm.", plan.shell_line()),
+            text: plan.shell_line(),
             typed: String::new(),
             action: ConfirmAction::RunPlan {
                 title: "edit keyslot".into(),
                 plan,
-                token: Some("change".into()),
+                token: None,
                 secrets,
             },
         }))
@@ -1990,7 +1985,6 @@ impl<'a> App<'a> {
         if change.label.is_some() {
             text.push_str("warning: /dev/disk/by-label consumers may stop resolving.\n");
         }
-        text.push_str("Type 'label' to confirm.");
         Ok(Some(Screen::Confirm {
             title: "Edit label".into(),
             text,
@@ -2119,8 +2113,7 @@ impl<'a> App<'a> {
                 "Generate random keyfile: {}\n\
                          Add new LUKS key slot on: {}\n\
                          Link crypttab key file for '{name}': {}\n\
-                         Authorize with: {source_description}\n\
-                         Type 'create keyfile' to confirm.",
+                         Authorize with: {source_description}",
                 keyfile.display(),
                 keyslot_device,
                 keyfile.display(),
@@ -2280,10 +2273,9 @@ impl<'a> App<'a> {
                 original,
                 existing_key,
                 secrets,
-                typed,
             ),
-            ConfirmAction::Mount { target } => self.confirm_mount(target, typed),
-            ConfirmAction::EditLabel { plan, form } => self.confirm_edit_label(plan, form, typed),
+            ConfirmAction::Mount { target } => self.confirm_mount(target),
+            ConfirmAction::EditLabel { plan, form } => self.confirm_edit_label(plan, form),
             ConfirmAction::Format { options } => self.confirm_format(options, typed),
         }
     }
@@ -2413,14 +2405,7 @@ impl<'a> App<'a> {
         original: Option<String>,
         existing_key: PathBuf,
         secrets: Vec<std::sync::Arc<SecretFile>>,
-        typed: &str,
     ) -> Result<Screen> {
-        if typed.trim() != "create keyfile" {
-            return Ok(self.message(
-                "create keyfile cancelled",
-                "confirmation text did not match",
-            ));
-        }
         let _secrets = secrets;
         if let Err(err) = actions::create_random_keyfile(&keyfile) {
             return Ok(self.message(
@@ -2481,10 +2466,7 @@ impl<'a> App<'a> {
         })
     }
 
-    pub(super) fn confirm_mount(&mut self, target: String, typed: &str) -> Result<Screen> {
-        if typed.trim() != "mount" {
-            return Ok(self.message("not mounted", "confirmation text did not match"));
-        }
+    pub(super) fn confirm_mount(&mut self, target: String) -> Result<Screen> {
         let plan = actions::mount_plan(&target);
         let output = self.run_plan("Mounting...", &plan);
         self.refresh();
@@ -2502,11 +2484,7 @@ impl<'a> App<'a> {
         &mut self,
         plan: actions::CommandPlan,
         form: Box<Form>,
-        typed: &str,
     ) -> Result<Screen> {
-        if typed.trim() != "label" {
-            return Ok(self.message("label change cancelled", "confirmation text did not match"));
-        }
         let output = self.run_plan("Editing label...", &plan);
         if !output.success {
             let mut form = *form;

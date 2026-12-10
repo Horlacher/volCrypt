@@ -59,13 +59,13 @@ impl ConfirmAction {
 
     /// Whether the user must type a confirmation before the action runs.
     ///
-    /// Tokenless confirmations take no typed input and run straight from the
+    /// Only actions that can destroy data or lock the user out need a typed
+    /// token. Everything else takes no typed input and runs straight from the
     /// confirm screen's Enter key.
     pub fn requires_token(&self) -> bool {
         match self {
-            ConfirmAction::RunPlan { token: None, .. } => false,
             ConfirmAction::ForceClose { mapping, force } => *force || mapping == "__discard__",
-            _ => true,
+            _ => self.is_destructive(),
         }
     }
 }

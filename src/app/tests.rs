@@ -806,7 +806,8 @@ fn submitting_create_keyfile_prepares_confirmation_without_mutating_yet() {
     let Screen::Confirm { action, text, .. } = screen else {
         panic!("expected confirmation: {screen:?}");
     };
-    assert!(text.contains("create keyfile"), "{text}");
+    assert!(text.contains("Add new LUKS key slot on: /dev/sda2"), "{text}");
+    assert!(!text.contains("Type 'create keyfile'"), "{text}");
     let ConfirmAction::CreateCrypttabKeyfile {
         name,
         device,
@@ -943,7 +944,7 @@ fn confirmed_create_keyfile_adds_verified_key_slot_and_links_crypttab() {
 }
 
 #[test]
-fn create_keyfile_requires_confirmation_and_reports_failed_key_slot() {
+fn create_keyfile_runs_without_token_and_reports_failed_key_slot() {
     use std::os::unix::fs::PermissionsExt;
 
     let runner = MockRunner::new();
@@ -965,13 +966,9 @@ fn create_keyfile_requires_confirmation_and_reports_failed_key_slot() {
         existing_key: existing_key.clone(),
         secrets: Vec::new(),
     };
-    let screen = app.run_confirmed(base_action.clone(), "nope").unwrap();
-    let Screen::Message { title, .. } = screen else {
-        panic!("expected message");
-    };
-    assert_eq!(title, "create keyfile cancelled");
+    // Creating a keyfile is not destructive: Enter runs it, no token needed.
+    assert!(!base_action.requires_token());
     assert!(!keyfile.exists());
-    assert!(runner.calls_for("cryptsetup").is_empty());
 
     runner.on("cryptsetup", |args, _| {
         if args.first().map(String::as_str) == Some("open")
@@ -982,7 +979,7 @@ fn create_keyfile_requires_confirmation_and_reports_failed_key_slot() {
             crate::backend::CommandOutput::ok("")
         }
     });
-    let screen = app.run_confirmed(base_action, "create keyfile").unwrap();
+    let screen = app.run_confirmed(base_action, "").unwrap();
     let Screen::Message { title, text, .. } = screen else {
         panic!("expected message");
     };

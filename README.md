@@ -101,9 +101,11 @@ lifecycle above, not just unlocking.
 
 - Destructive operations (`remove-key`, `wipe`, `restore-header`, `format`)
   require a typed confirmation token or an explicit `--yes`.
-- Unlocking needs no confirmation token: the TUI starts unlock immediately
-  after passphrase/keyfile submission; the CLI requires key/passphrase
-  authentication only. Slow TUI actions show an animated ASCII disk.
+- Non-destructive TUI actions need no typed token: the command preview runs on
+  Enter (unlocking and key testing run right after form submission). Typed
+  tokens remain for destructive actions. The CLI needs no confirmation token
+  to unlock; it authenticates with a key or passphrase. Slow TUI actions show
+  an animated ASCII disk.
 - Passphrases never appear in process arguments: CLI unlocks and formats feed
   `cryptsetup` the secret on stdin (`--key-file=-`), so it is not visible in
   `ps` or `/proc/<pid>/cmdline`. Interactive prompts are no-echo;

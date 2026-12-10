@@ -425,7 +425,7 @@ fn change_key_flow_works_for_both_sources() {
     enter(&mut app);
 
     let (_, plan, token, secrets) = run_plan(&app);
-    assert_eq!(token.as_deref(), Some("change"));
+    assert_eq!(token.as_deref(), None);
     assert_eq!(plan.args[0], "luksChangeKey");
     assert_eq!(plan.args[1], "/dev/sda1");
     assert_eq!(plan.args[2], "-");
