@@ -67,7 +67,7 @@ volcrypt.lib.mkVolcrypt pkgs {
   settings = {
     crypttab_path = "/etc/crypttab";   # string; default /etc/crypttab
     color = true;                       # bool; default true
-    target_unlock_secs = 6.0;          # positive number; default 6
+    target_unlock_secs = 2.0;          # positive number; default 2
     worker_count = 4;                  # positive integer; default 4
     df_units = "human";                # "human" or "bytes"; default "human"
   };

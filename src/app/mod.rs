@@ -206,7 +206,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            target_unlock_secs: 6.0,
+            target_unlock_secs: 2.0,
             color: true,
         }
     }

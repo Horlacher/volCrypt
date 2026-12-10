@@ -18,7 +18,7 @@ pub(super) fn resolve_target_seconds(explicit: Option<f64>) -> Result<f64> {
     validate_target_seconds(
         explicit
             .or_else(crate::app::shared_target_unlock_secs)
-            .unwrap_or(6.0),
+            .unwrap_or(2.0),
     )
 }
 

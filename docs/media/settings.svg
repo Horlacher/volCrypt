@@ -188,7 +188,7 @@
 <rect x='228.75' y='234.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='228.75' y='242.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <text x='261.00' y='248.00' fill='rgb(128,128,128)' textLength='261.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>new LUKS key derivation (s) :</text>
-<text x='531.00' y='248.00' fill='rgb(212,212,212)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>6</text>
+<text x='531.00' y='248.00' fill='rgb(212,212,212)' textLength='9.00' lengthAdjust='spacingAndGlyphs' xml:space='preserve'>2</text>
 <rect x='1029.75' y='234.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='1029.75' y='242.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='228.75' y='252.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
