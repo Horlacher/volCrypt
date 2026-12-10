@@ -9,7 +9,6 @@ use crate::gather;
 use crate::model::{Device, OpenState};
 use crate::picker::{Browse, Picker, PickerOutcome};
 
-use super::form::*;
 use super::*;
 
 fn metadata_display(value: &str) -> &str {
