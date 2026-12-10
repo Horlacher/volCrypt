@@ -1556,6 +1556,8 @@ impl<'a> App<'a> {
             path
         };
 
+        // Keyslots live on the LUKS container device, not on the opened mapper.
+        let device = self.resolve_header_device(&device);
         let screen = if new_source == SOURCE_KEY_FILE {
             if new_file.is_empty() {
                 return Ok(Some(Screen::Form(Form {
@@ -1623,6 +1625,7 @@ impl<'a> App<'a> {
             secrets.push(secret);
             path
         };
+        let device = self.resolve_header_device(&device);
         let plan = actions::remove_key_plan(&device, &key, slot);
         Ok(Some(Screen::Confirm {
             title: format!("Remove key slot {slot}"),
@@ -1675,6 +1678,8 @@ impl<'a> App<'a> {
             secrets.push(secret);
             path
         };
+        // Keyslots live on the LUKS container device, not on the opened mapper.
+        let device = self.resolve_header_device(&device);
         let mut args = vec![
             "open".to_string(),
             "--test-passphrase".to_string(),
@@ -1755,6 +1760,8 @@ impl<'a> App<'a> {
             secrets.push(secret);
             path
         };
+        // Keyslots live on the LUKS container device, not on the opened mapper.
+        let device = self.resolve_header_device(&device);
         let plan = if new_source == SOURCE_KEY_FILE {
             if new_file.is_empty() {
                 return Ok(Some(Screen::Form(Form {
@@ -1913,6 +1920,8 @@ impl<'a> App<'a> {
                 ..form
             })));
         }
+        // Keyslots live on the LUKS container device, not on the opened mapper.
+        let device = self.resolve_header_device(&device);
         Ok(Some(Screen::Confirm {
             title: "Wipe keys".into(),
             text: format!(
@@ -2102,8 +2111,12 @@ impl<'a> App<'a> {
                 path
             };
 
-            let keyslot_device =
-                crate::crypttab::resolve_device_spec(self.ctx.runner, self.ctx.fs, &device);
+            // The keyslot lives on the container device; a bare mapping name
+            // must be resolved to its backing device first.
+            let keyslot_device = actions::resolve_target_device(&self.ctx, &device)
+                .unwrap_or_else(|_| {
+                    crate::crypttab::resolve_device_spec(self.ctx.runner, self.ctx.fs, &device)
+                });
             let source_description = if is_key_file_source(existing_source) {
                 "existing key file"
             } else {

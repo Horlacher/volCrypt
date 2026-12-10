@@ -285,6 +285,95 @@ fn header_backup_targets_container_device_not_crypttab_name() {
 }
 
 #[test]
+fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
+    let fs = FakeFs::new().with_block("/dev/nvme0n1p2");
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.key = "cryptroot".into();
+    device.name = "cryptroot".into();
+    device.mapper = Some("cryptroot".into());
+    device.open = OpenState::Opened;
+    device.device_path = Some("/dev/nvme0n1p2".into());
+    device.container = Some("/dev/nvme0n1p2".into());
+    let device_row = device.clone();
+    app.devices = vec![device];
+
+    // Testing a key runs immediately and targets the LUKS container.
+    let mut form = match app.test_key_form("cryptroot".into(), Some(0)) {
+        Screen::Form(form) => form,
+        other => panic!("expected test form, got {other:?}"),
+    };
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "passphrase")
+        .unwrap()
+        .value = "secret".into();
+    let screen = app.submit_form(form).unwrap().unwrap();
+    assert!(matches!(screen, Screen::Message { .. }), "{screen:?}");
+    let call = runner
+        .calls_for("cryptsetup")
+        .pop()
+        .expect("cryptsetup call");
+    assert_eq!(
+        call.args.last().map(String::as_str),
+        Some("/dev/nvme0n1p2"),
+        "{:?}",
+        call.args
+    );
+    assert!(
+        !call.args.iter().any(|arg| arg == "cryptroot"),
+        "{:?}",
+        call.args
+    );
+
+    // The test-key run refreshed the device list; restore the row.
+    app.devices = vec![device_row];
+
+    // Changing a key is tokenless but still targets the container.
+    let mut form = match app.change_key_form("cryptroot".into()) {
+        Screen::Form(form) => form,
+        other => panic!("expected change form, got {other:?}"),
+    };
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "current passphrase")
+        .unwrap()
+        .value = "old".into();
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "new passphrase")
+        .unwrap()
+        .value = "new".into();
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "repeat new passphrase")
+        .unwrap()
+        .value = "new".into();
+    let screen = app.submit_form(form).unwrap().unwrap();
+    let Screen::Confirm {
+        action, text, ..
+    } = screen
+    else {
+        panic!("expected change confirmation, got {screen:?}");
+    };
+    assert!(!action.requires_token());
+    assert!(!text.contains("Type 'change'"), "{text}");
+    let ConfirmAction::RunPlan { plan, token, .. } = action else {
+        panic!("expected a run-plan confirmation");
+    };
+    assert_eq!(token, None);
+    assert_eq!(
+        plan.args.get(1).map(String::as_str),
+        Some("/dev/nvme0n1p2"),
+        "{:?}",
+        plan.args
+    );
+}
+
+#[test]
 fn restore_header_targets_container_device_not_crypttab_name() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
