@@ -911,9 +911,7 @@ impl<'a> App<'a> {
                 vec![FormField::text("label", label).with_placeholder("(no label)")],
             )
             .with_note(format!(
-                "Subsystem: {subsystem} (read-only, set by tooling).\n\
-                 An empty field clears the label. Changing a label can break crypttab/fstab \
-                 LABEL= references, initramfs and /dev/disk/by-label symlinks."
+                "Subsystem: {subsystem} (read-only, set by tooling)."
             )),
         )
     }
@@ -1207,23 +1205,17 @@ impl<'a> App<'a> {
                     state.error = Some("label is only supported on LUKS2".into());
                 } else {
                     state.error = None;
-                    return Ok(Some(Screen::Form(
-                        Form::new(
-                            "LUKS2 label",
-                            FormPurpose::FormatLabels {
-                                state: Box::new(state.clone()),
-                            },
-                            vec![FormField::text(
-                                "label",
-                                state.options.label.clone().unwrap_or_default(),
-                            )
-                            .with_placeholder("(no label)")],
+                    return Ok(Some(Screen::Form(Form::new(
+                        "LUKS2 label",
+                        FormPurpose::FormatLabels {
+                            state: Box::new(state.clone()),
+                        },
+                        vec![FormField::text(
+                            "label",
+                            state.options.label.clone().unwrap_or_default(),
                         )
-                        .with_note(
-                            "The label is optional and limited to 48 bytes. \
-                             An empty field leaves the header label unset.",
-                        ),
-                    )));
+                        .with_placeholder("(no label)")],
+                    ))));
                 }
             }
             KeyCode::Char('m') => {

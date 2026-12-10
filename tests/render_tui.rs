@@ -881,6 +881,103 @@ fn destructive_actions_are_marked_even_without_color() {
 }
 
 #[test]
+fn field_specific_notes_are_rendered_below_their_fields() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    app.screen = Screen::Form(
+        Form::new(
+            "Edit label of data",
+            FormPurpose::EditLabel {
+                device: "data".into(),
+            },
+            vec![FormField::text("label", "old").with_placeholder("(no label)")],
+        )
+        .with_note("Subsystem: crypt (read-only, set by tooling)."),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let lines: Vec<&str> = text.lines().collect();
+    let label_position = lines
+        .iter()
+        .position(|line| {
+            line.trim_start_matches(['│', '▶', ' '])
+                .starts_with("label")
+        })
+        .unwrap_or_else(|| panic!("missing label field:\n{text}"));
+    let hint = lines[label_position + 1..].join(" ");
+    assert!(hint.contains("An empty field clears the label"), "{text}");
+    assert!(
+        hint.contains("Changing a label can break") && hint.contains("crypttab/fstab"),
+        "{text}"
+    );
+    assert!(hint.contains("/dev/disk/by-label"), "{text}");
+    assert!(text.contains("Subsystem:"), "{text}");
+    assert!(text.contains("read-only, set by tooling"), "{text}");
+}
+
+#[test]
+fn format_label_note_is_rendered_below_label_field() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let options = volcrypt::actions::FormatOptions::defaults(
+        "/dev/sda1",
+        volcrypt::actions::LuksVersion::Luks2,
+    );
+    app.screen = Screen::Format(volcrypt::app::FormatState {
+        partitions: vec!["/dev/sda1".into()],
+        selected: 0,
+        version: volcrypt::actions::LuksVersion::Luks2,
+        options,
+        recommendation: None,
+        benchmark: None,
+        warning: None,
+        error: None,
+    });
+    app.handle_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('L'),
+        crossterm::event::KeyModifiers::NONE,
+    ))
+    .unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let lines: Vec<&str> = text.lines().collect();
+    let label_position = lines
+        .iter()
+        .position(|line| {
+            let trimmed = line.trim_start_matches(['│', '▶', ' ']);
+            trimmed.starts_with("label") && !trimmed.starts_with("label:")
+        })
+        .unwrap_or_else(|| panic!("missing label field:\n{text}"));
+    let hint = lines[label_position + 1..].join(" ");
+    let normalized_hint = hint.replace('│', " ");
+    let normalized_hint = normalized_hint
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        normalized_hint.contains("optional and limited to 48 bytes"),
+        "{text}"
+    );
+    assert!(
+        normalized_hint.contains("empty field leaves the header label unset"),
+        "{text}"
+    );
+}
+
+#[test]
 fn crypttab_options_note_is_rendered_below_options_field() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

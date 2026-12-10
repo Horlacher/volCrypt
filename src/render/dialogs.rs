@@ -226,18 +226,30 @@ fn render_form_hint(app: &App, form: &crate::app::Form, field_label: &str) -> Ve
 }
 
 fn rendered_field_hint(form: &crate::app::Form, field_label: &str) -> Option<String> {
-    if !matches!(&form.purpose, crate::app::FormPurpose::CrypttabEntry { .. }) {
-        return None;
-    }
-
-    match field_label {
-        "key file" => Some("Key file '-' means *no* key file.".into()),
-        "existing source" => Some("Required to authorize adding the new key slot.".into()),
-        "create keyfile" => Some(
+    match (&form.purpose, field_label) {
+        (crate::app::FormPurpose::CrypttabEntry { .. }, "key file") => {
+            Some("Key file '-' means *no* key file.".into())
+        }
+        (crate::app::FormPurpose::CrypttabEntry { .. }, "existing source") => {
+            Some("Required to authorize adding the new key slot.".into())
+        }
+        (crate::app::FormPurpose::CrypttabEntry { .. }, "create keyfile") => Some(
             "Create an additional key slot with a random keyfile in /etc/volume-keys for use in crypttab"
                 .into(),
         ),
-        "options" => Some(crate::app::CRYPTTAB_COMMON_OPTIONS_NOTE.into()),
+        (crate::app::FormPurpose::CrypttabEntry { .. }, "options") => {
+            Some(crate::app::CRYPTTAB_COMMON_OPTIONS_NOTE.into())
+        }
+        (crate::app::FormPurpose::EditLabel { .. }, "label") => Some(
+            "An empty field clears the label. Changing a label can break crypttab/fstab \
+             LABEL= references, initramfs and /dev/disk/by-label symlinks."
+                .into(),
+        ),
+        (crate::app::FormPurpose::FormatLabels { .. }, "label") => Some(
+            "The label is optional and limited to 48 bytes. \
+             An empty field leaves the header label unset."
+                .into(),
+        ),
         _ => None,
     }
 }
