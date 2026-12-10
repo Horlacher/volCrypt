@@ -664,31 +664,6 @@ fn add_crypttab_entry_offers_optional_generated_keyfile_and_key_slot() {
 }
 
 #[test]
-fn add_crypttab_entry_shows_commonly_used_options() {
-    let runner = MockRunner::new();
-    let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
-    let app = App::new(&ctx);
-    let device = test_device(None);
-
-    let Screen::Form(form) = app.crypttab_form_for_device(&device).unwrap() else {
-        panic!("expected form");
-    };
-    let note = form.note.as_deref().unwrap_or_default();
-    assert!(note.contains("Commonly used options"), "{note}");
-    for option in [
-        "luks",
-        "discard",
-        "noauto",
-        "nofail",
-        "tries=",
-        "keyfile-size=",
-    ] {
-        assert!(note.contains(option), "missing {option}: {note}");
-    }
-}
-
-#[test]
 fn generated_crypttab_keyfile_path_is_in_volume_keys_dir() {
     let path = generated_keyfile_path("cryptroot");
     assert_eq!(path, PathBuf::from(VOLUME_KEYS_DIR).join("cryptroot.key"));

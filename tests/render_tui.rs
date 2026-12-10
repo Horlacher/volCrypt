@@ -881,6 +881,67 @@ fn destructive_actions_are_marked_even_without_color() {
 }
 
 #[test]
+fn crypttab_options_note_is_rendered_below_options_field() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Form(Form::new(
+        "Add crypttab entry",
+        FormPurpose::CrypttabEntry { original: None },
+        vec![
+            FormField::text("name", "data"),
+            FormField::text("device", "/dev/sda1"),
+            FormField::text("key file", "-"),
+            FormField::text("options", "luks"),
+        ],
+    ));
+    let mut terminal = Terminal::new(TestBackend::new(120, 50)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let lines: Vec<&str> = text.lines().collect();
+    let options_position = lines
+        .iter()
+        .position(|line| {
+            let trimmed = line.trim_start_matches(['│', '▶', ' ']);
+            trimmed.starts_with("options")
+        })
+        .unwrap_or_else(|| panic!("missing options field:\n{text}"));
+    let rendered_hint = lines[options_position + 1..]
+        .iter()
+        .take_while(|line| !line.trim_matches(['│', ' ']).is_empty())
+        .take(4)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        rendered_hint.contains("Commonly used options"),
+        "note not below options:\n{text}"
+    );
+    for option in [
+        "luks",
+        "discard",
+        "noauto",
+        "nofail",
+        "tries=",
+        "keyfile-size=",
+    ] {
+        let rest = lines[options_position + 1..].join(" ");
+        assert!(rest.contains(option), "missing {option}:\n{text}");
+    }
+    let first_field = lines.iter().position(|line| line.contains("name")).unwrap();
+    assert!(
+        !lines[..first_field]
+            .iter()
+            .any(|line| line.contains("Commonly used options")),
+        "note remains at form top:\n{text}"
+    );
+}
+
+#[test]
 fn crypttab_editor_shows_entries_and_dirty_marker() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

@@ -173,9 +173,7 @@ fn render_form_field(
         ),
         value_span,
     ])];
-    if let Some(hint) = render_form_hint(app, form, &field.label) {
-        lines.push(hint);
-    }
+    lines.extend(render_form_hint(app, form, &field.label));
     lines.push(Line::from(""));
     lines
 }
@@ -212,17 +210,19 @@ fn render_form_value(
     (chars.into_iter().collect(), false)
 }
 
-fn render_form_hint(
-    app: &App,
-    form: &crate::app::Form,
-    field_label: &str,
-) -> Option<Line<'static>> {
-    rendered_field_hint(form, field_label).map(|hint| {
-        Line::from(Span::styled(
-            format!("   {}", sanitize_controls(&hint)),
-            colored(app, Color::Yellow),
-        ))
-    })
+fn render_form_hint(app: &App, form: &crate::app::Form, field_label: &str) -> Vec<Line<'static>> {
+    let Some(hint) = rendered_field_hint(form, field_label) else {
+        return Vec::new();
+    };
+    sanitize_text_block(&hint)
+        .lines()
+        .map(|line| {
+            Line::from(Span::styled(
+                format!("   {line}"),
+                colored(app, Color::Yellow),
+            ))
+        })
+        .collect()
 }
 
 fn rendered_field_hint(form: &crate::app::Form, field_label: &str) -> Option<String> {
@@ -237,6 +237,7 @@ fn rendered_field_hint(form: &crate::app::Form, field_label: &str) -> Option<Str
             "Create an additional key slot with a random keyfile in /etc/volume-keys for use in crypttab"
                 .into(),
         ),
+        "options" => Some(crate::app::CRYPTTAB_COMMON_OPTIONS_NOTE.into()),
         _ => None,
     }
 }
