@@ -78,10 +78,11 @@ $ sudo volcrypt crypttab add data UUID=abcd none luks,discard
 
 More commands, JSON output and exit codes: [CLI](docs/cli.md).
 
-## TUI keys
+## TUI
 
 See [TUI keys](docs/tui.md) for the main screen, keys screen and dialog
-shortcuts.
+shortcuts, and [Screenshots](docs/screenshots.md) for what each screen looks
+like.
 
 ## Supported formats
 
