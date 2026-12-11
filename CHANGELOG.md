@@ -6,6 +6,12 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- The TUI closes an unmounted volume immediately and mounts from Inspect
+  without an extra confirmation. A volume with active mounts still requires
+  choosing `lazy` or `force`.
+
 ## [0.1.0] - 2026-12-10
 
 ### Status

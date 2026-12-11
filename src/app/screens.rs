@@ -130,16 +130,7 @@ impl<'a> App<'a> {
                     .get(*fstab_selected)
                     .or_else(|| report.fstab.first());
                 if let Some(entry) = entry {
-                    let target = entry.target.clone();
-                    let spec = entry.spec.clone();
-                    let fstype = entry.fstype.clone();
-                    let options = entry.options.clone();
-                    next = Some(Screen::Confirm {
-                        title: "Mount".into(),
-                        text: format!("mount {target} ({spec} {fstype}, options {options})"),
-                        typed: String::new(),
-                        action: ConfirmAction::Mount { target },
-                    });
+                    next = Some(self.confirm_mount(entry.target.clone())?);
                 } else {
                     next = Some(Screen::Message {
                         title: "nothing to mount".into(),
@@ -166,7 +157,7 @@ impl<'a> App<'a> {
             KeyCode::Char('l') if report.device.open == OpenState::Opened => {
                 let key = report.device.key.clone();
                 let mapping = report.device.mapper.clone().unwrap_or(key);
-                next = Some(self.lock_screen(mapping));
+                next = Some(self.lock_volume(mapping)?);
             }
             KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
             KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
@@ -561,9 +552,8 @@ impl<'a> App<'a> {
             KeyCode::Char('l') => {
                 if let Some(device) = self.selected_device() {
                     if device.open == OpenState::Opened {
-                        return Ok(Some(self.lock_screen(
-                            device.mapper.clone().unwrap_or_else(|| device.key.clone()),
-                        )));
+                        let mapping = device.mapper.clone().unwrap_or_else(|| device.key.clone());
+                        return Ok(Some(self.lock_volume(mapping)?));
                     }
                 }
             }
@@ -653,11 +643,11 @@ impl<'a> App<'a> {
                     ActionItem::Unlock => self.unlock_default(key)?,
                     ActionItem::UnlockDialog => Some(self.unlock_form(key)),
                     ActionItem::Lock => Some(
-                        self.lock_screen(
+                        self.lock_volume(
                             self.selected_device()
                                 .and_then(|device| device.mapper.clone())
                                 .unwrap_or(key),
-                        ),
+                        )?,
                     ),
                     ActionItem::Keys => Some(self.keys_screen(key)),
                     ActionItem::ChangePassphrase => Some(self.change_key_form(key)),
@@ -736,27 +726,29 @@ impl<'a> App<'a> {
         Screen::Form(form)
     }
 
-    pub(super) fn lock_screen(&mut self, mapping: String) -> Screen {
+    /// Lock a volume. An unmounted volume is closed right away; an active
+    /// mount still needs an explicit `lazy` or `force` choice.
+    pub(super) fn lock_volume(&mut self, mapping: String) -> Result<Screen> {
         let runner = self.ctx.runner;
         let mapping_for_mounts = mapping.clone();
         let mounts = self.run_animated("Checking mounts...", move || {
             mapping_mounts(runner, &mapping_for_mounts)
         });
-        let force = !mounts.is_empty();
-        let text = if force {
-            format!(
+        if mounts.is_empty() {
+            return self.confirm_force_close(mapping, false, "");
+        }
+        Ok(Screen::Confirm {
+            title: format!("Lock {mapping}"),
+            text: format!(
                 "Active mounts:\n  {}\n\nType 'lazy' to lazy-unmount first, or 'force' to close anyway.",
                 mounts.join(", ")
-            )
-        } else {
-            format!("Close {mapping}?")
-        };
-        Screen::Confirm {
-            title: format!("Lock {mapping}"),
-            text,
+            ),
             typed: String::new(),
-            action: ConfirmAction::ForceClose { mapping, force },
-        }
+            action: ConfirmAction::ForceClose {
+                mapping,
+                force: true,
+            },
+        })
     }
 
     pub(super) fn run_steps_screen(&mut self, title: &str, steps: &[PlanStep]) -> Screen {
@@ -2286,7 +2278,6 @@ impl<'a> App<'a> {
                 existing_key,
                 secrets,
             ),
-            ConfirmAction::Mount { target } => self.confirm_mount(target),
             ConfirmAction::EditLabel { plan, form } => self.confirm_edit_label(plan, form),
             ConfirmAction::Format { options } => self.confirm_format(options, typed),
         }

@@ -1599,11 +1599,12 @@ fn confirm_dialog_styles_destructive_actions_from_the_action() {
     );
 
     app.screen = Screen::Confirm {
-        title: "Mount".into(),
-        text: "mount /mnt\nType 'mount' to confirm.".into(),
+        title: "Lock cryptroot".into(),
+        text: "Close cryptroot?".into(),
         typed: String::new(),
-        action: volcrypt::app::ConfirmAction::Mount {
-            target: "/mnt".into(),
+        action: volcrypt::app::ConfirmAction::ForceClose {
+            mapping: "cryptroot".into(),
+            force: false,
         },
     };
     terminal
@@ -1613,9 +1614,14 @@ fn confirm_dialog_styles_destructive_actions_from_the_action() {
     let buffer = terminal.backend().buffer();
     let row = text
         .lines()
-        .position(|line| line.contains("Mount"))
+        .position(|line| line.contains("Lock cryptroot"))
         .unwrap_or_else(|| panic!("missing title:\n{text}"));
-    let column = text.lines().nth(row).unwrap().find("Mount").unwrap();
+    let column = text
+        .lines()
+        .nth(row)
+        .unwrap()
+        .find("Lock cryptroot")
+        .unwrap();
     assert_ne!(
         buffer.cell((column as u16, row as u16)).unwrap().fg,
         Color::Red,
