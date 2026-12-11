@@ -6,6 +6,8 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-11
+
 ### Changed
 
 - The TUI closes an unmounted volume immediately and mounts from Inspect
