@@ -32,9 +32,6 @@ pub enum ConfirmAction {
         device: String,
         input: PathBuf,
     },
-    Mount {
-        target: String,
-    },
     Format {
         options: FormatOptions,
     },

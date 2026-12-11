@@ -114,10 +114,9 @@ lifecycle above, not just unlocking.
   `0700` directory (removed on drop); input buffers are zeroized.
 - Restoring a header additionally requires `--i-know-this-device` and a
   device-path read-back.
-- Ordinary locking requires Enter rather than a typed token and refreshes the
-  table afterward; Esc cancels. Locking refuses while mounts are active; use
-  `--lazy-unmount` or `--force` (in the TUI, explicitly choose `lazy` or
-  `force`).
+- Ordinary locking closes the volume right away and refreshes the table
+  afterward. Locking refuses while mounts are active; use `--lazy-unmount` or
+  `--force` (in the TUI, explicitly choose `lazy` or `force`).
 - Header backups default to `/var/backups/disk-headers/` (directory `0700`,
   files `0600`).
 - Re-encryption, resizing and SMART disk health are deliberately out of scope.

@@ -43,29 +43,7 @@ fn run_animated_renders_multiple_ticks_and_restores_progress() {
 }
 
 #[test]
-fn ordinary_lock_is_a_simple_confirmation() {
-    let runner = MockRunner::new();
-    let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
-    let mut app = App::new(&ctx);
-
-    let screen = app.lock_screen("cryptroot".into());
-    let Screen::Confirm {
-        text,
-        typed,
-        action,
-        ..
-    } = screen
-    else {
-        panic!("expected confirm screen");
-    };
-    assert_eq!(text, "Close cryptroot?");
-    assert!(typed.is_empty());
-    assert!(!action.requires_token());
-}
-
-#[test]
-fn ordinary_lock_refreshes_table_after_close() {
+fn ordinary_lock_closes_without_a_confirmation() {
     let runner = MockRunner::new();
     runner.on("dmsetup", |args, _| {
         if args.first().map(String::as_str) == Some("info") {
@@ -79,9 +57,7 @@ fn ordinary_lock_refreshes_table_after_close() {
     let ctx = Context::new(&runner, &fs);
     let mut app = App::new(&ctx);
 
-    let screen = app
-        .confirm_force_close("cryptroot".into(), false, "")
-        .unwrap();
+    let screen = app.lock_volume("cryptroot".into()).unwrap();
     assert!(matches!(screen, Screen::Message { .. }), "{screen:?}");
     assert!(
         runner
@@ -105,7 +81,7 @@ fn active_mount_lock_still_requires_explicit_force_or_lazy_choice() {
     let ctx = Context::new(&runner, &fs);
     let mut app = App::new(&ctx);
 
-    let Screen::Confirm { action, .. } = app.lock_screen("cryptroot".into()) else {
+    let Screen::Confirm { action, .. } = app.lock_volume("cryptroot".into()).unwrap() else {
         panic!("expected confirm screen");
     };
     assert!(action.requires_token());
@@ -121,14 +97,14 @@ fn active_mount_lock_still_requires_explicit_force_or_lazy_choice() {
 }
 
 #[test]
-fn lock_screen_formats_active_mounts_and_instruction() {
+fn lock_volume_formats_active_mounts_and_instruction() {
     let runner = MockRunner::new();
     runner.on_ok("findmnt", "/\n/nix\n/home\n");
     let fs = FakeFs::new();
     let ctx = Context::new(&runner, &fs);
     let mut app = App::new(&ctx);
 
-    let screen = app.lock_screen("cryptroot".into());
+    let screen = app.lock_volume("cryptroot".into()).unwrap();
     let Screen::Confirm { text, title, .. } = screen else {
         panic!("expected confirm screen");
     };
@@ -180,10 +156,6 @@ fn destructive_classification_covers_data_loss_actions_only() {
         plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
         token: Some("remove".into()),
         secrets: Vec::new(),
-    }
-    .is_destructive());
-    assert!(!ConfirmAction::Mount {
-        target: "/mnt".into()
     }
     .is_destructive());
     assert!(!ConfirmAction::ForceClose {
@@ -536,11 +508,12 @@ fn dismissing_a_result_message_does_not_restore_the_consumed_confirmation() {
     app.screen = app.navigate(
         &current,
         Screen::Confirm {
-            title: "Mount".into(),
-            text: "mount /mnt".into(),
+            title: "Lock".into(),
+            text: "Close cryptroot?".into(),
             typed: String::new(),
-            action: ConfirmAction::Mount {
-                target: "/mnt".into(),
+            action: ConfirmAction::ForceClose {
+                mapping: "cryptroot".into(),
+                force: false,
             },
         },
     );
