@@ -1,0 +1,453 @@
+use super::*;
+
+impl<'a> App<'a> {
+    pub(in crate::app) fn unlock_form(&self, target: String) -> Screen {
+        let format = self
+            .devices
+            .iter()
+            .find(|device| device.key == target || device.name == target)
+            .map(|device| device.volume_format())
+            .unwrap_or_default();
+        let mut form = Form::new(
+            format!("Unlock {target}"),
+            FormPurpose::Unlock { target },
+            Vec::new(),
+        );
+        sync_key_form(&mut form);
+        form.note = match format {
+            crate::model::VolumeFormat::Bitlk => {
+                Some("BitLocker: enter the passphrase or the 48-digit recovery key.".into())
+            }
+            crate::model::VolumeFormat::Tcrypt => Some(
+                "TrueCrypt/VeraCrypt: a passphrase is required; hidden/system/VeraCrypt flags come from crypttab."
+                    .into(),
+            ),
+            crate::model::VolumeFormat::Plain => {
+                Some("Plain volume: a passphrase or key file is required.".into())
+            }
+            _ => None,
+        };
+        Screen::Form(form)
+    }
+
+    pub(in crate::app) fn add_key_form(&self, device: String) -> Screen {
+        let mut form = Form::new(
+            format!("Add key to {device}"),
+            FormPurpose::AddKey { device },
+            Vec::new(),
+        );
+        sync_key_form(&mut form);
+        Screen::Form(form)
+    }
+
+    pub(in crate::app) fn remove_key_form(&self, device: String, slot: u32) -> Screen {
+        let mut form = Form::new(
+            format!("Remove slot {slot} from {device}"),
+            FormPurpose::RemoveKey { device, slot },
+            Vec::new(),
+        );
+        sync_key_form(&mut form);
+        Screen::Form(form)
+    }
+
+    pub(in crate::app) fn change_key_form(&self, device: String) -> Screen {
+        let mut form = Form::new(
+            format!("Edit keyslot in {device}"),
+            FormPurpose::ChangeKey { device },
+            Vec::new(),
+        );
+        sync_key_form(&mut form);
+        Screen::Form(form)
+    }
+
+    pub(in crate::app) fn test_key_form(&self, device: String, slot: Option<u32>) -> Screen {
+        let mut form = Form::new(
+            format!("Test key for {device}"),
+            FormPurpose::TestKey { device, slot },
+            Vec::new(),
+        );
+        sync_key_form(&mut form);
+        Screen::Form(form)
+    }
+
+    pub(in crate::app) fn header_backup_form(&self, device: String) -> Screen {
+        let name = device.rsplit('/').next().unwrap_or(&device);
+        Screen::Form(Form::new(
+            format!("Backup header of {device}"),
+            FormPurpose::HeaderBackup {
+                device: device.clone(),
+            },
+            vec![FormField::text(
+                "output path",
+                actions::default_header_backup_path(name).to_string_lossy(),
+            )
+            .with_browse(Browse::SaveFile)],
+        ))
+    }
+
+    pub(in crate::app) fn edit_label_form(&self, device: String) -> Screen {
+        let (label, subsystem) = self
+            .devices
+            .iter()
+            .find(|row| row.key == device)
+            .map(|row| {
+                (
+                    row.luks_label().unwrap_or("").to_string(),
+                    row.luks_subsystem().unwrap_or("").to_string(),
+                )
+            })
+            .unwrap_or_default();
+        let subsystem = if subsystem.is_empty() {
+            "(no subsystem)".to_string()
+        } else {
+            subsystem
+        };
+        Screen::Form(
+            Form::new(
+                format!("Edit label of {device}"),
+                FormPurpose::EditLabel {
+                    device: device.clone(),
+                },
+                vec![FormField::text("label", label).with_placeholder("(no label)")],
+            )
+            .with_note(format!(
+                "Subsystem: {subsystem} (read-only, set by tooling)."
+            )),
+        )
+    }
+
+    pub(in crate::app) fn header_restore_form(&self, device: String) -> Screen {
+        Screen::Form(
+            Form::new(
+                format!("Restore header of {device}"),
+                FormPurpose::HeaderRestore {
+                    device: device.clone(),
+                },
+                vec![
+                    FormField::text("backup path", "").with_browse(Browse::OpenFile),
+                    FormField::text("type the device path to confirm", ""),
+                ],
+            )
+            .with_note(
+                "This overwrites the on-disk LUKS header with the backup. A wrong or damaged \
+                 backup can make the volume unreadable. Back up the current header first \
+                 (b on the keys screen).",
+            ),
+        )
+    }
+
+    pub(in crate::app) fn wipe_form(&self, device: String) -> Screen {
+        Screen::Form(
+            Form::new(
+                format!("Wipe all keys of {device}"),
+                FormPurpose::Wipe {
+                    device: device.clone(),
+                },
+                vec![FormField::text(
+                    "type the device name or path to confirm",
+                    "",
+                )],
+            )
+            .with_note(
+                "This erases every key slot: all passphrases and key files stop working. \
+                 The encrypted data stays on disk but becomes unreadable unless you have a \
+                 header backup. Back up the header first (b on the keys screen).",
+            ),
+        )
+    }
+
+    pub(in crate::app) fn crypttab_form(&self, name: Option<String>) -> Result<Screen> {
+        let doc = match CrypttabDocument::read(&self.ctx.crypttab_path) {
+            Ok(doc) => doc,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => CrypttabDocument::default(),
+            Err(err) => {
+                return Err(anyhow::anyhow!(
+                    "reading {}: {err}",
+                    self.ctx.crypttab_path.display()
+                ))
+            }
+        };
+        if let Some(name) = name.as_deref() {
+            if doc.find(name).is_none() {
+                return Err(anyhow::anyhow!(
+                    "crypttab entry '{name}' not found in {}",
+                    self.ctx.crypttab_path.display()
+                ));
+            }
+        }
+        Ok(self.crypttab_form_from_doc(&doc, name))
+    }
+
+    pub(in crate::app) fn crypttab_form_from_doc(
+        &self,
+        doc: &CrypttabDocument,
+        name: Option<String>,
+    ) -> Screen {
+        let existing = name.as_deref().and_then(|name| doc.find(name).cloned());
+        Screen::Form(Form::new(
+            match &existing {
+                Some(entry) => format!("Edit {}", entry.name),
+                None => "Add crypttab entry".into(),
+            },
+            FormPurpose::CrypttabEntry {
+                original: existing.as_ref().map(|entry| entry.name.clone()),
+            },
+            vec![
+                FormField::text(
+                    "name",
+                    existing
+                        .as_ref()
+                        .map(|e| e.name.clone())
+                        .unwrap_or_default(),
+                ),
+                FormField::text(
+                    "device",
+                    existing
+                        .as_ref()
+                        .map(|e| e.device.clone())
+                        .unwrap_or_default(),
+                ),
+                crypttab_create_keyfile_field(),
+                FormField::text(
+                    "key file",
+                    existing
+                        .as_ref()
+                        .map(|e| e.keyfile.clone())
+                        .unwrap_or_else(|| "-".into()),
+                )
+                .with_browse(Browse::OpenFile),
+                FormField::text(
+                    "options",
+                    existing
+                        .as_ref()
+                        .map(|e| e.options.join(","))
+                        .unwrap_or_default(),
+                ),
+            ],
+        ))
+    }
+
+    /// Edit the crypttab entry of the selected volume, or create one prefilled
+    /// from the volume when it is not in crypttab yet.
+    pub(in crate::app) fn crypttab_form_for_device(&self, device: &Device) -> Result<Screen> {
+        if let Some(entry) = &device.crypttab {
+            return self.crypttab_form(Some(entry.name.clone()));
+        }
+        let default_options = match device.volume_format() {
+            crate::model::VolumeFormat::Bitlk => "bitlk",
+            crate::model::VolumeFormat::Tcrypt => "tcrypt",
+            crate::model::VolumeFormat::Plain => "plain",
+            _ => "luks",
+        };
+        let label = device.luks_label().filter(|label| !label.is_empty());
+        let base_name = label
+            .and_then(crypttab_name_from_label)
+            .or_else(|| {
+                (!device.name.is_empty() && device.name != "-").then(|| device.name.clone())
+            })
+            .or_else(|| {
+                device
+                    .device_path
+                    .as_deref()
+                    .unwrap_or(&device.key)
+                    .rsplit('/')
+                    .next()
+                    .and_then(crypttab_name_from_label)
+            })
+            .unwrap_or_default();
+        let mut used: Vec<String> = self
+            .ctx
+            .entries()?
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        used.extend(crate::backend::dmsetup::open_mappings(self.ctx.runner));
+        let name = if base_name.is_empty() {
+            String::new()
+        } else {
+            unique_crypttab_name(&base_name, |candidate| {
+                used.iter().any(|used| used == candidate)
+            })
+        };
+        let title = match label {
+            Some(label) => format!("Add crypttab entry for {label}"),
+            None => {
+                let identity = device.display_name();
+                let identity = if identity == "-" {
+                    device.device_path.as_deref().unwrap_or(&device.key)
+                } else {
+                    identity
+                };
+                format!("Add crypttab entry for {identity}")
+            }
+        };
+        Ok(Screen::Form(Form::new(
+            title,
+            FormPurpose::CrypttabEntry { original: None },
+            vec![
+                FormField::text("name", name),
+                FormField::text(
+                    "device",
+                    device
+                        .device_path
+                        .clone()
+                        .unwrap_or_else(|| device.key.clone()),
+                ),
+                crypttab_create_keyfile_field(),
+                FormField::text("key file", "-").with_browse(Browse::OpenFile),
+                FormField::text("options", default_options),
+            ],
+        )))
+    }
+
+    pub(in crate::app) fn edit_crypttab(&self) -> Result<Option<Screen>> {
+        match self.selected_device() {
+            Some(device) => Ok(Some(self.crypttab_form_for_device(device)?)),
+            None => self.crypttab_screen(),
+        }
+    }
+
+    pub(in crate::app) fn crypttab_screen(&self) -> Result<Option<Screen>> {
+        let doc = if self.ctx.crypttab_path.exists() {
+            CrypttabDocument::read(&self.ctx.crypttab_path)?
+        } else {
+            CrypttabDocument::default()
+        };
+        Ok(Some(Screen::Crypttab {
+            doc,
+            selected: 0,
+            dirty: false,
+        }))
+    }
+
+    pub(in crate::app) fn format_screen(&mut self) -> Result<Option<Screen>> {
+        let runner = self.ctx.runner;
+        let fs = self.ctx.fs;
+        let partitions = self.run_animated("Scanning partitions...", move || {
+            format_partitions(runner, fs)
+        });
+        let selected = 0;
+        let version = LuksVersion::Luks2;
+        let options =
+            FormatOptions::defaults(partitions.first().cloned().unwrap_or_default(), version);
+        let warning = match partitions.first().cloned() {
+            Some(device) => {
+                let identity_device = device.clone();
+                self.run_animated("Inspecting partition...", move || {
+                    crate::backend::lsblk::fs_identity(runner, &identity_device)
+                })
+                .map(|fs| {
+                    format!(
+                        "{device} looks used ({}) - formatting destroys it",
+                        fs.fstype
+                    )
+                })
+            }
+            None => None,
+        };
+        Ok(Some(Screen::Format(FormatState {
+            partitions,
+            selected,
+            version,
+            options,
+            recommendation: None,
+            benchmark: None,
+            warning,
+            error: None,
+        })))
+    }
+
+    pub(in crate::app) fn handle_form_key(
+        &mut self,
+        form: &mut Form,
+        key: KeyEvent,
+    ) -> Result<Option<Screen>> {
+        if form.picker.is_some() {
+            return Ok(self.handle_picker_key(form, key));
+        }
+        let focused_is_choice = form
+            .fields
+            .get(form.focus)
+            .is_some_and(|field| field.is_choice());
+        match key.code {
+            KeyCode::Esc => return Ok(Some(Screen::Back)),
+            KeyCode::F(2) => self.open_picker(form),
+            KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.open_picker(form)
+            }
+            KeyCode::Tab | KeyCode::Down => {
+                form.focus = (form.focus + 1) % form.fields.len().max(1);
+                form.cursor = field_len(form);
+            }
+            KeyCode::BackTab | KeyCode::Up => {
+                form.focus = form
+                    .focus
+                    .checked_sub(1)
+                    .unwrap_or_else(|| form.fields.len().saturating_sub(1));
+                form.cursor = field_len(form);
+            }
+            KeyCode::Left if focused_is_choice => cycle_form_choice(form, false),
+            KeyCode::Right if focused_is_choice => cycle_form_choice(form, true),
+            KeyCode::Char(' ') if focused_is_choice => cycle_form_choice(form, true),
+            KeyCode::Backspace if !focused_is_choice => edit_field(form, |chars, cursor| {
+                if *cursor > 0 {
+                    chars.remove(*cursor - 1);
+                    *cursor -= 1;
+                }
+            }),
+            KeyCode::Delete if !focused_is_choice => edit_field(form, |chars, cursor| {
+                if *cursor < chars.len() {
+                    chars.remove(*cursor);
+                }
+            }),
+            KeyCode::Left => form.cursor = form.cursor.saturating_sub(1),
+            KeyCode::Right => form.cursor = (form.cursor + 1).min(field_len(form)),
+            KeyCode::Home => form.cursor = 0,
+            KeyCode::End => form.cursor = field_len(form),
+            KeyCode::Char(c) if !focused_is_choice => edit_field(form, |chars, cursor| {
+                chars.insert(*cursor, c);
+                *cursor += 1;
+            }),
+            KeyCode::Enter => {
+                let form = form.clone();
+                return self.submit_form(form);
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    pub(in crate::app) fn open_picker(&self, form: &mut Form) {
+        let Some(field) = form.fields.get(form.focus) else {
+            return;
+        };
+        if field.browse == Browse::None {
+            return;
+        }
+        form.picker = Some(Picker::open(&field.value, field.browse, self.ctx.fs));
+    }
+
+    pub(in crate::app) fn handle_picker_key(
+        &self,
+        form: &mut Form,
+        key: KeyEvent,
+    ) -> Option<Screen> {
+        let outcome = form
+            .picker
+            .as_mut()
+            .map(|picker| picker.handle_key(key, self.ctx.fs))
+            .unwrap_or(PickerOutcome::None);
+        match outcome {
+            PickerOutcome::Cancel => form.picker = None,
+            PickerOutcome::Selected(path) => {
+                if let Some(field) = form.fields.get_mut(form.focus) {
+                    field.value = path.to_string_lossy().into_owned();
+                    form.cursor = field.value.chars().count();
+                }
+                form.picker = None;
+            }
+            PickerOutcome::None => {}
+        }
+        None
+    }
+}
