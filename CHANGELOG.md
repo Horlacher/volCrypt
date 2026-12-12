@@ -11,6 +11,8 @@ All notable changes to volCrypt are documented here. The format is based on
 - Release workflow downloads the Nix cache with Forgejo's
   `download-artifact` fork; the upstream action refuses non-GitHub
   runners, so v0.1.2 was published without the Nix binary cache.
+- Release tarball names drop the `unknown` vendor component
+  (`x86_64-linux-gnu` instead of `x86_64-unknown-linux-gnu`).
 
 ## [0.1.2] - 2026-12-12
 
