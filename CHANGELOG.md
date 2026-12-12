@@ -6,6 +6,13 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-12
+
+### Changed
+
+- Installation and shell completions documentation updated for release
+  packages and NixOS; releases attach the NixOS binary cache.
+
 ## [0.1.1] - 2026-12-11
 
 ### Changed
