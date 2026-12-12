@@ -11,6 +11,8 @@ on:
 jobs:
   release:
     runs-on: codeberg-medium
+    needs: nix
+    if: always()
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
@@ -110,6 +112,14 @@ jobs:
           name: volcrypt-packages
           path: dist/*
           if-no-files-found: error
+
+      - name: Download Nix package
+        if: forge.event_name == 'push'
+        uses: https://code.forgejo.org/actions/download-artifact@v4
+        with:
+          name: volcrypt-nix
+          path: dist
+        continue-on-error: true
 
       - name: Create Forgejo release
         if: forge.event_name == 'push'

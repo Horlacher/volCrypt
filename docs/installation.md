@@ -57,21 +57,19 @@ Add volCrypt as an input and include its package in `environment.systemPackages`
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   inputs.volcrypt.url = "git+https://codeberg.org/horlacher/volCrypt";
 
-  outputs = { nixpkgs, volcrypt, ... }:
-    let system = "x86_64-linux";
-    in {
-      nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
-        inherit system;
-        modules = [
-          ./configuration.nix
-          {
-            environment.systemPackages = [
-              volcrypt.packages.${system}.default
-            ];
-          }
-        ];
-      };
+  outputs = { nixpkgs, volcrypt, ... }: {
+    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        ./configuration.nix
+        {
+          environment.systemPackages = [
+            volcrypt.packages.x86_64-linux.default
+          ];
+        }
+      ];
     };
+  };
 }
 ```
 
@@ -91,10 +89,7 @@ let
   flake-compat = import (builtins.fetchTarball
     "https://github.com/edolstra/flake-compat/archive/5edf11c44bc78a0d334f6334cdaf7d60d732daab.tar.gz");
   volcrypt = flake-compat {
-    src = builtins.fetchGit {
-      url = "https://codeberg.org/horlacher/volCrypt";
-      ref = "main";
-    };
+    src = builtins.fetchGit "https://codeberg.org/horlacher/volCrypt";
   };
 in
 {
@@ -104,11 +99,12 @@ in
 }
 ```
 
-Releases also contain `volcrypt-<version>-nix-cache.tar.gz`, an unsigned Nix
-binary cache for `packages.<system>.default`, not a separate NixOS package.
-Extract it and follow its generated `README.md` to add `nix-cache` as a
-substituter with `require-sigs` disabled; `file://...` must point at the
-extracted `nix-cache` directory.
+Releases contain `volcrypt-<version>-nix-cache.tar.gz`, an optional unsigned
+Nix binary cache for `packages.<system>.default`. Add it as a Nix
+`extra-substituters` source for the matching release to avoid rebuilding
+volCrypt; see generated `nix-cache/README.md`. It does not replace either
+configuration above or add a separate NixOS package. Plain Linux `.tar.gz`
+releases are not NixOS packages.
 
 ## Shell completions
 
