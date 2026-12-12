@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${{ steps.meta.outputs.version }}"
-          TARGET="$(rustc -vV | sed -n 's/^host: //p')"
+          TARGET="$(rustc -vV | sed -n 's/^host: //p' | sed 's/-unknown-/-/')"
           NAME="volcrypt-${VERSION}-${TARGET}"
 
           mkdir -p "dist/${NAME}"
