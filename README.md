@@ -63,9 +63,9 @@ way `mount /data` reads `/etc/fstab`.
 
 ## Quick start
 
-Install with Nix or build from a checkout; [Development](docs/development.md)
-covers both, and [Advanced installation](docs/installation.md) covers
-package-level settings and shell setup. Then:
+Install a release package for your system; [Installation](docs/installation.md)
+covers release packages, NixOS, shell completions and
+package-level settings. Then:
 
 ```console
 $ sudo volcrypt                            # TUI
