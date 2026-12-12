@@ -62,9 +62,11 @@ and reuses it for every artifact:
   `volcrypt-<version>-nix-cache.tar.gz`. The Nix package skips its check phase;
   the cargo checks are the test gate.
 
-On a tag, the release job uploads everything in `dist/` to the Forgejo release
-with `forgejo-release`. Manual runs upload the same files as workflow artifacts
-without creating a release. Release notes come from the matching
+On a tag, the release job receives `volcrypt-nix` when produced and uploads
+everything in `dist/` to the Forgejo release with `forgejo-release`. Manual
+runs upload the same files as workflow artifacts without creating a release;
+the `volcrypt-nix` workflow artifact is not added to a release. Release notes
+come from the matching
 `## [<version>]` section of `CHANGELOG.md`, falling back to a short pointer if
 there is none.
 
