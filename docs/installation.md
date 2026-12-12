@@ -88,11 +88,8 @@ add `./volcrypt.nix` to `imports`, then run `sudo nixos-rebuild switch`.
 ```nix
 { pkgs, ... }:
 let
-  flake-compat = import (builtins.fetchTarball {
-    url =
-      "https://github.com/edolstra/flake-compat/archive/5edf11c44bc78a0d334f6334cdaf7d60d732daab.tar.gz";
-  });
-
+  flake-compat = import (builtins.fetchTarball
+    "https://github.com/edolstra/flake-compat/archive/5edf11c44bc78a0d334f6334cdaf7d60d732daab.tar.gz");
   volcrypt = flake-compat {
     src = builtins.fetchGit {
       url = "https://codeberg.org/horlacher/volCrypt";
