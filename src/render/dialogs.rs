@@ -503,12 +503,16 @@ fn render_crypttab(
     .highlight_symbol("▶ ");
     let mut state = TableState::default().with_selected(Some(selected));
     frame.render_stateful_widget(table, chunks[1], &mut state);
+    // Style the hint text itself, not the paragraph: a paragraph-wide
+    // style would also dim the footer's top border, unlike Volumes.
     frame.render_widget(
-        Paragraph::new(format!(
-            " Tab switch tab · a add · e/Enter edit · d delete · s save (auto-backup) · Esc volumes{}",
-            if dirty { "  [modified]" } else { "" }
-        ))
-        .style(colored(app, Color::DarkGray))
+        Paragraph::new(Line::from(Span::styled(
+            format!(
+                " Tab switch tab · a add · e/Enter edit · d delete · s save (auto-backup) · Esc volumes{}",
+                if dirty { "  [modified]" } else { "" }
+            ),
+            colored(app, Color::DarkGray),
+        )))
         .block(Block::default().borders(Borders::TOP)),
         chunks[2],
     );
