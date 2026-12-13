@@ -2,6 +2,8 @@ name: Release
 
 # One release binary feeds the release tarball and the Debian/Arch packages.
 # Manual runs build the same artifacts without creating a release.
+# The nix job is disabled on tag pushes for now (see docs/ci.md); it still
+# runs on workflow_dispatch so the package can be built on demand.
 on:
   push:
     tags:
@@ -115,8 +117,9 @@ jobs:
 
       # forgejo/download-artifact, not actions/: upstream v4 refuses
       # non-GitHub (GHES) runners; the Forgejo fork is patched for them.
+      # The nix job is skipped on tag pushes, so only download when it ran.
       - name: Download Nix package
-        if: forge.event_name == 'push'
+        if: forge.event_name == 'push' && needs.nix.outputs.version != ''
         uses: https://code.forgejo.org/forgejo/download-artifact@v4
         with:
           name: volcrypt-nix
@@ -148,6 +151,13 @@ jobs:
 
   nix:
     runs-on: codeberg-medium
+    # Disabled on tag pushes: don't spend hosted-runner resources on an
+    # unused cache tarball. Manual runs still build it on demand.
+    if: forge.event_name == 'workflow_dispatch'
+    # Lets the release job detect whether this job actually ran (a skipped
+    # job exports no outputs).
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7

@@ -59,16 +59,16 @@ and reuses it for every artifact:
   (`rpmbuild`).
 - The `nix` job builds `packages.<system>.default` and exports its runtime
   closure as an unsigned binary cache tarball,
-  `volcrypt-<version>-nix-cache.tar.gz`. The Nix package skips its check phase;
-  the cargo checks are the test gate.
+  `volcrypt-<version>-nix-cache.tar.gz`. It is disabled on tag pushes to
+  conserve hosted-runner resources and still runs on `workflow_dispatch`.
+  The Nix package skips its check phase; the cargo checks are the test gate.
 
-On a tag, the release job receives `volcrypt-nix` when produced and uploads
-everything in `dist/` to the Forgejo release with `forgejo-release`. Manual
-runs upload the same files as workflow artifacts without creating a release;
-the `volcrypt-nix` workflow artifact is not added to a release. Release notes
-come from the matching
-`## [<version>]` section of `CHANGELOG.md`, falling back to a short pointer if
-there is none.
+On a tag, the release job uploads everything in `dist/` to the Forgejo
+release with `forgejo-release` (the `nix` job is skipped on tag pushes).
+Manual runs upload the same files as workflow artifacts without creating a
+release, including `volcrypt-nix` when the `nix` job produced one. Release
+notes come from the matching `## [<version>]` section of `CHANGELOG.md`,
+falling back to a short pointer if there is none.
 
 The version is printed by `scripts/version.sh`: the exact tag without its
 leading `v`, or `<Cargo version>+<short sha>` for a manual run. The workflow
@@ -87,8 +87,9 @@ the tight one: it also has to install Nix first, and the hosted 4 CPUs can be
 slower than the development machine's. Its build step is capped at 8 minutes
 with step-level `continue-on-error` (Forgejo ignores the job-level form); a
 timeout leaves the release artifacts in place but uploads no `volcrypt-nix`
-artifact. Use a self-hosted runner or wait for the binary cache work if the Nix
-artifact is needed. The Nix package still builds normally outside CI.
+artifact. The job is currently disabled on tag pushes, so this only applies
+to manual runs. Use a self-hosted runner or wait for the binary cache work if
+the Nix artifact is needed. The Nix package still builds normally outside CI.
 
 ## On-demand build artifact
 
