@@ -93,6 +93,9 @@ impl<'a> App<'a> {
         let plan = actions::wipe_plan(&device);
         let output = self.run_plan("Wiping keys...", &plan);
         self.refresh();
+        if output.success {
+            self.discard_submitted_form();
+        }
         Ok(self.message(
             if output.success {
                 "wipe ok"
@@ -115,6 +118,9 @@ impl<'a> App<'a> {
         let plan = actions::header_restore_plan(&device, &input);
         let output = self.run_plan("Restoring header...", &plan);
         self.refresh();
+        if output.success {
+            self.discard_submitted_form();
+        }
         Ok(self.message(
             if output.success {
                 "header restored"
@@ -158,6 +164,9 @@ impl<'a> App<'a> {
         };
         let output = self.run_plan(progress_label.as_str(), &plan);
         self.refresh();
+        if output.success {
+            self.discard_submitted_form();
+        }
         Ok(self.finish_command(done, format!("{title} failed"), &plan.shell_line(), &output))
     }
 
@@ -275,6 +284,7 @@ impl<'a> App<'a> {
             return Ok(Screen::Form(form));
         }
         self.refresh();
+        self.discard_submitted_form();
         Ok(self.finish_command(
             "updated label",
             "label update failed",

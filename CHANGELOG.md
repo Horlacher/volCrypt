@@ -6,6 +6,14 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Removing a key slot no longer reopens the removal form after a successful
+  removal, so the same slot cannot be submitted again; the keys screen below
+  is shown with its refreshed slot table. The same success handling closes
+  the change-key, label, wipe and header-restore forms, while failures and
+  cancelled confirmations still return to their form for a retry.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

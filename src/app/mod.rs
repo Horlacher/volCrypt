@@ -971,6 +971,18 @@ impl<'a> App<'a> {
         *backup_exists = crate::actions::default_header_backup_path(name).exists();
     }
 
+    /// Drop the form parked below a confirmation after the confirmed action
+    /// succeeded, so returning from the result does not reopen the submitted
+    /// form. The following `Back` (or a result message dismissal) then pops
+    /// the form's parent, refreshing a keys screen there as usual. A no-op
+    /// when the screen below the confirmation is not a form, as for actions
+    /// a form submit runs immediately.
+    pub(in crate::app) fn discard_submitted_form(&mut self) {
+        if matches!(self.back_stack.last(), Some(Screen::Form(_))) {
+            self.back_stack.pop();
+        }
+    }
+
     /// The active top-level tab, if the current screen is one.
     pub fn current_tab(&self) -> Option<Tab> {
         Tab::from_screen(&self.screen)
