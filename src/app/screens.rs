@@ -372,15 +372,14 @@ impl<'a> App<'a> {
                             ),
                             None => format!("Saved {}", self.ctx.crypttab_path.display()),
                         };
-                        if !warnings.is_empty() {
+                        self.refresh();
+                        if warnings.is_empty() {
+                            self.set_status(StatusKind::Success, "saved crypttab", Some(text));
+                        } else {
                             text.push_str("\nWarnings:\n");
                             text.push_str(&warnings.join("\n"));
+                            next = Some(self.message("crypttab saved", text));
                         }
-                        self.refresh();
-                        next = Some(Screen::Message {
-                            title: "crypttab saved".into(),
-                            text,
-                        });
                     }
                     Err(err) => {
                         next = Some(Screen::Message {
@@ -617,6 +616,29 @@ impl<'a> App<'a> {
         }
     }
 
+    /// Report a command result. Success becomes a non-blocking status line and
+    /// returns to the previous screen; failure stays a modal message that has
+    /// to be acknowledged.
+    ///
+    /// `success` and `failure` are past-tense and name their target, so a
+    /// status that stays up while idle reads as the last completed action,
+    /// never as a claim about the current state.
+    pub(super) fn finish_command(
+        &mut self,
+        success: impl Into<String>,
+        failure: impl Into<String>,
+        command: &str,
+        output: &crate::backend::CommandOutput,
+    ) -> Screen {
+        let text = command_message_text(command, output);
+        if output.success {
+            self.set_status(StatusKind::Success, success, Some(text));
+            Screen::Back
+        } else {
+            self.message(failure, text)
+        }
+    }
+
     pub(super) fn activate(&mut self, item: ActionItem) -> Result<Option<Screen>> {
         Ok(match item {
             ActionItem::EditCrypttab => match self.edit_crypttab() {
@@ -676,13 +698,11 @@ impl<'a> App<'a> {
         };
         let output = self.run_plan("Unlocking...", &plan);
         self.refresh();
-        Ok(Some(self.message(
-            if output.success {
-                "unlock ok"
-            } else {
-                "unlock failed"
-            },
-            format!("{}\n{}", plan.shell_line(), output.stderr.trim()),
+        Ok(Some(self.finish_command(
+            format!("unlocked '{target}'"),
+            format!("unlock '{target}' failed"),
+            &plan.shell_line(),
+            &output,
         )))
     }
 
@@ -711,7 +731,12 @@ impl<'a> App<'a> {
         })
     }
 
-    pub(super) fn run_steps_screen(&mut self, title: &str, steps: &[PlanStep]) -> Screen {
+    pub(super) fn run_steps_screen(
+        &mut self,
+        title: &str,
+        done: &str,
+        steps: &[PlanStep],
+    ) -> Screen {
         let runner = self.ctx.runner;
         let progress_label = match title {
             "close" => "Locking...".into(),
@@ -736,10 +761,8 @@ impl<'a> App<'a> {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
-                Screen::Message {
-                    title: title.into(),
-                    text,
-                }
+                self.set_status(StatusKind::Success, done, Some(text));
+                Screen::Back
             }
             Err(err) => self.message("action failed", err.to_string()),
         }

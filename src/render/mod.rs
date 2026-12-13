@@ -12,8 +12,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Widget};
 use ratatui::Frame;
 
-use crate::app::{is_modal, App, Screen, Tab};
-use table::sanitize_controls;
+use crate::app::{is_modal, App, Screen, Status, StatusKind, Tab};
+use table::{sanitize_controls, truncate_end};
 
 /// Dim overlay drawn over the base screen behind modal dialogs.
 struct Dim;
@@ -50,7 +50,38 @@ pub fn render(frame: &mut Frame, app: &App) {
     } else {
         draw_screen(frame, app, &app.screen);
     }
+    if let Some(status) = &app.status {
+        render_status(frame, app, status);
+    }
     sanitize_buffer(frame.buffer_mut());
+}
+
+/// One-line result on the bottom row: visible on every screen and never
+/// captures input.
+fn render_status(frame: &mut Frame, app: &App, status: &Status) {
+    let area = frame.area();
+    if area.height == 0 {
+        return;
+    }
+    let row = Rect {
+        x: area.x,
+        y: area.y + area.height - 1,
+        width: area.width,
+        height: 1,
+    };
+    let (icon, color) = match status.kind {
+        StatusKind::Success => ("✔ ", Color::Green),
+        StatusKind::Info => ("ℹ ", Color::Gray),
+    };
+    let hint = if status.details.is_some() {
+        " · M details"
+    } else {
+        ""
+    };
+    let text = sanitize_controls(&format!(" {icon}{}{hint}", status.title));
+    let text = truncate_end(&text, area.width as usize);
+    frame.render_widget(Clear, row);
+    frame.render_widget(Paragraph::new(text).style(colored(app, color)), row);
 }
 
 fn sanitize_buffer(buffer: &mut Buffer) {
