@@ -8,7 +8,9 @@ use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
 use tempfile::TempDir;
 
-use volcrypt::app::{ActionItem, App, Form, FormField, FormPurpose, Screen, SortColumn};
+use volcrypt::app::{
+    ActionItem, App, CrypttabTabState, Form, FormField, FormPurpose, Screen, SortColumn,
+};
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
 use volcrypt::model::{
@@ -1772,5 +1774,141 @@ fn inspect_omits_label_fields_for_luks1() {
     assert!(
         !text.contains("legacy"),
         "LUKS1 label value leaked:\n{text}"
+    );
+}
+
+/// First cell of the first run of `label` in the rendered buffer.
+fn label_cell<'a>(
+    terminal: &'a Terminal<TestBackend>,
+    label: &str,
+) -> Option<&'a ratatui::buffer::Cell> {
+    let buffer = terminal.backend().buffer();
+    let area = buffer.area;
+    for y in 0..area.height {
+        for x in 0..area.width {
+            let matches = label.chars().enumerate().all(|(offset, ch)| {
+                buffer
+                    .cell((x + offset as u16, y))
+                    .is_some_and(|cell| cell.symbol() == ch.to_string())
+            });
+            if matches && x + label.len() as u16 <= area.width {
+                return buffer.cell((x, y));
+            }
+        }
+    }
+    None
+}
+
+fn render_app_text(app: &App<'_>) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(120, 35)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, app))
+        .unwrap();
+    render_to_text(&terminal)
+}
+
+#[test]
+fn tab_header_is_shared_by_all_tab_screens() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+
+    let mut main_app = App::new(&ctx);
+    main_app.devices = vec![sample_device()];
+    let main_text = render_app_text(&main_app);
+    for label in ["volCrypt", "Volumes", "Crypttab", "Format"] {
+        assert!(main_text.contains(label), "missing {label}:\n{main_text}");
+    }
+    assert!(
+        !main_text.contains("c crypttab · f format volume"),
+        "old greyed global-actions hint is back:\n{main_text}"
+    );
+
+    let mut crypttab_app = App::new(&ctx);
+    crypttab_app.screen = Screen::Crypttab {
+        doc: volcrypt::crypttab::CrypttabDocument::parse("root\tUUID=abc\tnone\tluks\n"),
+        selected: 0,
+        dirty: false,
+    };
+    let crypttab_text = render_app_text(&crypttab_app);
+    for label in ["volCrypt", "Volumes", "Crypttab", "Format"] {
+        assert!(
+            crypttab_text.contains(label),
+            "missing {label}:\n{crypttab_text}"
+        );
+    }
+
+    let mut format_app = App::new(&ctx);
+    format_app.screen = Screen::Format(volcrypt::app::FormatState {
+        partitions: vec!["/dev/sda1".into()],
+        selected: 0,
+        version: volcrypt::actions::LuksVersion::Luks2,
+        options: volcrypt::actions::FormatOptions::defaults(
+            "/dev/sda1",
+            volcrypt::actions::LuksVersion::Luks2,
+        ),
+        recommendation: None,
+        benchmark: None,
+        warning: None,
+        error: None,
+    });
+    let format_text = render_app_text(&format_app);
+    for label in ["volCrypt", "Volumes", "Crypttab", "Format"] {
+        assert!(
+            format_text.contains(label),
+            "missing {label}:\n{format_text}"
+        );
+    }
+}
+
+#[test]
+fn tab_header_highlights_active_tab_and_marks_dirty_crypttab() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+    let mut terminal = Terminal::new(TestBackend::new(120, 35)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let volumes = label_cell(&terminal, "Volumes").expect("Volumes tab");
+    assert!(
+        volumes.modifier.contains(Modifier::REVERSED),
+        "active Volumes tab is not highlighted"
+    );
+    let crypttab = label_cell(&terminal, "Crypttab").expect("Crypttab tab");
+    assert!(
+        !crypttab.modifier.contains(Modifier::REVERSED),
+        "inactive Crypttab tab is highlighted"
+    );
+
+    app.crypttab_tab = Some(CrypttabTabState {
+        doc: volcrypt::crypttab::CrypttabDocument::parse("root\tUUID=abc\tnone\tluks\n"),
+        selected: 0,
+        dirty: true,
+    });
+    let dirty_text = render_app_text(&app);
+    assert!(
+        dirty_text.contains("Crypttab ●"),
+        "parked dirty crypttab is not marked:\n{dirty_text}"
+    );
+
+    app.screen = Screen::Crypttab {
+        doc: volcrypt::crypttab::CrypttabDocument::parse("root\tUUID=abc\tnone\tluks\n"),
+        selected: 0,
+        dirty: false,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 35)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let crypttab = label_cell(&terminal, "Crypttab").expect("Crypttab tab");
+    assert!(
+        crypttab.modifier.contains(Modifier::REVERSED),
+        "active Crypttab tab is not highlighted"
     );
 }

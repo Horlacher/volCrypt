@@ -1,5 +1,24 @@
 # TUI keys
 
+## Tabs
+
+Volumes, Crypttab and Format are peer tabs under one shared header that
+highlights the active tab (`●` on Crypttab marks unsaved edits). The
+tab keys work the same on all three tab screens; dialogs opened from a
+tab (inspect, keys, forms) keep their own keys and return to the tab
+below them.
+
+| Key              | Action                      |
+| ---------------- | --------------------------- |
+| `Tab` / `⇧Tab`   | switch tab (cycle)          |
+| `v` / `c` / `f`  | volumes / crypttab / format tab |
+| `Esc` / `q`      | volumes tab (from crypttab/format) |
+
+Switching tabs keeps your place: unsaved crypttab edits and a format
+selection in progress are parked and restored, not discarded. Leaving
+a dirty crypttab with `Esc`/`q` asks before discarding, and so does
+quitting while unsaved crypttab edits are parked.
+
 ## Main screen
 
 | Key              | Action                      |
@@ -13,8 +32,8 @@
 | `p`              | change passphrase           |
 | `b`              | header backup               |
 | `L` / `F2`       | edit LUKS2 label            |
-| `c`              | crypttab editor             |
-| `f`              | format wizard               |
+| `c`              | crypttab tab                |
+| `f`              | format tab                  |
 | `/`              | filter                      |
 | `S` / `R`        | cycle sort column / reverse |
 | `r` / `F5`       | re-probe                    |

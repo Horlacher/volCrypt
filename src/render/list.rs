@@ -1,12 +1,12 @@
 //! Main device table.
 
-use ratatui::layout::{Alignment, Constraint, Layout};
+use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
 
-use crate::app::{App, SortColumn};
+use crate::app::{App, SortColumn, Tab};
 use crate::model::{OpenState, Severity, WarningIndicator};
 use crate::render::colored;
 use crate::render::table::{
@@ -54,39 +54,9 @@ pub fn render_main(frame: &mut Frame, app: &App) {
     ])
     .split(area);
 
-    render_title(frame, app, chunks[0]);
+    crate::render::render_tab_header(frame, app, chunks[0], Tab::Volumes);
     render_table(frame, app, chunks[1]);
     render_footer(frame, app, chunks[2]);
-}
-
-fn render_title(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
-    let filter = app
-        .filter_input
-        .as_ref()
-        .map(|input| format!("/{input}"))
-        .or_else(|| (!app.filter.is_empty()).then(|| format!("/{}", app.filter)))
-        .unwrap_or_default();
-    let count = app.devices.len();
-    let title = format!(
-        " volCrypt  {count} volume{}  {filter} ",
-        if count == 1 { "" } else { "s" },
-    );
-    let global_actions = " c crypttab · f format volume ";
-    let top = Layout::horizontal([
-        Constraint::Min(20),
-        Constraint::Length(global_actions.chars().count() as u16),
-    ])
-    .split(area);
-    frame.render_widget(
-        Paragraph::new(title).style(Style::default().add_modifier(Modifier::BOLD)),
-        top[0],
-    );
-    frame.render_widget(
-        Paragraph::new(global_actions)
-            .style(colored(app, Color::DarkGray))
-            .alignment(Alignment::Right),
-        top[1],
-    );
 }
 
 fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
@@ -278,7 +248,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
     let footer = vec![
         Line::from(device_line),
         Line::from(Span::styled(
-            " ↑↓ move · / filter · S sort · r refresh · h help · q quit",
+            " ↑↓ move · Tab switch tab · / filter · S sort · r refresh · h help · q quit",
             colored(app, Color::DarkGray),
         )),
     ];

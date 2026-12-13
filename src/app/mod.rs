@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use crate::benchmark;
 #[cfg(test)]
 use crate::picker::Browse;
-use crossterm::event::{self, KeyEvent};
+use crossterm::event::{self, KeyEvent, KeyModifiers};
 use crossterm::{cursor, execute, terminal};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
@@ -233,6 +233,68 @@ pub use confirm::ConfirmAction;
 mod format;
 pub use format::FormatState;
 
+/// Top-level TUI destinations, shown as tabs in the shared header.
+///
+/// `Screen::Main`, `Screen::Crypttab` and `Screen::Format` are the tab
+/// screens; every other screen is a descendant (detail view or modal)
+/// opened from the active tab. Switching tabs parks the outgoing tab's
+/// state instead of pushing it onto the back stack, so an in-progress
+/// crypttab edit or format selection survives a round trip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Volumes,
+    Crypttab,
+    Format,
+}
+
+impl Tab {
+    /// Tab label shown in the shared header.
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Volumes => "Volumes",
+            Tab::Crypttab => "Crypttab",
+            Tab::Format => "Format",
+        }
+    }
+
+    /// Next tab in header order (wraps around).
+    pub fn next(self) -> Self {
+        match self {
+            Tab::Volumes => Tab::Crypttab,
+            Tab::Crypttab => Tab::Format,
+            Tab::Format => Tab::Volumes,
+        }
+    }
+
+    /// Previous tab in header order (wraps around).
+    pub fn prev(self) -> Self {
+        match self {
+            Tab::Volumes => Tab::Format,
+            Tab::Crypttab => Tab::Volumes,
+            Tab::Format => Tab::Crypttab,
+        }
+    }
+
+    /// The tab a screen belongs to, if it is a top-level tab screen.
+    pub fn from_screen(screen: &Screen) -> Option<Self> {
+        match screen {
+            Screen::Main => Some(Tab::Volumes),
+            Screen::Crypttab { .. } => Some(Tab::Crypttab),
+            Screen::Format(_) => Some(Tab::Format),
+            _ => None,
+        }
+    }
+}
+
+/// Parked crypttab editor state, restored when the Crypttab tab is shown
+/// again instead of re-reading the file and losing unsaved edits.
+#[derive(Debug, Clone)]
+pub struct CrypttabTabState {
+    pub doc: CrypttabDocument,
+    pub selected: usize,
+    pub dirty: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum Screen {
     Main,
@@ -332,6 +394,10 @@ pub struct App<'a> {
     pub screen: Screen,
     /// Parent screens behind the current one (bottom first).
     pub back_stack: Vec<Screen>,
+    /// Crypttab editor state parked while another tab is active.
+    pub crypttab_tab: Option<CrypttabTabState>,
+    /// Format wizard state parked while another tab is active.
+    pub format_tab: Option<FormatState>,
     pub settings: Settings,
     progress: Option<ProgressHook>,
 }
@@ -428,6 +494,8 @@ impl<'a> App<'a> {
             sort_desc: false,
             screen: Screen::Main,
             back_stack: Vec::new(),
+            crypttab_tab: None,
+            format_tab: None,
             settings: Settings {
                 color: std::env::var_os("NO_COLOR").is_none(),
                 ..Settings::default()
@@ -651,6 +719,32 @@ impl<'a> App<'a> {
         if key.kind == crossterm::event::KeyEventKind::Release {
             return Ok(Flow::Continue);
         }
+        // Tab switching is resolved before the per-screen handlers so it
+        // behaves identically on every top-level tab screen and never
+        // pushes onto the back stack. Leaving a tab parks its state;
+        // Esc/q on the Crypttab and Format tabs returns to Volumes the
+        // same way, except that a dirty crypttab still asks first.
+        if let Some(target) = self.tab_target_for_key(&key) {
+            self.switch_tab(target);
+            return Ok(Flow::Continue);
+        }
+        if matches!(self.screen, Screen::Main)
+            && self.filter_input.is_none()
+            && key.code == crossterm::event::KeyCode::Char('q')
+            && self.crypttab_dirty()
+        {
+            self.back_stack.push(Screen::Main);
+            self.screen = Screen::Confirm {
+                title: "Discard changes?".into(),
+                text: "Crypttab has unsaved changes. Type 'discard' to quit.".into(),
+                typed: String::new(),
+                action: ConfirmAction::ForceClose {
+                    mapping: "__discard__".into(),
+                    force: false,
+                },
+            };
+            return Ok(Flow::Continue);
+        }
         let mut screen = std::mem::replace(&mut self.screen, Screen::Main);
         let previous = screen.clone();
 
@@ -715,6 +809,108 @@ impl<'a> App<'a> {
         };
         let name = device.rsplit('/').next().unwrap_or(device.as_str());
         *backup_exists = crate::actions::default_header_backup_path(name).exists();
+    }
+
+    /// The active top-level tab, if the current screen is one.
+    pub fn current_tab(&self) -> Option<Tab> {
+        Tab::from_screen(&self.screen)
+    }
+
+    /// Whether the crypttab editor (on screen or parked in its tab) has
+    /// unsaved changes.
+    pub fn crypttab_dirty(&self) -> bool {
+        match &self.screen {
+            Screen::Crypttab { dirty, .. } => *dirty,
+            _ => self.crypttab_tab.as_ref().is_some_and(|state| state.dirty),
+        }
+    }
+
+    /// The tab a key press switches to, if it is a tab-switch key on a
+    /// top-level tab screen.
+    ///
+    /// `Tab`/`BackTab` cycle in header order and `v`/`c`/`f` name the tab
+    /// directly, on every tab screen alike. `Esc`/`q` on the Format tab,
+    /// or on a clean Crypttab tab, returns to Volumes; a dirty Crypttab
+    /// tab keeps its discard confirmation instead. While the volume
+    /// filter is being typed every key is filter text, so nothing here
+    /// fires.
+    fn tab_target_for_key(&self, key: &KeyEvent) -> Option<Tab> {
+        use crossterm::event::KeyCode;
+        if self.filter_input.is_some() {
+            return None;
+        }
+        let current = self.current_tab()?;
+        let plain = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let target = match key.code {
+            KeyCode::Tab => current.next(),
+            KeyCode::BackTab => current.prev(),
+            KeyCode::Char('v') if plain => Tab::Volumes,
+            KeyCode::Char('c') if plain => Tab::Crypttab,
+            KeyCode::Char('f') if plain => Tab::Format,
+            KeyCode::Esc | KeyCode::Char('q') if current == Tab::Format => Tab::Volumes,
+            KeyCode::Esc | KeyCode::Char('q')
+                if current == Tab::Crypttab && !self.crypttab_dirty() =>
+            {
+                Tab::Volumes
+            }
+            _ => return None,
+        };
+        (target != current).then_some(target)
+    }
+
+    /// Park the current tab's state and show another tab as the new root.
+    ///
+    /// Tab screens are peers, not parent/child, so switching clears the
+    /// back stack rather than pushing onto it. A tab visited for the
+    /// first time is created the same way `c`/`f` on the Volumes tab
+    /// always did (read crypttab, scan partitions).
+    pub fn switch_tab(&mut self, target: Tab) {
+        self.stash_current_tab();
+        self.back_stack.clear();
+        self.screen = match target {
+            Tab::Volumes => Screen::Main,
+            Tab::Crypttab => match self.crypttab_tab.take() {
+                Some(state) => Screen::Crypttab {
+                    doc: state.doc,
+                    selected: state.selected,
+                    dirty: state.dirty,
+                },
+                None => match self.crypttab_screen() {
+                    Ok(Some(screen)) => screen,
+                    Ok(None) => Screen::Main,
+                    Err(err) => self.message("crypttab read failed", err.to_string()),
+                },
+            },
+            Tab::Format => match self.format_tab.take() {
+                Some(state) => Screen::Format(state),
+                None => match self.format_screen() {
+                    Ok(Some(screen)) => screen,
+                    Ok(None) => Screen::Main,
+                    Err(err) => self.message("format scan failed", err.to_string()),
+                },
+            },
+        };
+    }
+
+    /// Move a tab screen's state into its parked slot, if one is active.
+    fn stash_current_tab(&mut self) {
+        match std::mem::replace(&mut self.screen, Screen::Main) {
+            Screen::Crypttab {
+                doc,
+                selected,
+                dirty,
+            } => {
+                self.crypttab_tab = Some(CrypttabTabState {
+                    doc,
+                    selected,
+                    dirty,
+                });
+            }
+            Screen::Format(state) => self.format_tab = Some(state),
+            other => self.screen = other,
+        }
     }
 
     /// Resolve a screen transition against the navigation stack.

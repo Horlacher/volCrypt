@@ -10,7 +10,7 @@ use ratatui::widgets::{
 use ratatui::Frame;
 
 use crate::actions;
-use crate::app::{App, ConfirmAction, Screen, SortColumn};
+use crate::app::{App, ConfirmAction, Screen, SortColumn, Tab};
 use crate::picker::Browse;
 use crate::render::table::{sanitize_controls, sanitize_text_block};
 use crate::render::{centered_area, colored};
@@ -461,14 +461,7 @@ fn render_crypttab(
         Constraint::Length(2),
     ])
     .split(area);
-    frame.render_widget(
-        Paragraph::new(format!(
-            " volCrypt - crypttab editor: {}",
-            sanitize_controls(&app.ctx.crypttab_path.display().to_string())
-        ))
-        .style(Style::default().add_modifier(Modifier::BOLD)),
-        chunks[0],
-    );
+    crate::render::render_tab_header(frame, app, chunks[0], Tab::Crypttab);
     let rows: Vec<Row> = doc
         .entries()
         .iter()
@@ -501,14 +494,18 @@ fn render_crypttab(
         Row::new(["Name", "Device", "Key file", "Options"])
             .style(Style::default().add_modifier(Modifier::BOLD)),
     )
-    .block(Block::default().borders(Borders::TOP))
+    .block(
+        Block::default()
+            .borders(Borders::TOP)
+            .title(" crypttab editor "),
+    )
     .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
     .highlight_symbol("▶ ");
     let mut state = TableState::default().with_selected(Some(selected));
     frame.render_stateful_widget(table, chunks[1], &mut state);
     frame.render_widget(
         Paragraph::new(format!(
-            " a add · e/Enter edit · d delete · s save (auto-backup) · Esc back{}",
+            " Tab switch tab · a add · e/Enter edit · d delete · s save (auto-backup) · Esc volumes{}",
             if dirty { "  [modified]" } else { "" }
         ))
         .style(colored(app, Color::DarkGray))
@@ -519,12 +516,14 @@ fn render_crypttab(
 
 fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) {
     let area = frame.area();
-    let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).split(area);
+    let chunks = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(2),
+    ])
+    .split(area);
+    crate::render::render_tab_header(frame, app, chunks[0], Tab::Format);
     let mut lines = vec![
-        Line::from(Span::styled(
-            " Format wizard",
-            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
-        )),
         Line::from(format!(
             " version: {}   cipher: {}   key size: {}",
             state.version.label(),
@@ -598,14 +597,18 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        " ↑↓ partition · 1 LUKS1 · 2 LUKS2 · b benchmark · K keyfile · L label · m memory · t time · i iterations · Enter confirm · Esc cancel",
+        " ↑↓ partition · 1 LUKS1 · 2 LUKS2 · b benchmark · K keyfile · L label · m memory · t time · i iterations · Enter confirm · Esc volumes · Tab switch tab",
         colored(app, Color::DarkGray),
     )));
     frame.render_widget(
         Paragraph::new(lines)
-            .block(Block::default().borders(Borders::ALL))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Format wizard "),
+            )
             .wrap(Wrap { trim: false }),
-        chunks[0],
+        chunks[1],
     );
     frame.render_widget(
         Paragraph::new(format!(
@@ -614,7 +617,7 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
         ))
         .block(Block::default().borders(Borders::TOP))
         .wrap(Wrap { trim: true }),
-        chunks[1],
+        chunks[2],
     );
 }
 
@@ -683,9 +686,12 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("↑↓ / j k", "move"),
             ("Enter", "actions"),
+            ("Tab / ⇧Tab", "switch tab"),
+            ("v / c / f", "volumes / crypttab / format tab"),
             ("/", "filter"),
             ("S / R", "sort / reverse"),
             ("r / F5", "refresh"),
+            ("Esc", "volumes tab (from crypttab/format)"),
             ("q", "quit"),
         ],
     ),
