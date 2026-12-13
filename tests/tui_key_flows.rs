@@ -457,6 +457,92 @@ fn change_key_flow_works_for_both_sources() {
 }
 
 #[test]
+fn keys_screen_refreshes_and_clamps_when_popped() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+
+    let mut stale = header();
+    for id in 2..5 {
+        stale.keyslots.push(KeySlot {
+            id,
+            kind: "luks2".into(),
+            enabled: true,
+            pbkdf: Some("argon2id".into()),
+            iterations: None,
+            memory_kib: None,
+            threads: None,
+        });
+    }
+    app.back_stack = vec![Screen::Keys {
+        device: "/dev/sda1".into(),
+        header: Some(stale),
+        selected: 4,
+        backup_exists: true,
+    }];
+    app.screen = Screen::Message {
+        title: "add key".into(),
+        text: "ok".into(),
+    };
+
+    press(&mut app, KeyCode::Enter);
+
+    match &app.screen {
+        Screen::Keys {
+            header,
+            selected,
+            backup_exists,
+            ..
+        } => {
+            assert_eq!(header.as_ref().map(|header| header.keyslots.len()), Some(2));
+            assert_eq!(*selected, 1);
+            assert_eq!(
+                *backup_exists,
+                volcrypt::actions::default_header_backup_path("sda1").exists()
+            );
+        }
+        other => panic!("expected the refreshed keys screen, got {other:?}"),
+    }
+}
+
+#[test]
+fn keys_screen_clears_the_table_for_an_invalid_header_when_popped() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut wiped = device();
+    wiped.header = HeaderProbe::Invalid;
+    app.devices = vec![wiped];
+    app.back_stack = vec![Screen::Keys {
+        device: "/dev/sda1".into(),
+        header: Some(header()),
+        selected: 1,
+        backup_exists: true,
+    }];
+    app.screen = Screen::Message {
+        title: "wipe".into(),
+        text: "ok".into(),
+    };
+
+    press(&mut app, KeyCode::Enter);
+
+    match &app.screen {
+        Screen::Keys {
+            header, selected, ..
+        } => {
+            assert!(header.is_none());
+            assert_eq!(*selected, 0);
+        }
+        other => panic!("expected the refreshed keys screen, got {other:?}"),
+    }
+}
+
+#[test]
 fn filter_applies_live_and_escape_restores_previous_filter() {
     let runner = MockRunner::new();
     let fs = FakeFs::new()

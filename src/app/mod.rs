@@ -678,10 +678,51 @@ impl<'a> App<'a> {
         Ok(flow)
     }
 
+    /// Find a listed device by row key, container path or device path.
+    fn find_device_row(&self, device: &str) -> Option<&Device> {
+        self.devices.iter().find(|row| {
+            row.key == device
+                || row.container.as_deref() == Some(device)
+                || row.device_path.as_deref() == Some(device)
+        })
+    }
+
+    /// Refresh a keys screen from the already-gathered device list.
+    ///
+    /// Mutations refresh `self.devices` before showing their result message, so
+    /// the screen that is popped afterwards must not keep its stale snapshot.
+    /// Without a matching row the last snapshot is kept: navigation itself
+    /// never fails on a probe.
+    fn refresh_keys_screen(&self, screen: &mut Screen) {
+        let Screen::Keys {
+            device,
+            header,
+            selected,
+            backup_exists,
+        } = screen
+        else {
+            return;
+        };
+        let Some(row) = self.find_device_row(device) else {
+            return;
+        };
+        *header = row.header.header().cloned();
+        let len = header.as_ref().map(|h| h.keyslots.len()).unwrap_or(0);
+        *selected = if len == 0 {
+            0
+        } else {
+            (*selected).min(len - 1)
+        };
+        let name = device.rsplit('/').next().unwrap_or(device.as_str());
+        *backup_exists = crate::actions::default_header_backup_path(name).exists();
+    }
+
     /// Resolve a screen transition against the navigation stack.
     fn navigate(&mut self, previous: &Screen, next: Screen) -> Screen {
         if matches!(next, Screen::Back) {
-            return self.back_stack.pop().unwrap_or(Screen::Main);
+            let mut popped = self.back_stack.pop().unwrap_or(Screen::Main);
+            self.refresh_keys_screen(&mut popped);
+            return popped;
         }
         if matches!(next, Screen::Main) {
             self.back_stack.clear();
