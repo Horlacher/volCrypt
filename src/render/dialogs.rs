@@ -689,8 +689,8 @@ fn help_sections(
                 &[
                     ("↑↓ / j k", "move"),
                     ("Home / End", "first / last"),
-                    ("Enter", "actions"),
-                    ("Tab / ⇧Tab", "switch tab"),
+                    ("⏎", "actions"),
+                    ("⇥ / ⇧⇥", "switch tab"),
                     ("1 / 2 / 3", "volumes / crypttab / format tab"),
                     ("/", "filter"),
                     ("S / R", "sort / reverse"),
@@ -719,7 +719,7 @@ fn help_sections(
                 "Navigation",
                 &[
                     ("↑↓ / j k", "move"),
-                    ("Tab / ⇧Tab", "switch tab"),
+                    ("⇥ / ⇧⇥", "switch tab"),
                     ("1 / 2 / 3", "volumes / crypttab / format tab"),
                     ("Esc / q", "volumes tab (dirty asks first)"),
                     ("h / F1 / ?", "this help"),
@@ -729,7 +729,7 @@ fn help_sections(
                 "Crypttab editor",
                 &[
                     ("c", "create entry"),
-                    ("e / Enter", "edit"),
+                    ("e / ⏎", "edit"),
                     ("d / Del", "delete"),
                     ("s", "save with backup"),
                 ],
@@ -740,7 +740,7 @@ fn help_sections(
                 "Navigation",
                 &[
                     ("↑↓ / j k", "select partition"),
-                    ("Tab / ⇧Tab", "switch tab"),
+                    ("⇥ / ⇧⇥", "switch tab"),
                     ("1 / 2 / 3", "volumes / crypttab / format tab"),
                     ("Esc / q", "volumes tab"),
                     ("h / F1 / ?", "this help"),
@@ -756,7 +756,7 @@ fn help_sections(
                     ("t", "time cost"),
                     ("i", "iterations (PBKDF2)"),
                     ("b", "benchmark"),
-                    ("Enter", "confirm format (destructive)"),
+                    ("⏎", "confirm format (destructive)"),
                 ],
             ),
         ],
@@ -767,7 +767,7 @@ fn help_sections(
                     ("Esc / q / ⌫", "back"),
                     ("↑↓ / j k", "scroll"),
                     ("PgUp / PgDn", "scroll page"),
-                    ("Tab / ⇧Tab", "cycle fstab entry"),
+                    ("⇥ / ⇧⇥", "cycle fstab entry"),
                     ("h / F1 / ?", "this help"),
                 ],
             ),
@@ -794,7 +794,7 @@ fn help_sections(
                 "Key slots",
                 &[
                     ("c", "create key slot"),
-                    ("e / Enter", "edit keyslot"),
+                    ("e / ⏎", "edit keyslot"),
                     ("t", "test key slot"),
                     ("r / Del", "remove key (destructive)"),
                     ("b", "backup header"),
@@ -816,7 +816,7 @@ fn help_sections(
                 &[
                     ("← / →", "change value"),
                     ("+ / -", "change value"),
-                    ("Enter", "edit / toggle"),
+                    ("⏎", "edit / toggle"),
                     ("p", "crypttab path"),
                     ("c", "color"),
                     ("d", "human sizes"),
@@ -828,7 +828,7 @@ fn help_sections(
             "Navigation",
             &[
                 ("↑↓ / j k", "move"),
-                ("Enter", "select"),
+                ("⏎", "select"),
                 ("1-9", "jump to item (runs it)"),
                 ("Esc / q / ⌫", "back"),
                 ("h / F1 / ?", "this help"),

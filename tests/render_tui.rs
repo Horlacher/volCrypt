@@ -1245,6 +1245,22 @@ fn help_overlay_lists_only_the_current_view() {
 }
 
 #[test]
+fn help_overlay_uses_enter_tab_glyphs() {
+    let volumes = render_help_text(HelpView::Volumes);
+    assert!(volumes.contains("⏎"), "{volumes}");
+    assert!(volumes.contains("⇥ / ⇧⇥"), "{volumes}");
+    assert!(!volumes.contains("Enter"), "{volumes}");
+    assert!(!volumes.contains("Tab"), "{volumes}");
+
+    let crypttab = render_help_text(HelpView::Crypttab);
+    assert!(crypttab.contains("e / ⏎"), "{crypttab}");
+
+    let format = render_help_text(HelpView::Format);
+    assert!(format.contains("⏎"), "{format}");
+    assert!(!format.contains("Enter"), "{format}");
+}
+
+#[test]
 fn smaller_dialog_does_not_keep_old_dialog_text() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
