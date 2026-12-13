@@ -810,14 +810,15 @@ impl<'a> App<'a> {
         // key clears it, but only after the grace window so keys typed ahead
         // during a blocking operation cannot erase it unseen.
         let help_key = self.help_target_for_key(&key).is_some();
-        let details_key = key.code == KeyCode::Char('M')
-            && matches!(
-                self.screen,
-                Screen::Main
-                    | Screen::Keys { .. }
-                    | Screen::Inspect { .. }
-                    | Screen::Crypttab { .. }
-            );
+        // On Inspect `m` already mounts, so only the shifted key opens details
+        // there; everywhere else both cases work.
+        let details_key = match self.screen {
+            Screen::Main | Screen::Keys { .. } | Screen::Crypttab { .. } => {
+                matches!(key.code, KeyCode::Char('M') | KeyCode::Char('m'))
+            }
+            Screen::Inspect { .. } => key.code == KeyCode::Char('M'),
+            _ => false,
+        };
         if !help_key
             && !details_key
             && self

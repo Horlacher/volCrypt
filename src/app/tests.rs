@@ -1257,6 +1257,15 @@ fn quick_unlock_then_upper_u_opens_the_dialog() {
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
     let status = app.status.as_ref().expect("status line");
     assert!(status.title.starts_with("unlocked '"), "{}", status.title);
+    // The details key works right after the action, without another round
+    // trip: lowercase `m` is free on the volumes screen.
+    app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        matches!(app.screen, Screen::Message { .. }),
+        "{:?}",
+        app.screen
+    );
     assert!(runner.calls_for("cryptsetup").iter().any(|call| call
         .args
         .first()
@@ -2225,7 +2234,7 @@ fn details_key_reopens_the_full_output_and_keeps_the_status() {
     );
     app.status.as_mut().unwrap().shown_at = std::time::Instant::now() - STATUS_MIN_DISPLAY;
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('M'), KeyModifiers::SHIFT))
+    app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE))
         .unwrap();
 
     let Screen::Message { title, text } = &app.screen else {
