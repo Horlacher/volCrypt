@@ -11,7 +11,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tempfile::TempDir;
 
 use volcrypt::actions::{CommandPlan, SecretFile};
-use volcrypt::app::{App, ConfirmAction, Screen};
+use volcrypt::app::{ActionItem, App, ConfirmAction, Screen};
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
 use volcrypt::model::{Device, DeviceSource, HeaderProbe, KeySlot, LuksHeader, OpenState};
@@ -410,6 +410,295 @@ fn remove_key_flow_works_for_both_sources() {
     let (_, plan, _, secrets) = run_plan(&app);
     assert!(secrets.is_empty());
     assert_eq!(value_after(&plan.args, "--key-file"), "/tmp/remove.key");
+}
+
+fn one_slot_luks_dump() -> String {
+    "\
+LUKS2 header:
+  Version:        2
+  UUID:           LUKS-UUID
+  Cipher:         aes-xts-plain64
+  Cipher key:     512 bits
+  PBKDF:          argon2id
+  Time cost:      4
+  Memory:         1048576
+  Threads:        4
+  Keyslots:
+    0: luks2
+\tPBKDF:      argon2id
+\tTime cost:  8
+\tMemory:     1048576
+\tThreads:    4
+  Tokens:
+"
+    .to_string()
+}
+
+fn refreshed_header(app: &App<'_>) -> Option<LuksHeader> {
+    app.devices
+        .iter()
+        .find(|row| {
+            row.key == "data"
+                || row.key == "/dev/sda1"
+                || row.container.as_deref() == Some("/dev/sda1")
+                || row.device_path.as_deref() == Some("/dev/sda1")
+        })
+        .and_then(|row| row.header.header().cloned())
+}
+
+#[test]
+fn remove_key_success_closes_the_form_and_refreshes_the_keys_screen() {
+    let runner = MockRunner::new();
+    let dump = one_slot_luks_dump();
+    runner.on("cryptsetup", move |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            CommandOutput::ok(dump.clone())
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('r'));
+    tab(&mut app);
+    type_text(&mut app, "old-pass");
+    enter(&mut app);
+    type_text(&mut app, "remove");
+    enter(&mut app);
+
+    assert_eq!(
+        app.status.as_ref().map(|status| status.title.as_str()),
+        Some("removed key slot"),
+        "{:?}",
+        app.screen
+    );
+    match &app.screen {
+        Screen::Keys {
+            header, selected, ..
+        } => {
+            assert_eq!(
+                header.as_ref().map(|header| header.keyslots.len()),
+                Some(1),
+                "keys screen kept the stale slot table: {header:?}"
+            );
+            assert_eq!(*selected, 0);
+            assert_eq!(*header, refreshed_header(&app));
+        }
+        other => panic!("expected the refreshed keys screen, got {other:?}"),
+    }
+}
+
+#[test]
+fn remove_key_failure_keeps_the_form_for_a_retry() {
+    let runner = MockRunner::new();
+    let dump = one_slot_luks_dump();
+    runner.on("cryptsetup", move |args, _| {
+        match args.first().map(String::as_str) {
+            Some("luksDump") => CommandOutput::ok(dump.clone()),
+            Some("luksKillSlot") => CommandOutput::fail(1, "bad passphrase"),
+            _ => CommandOutput::ok(""),
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('r'));
+    tab(&mut app);
+    type_text(&mut app, "wrong-pass");
+    enter(&mut app);
+    type_text(&mut app, "remove");
+    enter(&mut app);
+    assert!(
+        matches!(app.screen, Screen::Message { .. }),
+        "{:?}",
+        app.screen
+    );
+
+    press(&mut app, KeyCode::Esc);
+    match &app.screen {
+        Screen::Form(form) => assert!(
+            matches!(
+                &form.purpose,
+                volcrypt::app::FormPurpose::RemoveKey { slot: 1, .. }
+            ),
+            "{form:?}"
+        ),
+        other => panic!("expected the removal form for a retry, got {other:?}"),
+    }
+}
+
+#[test]
+fn change_key_success_closes_the_form_and_refreshes_the_keys_screen() {
+    let runner = MockRunner::new();
+    let dump = one_slot_luks_dump();
+    runner.on("cryptsetup", move |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            CommandOutput::ok(dump.clone())
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('e'));
+    tab(&mut app);
+    type_text(&mut app, "old-pass");
+    tab(&mut app);
+    tab(&mut app);
+    type_text(&mut app, "new-pass");
+    tab(&mut app);
+    type_text(&mut app, "new-pass");
+    tab(&mut app);
+    enter(&mut app);
+    enter(&mut app);
+
+    assert_eq!(
+        app.status.as_ref().map(|status| status.title.as_str()),
+        Some("edited key slot"),
+        "{:?}",
+        app.screen
+    );
+    match &app.screen {
+        Screen::Keys { header, .. } => {
+            assert_eq!(*header, refreshed_header(&app));
+        }
+        other => panic!("expected the refreshed keys screen, got {other:?}"),
+    }
+}
+
+#[test]
+fn wipe_success_closes_the_form_and_refreshes_the_keys_screen() {
+    let runner = MockRunner::new();
+    let dump = one_slot_luks_dump();
+    runner.on("cryptsetup", move |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            CommandOutput::ok(dump.clone())
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('w'));
+    type_text(&mut app, "/dev/sda1");
+    enter(&mut app);
+    type_text(&mut app, "WIPE");
+    enter(&mut app);
+    assert!(
+        matches!(&app.screen, Screen::Message { title, .. } if title == "wipe ok"),
+        "{:?}",
+        app.screen
+    );
+
+    press(&mut app, KeyCode::Esc);
+    match &app.screen {
+        Screen::Keys {
+            header, selected, ..
+        } => {
+            assert_eq!(header.as_ref().map(|header| header.keyslots.len()), Some(1));
+            assert_eq!(*selected, 0);
+            assert_eq!(*header, refreshed_header(&app));
+        }
+        other => panic!("expected the refreshed keys screen, got {other:?}"),
+    }
+}
+
+#[test]
+fn restore_header_success_closes_the_form() {
+    let runner = MockRunner::new();
+    let dump = one_slot_luks_dump();
+    runner.on("cryptsetup", move |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            CommandOutput::ok(dump.clone())
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+
+    press(&mut app, KeyCode::Enter);
+    let restore = app
+        .action_items()
+        .iter()
+        .position(|item| *item == ActionItem::RestoreHeader)
+        .expect("restore action");
+    for _ in 0..restore {
+        press(&mut app, KeyCode::Down);
+    }
+    enter(&mut app);
+    type_text(&mut app, "/tmp/data.bak");
+    tab(&mut app);
+    type_text(&mut app, "/dev/sda1");
+    enter(&mut app);
+    type_text(&mut app, "RESTORE");
+    enter(&mut app);
+    assert!(
+        matches!(&app.screen, Screen::Message { title, .. } if title == "header restored"),
+        "{:?}",
+        app.screen
+    );
+
+    press(&mut app, KeyCode::Esc);
+    assert!(
+        matches!(app.screen, Screen::Actions { .. }),
+        "expected the actions screen below the form, got {:?}",
+        app.screen
+    );
+}
+
+#[test]
+fn remove_key_confirmation_escape_returns_to_the_form() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('r'));
+    tab(&mut app);
+    type_text(&mut app, "old-pass");
+    enter(&mut app);
+    press(&mut app, KeyCode::Esc);
+
+    match &app.screen {
+        Screen::Form(form) => assert!(
+            matches!(
+                &form.purpose,
+                volcrypt::app::FormPurpose::RemoveKey { slot: 1, .. }
+            ),
+            "{form:?}"
+        ),
+        other => panic!("expected the removal form, got {other:?}"),
+    }
 }
 
 #[test]
@@ -900,4 +1189,14 @@ fn label_edit_flow_targets_the_container_and_runs_cryptsetup_config() {
         .find(|call| call.args.first().map(String::as_str) == Some("config"))
         .unwrap_or_else(|| panic!("no cryptsetup config call: {calls:?}"));
     assert_eq!(config.args, plan.args);
+    // Success closes the label form instead of reopening it.
+    assert!(
+        matches!(app.screen, Screen::Main),
+        "expected the volumes screen below the form, got {:?}",
+        app.screen
+    );
+    assert_eq!(
+        app.status.as_ref().map(|status| status.title.as_str()),
+        Some("updated label")
+    );
 }
