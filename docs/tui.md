@@ -11,7 +11,7 @@ below them.
 | Key              | Action                      |
 | ---------------- | --------------------------- |
 | `Tab` / `⇧Tab`   | switch tab (cycle)          |
-| `v` / `c` / `f`  | volumes / crypttab / format tab |
+| `1` / `2` / `3`  | volumes / crypttab / format tab |
 | `Esc` / `q`      | volumes tab (from crypttab/format) |
 
 Switching tabs keeps your place: unsaved crypttab edits and a format
@@ -32,8 +32,8 @@ quitting while unsaved crypttab edits are parked.
 | `p`              | change passphrase           |
 | `b`              | header backup               |
 | `L` / `F2`       | edit LUKS2 label            |
-| `c`              | crypttab tab                |
-| `f`              | format tab                  |
+| `2`              | crypttab tab                |
+| `3`              | format tab                  |
 | `/`              | filter                      |
 | `S` / `R`        | cycle sort column / reverse |
 | `r` / `F5`       | re-probe                    |

@@ -601,7 +601,7 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        " ↑↓ partition · 1 LUKS1 · 2 LUKS2 · b benchmark · K keyfile · L label · m memory · t time · i iterations · Enter confirm · Esc volumes · Tab switch tab",
+        " ↑↓ partition · v version · b benchmark · K keyfile · L label · m memory · t time · i iterations · Enter confirm · Esc volumes · Tab switch tab",
         colored(app, Color::DarkGray),
     )));
     frame.render_widget(
@@ -691,7 +691,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("↑↓ / j k", "move"),
             ("Enter", "actions"),
             ("Tab / ⇧Tab", "switch tab"),
-            ("v / c / f", "volumes / crypttab / format tab"),
+            ("1 / 2 / 3", "volumes / crypttab / format tab"),
             ("/", "filter"),
             ("S / R", "sort / reverse"),
             ("r / F5", "refresh"),
@@ -715,8 +715,8 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "Global actions",
         &[
-            ("c", "crypttab editor"),
-            ("f", "format new volume"),
+            ("2", "crypttab editor"),
+            ("3", "format new volume"),
             (",", "settings"),
             ("h / F1 / ?", "this help"),
         ],

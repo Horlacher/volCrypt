@@ -10,9 +10,10 @@ All notable changes to volCrypt are documented here. The format is based on
 
 - The TUI is split into Volumes / Crypttab / Format tabs under one shared
   header that highlights the active tab (and marks unsaved crypttab edits
-  with `●`). `Tab`/`⇧Tab` cycle tabs and `v`/`c`/`f` jump directly;
+  with `●`). `Tab`/`⇧Tab` cycle tabs and `1`/`2`/`3` jump directly;
   switching tabs preserves in-progress crypttab edits and format
-  selections instead of discarding them.
+  selections instead of discarding them. The format wizard's LUKS
+  version now toggles with `v`.
 
 ## [0.2.0] - 2026-12-13
 

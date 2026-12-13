@@ -86,7 +86,7 @@ The dialog names the device and explains what is lost.
 
 ![Format wizard](media/format.svg)
 
-The Format tab (`f`, or `Tab` to cycle) formats a new volume: choose the partition,
+The Format tab (`3`, or `Tab` to cycle) formats a new volume: choose the partition,
 switch LUKS version, and see the benchmark-derived Argon2id parameters plus the
 resulting command plan. All three tab screens share the same header with the
 active tab highlighted.
@@ -95,7 +95,7 @@ active tab highlighted.
 
 ![Crypttab editor](media/crypttab.svg)
 
-The Crypttab tab (`c`, or `Tab` to cycle) edits `/etc/crypttab` in place. Key files
+The Crypttab tab (`2`, or `Tab` to cycle) edits `/etc/crypttab` in place. Key files
 are colored by existence, and a modified document is marked `[modified]` until saved
 (with an automatic backup); switching tabs parks the edits instead of losing them.
 

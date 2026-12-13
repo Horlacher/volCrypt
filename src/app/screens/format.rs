@@ -26,14 +26,11 @@ impl<'a> App<'a> {
                 state.error = None;
                 self.sync_format_device(state);
             }
-            KeyCode::Char('1') => {
-                state.version = LuksVersion::Luks1;
-                state.recommendation = None;
-                state.error = None;
-                self.sync_format_options(state);
-            }
-            KeyCode::Char('2') => {
-                state.version = LuksVersion::Luks2;
+            KeyCode::Char('v') => {
+                state.version = match state.version {
+                    LuksVersion::Luks1 => LuksVersion::Luks2,
+                    LuksVersion::Luks2 => LuksVersion::Luks1,
+                };
                 state.recommendation = None;
                 state.error = None;
                 self.sync_format_options(state);

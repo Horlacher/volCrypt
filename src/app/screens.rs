@@ -586,13 +586,6 @@ impl<'a> App<'a> {
                     }
                 }
             }
-            KeyCode::Char('c') => {
-                return match self.crypttab_screen() {
-                    Ok(screen) => Ok(screen),
-                    Err(err) => Ok(Some(self.message("crypttab read failed", err.to_string()))),
-                };
-            }
-            KeyCode::Char('f') => return self.format_screen(),
             KeyCode::Char(',') => return Ok(Some(Screen::Settings { selected: 0 })),
             KeyCode::F(1) | KeyCode::Char('h') | KeyCode::Char('?') => {
                 return Ok(Some(Screen::Help { scroll: 0 }));

@@ -99,9 +99,9 @@ pub fn render_tab_header(frame: &mut Frame, app: &App, area: Rect, active: Tab) 
     )];
     for tab in [Tab::Volumes, Tab::Crypttab, Tab::Format] {
         let text = if tab == Tab::Crypttab && crypttab_dirty {
-            format!(" {} ● ", tab.label())
+            format!(" {} {} ● ", tab.number(), tab.label())
         } else {
-            format!(" {} ", tab.label())
+            format!(" {} {} ", tab.number(), tab.label())
         };
         let style = if tab == active {
             Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)

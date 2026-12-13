@@ -2203,7 +2203,7 @@ fn tab_test_context<'a>(
 }
 
 #[test]
-fn tab_keys_cycle_tabs_and_letter_keys_jump_directly() {
+fn tab_keys_cycle_tabs_and_number_keys_jump_directly() {
     let dir = tempfile::tempdir().unwrap();
     let runner = MockRunner::new();
     let fs = FakeFs::new();
@@ -2219,7 +2219,7 @@ fn tab_keys_cycle_tabs_and_letter_keys_jump_directly() {
     );
     assert!(app.back_stack.is_empty(), "tab switch pushed a parent");
 
-    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('3'));
     assert!(matches!(app.screen, Screen::Format(_)), "{:?}", app.screen);
 
     press(&mut app, KeyCode::Tab);
@@ -2228,7 +2228,7 @@ fn tab_keys_cycle_tabs_and_letter_keys_jump_directly() {
     press(&mut app, KeyCode::BackTab);
     assert!(matches!(app.screen, Screen::Format(_)), "{:?}", app.screen);
 
-    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Char('1'));
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
     assert!(app.back_stack.is_empty());
 }
@@ -2262,11 +2262,11 @@ fn switching_tabs_preserves_unsaved_crypttab_edits() {
     assert_eq!(*selected, 0);
 
     press(&mut app, KeyCode::Tab);
-    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Char('1'));
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
     assert!(app.crypttab_dirty(), "parked edits were lost");
 
-    press(&mut app, KeyCode::Char('c'));
+    press(&mut app, KeyCode::Char('2'));
     let Screen::Crypttab {
         doc,
         selected,
@@ -2301,7 +2301,7 @@ fn switching_tabs_preserves_format_selection() {
     press(&mut app, KeyCode::Esc);
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
 
-    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('3'));
     let Screen::Format(state) = &app.screen else {
         panic!("expected format wizard, got {:?}", app.screen);
     };
@@ -2365,7 +2365,7 @@ fn quitting_with_parked_dirty_crypttab_asks_to_discard() {
         dirty: true,
     };
 
-    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Char('1'));
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
 
     let flow = app
@@ -2443,4 +2443,44 @@ fn f1_opens_help_only_from_the_volumes_tab() {
             app.screen
         );
     }
+}
+
+#[test]
+fn format_version_key_cycles_and_digits_switch_tabs() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Format(FormatState {
+        partitions: vec!["/dev/sda1".into()],
+        selected: 0,
+        version: LuksVersion::Luks2,
+        options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
+        recommendation: None,
+        benchmark: None,
+        warning: None,
+        error: None,
+    });
+
+    press(&mut app, KeyCode::Char('v'));
+    let Screen::Format(state) = &app.screen else {
+        panic!("expected format wizard, got {:?}", app.screen);
+    };
+    assert_eq!(state.version, LuksVersion::Luks1);
+
+    press(&mut app, KeyCode::Char('v'));
+    let Screen::Format(state) = &app.screen else {
+        panic!("expected format wizard, got {:?}", app.screen);
+    };
+    assert_eq!(state.version, LuksVersion::Luks2);
+
+    // Digits are tab keys even on the Format tab; the parked wizard
+    // (including its version) comes back unchanged.
+    press(&mut app, KeyCode::Char('1'));
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+    press(&mut app, KeyCode::Char('3'));
+    let Screen::Format(state) = &app.screen else {
+        panic!("expected format wizard, got {:?}", app.screen);
+    };
+    assert_eq!(state.version, LuksVersion::Luks2);
 }

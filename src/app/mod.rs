@@ -257,6 +257,15 @@ impl Tab {
         }
     }
 
+    /// Number-key that jumps directly to this tab.
+    pub fn number(self) -> u8 {
+        match self {
+            Tab::Volumes => 1,
+            Tab::Crypttab => 2,
+            Tab::Format => 3,
+        }
+    }
+
     /// Next tab in header order (wraps around).
     pub fn next(self) -> Self {
         match self {
@@ -828,7 +837,7 @@ impl<'a> App<'a> {
     /// The tab a key press switches to, if it is a tab-switch key on a
     /// top-level tab screen.
     ///
-    /// `Tab`/`BackTab` cycle in header order and `v`/`c`/`f` name the tab
+    /// `Tab`/`BackTab` cycle in header order and `1`/`2`/`3` name the tab
     /// directly, on every tab screen alike. `Esc`/`q` on the Format tab,
     /// or on a clean Crypttab tab, returns to Volumes; a dirty Crypttab
     /// tab keeps its discard confirmation instead. While the volume
@@ -846,9 +855,9 @@ impl<'a> App<'a> {
         let target = match key.code {
             KeyCode::Tab => current.next(),
             KeyCode::BackTab => current.prev(),
-            KeyCode::Char('v') if plain => Tab::Volumes,
-            KeyCode::Char('c') if plain => Tab::Crypttab,
-            KeyCode::Char('f') if plain => Tab::Format,
+            KeyCode::Char('1') if plain => Tab::Volumes,
+            KeyCode::Char('2') if plain => Tab::Crypttab,
+            KeyCode::Char('3') if plain => Tab::Format,
             KeyCode::Esc | KeyCode::Char('q') if current == Tab::Format => Tab::Volumes,
             KeyCode::Esc | KeyCode::Char('q')
                 if current == Tab::Crypttab && !self.crypttab_dirty() =>
@@ -864,7 +873,7 @@ impl<'a> App<'a> {
     ///
     /// Tab screens are peers, not parent/child, so switching clears the
     /// back stack rather than pushing onto it. A tab visited for the
-    /// first time is created the same way `c`/`f` on the Volumes tab
+    /// first time is created the same way `2`/`3` on the Volumes tab
     /// always did (read crypttab, scan partitions).
     pub fn switch_tab(&mut self, target: Tab) {
         self.stash_current_tab();
