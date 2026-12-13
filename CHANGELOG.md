@@ -6,6 +6,20 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Add-key form exposes optional PBKDF settings (PBKDF, time cost, memory,
+  parallel threads, or PBKDF2 iterations) when `advanced options` is
+  enabled; hidden values are not passed to `cryptsetup`.
+
+### Fixed
+
+- Key slot screen refreshes after key mutations so it no longer shows
+  stale slot data.
+- Release workflow installs and builds the Nix cache as an unprivileged
+  user when the runner executes as root, because the single-user Nix
+  installer refuses to run as root.
+
 ## [0.1.3] - 2026-12-13
 
 ### Fixed
