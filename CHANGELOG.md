@@ -6,6 +6,8 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-13
+
 ### Fixed
 
 - Release workflow downloads the Nix cache with Forgejo's
