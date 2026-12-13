@@ -6,6 +6,8 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
 ### Added
 
 - The TUI is split into Volumes / Crypttab / Format tabs under one shared
