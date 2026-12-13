@@ -169,6 +169,25 @@ jobs:
         timeout-minutes: 8
         run: |
           set -euo pipefail
+
+          # The runner executes steps as root, and Nix's single-user installer
+          # refuses to run as root (it expects the nixbld group). Install and
+          # build as an unprivileged user in that case.
+          build_user=""
+          build_dir="$PWD"
+          if [ "$(id -u)" -eq 0 ]; then
+            build_user=nixbuilder
+            id "$build_user" >/dev/null 2>&1 || useradd -m "$build_user"
+            mkdir -p /nix
+            chown "$build_user" /nix
+            build_dir="/home/$build_user/volCrypt"
+            rm -rf "$build_dir"
+            cp -a "$PWD" "$build_dir"
+            chown -R "$build_user" "$build_dir"
+          fi
+
+          cat > /tmp/nix-build.sh <<'NIXBUILD'
+          set -euo pipefail
           if ! command -v nix >/dev/null 2>&1; then
             if command -v curl >/dev/null 2>&1; then
               curl -fsSL https://nixos.org/nix/install -o /tmp/install-nix.sh
@@ -181,13 +200,26 @@ jobs:
             . "$HOME/.nix-profile/etc/profile.d/nix.sh"
           fi
           export NIX_CONFIG="experimental-features = nix-command flakes"
-          version="${{ steps.meta.outputs.version }}"
-
+          cd "$1"
           nix build --option sandbox false --print-build-logs \
             --out-link result .#default
-
           mkdir -p dist
           nix copy --to "file://$PWD/dist/nix-cache" ./result
+          NIXBUILD
+          chmod 755 /tmp/nix-build.sh
+
+          if [ -n "$build_user" ]; then
+            su - "$build_user" -s /bin/bash -c "bash /tmp/nix-build.sh '$build_dir'"
+          else
+            bash /tmp/nix-build.sh "$build_dir"
+          fi
+
+          version="${{ steps.meta.outputs.version }}"
+          mkdir -p dist
+          if [ "$build_dir" != "$PWD" ]; then
+            rm -rf dist/nix-cache
+            cp -a "$build_dir/dist/nix-cache" dist/nix-cache
+          fi
           cat > dist/nix-cache/README.md <<'EOF'
           Unsigned Nix binary cache for volcrypt.
 
