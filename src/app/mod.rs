@@ -295,6 +295,56 @@ impl Tab {
     }
 }
 
+/// The screen whose commands a help page lists.
+///
+/// Help is per-view: it is opened from the screen it describes and lists
+/// only the keys that work there, so the view is fixed when help opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpView {
+    Volumes,
+    Crypttab,
+    Format,
+    Inspect,
+    Keys,
+    Settings,
+    Actions,
+}
+
+impl HelpView {
+    /// The view a help page opened from `screen` describes, if that screen
+    /// has one. Text-entry screens (forms, token confirmations, result
+    /// messages, help itself) return `None` so help never interrupts typing.
+    pub fn from_screen(screen: &Screen) -> Option<Self> {
+        match screen {
+            Screen::Main => Some(HelpView::Volumes),
+            Screen::Crypttab { .. } => Some(HelpView::Crypttab),
+            Screen::Format(_) => Some(HelpView::Format),
+            Screen::Inspect { .. } => Some(HelpView::Inspect),
+            Screen::Keys { .. } => Some(HelpView::Keys),
+            Screen::Settings { .. } => Some(HelpView::Settings),
+            Screen::Actions { .. } => Some(HelpView::Actions),
+            Screen::Back
+            | Screen::Form(_)
+            | Screen::Confirm { .. }
+            | Screen::Help { .. }
+            | Screen::Message { .. } => None,
+        }
+    }
+
+    /// View name shown in the help title (`Commands — <view>`).
+    pub fn title(self) -> &'static str {
+        match self {
+            HelpView::Volumes => "Volumes",
+            HelpView::Crypttab => "Crypttab",
+            HelpView::Format => "Format",
+            HelpView::Inspect => "Inspect",
+            HelpView::Keys => "Keys",
+            HelpView::Settings => "Settings",
+            HelpView::Actions => "Actions",
+        }
+    }
+}
+
 /// Parked crypttab editor state, restored when the Crypttab tab is shown
 /// again instead of re-reading the file and losing unsaved edits.
 #[derive(Debug, Clone)]
@@ -341,6 +391,7 @@ pub enum Screen {
     },
     Help {
         scroll: u16,
+        view: HelpView,
     },
     Message {
         title: String,
@@ -737,6 +788,16 @@ impl<'a> App<'a> {
             self.switch_tab(target);
             return Ok(Flow::Continue);
         }
+        // Help opens for the current view next, before the per-screen
+        // handlers (and the Crypttab special case below) can swallow the
+        // keys. The origin screen is parked on the back stack, so closing
+        // help lands back on it unchanged.
+        if let Some(view) = self.help_target_for_key(&key) {
+            let previous = std::mem::replace(&mut self.screen, Screen::Main);
+            self.back_stack.push(previous);
+            self.screen = Screen::Help { scroll: 0, view };
+            return Ok(Flow::Continue);
+        }
         if matches!(self.screen, Screen::Main)
             && self.filter_input.is_none()
             && key.code == crossterm::event::KeyCode::Char('q')
@@ -867,6 +928,32 @@ impl<'a> App<'a> {
             _ => return None,
         };
         (target != current).then_some(target)
+    }
+
+    /// The help view a key press opens, if it is a help key on a screen
+    /// that has help.
+    ///
+    /// `F1`, `h` and `?` open help on every non-text screen. While the
+    /// volume filter is being typed every key is filter text, so nothing
+    /// here fires; forms, confirmations and messages have no help view
+    /// (see [`HelpView::from_screen`]).
+    fn help_target_for_key(&self, key: &KeyEvent) -> Option<HelpView> {
+        use crossterm::event::KeyCode;
+        if self.filter_input.is_some() {
+            return None;
+        }
+        let plain = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if !plain {
+            return None;
+        }
+        match key.code {
+            KeyCode::F(1) | KeyCode::Char('h') | KeyCode::Char('?') => {
+                HelpView::from_screen(&self.screen)
+            }
+            _ => None,
+        }
     }
 
     /// Park the current tab's state and show another tab as the new root.

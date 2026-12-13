@@ -103,7 +103,8 @@ are colored by existence, and a modified document is marked `[modified]` until s
 
 ![Help](media/help.svg)
 
-`h` (or `F1`/`?`) lists every shortcut, grouped by screen.
+`h` (or `F1`/`?`) lists the shortcuts for the current screen only — here the
+Volumes keys, under `Commands — Volumes`.
 
 ## Settings
 

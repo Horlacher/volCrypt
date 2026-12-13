@@ -17,6 +17,14 @@ All notable changes to volCrypt are documented here. The format is based on
 - Creating things in the TUI now uses `c`: `c` creates a crypttab entry
   in the crypttab editor and a key slot on the keys screen (was `a`);
   the corresponding dialogs and results say "create" instead of "add".
+- TUI help is per-view: `h` / `F1` / `?` now opens help on every screen
+  (Volumes, Crypttab, Format, Inspect, Keys, Settings, Actions) listing
+  only that screen's keys under `Commands — <view>`, instead of one
+  combined list from the Volumes tab. Previously missing keys (e.g. key
+  testing with `t`, the Format wizard's `v`/`K`/`L`/`m`/`t`/`i`/`b`,
+  `Home`/`End` on Volumes) are documented; help still does not open
+  while typing in the filter, forms (including the file picker) or
+  confirmation tokens.
 
 ## [0.2.0] - 2026-12-13
 

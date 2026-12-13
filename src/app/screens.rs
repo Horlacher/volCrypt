@@ -99,7 +99,7 @@ impl<'a> App<'a> {
                     screen = new_screen;
                 }
             }
-            Screen::Help { scroll } => {
+            Screen::Help { scroll, .. } => {
                 if let Some(new_screen) = self.handle_help(scroll, key) {
                     screen = new_screen;
                 }
@@ -465,9 +465,11 @@ impl<'a> App<'a> {
     pub(super) fn handle_help(&mut self, scroll: &mut u16, key: KeyEvent) -> Option<Screen> {
         let mut next = None;
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::F(1) => {
-                next = Some(Screen::Back)
-            }
+            KeyCode::Esc
+            | KeyCode::Char('q')
+            | KeyCode::Char('h')
+            | KeyCode::Char('?')
+            | KeyCode::F(1) => next = Some(Screen::Back),
             KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
             KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
             KeyCode::PageDown => *scroll = scroll.saturating_add(10),
@@ -587,9 +589,6 @@ impl<'a> App<'a> {
                 }
             }
             KeyCode::Char(',') => return Ok(Some(Screen::Settings { selected: 0 })),
-            KeyCode::F(1) | KeyCode::Char('h') | KeyCode::Char('?') => {
-                return Ok(Some(Screen::Help { scroll: 0 }));
-            }
             _ => {}
         }
         Ok(None)

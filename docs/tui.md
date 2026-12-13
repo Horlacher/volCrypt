@@ -1,5 +1,13 @@
 # TUI keys
 
+`h` / `F1` / `?` opens a help page (titled `Commands — <view>`) that lists
+only the keys that work on the screen you are on; `Esc` (or `q` / `h` / `?` /
+`F1`) closes it and returns to that screen unchanged. There is no
+all-commands page: close help and open it on another screen to read that
+screen's keys. Help does not open while typing — in the volume filter, in
+form fields (including the file picker inside them), or in a confirmation
+token — where `h`/`?` are ordinary input.
+
 ## Tabs
 
 Volumes, Crypttab and Format are peer tabs under one shared header that
@@ -19,11 +27,12 @@ selection in progress are parked and restored, not discarded. Leaving
 a dirty crypttab with `Esc`/`q` asks before discarding, and so does
 quitting while unsaved crypttab edits are parked.
 
-## Main screen
+## Main screen (Volumes)
 
 | Key              | Action                      |
 | ---------------- | --------------------------- |
 | `↑`/`↓`, `j`/`k` | move                        |
+| `Home` / `End`   | first / last volume         |
 | `Enter`          | actions menu                |
 | `i`              | inspect                     |
 | `o` or `u` / `l` | unlock / lock               |
@@ -32,32 +41,83 @@ quitting while unsaved crypttab edits are parked.
 | `p`              | change passphrase           |
 | `b`              | header backup               |
 | `L` / `F2`       | edit LUKS2 label            |
-| `2`              | crypttab tab                |
-| `3`              | format tab                  |
 | `/`              | filter                      |
 | `S` / `R`        | cycle sort column / reverse |
 | `r` / `F5`       | re-probe                    |
 | `,`              | settings                    |
-| `F2` / `Ctrl-O`  | file browser in path fields |
-| `h` / `F1` / `?` | all commands (volumes tab)  |
+| `h` / `F1` / `?` | help for this screen        |
 | `q`              | quit                        |
 
 Unlocking a closed volume, end to end:
 
 ![Unlock walkthrough](media/story-unlock.webp)
 
+## Crypttab editor
+
+| Key              | Action                                  |
+| ---------------- | --------------------------------------- |
+| `↑`/`↓`, `j`/`k` | move                                    |
+| `c`              | create entry                            |
+| `e` / `Enter`    | edit entry                              |
+| `d` / `Del`      | delete entry                            |
+| `s`              | save with backup                        |
+| `Tab` / `⇧Tab`, `1`/`2`/`3` | switch tab                 |
+| `Esc` / `q`      | volumes tab (a dirty editor asks first) |
+| `h` / `F1` / `?` | help for this screen                    |
+
+## Format wizard
+
+| Key              | Action                          |
+| ---------------- | ------------------------------- |
+| `↑`/`↓`, `j`/`k` | select partition                |
+| `v`              | toggle LUKS1 / LUKS2            |
+| `K`              | create keyfile                  |
+| `L`              | label (LUKS2 only)              |
+| `m` / `t` / `i`  | cycle memory / time cost (argon2id) / iterations (PBKDF2) |
+| `b`              | benchmark                       |
+| `Enter`          | confirm format (destructive)    |
+| `Tab` / `⇧Tab`, `1`/`2`/`3` | switch tab         |
+| `Esc` / `q`      | volumes tab                     |
+| `h` / `F1` / `?` | help for this screen            |
+
+## Inspect (`i`)
+
+| Key              | Action                          |
+| ---------------- | ------------------------------- |
+| `Esc` / `q` / `⌫` | back                           |
+| `↑`/`↓`, `j`/`k` | scroll                          |
+| `PgUp` / `PgDn`  | scroll by page                  |
+| `Tab` / `⇧Tab`   | cycle fstab entries             |
+| `m`              | mount                           |
+| `o` or `u` / `l` | unlock / lock                   |
+| `O` or `U`       | unlock with options             |
+| `h` / `F1` / `?` | help for this screen            |
+
+## Actions menu (`Enter` on a volume)
+
+| Key              | Action                          |
+| ---------------- | ------------------------------- |
+| `↑`/`↓`, `j`/`k` | move                            |
+| `Enter`          | select action                   |
+| `1`–`9`          | jump to item (runs it)          |
+| `Esc` / `q` / `⌫` | back                           |
+| `h` / `F1` / `?` | help for this screen            |
+
 ## Keys screen (`K`)
 
-| Key           | Action                      |
-| ------------- | --------------------------- |
-| `e` / `Enter` | edit keyslot                |
-| `r` / `Del`   | remove key (destructive)    |
-| `c`           | create key slot             |
-| `t`           | test key slot               |
-| `b`           | backup header               |
-| `w`           | wipe all keys (destructive) |
+| Key               | Action                      |
+| ----------------- | --------------------------- |
+| `Esc` / `q` / `⌫` | back                        |
+| `↑`/`↓`, `j`/`k`  | select key slot             |
+| `c`               | create key slot             |
+| `e` / `Enter`     | edit keyslot                |
+| `t`               | test key slot               |
+| `r` / `Del`       | remove key (destructive)    |
+| `b`               | backup header               |
+| `w`               | wipe all keys (destructive) |
+| `h` / `F1` / `?`  | help for this screen        |
 
-Adding a key (`a`) uses cryptsetup's defaults unless `advanced options` is set
+Creating a key (`c`) uses cryptsetup's defaults unless `advanced options` is set
 to `yes`. That expands optional PBKDF fields (PBKDF, time cost, memory, parallel
 threads, or PBKDF2 iterations); collapsing the section drops the hidden values,
 so they are never passed to `cryptsetup`.
@@ -66,5 +126,21 @@ Removing a key slot, end to end:
 
 ![Key removal walkthrough](media/story-keys.webp)
 
+## Settings (`,`)
+
+| Key                  | Action                          |
+| -------------------- | ------------------------------- |
+| `Esc` / `q`          | back                            |
+| `↑`/`↓`, `j`/`k`     | select                          |
+| `←`/`→`, `+`/`-`     | change value                    |
+| `Enter`              | edit / toggle                   |
+| `p` / `c` / `d` / `w` | jump to path / color / human sizes / workers |
+| `h` / `F1` / `?`     | help for this screen            |
+
+## Dialogs and forms
+
 Path fields in dialogs (key files, header backup/restore, crypttab path) open a
 built-in file browser with `F2` (or `Ctrl-O`) — no external file manager needed.
+That is form-field-only: on the Volumes screen `F2` edits the label instead.
+Forms submit with `Enter` and cancel with `Esc`; help stays out of the way
+while anything is being typed.
