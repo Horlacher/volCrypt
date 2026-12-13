@@ -733,6 +733,9 @@ fn main() {
         .with_exists("/etc/keys/vault.key");
     let ctx = empty_context(&runner, &fs_fake, &dir);
     let mut app = App::new(&ctx);
+    // Show the default crypttab path, not the fixture's temp path, so the
+    // crypttab/settings frames are deterministic across runs.
+    app.ctx.crypttab_path = PathBuf::from("/etc/crypttab");
     app.devices = sample_devices();
     app.selected = 2; // data, opened and mounted
 
