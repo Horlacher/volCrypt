@@ -6,6 +6,17 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Successful TUI actions (unlock, lock, mount, key changes, label edit,
+  header backup, crypttab save) now report on a one-line status at the
+  bottom of the screen and return to the previous view instead of opening
+  a dialog that needs confirmation. The line shows a past-tense summary
+  only; `M` (or `m` where that key is free) reopens the full command
+  output. It clears on the next key press after a 2 s minimum display and
+  never expires while idle. Failures, warnings and destructive successes
+  (wipe, restore header, format) still require acknowledgement.
+
 ### Fixed
 
 - Removing a key slot no longer reopens the removal form after a successful
