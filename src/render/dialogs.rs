@@ -13,7 +13,7 @@ use crate::actions;
 use crate::app::{App, ConfirmAction, HelpView, Screen, SortColumn, Tab};
 use crate::picker::Browse;
 use crate::render::table::{sanitize_controls, sanitize_text_block};
-use crate::render::{centered_area, colored};
+use crate::render::{centered_area, colored, hint_line};
 
 pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
     match screen {
@@ -72,7 +72,7 @@ fn render_actions(frame: &mut Frame, app: &App, selected: usize) {
     let mut state = ratatui::widgets::ListState::default().with_selected(Some(selected));
     frame.render_stateful_widget(list, chunks[0], &mut state);
     frame.render_widget(
-        Paragraph::new(" Enter select · Esc back · 1-9 jump").style(colored(app, Color::DarkGray)),
+        Paragraph::new(hint_line(app, " ⏎ select · Esc back · 1-9 jump")),
         chunks[1],
     );
 }
@@ -126,19 +126,16 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
         .is_some_and(|field| field.browse != Browse::None);
     let hint = if form.fields.len() > 1 {
         if can_browse {
-            " Tab/↑↓ field · Enter submit · F2 browse · Esc cancel"
+            " ⇥/↑↓ field · ⏎ submit · F2 browse · Esc cancel"
         } else {
-            " Tab/↑↓ field · Enter submit · Esc cancel"
+            " ⇥/↑↓ field · ⏎ submit · Esc cancel"
         }
     } else if can_browse {
-        " Enter submit · F2 browse · Esc cancel"
+        " ⏎ submit · F2 browse · Esc cancel"
     } else {
-        " Enter submit · Esc cancel"
+        " ⏎ submit · Esc cancel"
     };
-    lines.push(Line::from(Span::styled(
-        hint,
-        colored(app, Color::DarkGray),
-    )));
+    lines.push(hint_line(app, hint));
     frame.render_widget(
         Paragraph::new(lines)
             .block(popup_block(&form.title))
@@ -334,10 +331,7 @@ fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {
     index += 1;
 
     let hint = render_picker_hint(picker);
-    frame.render_widget(
-        Paragraph::new(hint).style(colored(app, Color::DarkGray)),
-        chunks[index],
-    );
+    frame.render_widget(Paragraph::new(hint_line(app, hint)), chunks[index]);
     index += 1;
     if let Some(error) = &picker.error {
         frame.render_widget(
@@ -368,13 +362,13 @@ fn render_picker_entry(app: &App, entry: &crate::picker::PickerEntry) -> ListIte
 
 fn render_picker_hint(picker: &crate::picker::Picker) -> &'static str {
     if picker.filter_input.is_some() {
-        " Enter apply · Esc cancel"
+        " ⏎ apply · Esc cancel"
     } else if picker.name_focus {
-        " Enter save · Esc back to list"
+        " ⏎ save · Esc back to list"
     } else if picker.mode == Browse::SaveFile {
-        " ↑↓ move · Enter open · Tab name · s save · . hidden · / filter · Esc cancel"
+        " ↑↓ move · ⏎ open · ⇥ name · s save · . hidden · / filter · Esc cancel"
     } else {
-        " ↑↓ move · Enter select · ⌫ parent · . hidden · / filter · Esc cancel"
+        " ↑↓ move · ⏎ select · ⌫ parent · . hidden · / filter · Esc cancel"
     }
 }
 
@@ -423,14 +417,14 @@ fn render_confirm(
         ]));
     }
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
+    lines.push(hint_line(
+        app,
         if requires_token {
-            " Enter confirm · Esc cancel"
+            " ⏎ confirm · Esc cancel"
         } else {
-            " Enter to confirm · Esc cancel"
+            " ⏎ to confirm · Esc cancel"
         },
-        colored(app, Color::DarkGray),
-    )));
+    ));
     frame.render_widget(
         Paragraph::new(lines)
             .block(
@@ -506,13 +500,13 @@ fn render_crypttab(
     // Style the hint text itself, not the paragraph: a paragraph-wide
     // style would also dim the footer's top border, unlike Volumes.
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            format!(
-                " c create · e/Enter edit · d delete · s save (auto-backup) · Esc volumes{}",
+        Paragraph::new(hint_line(
+            app,
+            &format!(
+                " c create · e/⏎ edit · d delete · s save (auto-backup) · Esc volumes{}",
                 if dirty { "  [modified]" } else { "" }
             ),
-            colored(app, Color::DarkGray),
-        )))
+        ))
         .block(Block::default().borders(Borders::TOP)),
         chunks[2],
     );
@@ -600,10 +594,10 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
         )));
     }
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        " ↑↓ partition · v version · b benchmark · K keyfile · L label · m memory · t time · i iterations · Enter confirm · Esc volumes",
-        colored(app, Color::DarkGray),
-    )));
+    lines.push(hint_line(
+        app,
+        " ↑↓ partition · v version · b benchmark · K keyfile · L label · m memory · t time · i iterations · ⏎ confirm · Esc volumes",
+    ));
     frame.render_widget(
         Paragraph::new(lines)
             .block(
@@ -883,7 +877,7 @@ fn render_help(frame: &mut Frame, app: &App, scroll: u16, view: HelpView) {
         chunks[0],
     );
     frame.render_widget(
-        Paragraph::new(" Esc close · j/k scroll").style(colored(app, Color::DarkGray)),
+        Paragraph::new(hint_line(app, " Esc close · j/k scroll")),
         chunks[1],
     );
 }

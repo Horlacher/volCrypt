@@ -381,7 +381,7 @@ fn main_footer_columns_are_fixed_width_and_ellipsize() {
     let footer_line = |terminal: &Terminal<TestBackend>| {
         render_to_text(terminal)
             .lines()
-            .find(|line| line.contains("Enter actions"))
+            .find(|line| line.contains("⏎ actions"))
             .unwrap()
             .to_string()
     };
@@ -396,7 +396,7 @@ fn main_footer_columns_are_fixed_width_and_ellipsize() {
         .unwrap();
     let short = footer_line(&terminal);
     let mount_start = column(&short, "● /mnt/data");
-    let action_start = column(&short, "Enter actions");
+    let action_start = column(&short, "⏎ actions");
 
     app.devices[0].name = "a-really-long-device-name-that-will-not-fit".into();
     terminal
@@ -404,7 +404,7 @@ fn main_footer_columns_are_fixed_width_and_ellipsize() {
         .unwrap();
     let long = footer_line(&terminal);
     assert_eq!(column(&long, "● /mnt/data"), mount_start, "{long}");
-    assert_eq!(column(&long, "Enter actions"), action_start, "{long}");
+    assert_eq!(column(&long, "⏎ actions"), action_start, "{long}");
     assert!(long.contains('…'), "{long}");
 
     let mut narrow = Terminal::new(TestBackend::new(40, 30)).unwrap();
@@ -748,10 +748,10 @@ fn secret_form_fields_are_masked() {
     assert!(text.contains("•••••••"), "{text}");
     assert!(!text.contains("hunter2"), "{text}");
     assert!(
-        !text.contains("Tab/↑↓ field"),
+        !text.contains("⇥/↑↓ field"),
         "single-field form shows field hint:\n{text}"
     );
-    assert!(text.contains("Enter submit"), "{text}");
+    assert!(text.contains("⏎ submit"), "{text}");
 }
 
 #[test]
@@ -1376,7 +1376,7 @@ fn path_picker_renders_entries_and_save_mode() {
         "Save file",
         "cryptroot.bak",
         "file: cryptroot.bak",
-        "Tab name",
+        "⇥ name",
     ] {
         assert!(text.contains(needle), "missing {needle}:\n{text}");
     }
@@ -1575,7 +1575,7 @@ fn ordinary_lock_confirmation_has_no_typed_token() {
     let text = render_to_text(&terminal);
     assert!(!text.contains("confirm: "), "{text}");
     assert!(!text.contains("Type 'close'"), "{text}");
-    assert!(text.contains("Enter to confirm"), "{text}");
+    assert!(text.contains("⏎ to confirm"), "{text}");
 }
 
 #[test]
@@ -2043,7 +2043,7 @@ fn crypttab_footer_border_is_white_like_volumes() {
     let text = render_to_text(&terminal);
     let hint_row = text
         .lines()
-        .position(|line| line.contains("c create · e/Enter"))
+        .position(|line| line.contains("c create · e/⏎"))
         .expect("crypttab footer hints");
     let buffer = terminal.backend().buffer();
     let border = buffer
@@ -2055,12 +2055,62 @@ fn crypttab_footer_border_is_white_like_volumes() {
         Color::Reset,
         "crypttab footer border is grey, unlike volumes"
     );
-    let hint = buffer
+    let key = buffer
         .cell((1, hint_row as u16))
-        .expect("crypttab footer hint cell");
-    assert_eq!(
-        hint.fg,
-        Color::DarkGray,
-        "crypttab footer hint lost its dim styling"
+        .expect("crypttab footer key cell");
+    assert_eq!(key.symbol(), "c");
+    assert!(
+        key.modifier.contains(Modifier::BOLD),
+        "crypttab footer key is not bold"
     );
+    let description = buffer
+        .cell((3, hint_row as u16))
+        .expect("crypttab footer description cell");
+    assert_eq!(
+        description.fg,
+        Color::DarkGray,
+        "crypttab footer description lost its dim styling"
+    );
+    assert!(
+        !description.modifier.contains(Modifier::BOLD),
+        "crypttab footer description is bold like its key"
+    );
+}
+
+#[test]
+fn footer_and_header_keys_are_bold_glyphs() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("⏎ actions"), "{text}");
+    assert!(text.contains("⇥ switch tab"), "{text}");
+    assert!(!text.contains("Enter actions"), "{text}");
+    assert!(!text.contains("Tab switch tab"), "{text}");
+    for needle in ["⏎", "⇥"] {
+        let key = find_cell(&terminal, needle).expect(needle);
+        assert!(
+            key.modifier.contains(Modifier::BOLD),
+            "{needle} key is not bold"
+        );
+    }
+    for description in ["actions", "switch tab"] {
+        let cell = label_cell(&terminal, description).expect(description);
+        assert_eq!(
+            cell.fg,
+            Color::DarkGray,
+            "{description} lost its dim styling"
+        );
+        assert!(
+            !cell.modifier.contains(Modifier::BOLD),
+            "{description} is bold like its key"
+        );
+    }
 }

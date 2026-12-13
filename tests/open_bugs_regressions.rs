@@ -283,7 +283,7 @@ fn bug25_tokenless_confirm_renders_no_typed_input() {
             secrets: Vec::new(),
         },
     });
-    assert!(text.contains("Enter to confirm"), "{text}");
+    assert!(text.contains("⏎ to confirm"), "{text}");
     assert!(!text.contains("confirm: "), "{text}");
     assert!(!text.contains("not-read"), "{text}");
     assert!(!text.contains("█"), "{text}");
