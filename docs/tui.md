@@ -45,7 +45,7 @@ quitting while unsaved crypttab edits are parked.
 | `S` / `R`        | cycle sort column / reverse |
 | `r` / `F5`       | re-probe                    |
 | `,`              | settings                    |
-| `M`              | last result details         |
+| `M` / `m`        | last result details         |
 | `h` / `F1` / `?` | help for this screen        |
 | `q`              | quit                        |
 
@@ -64,7 +64,7 @@ Unlocking a closed volume, end to end:
 | `s`              | save with backup                        |
 | `Tab` / `⇧Tab`, `1`/`2`/`3` | switch tab                 |
 | `Esc` / `q`      | volumes tab (a dirty editor asks first) |
-| `M`              | last result details                     |
+| `M` / `m`        | last result details                     |
 | `h` / `F1` / `?` | help for this screen                    |
 
 ## Format wizard
@@ -118,7 +118,7 @@ Unlocking a closed volume, end to end:
 | `r` / `Del`       | remove key (destructive)    |
 | `b`               | backup header               |
 | `w`               | wipe all keys (destructive) |
-| `M`               | last result details        |
+| `M` / `m`         | last result details        |
 | `h` / `F1` / `?`  | help for this screen        |
 
 Creating a key (`c`) uses cryptsetup's defaults unless `advanced options` is set
@@ -146,9 +146,10 @@ Removing a key slot, end to end:
 Successful actions report on a one-line status at the bottom of the screen
 and return to the previous view; no key press is needed. The line clears on
 the first key after a short minimum display time (`M` and help excepted), and
-never expires while idle. `M` reopens the full command output while the line
-is shown. Failures, warnings and destructive successes (wipe, restore header,
-format) stay in a dialog that has to be acknowledged.
+never expires while idle. `M` (or `m` where that key is free) reopens the full
+command output while the line is shown. Failures, warnings and destructive
+successes (wipe, restore header, format) stay in a dialog that has to be
+acknowledged.
 
 ## Dialogs and forms
 
