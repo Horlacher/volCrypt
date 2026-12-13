@@ -2390,3 +2390,57 @@ fn quitting_with_parked_dirty_crypttab_asks_to_discard() {
         .unwrap();
     assert_eq!(flow, Flow::Quit);
 }
+
+#[test]
+fn f1_opens_help_only_from_the_volumes_tab() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    press(&mut app, KeyCode::F(1));
+    assert!(
+        matches!(app.screen, Screen::Help { .. }),
+        "F1 on volumes did not open help: {:?}",
+        app.screen
+    );
+    press(&mut app, KeyCode::F(1));
+    assert!(
+        matches!(app.screen, Screen::Main),
+        "F1 inside help did not close it: {:?}",
+        app.screen
+    );
+
+    app.screen = Screen::Crypttab {
+        doc: CrypttabDocument::default(),
+        selected: 0,
+        dirty: true,
+    };
+    for code in [KeyCode::F(1), KeyCode::Char('h'), KeyCode::Char('?')] {
+        press(&mut app, code);
+        assert!(
+            matches!(app.screen, Screen::Crypttab { dirty: true, .. }),
+            "help key on the crypttab tab changed the screen: {:?}",
+            app.screen
+        );
+    }
+
+    app.screen = Screen::Format(FormatState {
+        partitions: vec!["/dev/sda1".into()],
+        selected: 0,
+        version: LuksVersion::Luks2,
+        options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
+        recommendation: None,
+        benchmark: None,
+        warning: None,
+        error: None,
+    });
+    for code in [KeyCode::F(1), KeyCode::Char('h'), KeyCode::Char('?')] {
+        press(&mut app, code);
+        assert!(
+            matches!(app.screen, Screen::Format(_)),
+            "help key on the format tab changed the screen: {:?}",
+            app.screen
+        );
+    }
+}

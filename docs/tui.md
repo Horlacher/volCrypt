@@ -39,7 +39,7 @@ quitting while unsaved crypttab edits are parked.
 | `r` / `F5`       | re-probe                    |
 | `,`              | settings                    |
 | `F2` / `Ctrl-O`  | file browser in path fields |
-| `h` / `F1` / `?` | all commands                |
+| `h` / `F1` / `?` | all commands (volumes tab)  |
 | `q`              | quit                        |
 
 Unlocking a closed volume, end to end:
