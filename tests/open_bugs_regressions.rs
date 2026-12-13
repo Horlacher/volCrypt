@@ -214,7 +214,7 @@ fn bug17_format_version_switch_clears_stale_error() {
         error: None,
     });
     app.handle_key(key(KeyCode::Char('L'))).unwrap();
-    app.handle_key(key(KeyCode::Char('2'))).unwrap();
+    app.handle_key(key(KeyCode::Char('v'))).unwrap();
     let Screen::Format(state) = app.screen else {
         panic!("expected format");
     };
@@ -482,7 +482,7 @@ fn bug11_crypttab_read_errors_show_message_instead_of_exiting() {
     let mut app = volcrypt::app::App::new(&ctx);
     app.screen = Screen::Main;
 
-    let _ = app.handle_key(key(KeyCode::Char('c'))).unwrap();
+    let _ = app.handle_key(key(KeyCode::Char('2'))).unwrap();
     let Screen::Message { title, text, .. } = app.screen else {
         panic!("expected message, got {:?}", app.screen);
     };
@@ -1254,8 +1254,8 @@ fn bug37_switching_format_version_preserves_non_version_specific_options() {
         error: None,
     });
 
-    let _ = app.handle_key(key(KeyCode::Char('1'))).unwrap();
-    let _ = app.handle_key(key(KeyCode::Char('2'))).unwrap();
+    let _ = app.handle_key(key(KeyCode::Char('v'))).unwrap();
+    let _ = app.handle_key(key(KeyCode::Char('v'))).unwrap();
     let Screen::Format(state) = app.screen else {
         panic!("expected format");
     };
