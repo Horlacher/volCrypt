@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
 
 use volcrypt::actions::{FormatOptions, LuksVersion};
-use volcrypt::app::{App, ConfirmAction, Form, FormPurpose, FormatState, Screen};
+use volcrypt::app::{App, ConfirmAction, Form, FormPurpose, FormatState, HelpView, Screen};
 use volcrypt::benchmark::Recommendation;
 use volcrypt::crypttab::CrypttabDocument;
 use volcrypt::gather::Context;
@@ -1002,7 +1002,10 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
 
     // 14. Help popup over the dimmed main screen.
     app.back_stack = vec![Screen::Main];
-    app.screen = Screen::Help { scroll: 0 };
+    app.screen = Screen::Help {
+        scroll: 0,
+        view: HelpView::Volumes,
+    };
     shot(&out_dir, &app, "help");
 
     // 15. Settings popup over the dimmed main screen.

@@ -2392,35 +2392,79 @@ fn quitting_with_parked_dirty_crypttab_asks_to_discard() {
 }
 
 #[test]
-fn f1_opens_help_only_from_the_volumes_tab() {
+fn help_opens_per_view_and_returns_to_the_origin() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let ctx = Context::new(&runner, &fs);
     let mut app = App::new(&ctx);
+    let help_keys = [KeyCode::F(1), KeyCode::Char('h'), KeyCode::Char('?')];
 
-    press(&mut app, KeyCode::F(1));
-    assert!(
-        matches!(app.screen, Screen::Help { .. }),
-        "F1 on volumes did not open help: {:?}",
-        app.screen
-    );
-    press(&mut app, KeyCode::F(1));
-    assert!(
-        matches!(app.screen, Screen::Main),
-        "F1 inside help did not close it: {:?}",
-        app.screen
-    );
+    app.screen = Screen::Main;
+    for code in help_keys {
+        press(&mut app, code);
+        assert!(
+            matches!(
+                app.screen,
+                Screen::Help {
+                    scroll: 0,
+                    view: HelpView::Volumes
+                }
+            ),
+            "help key on volumes did not open volumes help: {:?}",
+            app.screen
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(
+            matches!(app.screen, Screen::Main),
+            "Esc did not return from volumes help: {:?}",
+            app.screen
+        );
+    }
+
+    // Every key that opens help also closes it.
+    for close in [
+        KeyCode::Esc,
+        KeyCode::Char('q'),
+        KeyCode::Char('h'),
+        KeyCode::Char('?'),
+        KeyCode::F(1),
+    ] {
+        press(&mut app, KeyCode::Char('h'));
+        assert!(
+            matches!(app.screen, Screen::Help { .. }),
+            "{:?}",
+            app.screen
+        );
+        press(&mut app, close);
+        assert!(
+            matches!(app.screen, Screen::Main),
+            "{close:?} inside help did not close it: {:?}",
+            app.screen
+        );
+    }
 
     app.screen = Screen::Crypttab {
         doc: CrypttabDocument::default(),
         selected: 0,
         dirty: true,
     };
-    for code in [KeyCode::F(1), KeyCode::Char('h'), KeyCode::Char('?')] {
+    for code in help_keys {
         press(&mut app, code);
         assert!(
+            matches!(
+                app.screen,
+                Screen::Help {
+                    view: HelpView::Crypttab,
+                    ..
+                }
+            ),
+            "help key on crypttab did not open crypttab help: {:?}",
+            app.screen
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(
             matches!(app.screen, Screen::Crypttab { dirty: true, .. }),
-            "help key on the crypttab tab changed the screen: {:?}",
+            "closing crypttab help lost the dirty edit: {:?}",
             app.screen
         );
     }
@@ -2435,14 +2479,263 @@ fn f1_opens_help_only_from_the_volumes_tab() {
         warning: None,
         error: None,
     });
-    for code in [KeyCode::F(1), KeyCode::Char('h'), KeyCode::Char('?')] {
+    for code in help_keys {
         press(&mut app, code);
         assert!(
+            matches!(
+                app.screen,
+                Screen::Help {
+                    view: HelpView::Format,
+                    ..
+                }
+            ),
+            "help key on format did not open format help: {:?}",
+            app.screen
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(
             matches!(app.screen, Screen::Format(_)),
-            "help key on the format tab changed the screen: {:?}",
+            "closing format help did not return to the wizard: {:?}",
             app.screen
         );
     }
+
+    app.screen = Screen::Inspect {
+        report: Box::new(crate::model::InspectReport {
+            device: test_device(None),
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+        }),
+        scroll: 3,
+        fstab_selected: 0,
+    };
+    for code in help_keys {
+        press(&mut app, code);
+        assert!(
+            matches!(
+                app.screen,
+                Screen::Help {
+                    view: HelpView::Inspect,
+                    ..
+                }
+            ),
+            "help key on inspect did not open inspect help: {:?}",
+            app.screen
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(
+            matches!(app.screen, Screen::Inspect { scroll: 3, .. }),
+            "closing inspect help did not return to inspect: {:?}",
+            app.screen
+        );
+    }
+
+    app.screen = Screen::Keys {
+        device: "/dev/sda1".into(),
+        header: None,
+        selected: 2,
+        backup_exists: false,
+    };
+    for code in help_keys {
+        press(&mut app, code);
+        assert!(
+            matches!(
+                app.screen,
+                Screen::Help {
+                    view: HelpView::Keys,
+                    ..
+                }
+            ),
+            "help key on keys did not open keys help: {:?}",
+            app.screen
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(
+            matches!(app.screen, Screen::Keys { selected: 2, .. }),
+            "closing keys help did not return to the keys screen: {:?}",
+            app.screen
+        );
+    }
+
+    app.screen = Screen::Settings { selected: 1 };
+    for code in help_keys {
+        press(&mut app, code);
+        assert!(
+            matches!(
+                app.screen,
+                Screen::Help {
+                    view: HelpView::Settings,
+                    ..
+                }
+            ),
+            "help key on settings did not open settings help: {:?}",
+            app.screen
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(
+            matches!(app.screen, Screen::Settings { selected: 1 }),
+            "closing settings help did not return to settings: {:?}",
+            app.screen
+        );
+    }
+
+    app.screen = Screen::Actions { selected: 2 };
+    for code in help_keys {
+        press(&mut app, code);
+        assert!(
+            matches!(
+                app.screen,
+                Screen::Help {
+                    view: HelpView::Actions,
+                    ..
+                }
+            ),
+            "help key on actions did not open actions help: {:?}",
+            app.screen
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(
+            matches!(app.screen, Screen::Actions { selected: 2 }),
+            "closing actions help did not return to actions: {:?}",
+            app.screen
+        );
+    }
+
+    // Modified help keys are not help keys.
+    app.screen = Screen::Main;
+    for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+        app.handle_key(KeyEvent::new(KeyCode::Char('h'), modifiers))
+            .unwrap();
+        assert!(
+            matches!(app.screen, Screen::Main),
+            "modified h opened help: {:?}",
+            app.screen
+        );
+    }
+}
+
+#[test]
+fn help_does_not_open_while_typing() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    // Volume filter: h/? are filter text, F1 is ignored.
+    app.screen = Screen::Main;
+    app.filter = "da".into();
+    app.filter_input = Some("da".into());
+    press(&mut app, KeyCode::Char('h'));
+    assert!(
+        matches!(app.screen, Screen::Main) && app.filter_input.as_deref() == Some("dah"),
+        "h while filtering did not type into the filter: {:?} {:?}",
+        app.screen,
+        app.filter_input
+    );
+    press(&mut app, KeyCode::Char('?'));
+    assert!(
+        matches!(app.screen, Screen::Main) && app.filter_input.as_deref() == Some("dah?"),
+        "? while filtering did not type into the filter: {:?} {:?}",
+        app.screen,
+        app.filter_input
+    );
+    press(&mut app, KeyCode::F(1));
+    assert!(
+        matches!(app.screen, Screen::Main),
+        "F1 while filtering opened help: {:?}",
+        app.screen
+    );
+    app.filter_input = None;
+    app.filter.clear();
+
+    // Form fields (including F1, which would park and sanitize secrets).
+    for (code, typed) in [
+        (KeyCode::Char('h'), "h"),
+        (KeyCode::Char('?'), "?"),
+        (KeyCode::F(1), ""),
+    ] {
+        app.screen = Screen::Form(Form::new(
+            "Unlock",
+            FormPurpose::Unlock {
+                target: "data".into(),
+            },
+            vec![FormField::secret("passphrase")],
+        ));
+        app.back_stack.clear();
+        press(&mut app, code);
+        let Screen::Form(form) = &app.screen else {
+            panic!("help key in a form changed the screen: {:?}", app.screen);
+        };
+        assert_eq!(
+            form.fields[0].value, typed,
+            "{code:?} in a form should type (or do nothing), not open help"
+        );
+    }
+
+    // The picker inside a form: h still goes to the parent directory.
+    let dir = tempfile::tempdir().unwrap();
+    let mut form = Form::new(
+        "Unlock",
+        FormPurpose::Unlock {
+            target: "data".into(),
+        },
+        vec![
+            FormField::text("key file path", dir.path().to_string_lossy())
+                .with_browse(Browse::OpenFile),
+        ],
+    );
+    form.picker = Some(crate::picker::Picker::open(
+        &dir.path().to_string_lossy(),
+        Browse::OpenFile,
+        &crate::testkit::RealFs,
+    ));
+    app.screen = Screen::Form(form);
+    app.back_stack.clear();
+    for code in [KeyCode::F(1), KeyCode::Char('h'), KeyCode::Char('?')] {
+        press(&mut app, code);
+        assert!(
+            matches!(&app.screen, Screen::Form(form) if form.picker.is_some()),
+            "{code:?} in the picker opened help: {:?}",
+            app.screen
+        );
+    }
+
+    // Token confirmation: h/? type into the token.
+    app.screen = Screen::Confirm {
+        title: "Wipe keys".into(),
+        text: "Type 'wipe' to confirm.".into(),
+        typed: String::new(),
+        action: ConfirmAction::Wipe {
+            device: "/dev/sda1".into(),
+        },
+    };
+    app.back_stack.clear();
+    for code in [KeyCode::Char('h'), KeyCode::Char('?'), KeyCode::F(1)] {
+        press(&mut app, code);
+        assert!(
+            matches!(&app.screen, Screen::Confirm { .. }),
+            "{code:?} in a confirmation opened help: {:?}",
+            app.screen
+        );
+    }
+    let Screen::Confirm { typed, .. } = &app.screen else {
+        panic!("expected confirmation, got {:?}", app.screen);
+    };
+    assert_eq!(typed, "h?", "F1 must not type into the token either");
+
+    // Result messages have no help page; any key dismisses them.
+    app.screen = Screen::Message {
+        title: "done".into(),
+        text: "ok".into(),
+    };
+    app.back_stack.clear();
+    press(&mut app, KeyCode::Char('h'));
+    assert!(
+        matches!(app.screen, Screen::Main),
+        "h on a message opened help instead of dismissing it: {:?}",
+        app.screen
+    );
 }
 
 #[test]

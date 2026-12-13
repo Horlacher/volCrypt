@@ -10,7 +10,7 @@ use ratatui::widgets::{
 use ratatui::Frame;
 
 use crate::actions;
-use crate::app::{App, ConfirmAction, Screen, SortColumn, Tab};
+use crate::app::{App, ConfirmAction, HelpView, Screen, SortColumn, Tab};
 use crate::picker::Browse;
 use crate::render::table::{sanitize_controls, sanitize_text_block};
 use crate::render::{centered_area, colored};
@@ -32,7 +32,7 @@ pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
         } => render_crypttab(frame, app, doc, *selected, *dirty),
         Screen::Format(state) => render_format(frame, app, state),
         Screen::Message { title, text, .. } => render_message(frame, app, title, text),
-        Screen::Help { scroll } => render_help(frame, app, *scroll),
+        Screen::Help { scroll, view } => render_help(frame, app, *scroll, *view),
         _ => {}
     }
 }
@@ -684,83 +684,175 @@ fn render_message(frame: &mut Frame, app: &App, title: &str, text: &str) {
     );
 }
 
-const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
-    (
-        "Navigation",
-        &[
-            ("↑↓ / j k", "move"),
-            ("Enter", "actions"),
-            ("Tab / ⇧Tab", "switch tab"),
-            ("1 / 2 / 3", "volumes / crypttab / format tab"),
-            ("/", "filter"),
-            ("S / R", "sort / reverse"),
-            ("r / F5", "refresh"),
-            ("Esc", "volumes tab (from crypttab/format)"),
-            ("q", "quit"),
+/// Command list for one view: only keys that work on that screen.
+fn help_sections(
+    view: HelpView,
+) -> &'static [(&'static str, &'static [(&'static str, &'static str)])] {
+    match view {
+        HelpView::Volumes => &[
+            (
+                "Navigation",
+                &[
+                    ("↑↓ / j k", "move"),
+                    ("Home / End", "first / last"),
+                    ("Enter", "actions"),
+                    ("Tab / ⇧Tab", "switch tab"),
+                    ("1 / 2 / 3", "volumes / crypttab / format tab"),
+                    ("/", "filter"),
+                    ("S / R", "sort / reverse"),
+                    ("r / F5", "refresh"),
+                    (",", "settings"),
+                    ("h / F1 / ?", "this help"),
+                    ("q", "quit"),
+                ],
+            ),
+            (
+                "Volume actions",
+                &[
+                    ("i", "inspect"),
+                    ("o / u", "unlock"),
+                    ("O / U", "unlock with options"),
+                    ("l", "lock"),
+                    ("K", "manage keys"),
+                    ("p", "change passphrase"),
+                    ("b", "backup header"),
+                    ("L / F2", "edit label"),
+                ],
+            ),
         ],
-    ),
-    (
-        "Volume actions",
-        &[
-            ("i", "inspect"),
-            ("u / o", "unlock (crypttab)"),
-            ("U / O", "unlock with options"),
-            ("l", "lock"),
-            ("K", "manage keys"),
-            ("p", "change key"),
-            ("b", "backup header"),
-            ("L / F2", "edit label"),
+        HelpView::Crypttab => &[
+            (
+                "Navigation",
+                &[
+                    ("↑↓ / j k", "move"),
+                    ("Tab / ⇧Tab", "switch tab"),
+                    ("1 / 2 / 3", "volumes / crypttab / format tab"),
+                    ("Esc / q", "volumes tab (dirty asks first)"),
+                    ("h / F1 / ?", "this help"),
+                ],
+            ),
+            (
+                "Crypttab editor",
+                &[
+                    ("c", "create entry"),
+                    ("e / Enter", "edit"),
+                    ("d / Del", "delete"),
+                    ("s", "save with backup"),
+                ],
+            ),
         ],
-    ),
-    (
-        "Global actions",
-        &[
-            ("2", "crypttab editor"),
-            ("3", "format new volume"),
-            (",", "settings"),
-            ("h / F1 / ?", "this help"),
+        HelpView::Format => &[
+            (
+                "Navigation",
+                &[
+                    ("↑↓ / j k", "select partition"),
+                    ("Tab / ⇧Tab", "switch tab"),
+                    ("1 / 2 / 3", "volumes / crypttab / format tab"),
+                    ("Esc / q", "volumes tab"),
+                    ("h / F1 / ?", "this help"),
+                ],
+            ),
+            (
+                "Format",
+                &[
+                    ("v", "toggle LUKS1 / LUKS2"),
+                    ("K", "create keyfile"),
+                    ("L", "label (LUKS2)"),
+                    ("m", "memory (argon2id)"),
+                    ("t", "time cost"),
+                    ("i", "iterations (PBKDF2)"),
+                    ("b", "benchmark"),
+                    ("Enter", "confirm format (destructive)"),
+                ],
+            ),
         ],
-    ),
-    (
-        "Keys screen",
-        &[
-            ("c", "create key slot"),
-            ("e / Enter", "edit keyslot"),
-            ("r / Del", "remove key (destructive)"),
-            ("b", "backup header"),
-            ("w", "wipe all keys (destructive)"),
+        HelpView::Inspect => &[
+            (
+                "Navigation",
+                &[
+                    ("Esc / q / ⌫", "back"),
+                    ("↑↓ / j k", "scroll"),
+                    ("PgUp / PgDn", "scroll page"),
+                    ("Tab / ⇧Tab", "cycle fstab entry"),
+                    ("h / F1 / ?", "this help"),
+                ],
+            ),
+            (
+                "Volume actions",
+                &[
+                    ("m", "mount"),
+                    ("o / u", "unlock"),
+                    ("O / U", "unlock with options"),
+                    ("l", "lock"),
+                ],
+            ),
         ],
-    ),
-    (
-        "Crypttab editor",
-        &[
-            ("c", "create entry"),
-            ("e / Enter", "edit"),
-            ("d / Del", "delete"),
-            ("s", "save with backup"),
-            ("Esc", "back"),
+        HelpView::Keys => &[
+            (
+                "Navigation",
+                &[
+                    ("Esc / q / ⌫", "back"),
+                    ("↑↓ / j k", "select slot"),
+                    ("h / F1 / ?", "this help"),
+                ],
+            ),
+            (
+                "Key slots",
+                &[
+                    ("c", "create key slot"),
+                    ("e / Enter", "edit keyslot"),
+                    ("t", "test key slot"),
+                    ("r / Del", "remove key (destructive)"),
+                    ("b", "backup header"),
+                    ("w", "wipe all keys (destructive)"),
+                ],
+            ),
         ],
-    ),
-    (
-        "Dialogs",
-        &[
-            ("↑↓ / Tab", "field or list item"),
-            ("Enter", "submit / select"),
-            ("F2 / Ctrl-O", "browse for a path"),
-            ("Esc", "cancel / back"),
+        HelpView::Settings => &[
+            (
+                "Navigation",
+                &[
+                    ("Esc / q", "back"),
+                    ("↑↓ / j k", "select"),
+                    ("h / F1 / ?", "this help"),
+                ],
+            ),
+            (
+                "Settings",
+                &[
+                    ("← / →", "change value"),
+                    ("+ / -", "change value"),
+                    ("Enter", "edit / toggle"),
+                    ("p", "crypttab path"),
+                    ("c", "color"),
+                    ("d", "human sizes"),
+                    ("w", "workers"),
+                ],
+            ),
         ],
-    ),
-];
+        HelpView::Actions => &[(
+            "Navigation",
+            &[
+                ("↑↓ / j k", "move"),
+                ("Enter", "select"),
+                ("1-9", "jump to item (runs it)"),
+                ("Esc / q / ⌫", "back"),
+                ("h / F1 / ?", "this help"),
+            ],
+        )],
+    }
+}
 
-fn render_help(frame: &mut Frame, app: &App, scroll: u16) {
+fn render_help(frame: &mut Frame, app: &App, scroll: u16, view: HelpView) {
     let area = centered_area(frame.area(), 64, 90);
     frame.render_widget(Clear, area);
-    let block = popup_block("Commands");
+    let title = format!("Commands — {}", view.title());
+    let block = popup_block(&title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).split(inner);
     let mut lines = Vec::new();
-    for &(title, entries) in HELP_SECTIONS {
+    for &(title, entries) in help_sections(view) {
         lines.push(Line::from(Span::styled(
             format!(" {title}"),
             colored(app, Color::Cyan).add_modifier(Modifier::BOLD),

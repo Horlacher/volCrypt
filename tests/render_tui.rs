@@ -9,7 +9,7 @@ use ratatui::Terminal;
 use tempfile::TempDir;
 
 use volcrypt::app::{
-    ActionItem, App, CrypttabTabState, Form, FormField, FormPurpose, Screen, SortColumn,
+    ActionItem, App, CrypttabTabState, Form, FormField, FormPurpose, HelpView, Screen, SortColumn,
 };
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
@@ -1134,29 +1134,113 @@ fn settings_dialog_renders_over_the_main_screen() {
     );
 }
 
-#[test]
-fn help_overlay_lists_commands() {
+fn render_help_text(view: HelpView) -> String {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let ctx = empty_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
-    app.screen = Screen::Help { scroll: 0 };
+    app.screen = Screen::Help { scroll: 0, view };
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
-    let text = render_to_text(&terminal);
-    for needle in [
-        "Commands",
-        "manage keys",
-        "format new volume",
-        "remove key (destructive)",
-        "wipe all keys (destructive)",
-        "h / F1 / ?",
-        "Esc close",
-    ] {
-        assert!(text.contains(needle), "missing {needle}:\n{text}");
+    render_to_text(&terminal)
+}
+
+#[test]
+fn help_overlay_lists_only_the_current_view() {
+    let cases: &[(HelpView, &[&str], &[&str])] = &[
+        (
+            HelpView::Volumes,
+            &[
+                "Commands — Volumes",
+                "manage keys",
+                "first / last",
+                "edit label",
+                "switch tab",
+                "h / F1 / ?",
+                "Esc close",
+            ],
+            &[
+                "wipe all keys",
+                "test key slot",
+                "cycle fstab",
+                "confirm format",
+            ],
+        ),
+        (
+            HelpView::Crypttab,
+            &[
+                "Commands — Crypttab",
+                "save with backup",
+                "create entry",
+                "switch tab",
+            ],
+            &["manage keys", "wipe all keys", "filter"],
+        ),
+        (
+            HelpView::Format,
+            &[
+                "Commands — Format",
+                "toggle LUKS1 / LUKS2",
+                "create keyfile",
+                "benchmark",
+                "confirm format (destructive)",
+            ],
+            &["wipe all keys", "manage keys", "test key slot"],
+        ),
+        (
+            HelpView::Inspect,
+            &[
+                "Commands — Inspect",
+                "cycle fstab entry",
+                "mount",
+                "unlock with options",
+            ],
+            &["switch tab", "filter", "wipe all keys"],
+        ),
+        (
+            HelpView::Keys,
+            &[
+                "Commands — Keys",
+                "test key slot",
+                "wipe all keys (destructive)",
+                "remove key (destructive)",
+            ],
+            &["filter", "cycle fstab", "switch tab", "manage keys"],
+        ),
+        (
+            HelpView::Settings,
+            &[
+                "Commands — Settings",
+                "crypttab path",
+                "human sizes",
+                "workers",
+                "change value",
+            ],
+            &["wipe all keys", "filter", "switch tab"],
+        ),
+        (
+            HelpView::Actions,
+            &["Commands — Actions", "jump to item (runs it)"],
+            &["switch tab", "filter", "wipe all keys"],
+        ),
+    ];
+    for &(view, present, absent) in cases {
+        let text = render_help_text(view);
+        for needle in present {
+            assert!(
+                text.contains(needle),
+                "{view:?} help missing {needle}:\n{text}"
+            );
+        }
+        for needle in absent {
+            assert!(
+                !text.contains(needle),
+                "{view:?} help contains {needle} from another view:\n{text}"
+            );
+        }
     }
 }
 
