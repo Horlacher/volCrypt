@@ -386,8 +386,12 @@ fn key_plans_include_slot_and_key_files() {
 fn add_key_steps_with_new_secret_feed_stdin_to_add_and_verify() {
     let runner = MockRunner::new();
     runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let options = volcrypt::actions::KeySlotOptions {
+        slot: Some(3),
+        ..Default::default()
+    };
     let steps =
-        add_key_steps_with_new_secret("/dev/sda1", Path::new("/keys/old"), b"new-pass", Some(3));
+        add_key_steps_with_new_secret("/dev/sda1", Path::new("/keys/old"), b"new-pass", &options);
     actions::run_steps(&runner, &steps).unwrap();
 
     let calls = runner.calls_for("cryptsetup");

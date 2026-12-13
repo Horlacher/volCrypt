@@ -456,6 +456,281 @@ fn change_key_flow_works_for_both_sources() {
     assert_eq!(value_after(&plan.args, "--key-file"), "/tmp/current.key");
 }
 
+fn form_labels(app: &App<'_>) -> Vec<String> {
+    match &app.screen {
+        Screen::Form(form) => form
+            .fields
+            .iter()
+            .map(|field| field.label.clone())
+            .collect(),
+        other => panic!("expected a form, got {other:?}"),
+    }
+}
+
+fn form_error(app: &App<'_>) -> String {
+    match &app.screen {
+        Screen::Form(form) => form.error.clone().unwrap_or_default(),
+        other => panic!("expected a form, got {other:?}"),
+    }
+}
+
+fn focus_field(app: &mut App<'_>, label: &str) {
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected a form");
+    };
+    form.focus = form
+        .fields
+        .iter()
+        .position(|field| field.label == label)
+        .unwrap_or_else(|| panic!("missing field {label}"));
+    form.cursor = form.fields[form.focus].value.chars().count();
+}
+
+fn set_field(app: &mut App<'_>, label: &str, value: &str) {
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected a form");
+    };
+    let field = form
+        .fields
+        .iter_mut()
+        .find(|field| field.label == label)
+        .unwrap_or_else(|| panic!("missing field {label}"));
+    field.value = value.into();
+}
+
+fn fill_add_key_required(app: &mut App<'_>) {
+    set_field(app, "existing key file path", "/tmp/old.key");
+    set_field(app, "new passphrase", "new-pass");
+    set_field(app, "repeat new passphrase", "new-pass");
+}
+
+fn enable_advanced_options(app: &mut App<'_>) {
+    focus_field(app, "advanced options");
+    choose_next(app);
+}
+
+fn choose_argon2id(app: &mut App<'_>) {
+    focus_field(app, "advanced: PBKDF");
+    choose_next(app);
+}
+
+#[test]
+fn add_key_advanced_toggle_shows_and_hides_pbkdf_fields() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('a'));
+    assert!(!form_labels(&app).contains(&"advanced: PBKDF".into()));
+
+    enable_advanced_options(&mut app);
+    assert!(form_labels(&app).contains(&"advanced: PBKDF".into()));
+    // The default PBKDF still exposes a time cost: --iter-time works with it.
+    assert!(form_labels(&app).contains(&"advanced: time cost (ms)".into()));
+    assert!(!form_labels(&app).contains(&"advanced: memory (KiB)".into()));
+
+    choose_argon2id(&mut app);
+    let labels = form_labels(&app);
+    assert!(labels.contains(&"advanced: time cost (ms)".into()));
+    assert!(labels.contains(&"advanced: memory (KiB)".into()));
+    assert!(labels.contains(&"advanced: parallel threads".into()));
+
+    focus_field(&mut app, "advanced options");
+    choose_next(&mut app);
+    let labels = form_labels(&app);
+    assert!(!labels.contains(&"advanced: PBKDF".into()));
+    assert!(!labels.contains(&"advanced: time cost (ms)".into()));
+}
+
+#[test]
+fn add_key_hidden_advanced_values_do_not_leak_into_the_command() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('a'));
+    fill_add_key_required(&mut app);
+    enable_advanced_options(&mut app);
+    choose_argon2id(&mut app);
+    set_field(&mut app, "advanced: time cost (ms)", "1200");
+    set_field(&mut app, "advanced: memory (KiB)", "4096");
+    set_field(&mut app, "advanced: parallel threads", "2");
+
+    focus_field(&mut app, "advanced options");
+    choose_next(&mut app);
+    runner.clear_calls();
+    enter(&mut app);
+
+    let calls = runner.calls_for("cryptsetup");
+    let add = calls
+        .iter()
+        .find(|call| call.args.first().map(String::as_str) == Some("luksAddKey"))
+        .unwrap_or_else(|| panic!("no luksAddKey call: {calls:?}"));
+    for flag in [
+        "--pbkdf",
+        "--iter-time",
+        "--pbkdf-memory",
+        "--pbkdf-parallel",
+        "--pbkdf-force-iterations",
+    ] {
+        assert!(
+            !add.args.iter().any(|arg| arg == flag),
+            "{flag} leaked into {:?}",
+            add.args
+        );
+    }
+}
+
+#[test]
+fn add_key_passes_visible_advanced_options_to_cryptsetup() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('a'));
+    fill_add_key_required(&mut app);
+    enable_advanced_options(&mut app);
+    choose_argon2id(&mut app);
+    set_field(&mut app, "advanced: time cost (ms)", "1500");
+    set_field(&mut app, "advanced: memory (KiB)", "2048");
+    set_field(&mut app, "advanced: parallel threads", "2");
+    runner.clear_calls();
+    enter(&mut app);
+
+    let calls = runner.calls_for("cryptsetup");
+    let add = calls
+        .iter()
+        .find(|call| call.args.first().map(String::as_str) == Some("luksAddKey"))
+        .unwrap_or_else(|| panic!("no luksAddKey call: {calls:?}"));
+    assert_eq!(value_after(&add.args, "--pbkdf"), "argon2id");
+    assert_eq!(value_after(&add.args, "--iter-time"), "1500");
+    assert_eq!(value_after(&add.args, "--pbkdf-memory"), "2048");
+    assert_eq!(value_after(&add.args, "--pbkdf-parallel"), "2");
+}
+
+#[test]
+fn add_key_passes_time_cost_with_the_default_pbkdf() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('a'));
+    fill_add_key_required(&mut app);
+    enable_advanced_options(&mut app);
+    set_field(&mut app, "advanced: time cost (ms)", "3000");
+    runner.clear_calls();
+    enter(&mut app);
+
+    let calls = runner.calls_for("cryptsetup");
+    let add = calls
+        .iter()
+        .find(|call| call.args.first().map(String::as_str) == Some("luksAddKey"))
+        .unwrap_or_else(|| panic!("no luksAddKey call: {calls:?}"));
+    assert_eq!(value_after(&add.args, "--iter-time"), "3000");
+    assert!(!add.args.iter().any(|arg| arg == "--pbkdf"));
+}
+
+#[test]
+fn add_key_rejects_an_invalid_slot_before_running_anything() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('a'));
+    fill_add_key_required(&mut app);
+    set_field(&mut app, "slot (empty = next)", "not-a-slot");
+    runner.clear_calls();
+    enter(&mut app);
+
+    assert!(form_error(&app).contains("slot"), "{:?}", app.screen);
+    assert!(runner.calls_for("cryptsetup").is_empty());
+}
+
+#[test]
+fn add_key_rejects_zero_and_overflow_advanced_numbers() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('a'));
+    fill_add_key_required(&mut app);
+    enable_advanced_options(&mut app);
+    choose_argon2id(&mut app);
+
+    set_field(&mut app, "advanced: time cost (ms)", "0");
+    runner.clear_calls();
+    enter(&mut app);
+    assert!(
+        form_error(&app).contains("advanced: time cost (ms)"),
+        "{:?}",
+        app.screen
+    );
+    assert!(runner.calls_for("cryptsetup").is_empty());
+
+    set_field(&mut app, "advanced: time cost (ms)", "1000");
+    set_field(&mut app, "advanced: parallel threads", "999999999999");
+    enter(&mut app);
+    assert!(
+        form_error(&app).contains("advanced: parallel threads"),
+        "{:?}",
+        app.screen
+    );
+    assert!(runner.calls_for("cryptsetup").is_empty());
+}
+
+#[test]
+fn add_key_rejects_argon2_for_a_luks1_header() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut luks1 = device();
+    if let HeaderProbe::Valid(header) = &mut luks1.header {
+        header.version = 1;
+    }
+    app.devices = vec![luks1];
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('a'));
+    fill_add_key_required(&mut app);
+    enable_advanced_options(&mut app);
+    choose_argon2id(&mut app);
+    runner.clear_calls();
+    enter(&mut app);
+
+    assert!(
+        form_error(&app).contains("argon2 is only supported on LUKS2"),
+        "{:?}",
+        app.screen
+    );
+    assert!(runner.calls_for("cryptsetup").is_empty());
+}
+
 #[test]
 fn keys_screen_refreshes_and_clamps_when_popped() {
     let runner = MockRunner::new();

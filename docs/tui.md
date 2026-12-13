@@ -38,6 +38,11 @@ Unlocking a closed volume, end to end:
 | `b`           | backup header               |
 | `w`           | wipe all keys (destructive) |
 
+Adding a key (`a`) uses cryptsetup's defaults unless `advanced options` is set
+to `yes`. That expands optional PBKDF fields (PBKDF, time cost, memory, parallel
+threads, or PBKDF2 iterations); collapsing the section drops the hidden values,
+so they are never passed to `cryptsetup`.
+
 Removing a key slot, end to end:
 
 ![Key removal walkthrough](media/story-keys.webp)

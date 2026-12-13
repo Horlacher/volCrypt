@@ -280,6 +280,20 @@ fn add_key(fixture: &Fixture, existing: &Path, new: &Path, slot: u32) {
     assert_ok(&output, "volcrypt add-key");
 }
 
+fn add_key_with_options(
+    fixture: &Fixture,
+    existing: &Path,
+    new: &Path,
+    options: &volcrypt::actions::KeySlotOptions,
+) {
+    let plan = volcrypt::actions::add_key_plan(fixture.image_str(), existing, new, options);
+    let output = Command::new(&plan.program)
+        .args(&plan.args)
+        .output()
+        .expect("run cryptsetup luksAddKey");
+    assert_ok(&output, "cryptsetup luksAddKey with PBKDF options");
+}
+
 #[test]
 #[ignore = "system test: needs a real cryptsetup"]
 fn format_luks2_writes_a_header_cryptsetup_and_inspect_agree_on() {
@@ -495,6 +509,43 @@ fn add_key_and_remove_key_change_real_slots_and_the_last_slot_guard_holds() {
     );
     assert_eq!(enabled_slots(&luks2_metadata(fixture.image())), [0]);
     assert!(key_opens(fixture.image(), &first));
+}
+
+#[test]
+#[ignore = "system test: needs a real cryptsetup"]
+fn add_key_accepts_generated_pbkdf_flags_on_luks1_and_luks2() {
+    if !require_cryptsetup() {
+        return;
+    }
+    use volcrypt::actions::{KeySlotOptions, KeySlotPbkdf};
+
+    let luks2 = Fixture::new("pbkdf2.img");
+    let first = luks2.key("first.key", 51);
+    let second = luks2.key("second.key", 52);
+    format_luks2(&luks2, &first, &[]);
+    let argon2 = KeySlotOptions {
+        slot: Some(1),
+        pbkdf: KeySlotPbkdf::Argon2id {
+            iter_time_ms: Some(100),
+            memory_kib: Some(65536),
+            threads: Some(1),
+        },
+    };
+    add_key_with_options(&luks2, &first, &second, &argon2);
+    assert!(key_opens(luks2.image(), &second));
+
+    let luks1 = Fixture::new("pbkdf1.img");
+    let first = luks1.key("first.key", 53);
+    let second = luks1.key("second.key", 54);
+    format_luks1(&luks1, &first, &[]);
+    let pbkdf2 = KeySlotOptions {
+        slot: Some(1),
+        pbkdf: KeySlotPbkdf::Pbkdf2 {
+            iterations: Some(100_000),
+        },
+    };
+    add_key_with_options(&luks1, &first, &second, &pbkdf2);
+    assert!(key_opens(luks1.image(), &second));
 }
 
 #[test]

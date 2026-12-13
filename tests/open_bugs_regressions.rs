@@ -1874,7 +1874,15 @@ fn bug49_key_slot_commands_protect_leading_dash_device_and_keep_options_before_t
     let new_key = std::path::PathBuf::from("new-key");
     let plans = [
         volcrypt::actions::verify_key_plan("-x", &key),
-        volcrypt::actions::add_key_plan("-x", &key, &new_key, Some(1)),
+        volcrypt::actions::add_key_plan(
+            "-x",
+            &key,
+            &new_key,
+            &volcrypt::actions::KeySlotOptions {
+                slot: Some(1),
+                ..Default::default()
+            },
+        ),
         volcrypt::actions::remove_key_plan("-x", &key, 1),
         volcrypt::actions::wipe_plan("-x"),
         volcrypt::actions::change_key_plan("-x", &key, &new_key, Some(1)),

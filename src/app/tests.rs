@@ -1553,6 +1553,7 @@ fn sync_key_form_sets_fields_per_purpose_and_source() {
             "new passphrase",
             "repeat new passphrase",
             "slot (empty = next)",
+            "advanced options",
         ]
     );
 
@@ -1576,6 +1577,7 @@ fn sync_key_form_sets_fields_per_purpose_and_source() {
             "new source",
             "new key file path",
             "slot (empty = next)",
+            "advanced options",
         ]
     );
     assert!(!add
