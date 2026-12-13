@@ -508,7 +508,7 @@ fn render_crypttab(
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             format!(
-                " Tab switch tab · c create · e/Enter edit · d delete · s save (auto-backup) · Esc volumes{}",
+                " c create · e/Enter edit · d delete · s save (auto-backup) · Esc volumes{}",
                 if dirty { "  [modified]" } else { "" }
             ),
             colored(app, Color::DarkGray),
@@ -601,7 +601,7 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        " ↑↓ partition · v version · b benchmark · K keyfile · L label · m memory · t time · i iterations · Enter confirm · Esc volumes · Tab switch tab",
+        " ↑↓ partition · v version · b benchmark · K keyfile · L label · m memory · t time · i iterations · Enter confirm · Esc volumes",
         colored(app, Color::DarkGray),
     )));
     frame.render_widget(
