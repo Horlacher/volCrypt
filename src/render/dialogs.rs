@@ -508,7 +508,7 @@ fn render_crypttab(
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             format!(
-                " Tab switch tab · a add · e/Enter edit · d delete · s save (auto-backup) · Esc volumes{}",
+                " Tab switch tab · c create · e/Enter edit · d delete · s save (auto-backup) · Esc volumes{}",
                 if dirty { "  [modified]" } else { "" }
             ),
             colored(app, Color::DarkGray),
@@ -724,7 +724,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "Keys screen",
         &[
-            ("a", "add key"),
+            ("c", "create key slot"),
             ("e / Enter", "edit keyslot"),
             ("r / Del", "remove key (destructive)"),
             ("b", "backup header"),
@@ -734,7 +734,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "Crypttab editor",
         &[
-            ("a", "add entry"),
+            ("c", "create entry"),
             ("e / Enter", "edit"),
             ("d / Del", "delete"),
             ("s", "save with backup"),

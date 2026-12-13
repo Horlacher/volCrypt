@@ -138,7 +138,7 @@ impl<'a> App<'a> {
         let screen = match new_key {
             KeyInput::File(new_key) => {
                 let steps = actions::add_key_steps(&device, &existing, &new_key, &options);
-                self.run_steps_screen("add key", &steps)
+                self.run_steps_screen("create key", &steps)
             }
             KeyInput::Passphrase(new_pass) => {
                 let steps = actions::add_key_steps_with_new_secret(
@@ -147,7 +147,7 @@ impl<'a> App<'a> {
                     new_pass.as_bytes(),
                     &options,
                 );
-                self.run_steps_screen("add key", &steps)
+                self.run_steps_screen("create key", &steps)
             }
         };
         drop(existing_secret);

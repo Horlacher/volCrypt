@@ -445,7 +445,7 @@ fn bug04_crypttab_forms_preserve_unsaved_edits() {
     };
 
     let _ = app.handle_key(key(KeyCode::Char('d'))).unwrap();
-    let _ = app.handle_key(key(KeyCode::Char('a'))).unwrap();
+    let _ = app.handle_key(key(KeyCode::Char('c'))).unwrap();
     let Screen::Form(form) = &mut app.screen else {
         panic!("expected add form");
     };

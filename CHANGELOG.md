@@ -14,6 +14,9 @@ All notable changes to volCrypt are documented here. The format is based on
   switching tabs preserves in-progress crypttab edits and format
   selections instead of discarding them. The format wizard's LUKS
   version now toggles with `v`.
+- Creating things in the TUI now uses `c`: `c` creates a crypttab entry
+  in the crypttab editor and a key slot on the keys screen (was `a`);
+  the corresponding dialogs and results say "create" instead of "add".
 
 ## [0.2.0] - 2026-12-13
 

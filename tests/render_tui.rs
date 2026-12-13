@@ -987,7 +987,7 @@ fn crypttab_options_note_is_rendered_below_options_field() {
     let ctx = empty_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
     app.screen = Screen::Form(Form::new(
-        "Add crypttab entry",
+        "Create crypttab entry",
         FormPurpose::CrypttabEntry { original: None },
         vec![
             FormField::text("name", "data"),
@@ -1334,7 +1334,7 @@ fn crypttab_keyfile_and_create_keyfile_have_yellow_per_field_hints() {
     let mut app = App::new(&ctx);
     app.settings.color = true;
     app.screen = Screen::Form(Form {
-        title: "Add crypttab entry for cryptroot".into(),
+        title: "Create crypttab entry for cryptroot".into(),
         purpose: FormPurpose::CrypttabEntry { original: None },
         fields: vec![
             FormField::text("name", "cryptroot"),
@@ -1421,7 +1421,7 @@ fn existing_source_explains_key_slot_authorization() {
     let mut app = App::new(&ctx);
     app.settings.color = true;
     app.screen = Screen::Form(Form {
-        title: "Add crypttab entry for cryptroot".into(),
+        title: "Create crypttab entry for cryptroot".into(),
         purpose: FormPurpose::CrypttabEntry { original: None },
         fields: vec![
             FormField::text("name", "cryptroot"),
@@ -1959,7 +1959,7 @@ fn crypttab_footer_border_is_white_like_volumes() {
     let text = render_to_text(&terminal);
     let hint_row = text
         .lines()
-        .position(|line| line.contains("a add · e/Enter"))
+        .position(|line| line.contains("c create · e/Enter"))
         .expect("crypttab footer hints");
     let buffer = terminal.backend().buffer();
     let border = buffer

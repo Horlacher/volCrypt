@@ -52,7 +52,7 @@ Unlocking a closed volume, end to end:
 | ------------- | --------------------------- |
 | `e` / `Enter` | edit keyslot                |
 | `r` / `Del`   | remove key (destructive)    |
-| `a`           | add key slot                |
+| `c`           | create key slot             |
 | `t`           | test key slot               |
 | `b`           | backup header               |
 | `w`           | wipe all keys (destructive) |
