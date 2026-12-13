@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use crate::benchmark;
 #[cfg(test)]
 use crate::picker::Browse;
-use crossterm::event::{self, KeyEvent, KeyModifiers};
+use crossterm::event::{self, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::{cursor, execute, terminal};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
@@ -132,6 +132,30 @@ impl Drop for TerminalGuard {
 pub enum Flow {
     Continue,
     Quit,
+}
+
+/// How long a status line stays before a key press may clear it.
+///
+/// Keys typed ahead while a blocking operation runs are processed right after
+/// the status appears; the grace window keeps them from erasing it unseen.
+pub const STATUS_MIN_DISPLAY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Tone of a non-blocking status line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusKind {
+    Success,
+    Info,
+}
+
+/// One-line result shown after an action without interrupting the flow.
+#[derive(Debug, Clone)]
+pub struct Status {
+    pub kind: StatusKind,
+    pub title: String,
+    /// Full command output, reopened on demand with `M`.
+    pub details: Option<String>,
+    /// When the status was set; gates clear-on-keypress.
+    pub shown_at: std::time::Instant,
 }
 
 /// Screens drawn as popups over the previous screen.
@@ -459,6 +483,8 @@ pub struct App<'a> {
     /// Format wizard state parked while another tab is active.
     pub format_tab: Option<FormatState>,
     pub settings: Settings,
+    /// Transient result line; cleared by a key press after the grace window.
+    pub status: Option<Status>,
     progress: Option<ProgressHook>,
 }
 
@@ -560,6 +586,7 @@ impl<'a> App<'a> {
                 color: std::env::var_os("NO_COLOR").is_none(),
                 ..Settings::default()
             },
+            status: None,
             progress: None,
         }
     }
@@ -779,6 +806,34 @@ impl<'a> App<'a> {
         if key.kind == crossterm::event::KeyEventKind::Release {
             return Ok(Flow::Continue);
         }
+        // A status line survives the details key and the help keys; any other
+        // key clears it, but only after the grace window so keys typed ahead
+        // during a blocking operation cannot erase it unseen.
+        let help_key = self.help_target_for_key(&key).is_some();
+        let details_key = key.code == KeyCode::Char('M')
+            && matches!(
+                self.screen,
+                Screen::Main
+                    | Screen::Keys { .. }
+                    | Screen::Inspect { .. }
+                    | Screen::Crypttab { .. }
+            );
+        if !help_key
+            && !details_key
+            && self
+                .status
+                .as_ref()
+                .is_some_and(|status| status.shown_at.elapsed() >= STATUS_MIN_DISPLAY)
+        {
+            self.status = None;
+        }
+        if details_key {
+            if let Some(details) = self.status_details() {
+                let previous = std::mem::replace(&mut self.screen, Screen::Main);
+                self.screen = self.navigate(&previous, details);
+                return Ok(Flow::Continue);
+            }
+        }
         // Tab switching is resolved before the per-screen handlers so it
         // behaves identically on every top-level tab screen and never
         // pushes onto the back stack. Leaving a tab parks its state;
@@ -834,12 +889,46 @@ impl<'a> App<'a> {
                 None => screen,
             };
             self.screen = self.navigate(&screen_before_transition, next);
+            self.clear_status_for_modal();
             return Ok(Flow::Continue);
         }
 
         let (screen, flow) = self.handle_screen(screen, key)?;
         self.screen = self.navigate(&previous, screen);
+        self.clear_status_for_modal();
         Ok(flow)
+    }
+
+    /// Record a non-blocking result for the status line.
+    pub fn set_status(
+        &mut self,
+        kind: StatusKind,
+        title: impl Into<String>,
+        details: Option<String>,
+    ) {
+        self.status = Some(Status {
+            kind,
+            title: title.into(),
+            details,
+            shown_at: std::time::Instant::now(),
+        });
+    }
+
+    /// The last result's full output as a message, without consuming it.
+    fn status_details(&self) -> Option<Screen> {
+        let status = self.status.as_ref()?;
+        let details = status.details.clone()?;
+        Some(Screen::Message {
+            title: status.title.clone(),
+            text: details,
+        })
+    }
+
+    /// A failure or warning dialog supersedes the status line immediately.
+    fn clear_status_for_modal(&mut self) {
+        if matches!(self.screen, Screen::Message { .. }) {
+            self.status = None;
+        }
     }
 
     /// Find a listed device by row key, container path or device path.
@@ -988,6 +1077,7 @@ impl<'a> App<'a> {
                 },
             },
         };
+        self.clear_status_for_modal();
     }
 
     /// Move a tab screen's state into its parked slot, if one is active.

@@ -10,6 +10,7 @@ use tempfile::TempDir;
 
 use volcrypt::app::{
     ActionItem, App, CrypttabTabState, Form, FormField, FormPurpose, HelpView, Screen, SortColumn,
+    StatusKind,
 };
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
@@ -2192,4 +2193,66 @@ fn help_keys_are_bold_but_keep_their_colors() {
         key.modifier.contains(Modifier::BOLD),
         "help key loses its emphasis with color off"
     );
+}
+
+#[test]
+fn status_line_replaces_the_bottom_hint_until_cleared() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("h help"), "hint line missing:\n{text}");
+    assert!(!text.contains("unlocked 'data'"), "{text}");
+
+    app.set_status(StatusKind::Success, "unlocked 'data'", None);
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let bottom = text.lines().last().unwrap();
+    assert!(bottom.contains("✔ unlocked 'data'"), "{bottom}");
+    assert!(!bottom.contains("h help"), "{bottom}");
+
+    app.status = None;
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(
+        text.contains("h help"),
+        "hint line did not come back:\n{text}"
+    );
+}
+
+#[test]
+fn status_line_shows_only_the_summary_and_survives_color_off() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+    app.settings.color = false;
+    app.set_status(
+        StatusKind::Success,
+        "unlocked 'data'",
+        Some("very long command output that must not reach the footer".repeat(20)),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+
+    let text = render_to_text(&terminal);
+    let bottom = text.lines().last().unwrap();
+    assert!(bottom.contains("✔ unlocked 'data' · M details"), "{bottom}");
+    assert!(!bottom.contains("very long command output"), "{bottom}");
 }

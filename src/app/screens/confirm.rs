@@ -76,7 +76,9 @@ impl<'a> App<'a> {
             (false, false)
         };
         match actions::plan_close(&self.ctx, &mapping, force_close, lazy) {
-            Ok((steps, _)) => Ok(self.run_steps_screen("close", &steps)),
+            Ok((steps, _)) => {
+                Ok(self.run_steps_screen("close", &format!("locked '{mapping}'"), &steps))
+            }
             Err(err) => {
                 self.refresh();
                 Ok(self.message("lock failed", err.to_string()))
@@ -147,16 +149,16 @@ impl<'a> App<'a> {
             "edit keyslot" => "Editing keyslot...".into(),
             _ => format!("{title}..."),
         };
+        let done = match title.as_str() {
+            "unlock" => "unlocked volume".to_string(),
+            "remove key" => "removed key slot".to_string(),
+            "test key" => "tested key".to_string(),
+            "edit keyslot" => "edited key slot".to_string(),
+            other => format!("{other} completed"),
+        };
         let output = self.run_plan(progress_label.as_str(), &plan);
         self.refresh();
-        Ok(self.message(
-            if output.success {
-                format!("{title} ok")
-            } else {
-                format!("{title} failed")
-            },
-            command_message_text(&plan.shell_line(), &output),
-        ))
+        Ok(self.finish_command(done, format!("{title} failed"), &plan.shell_line(), &output))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -249,13 +251,11 @@ impl<'a> App<'a> {
         let plan = actions::mount_plan(&target);
         let output = self.run_plan("Mounting...", &plan);
         self.refresh();
-        Ok(self.message(
-            if output.success {
-                "mount ok"
-            } else {
-                "mount failed"
-            },
-            command_message_text(&plan.shell_line(), &output),
+        Ok(self.finish_command(
+            format!("mounted '{target}'"),
+            format!("mount '{target}' failed"),
+            &plan.shell_line(),
+            &output,
         ))
     }
 
@@ -275,9 +275,11 @@ impl<'a> App<'a> {
             return Ok(Screen::Form(form));
         }
         self.refresh();
-        Ok(self.message(
-            "label updated",
-            command_message_text(&plan.shell_line(), &output),
+        Ok(self.finish_command(
+            "updated label",
+            "label update failed",
+            &plan.shell_line(),
+            &output,
         ))
     }
 

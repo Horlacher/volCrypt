@@ -58,7 +58,9 @@ fn ordinary_lock_closes_without_a_confirmation() {
     let mut app = App::new(&ctx);
 
     let screen = app.lock_volume("cryptroot".into()).unwrap();
-    assert!(matches!(screen, Screen::Message { .. }), "{screen:?}");
+    assert!(matches!(screen, Screen::Back), "{screen:?}");
+    let status = app.status.as_ref().expect("status line");
+    assert_eq!(status.title, "locked 'cryptroot'");
     assert!(
         runner
             .calls_for("cryptsetup")
@@ -258,9 +260,14 @@ fn header_backup_targets_container_device_not_crypttab_name() {
         .unwrap_or_else(|| panic!("no luksHeaderBackup call: {:?}", runner.calls()));
     assert_eq!(backup.args[1], "/dev/sda1");
     assert_ne!(backup.args[1], "data");
-    let Screen::Message { text, .. } = result else {
-        panic!("expected message, got {result:?}");
-    };
+    assert!(matches!(result, Screen::Back), "{result:?}");
+    let status = app.status.as_ref().expect("status line");
+    assert!(
+        status.title.starts_with("backed up header to '"),
+        "{}",
+        status.title
+    );
+    let text = status.details.as_deref().expect("details");
     assert!(text.contains("luksHeaderBackup /dev/sda1"), "{text}");
     assert!(!text.contains("luksHeaderBackup data"), "{text}");
 }
@@ -293,7 +300,11 @@ fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
         .unwrap()
         .value = "secret".into();
     let screen = app.submit_form(form).unwrap().unwrap();
-    assert!(matches!(screen, Screen::Message { .. }), "{screen:?}");
+    assert!(matches!(screen, Screen::Back), "{screen:?}");
+    assert_eq!(
+        app.status.as_ref().map(|s| s.title.as_str()),
+        Some("tested key")
+    );
     let call = runner
         .calls_for("cryptsetup")
         .pop()
@@ -1243,11 +1254,9 @@ fn quick_unlock_then_upper_u_opens_the_dialog() {
         crossterm::event::KeyModifiers::NONE,
     ))
     .unwrap();
-    assert!(
-        matches!(app.screen, Screen::Message { .. }),
-        "{:?}",
-        app.screen
-    );
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+    let status = app.status.as_ref().expect("status line");
+    assert!(status.title.starts_with("unlocked '"), "{}", status.title);
     assert!(runner.calls_for("cryptsetup").iter().any(|call| call
         .args
         .first()
@@ -1805,10 +1814,10 @@ fn unlock_submission_runs_immediately_after_key_or_passphrase() {
         .unwrap()
         .value = "secret".into();
     let screen = app.submit_form(form).unwrap().unwrap();
-    let Screen::Message { title, text, .. } = screen else {
-        panic!("expected unlock message: {screen:?}");
-    };
-    assert_eq!(title, "unlock ok");
+    assert!(matches!(screen, Screen::Back), "{screen:?}");
+    let status = app.status.as_ref().expect("status line");
+    assert_eq!(status.title, "unlocked volume");
+    let text = status.details.as_deref().expect("details");
     assert!(text.contains("cryptsetup"), "{text}");
     assert!(!text.contains("Press Enter to unlock"), "{text}");
     assert!(
@@ -1847,7 +1856,8 @@ fn keyfile_unlock_submission_runs_immediately_without_another_confirmation() {
         .unwrap()
         .value = "/tmp/unlock.key".into();
     let screen = app.submit_form(form).unwrap().unwrap();
-    assert!(matches!(screen, Screen::Message { .. }), "{screen:?}");
+    assert!(matches!(screen, Screen::Back), "{screen:?}");
+    assert!(app.status.is_some(), "unlock result was not reported");
     let calls = runner.calls_for("cryptsetup");
     let open = calls
         .iter()
@@ -2157,29 +2167,172 @@ fn crypttab_saved_changes_do_not_trigger_discard_prompt() {
     app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE))
         .unwrap();
     assert!(
-        matches!(app.screen, Screen::Message { .. }),
+        matches!(app.screen, Screen::Crypttab { .. }),
         "{:?}",
         app.screen
     );
+    assert_eq!(
+        app.status.as_ref().map(|status| status.title.as_str()),
+        Some("saved crypttab")
+    );
 
-    // Dismiss the "saved" message; the editor must not report unsaved changes.
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-        .unwrap();
+    // The editor must not report unsaved changes.
     let Screen::Crypttab { dirty, .. } = &app.screen else {
         panic!("expected crypttab editor, got {:?}", app.screen);
     };
     assert!(!*dirty, "saved changes still marked dirty");
 
+    // Leaving a clean editor goes straight back, without the discard prompt.
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+}
+
+#[test]
+fn status_survives_keys_inside_the_grace_window_and_clears_after() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.set_status(StatusKind::Success, "unlocked 'data'", None);
+
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
     assert!(
-        !matches!(
-            app.screen,
-            Screen::Confirm { ref title, .. } if title == "Discard changes?"
-        ),
-        "discard prompt shown after saving: {:?}",
+        app.status.is_some(),
+        "a key inside the grace window cleared the status"
+    );
+
+    app.status.as_mut().unwrap().shown_at = std::time::Instant::now() - STATUS_MIN_DISPLAY;
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        app.status.is_none(),
+        "a key after the grace window kept the status"
+    );
+}
+
+#[test]
+fn details_key_reopens_the_full_output_and_keeps_the_status() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.set_status(
+        StatusKind::Success,
+        "unlocked 'data'",
+        Some("$ cryptsetup luksOpen data\n\nCommand successful.".into()),
+    );
+    app.status.as_mut().unwrap().shown_at = std::time::Instant::now() - STATUS_MIN_DISPLAY;
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('M'), KeyModifiers::SHIFT))
+        .unwrap();
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected details message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "unlocked 'data'");
+    assert!(text.contains("Command successful."), "{text}");
+    assert!(app.status.is_some(), "M cleared the status");
+}
+
+#[test]
+fn help_never_clears_the_status() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.set_status(StatusKind::Success, "unlocked 'data'", None);
+    app.status.as_mut().unwrap().shown_at = std::time::Instant::now() - STATUS_MIN_DISPLAY;
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE))
+        .unwrap();
+
+    assert!(
+        matches!(app.screen, Screen::Help { .. }),
+        "{:?}",
         app.screen
     );
+    assert!(app.status.is_some(), "help cleared the status");
+}
+
+#[test]
+fn next_success_replaces_and_restamps_the_status() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.set_status(StatusKind::Success, "unlocked 'data'", None);
+    app.status.as_mut().unwrap().shown_at = std::time::Instant::now() - STATUS_MIN_DISPLAY;
+    let previous = app.status.as_ref().unwrap().shown_at;
+
+    app.set_status(StatusKind::Success, "locked 'data'", None);
+
+    let status = app.status.as_ref().expect("status");
+    assert_eq!(status.title, "locked 'data'");
+    assert!(status.shown_at > previous, "status was not re-stamped");
+}
+
+#[test]
+fn failure_modal_clears_the_status_immediately() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| {
+        crate::backend::CommandOutput::fail(1, "boom")
+    });
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.set_status(StatusKind::Success, "unlocked 'data'", None);
+    app.screen = Screen::Confirm {
+        title: "Unlock".into(),
+        text: String::new(),
+        typed: String::new(),
+        action: ConfirmAction::RunPlan {
+            title: "unlock".into(),
+            plan: crate::actions::CommandPlan::new("cryptsetup", vec!["open".into()]),
+            token: None,
+            secrets: Vec::new(),
+        },
+    };
+
+    // Inside the grace window, so only the modal transition can clear it.
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+
+    assert!(
+        matches!(app.screen, Screen::Message { .. }),
+        "{:?}",
+        app.screen
+    );
+    assert!(app.status.is_none(), "failure modal kept the status");
+}
+
+#[test]
+fn destructive_success_stays_modal_without_a_status() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.set_status(StatusKind::Success, "unlocked 'data'", None);
+    app.screen = Screen::Confirm {
+        title: "Wipe keys".into(),
+        text: "This erases ALL key slots.".into(),
+        typed: "WIPE".into(),
+        action: ConfirmAction::Wipe {
+            device: "/dev/sda1".into(),
+        },
+    };
+
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+
+    assert!(
+        matches!(app.screen, Screen::Message { .. }),
+        "{:?}",
+        app.screen
+    );
+    assert!(app.status.is_none(), "wipe success kept a status line");
 }
 
 fn press(app: &mut App<'_>, code: KeyCode) {

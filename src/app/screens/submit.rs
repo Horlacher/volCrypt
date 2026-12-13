@@ -138,7 +138,7 @@ impl<'a> App<'a> {
         let screen = match new_key {
             KeyInput::File(new_key) => {
                 let steps = actions::add_key_steps(&device, &existing, &new_key, &options);
-                self.run_steps_screen("create key", &steps)
+                self.run_steps_screen("create key", &format!("added key to '{device}'"), &steps)
             }
             KeyInput::Passphrase(new_pass) => {
                 let steps = actions::add_key_steps_with_new_secret(
@@ -147,7 +147,7 @@ impl<'a> App<'a> {
                     new_pass.as_bytes(),
                     &options,
                 );
-                self.run_steps_screen("create key", &steps)
+                self.run_steps_screen("create key", &format!("added key to '{device}'"), &steps)
             }
         };
         drop(existing_secret);
@@ -336,7 +336,12 @@ impl<'a> App<'a> {
         let result = self.run_animated("Backing up header...", move || {
             actions::run_header_backup(runner, &target_device, &output_path)
         })?;
-        self.after_command("backup header", &plan.shell_line(), &result)
+        self.after_command(
+            "backup header",
+            &format!("backed up header to '{}'", output.display()),
+            &plan.shell_line(),
+            &result,
+        )
     }
 
     pub(in crate::app) fn submit_header_restore(
@@ -629,17 +634,17 @@ impl<'a> App<'a> {
     pub(in crate::app) fn after_command(
         &mut self,
         title: &str,
+        done: &str,
         command: &str,
         output: &crate::backend::CommandOutput,
     ) -> Result<Option<Screen>> {
         self.refresh();
-        let text = command_message_text(command, output);
-        let label = if output.success {
-            format!("{title} ok")
-        } else {
-            format!("{title} failed")
-        };
-        Ok(Some(self.message(label, text)))
+        Ok(Some(self.finish_command(
+            done,
+            format!("{title} failed"),
+            command,
+            output,
+        )))
     }
 
     /// Accept the row key, its container and its device path as the typed

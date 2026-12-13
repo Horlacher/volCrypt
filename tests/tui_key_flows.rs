@@ -239,10 +239,19 @@ fn add_key_flow_drops_a_hidden_key_file_when_switching_to_passphrase() {
     assert_eq!(value_after(&calls[1].args, "--key-file"), existing_key);
     assert_eq!(calls[2].args[2], "--key-file=-");
     assert_eq!(calls[2].stdin.as_deref(), Some(b"new-pass".as_slice()));
-    match &app.screen {
-        Screen::Message { title, .. } => assert_eq!(title, "create key"),
-        other => panic!("expected success message, got {other:?}"),
-    }
+    // Success is reported on the status line, not a modal message.
+    assert!(
+        app.status
+            .as_ref()
+            .is_some_and(|status| status.title.starts_with("added key to '")),
+        "{:?}",
+        app.status
+    );
+    assert!(
+        !matches!(app.screen, Screen::Message { .. }),
+        "{:?}",
+        app.screen
+    );
 }
 
 #[test]
