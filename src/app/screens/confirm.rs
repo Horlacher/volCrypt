@@ -52,6 +52,7 @@ impl<'a> App<'a> {
     ) -> Result<Screen> {
         if mapping == "__discard__" {
             if typed.trim() == "discard" {
+                self.crypttab_tab = None;
                 return Ok(Screen::Main);
             }
             return Ok(Screen::Message {
@@ -225,15 +226,21 @@ impl<'a> App<'a> {
         if let Some(original) = &original {
             doc.remove(original);
         }
+        let entry_name = name.clone();
         doc.upsert(crate::model::CrypttabEntry {
             name,
             device,
             keyfile: keyfile.to_string_lossy().into_owned(),
             options,
         });
+        let selected = doc
+            .entries()
+            .iter()
+            .position(|entry| entry.name == entry_name)
+            .unwrap_or(0);
         Ok(Screen::Crypttab {
             doc,
-            selected: 0,
+            selected,
             dirty: true,
         })
     }
@@ -308,6 +315,9 @@ impl<'a> App<'a> {
             .next()
             .unwrap_or("volume")
             .to_string();
+        // The formatted device is gone from the partition list; returning
+        // to the Format tab must rescan instead of restoring this state.
+        self.format_tab = None;
         Ok(Screen::Form(Form::new(
             "Write crypttab entry?",
             FormPurpose::CrypttabEntry { original: None },

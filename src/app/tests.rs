@@ -2181,3 +2181,212 @@ fn crypttab_saved_changes_do_not_trigger_discard_prompt() {
         app.screen
     );
 }
+
+fn press(app: &mut App<'_>, code: KeyCode) {
+    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+        .unwrap();
+}
+
+fn tab_test_context<'a>(
+    runner: &'a MockRunner,
+    fs: &'a FakeFs,
+    dir: &tempfile::TempDir,
+) -> Context<'a> {
+    let crypttab_path = dir.path().join("crypttab");
+    std::fs::write(
+        &crypttab_path,
+        "data /dev/sda1 - luks\ndelete-me /dev/sdb1 - luks\n",
+    )
+    .unwrap();
+    runner.on_ok("lsblk", "");
+    Context::new(runner, fs).with_crypttab(crypttab_path)
+}
+
+#[test]
+fn tab_keys_cycle_tabs_and_letter_keys_jump_directly() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = tab_test_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    assert_eq!(app.current_tab(), Some(Tab::Volumes));
+
+    press(&mut app, KeyCode::Tab);
+    assert!(
+        matches!(app.screen, Screen::Crypttab { .. }),
+        "{:?}",
+        app.screen
+    );
+    assert!(app.back_stack.is_empty(), "tab switch pushed a parent");
+
+    press(&mut app, KeyCode::Char('f'));
+    assert!(matches!(app.screen, Screen::Format(_)), "{:?}", app.screen);
+
+    press(&mut app, KeyCode::Tab);
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+
+    press(&mut app, KeyCode::BackTab);
+    assert!(matches!(app.screen, Screen::Format(_)), "{:?}", app.screen);
+
+    press(&mut app, KeyCode::Char('v'));
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+    assert!(app.back_stack.is_empty());
+}
+
+#[test]
+fn switching_tabs_preserves_unsaved_crypttab_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = tab_test_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let crypttab_path = ctx.crypttab_path.clone();
+    app.screen = Screen::Crypttab {
+        doc: CrypttabDocument::read(&crypttab_path).unwrap(),
+        selected: 0,
+        dirty: false,
+    };
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('d'));
+    let Screen::Crypttab {
+        doc,
+        selected,
+        dirty,
+    } = &app.screen
+    else {
+        panic!("expected crypttab editor, got {:?}", app.screen);
+    };
+    assert!(*dirty);
+    assert_eq!(doc.entries().len(), 1);
+    assert_eq!(*selected, 0);
+
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('v'));
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+    assert!(app.crypttab_dirty(), "parked edits were lost");
+
+    press(&mut app, KeyCode::Char('c'));
+    let Screen::Crypttab {
+        doc,
+        selected,
+        dirty,
+    } = &app.screen
+    else {
+        panic!("expected crypttab editor, got {:?}", app.screen);
+    };
+    assert!(*dirty, "restored edits lost their dirty flag");
+    assert_eq!(doc.entries().len(), 1);
+    assert_eq!(doc.entries()[0].name, "data");
+    assert_eq!(*selected, 0);
+}
+
+#[test]
+fn switching_tabs_preserves_format_selection() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Format(FormatState {
+        partitions: vec!["/dev/sda1".into(), "/dev/sdb1".into()],
+        selected: 1,
+        version: LuksVersion::Luks1,
+        options: FormatOptions::defaults("/dev/sdb1", LuksVersion::Luks1),
+        recommendation: None,
+        benchmark: None,
+        warning: None,
+        error: None,
+    });
+
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+
+    press(&mut app, KeyCode::Char('f'));
+    let Screen::Format(state) = &app.screen else {
+        panic!("expected format wizard, got {:?}", app.screen);
+    };
+    assert_eq!(state.selected, 1);
+    assert_eq!(state.version, LuksVersion::Luks1);
+    assert_eq!(
+        state.partitions.len(),
+        2,
+        "format tab rescanned instead of restoring parked state"
+    );
+}
+
+#[test]
+fn dirty_crypttab_esc_prompts_but_tab_switch_parks_instead() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = tab_test_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let crypttab_path = ctx.crypttab_path.clone();
+    app.screen = Screen::Crypttab {
+        doc: CrypttabDocument::read(&crypttab_path).unwrap(),
+        selected: 0,
+        dirty: true,
+    };
+
+    press(&mut app, KeyCode::Esc);
+    assert!(
+        matches!(app.screen, Screen::Confirm { ref title, .. } if title == "Discard changes?"),
+        "dirty Esc did not prompt: {:?}",
+        app.screen
+    );
+
+    press(&mut app, KeyCode::Esc);
+    assert!(
+        matches!(app.screen, Screen::Crypttab { dirty: true, .. }),
+        "cancel did not return to the dirty editor: {:?}",
+        app.screen
+    );
+
+    press(&mut app, KeyCode::Tab);
+    assert!(
+        matches!(app.screen, Screen::Format(_)),
+        "tab switch prompted instead of parking: {:?}",
+        app.screen
+    );
+    assert!(app.crypttab_dirty(), "parked edits were lost");
+}
+
+#[test]
+fn quitting_with_parked_dirty_crypttab_asks_to_discard() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = tab_test_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let crypttab_path = ctx.crypttab_path.clone();
+    app.screen = Screen::Crypttab {
+        doc: CrypttabDocument::read(&crypttab_path).unwrap(),
+        selected: 0,
+        dirty: true,
+    };
+
+    press(&mut app, KeyCode::Char('v'));
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+
+    let flow = app
+        .handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(flow, Flow::Continue, "quit ignored parked dirty edits");
+    assert!(
+        matches!(app.screen, Screen::Confirm { ref title, .. } if title == "Discard changes?"),
+        "expected discard confirmation, got {:?}",
+        app.screen
+    );
+
+    for ch in "discard".chars() {
+        press(&mut app, KeyCode::Char(ch));
+    }
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+    assert!(app.crypttab_tab.is_none(), "discarded edits stayed parked");
+
+    let flow = app
+        .handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(flow, Flow::Quit);
+}

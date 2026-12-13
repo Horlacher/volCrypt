@@ -560,15 +560,21 @@ impl<'a> App<'a> {
         if let Some(original) = &original {
             doc.remove(original);
         }
+        let entry_name = name.clone();
         doc.upsert(crate::model::CrypttabEntry {
             name,
             device,
             keyfile: keyfile_raw,
             options,
         });
+        let selected = doc
+            .entries()
+            .iter()
+            .position(|entry| entry.name == entry_name)
+            .unwrap_or(0);
         Ok(Some(Screen::Crypttab {
             doc,
-            selected: 0,
+            selected,
             dirty: true,
         }))
     }
@@ -582,6 +588,8 @@ impl<'a> App<'a> {
             return Ok(Some(form_error(form, "crypttab path must not be empty")));
         }
         self.ctx.crypttab_path = PathBuf::from(path);
+        // A parked editor document belongs to the previous path.
+        self.crypttab_tab = None;
         self.refresh();
         Ok(Some(Screen::Back))
     }
@@ -654,6 +662,12 @@ impl<'a> App<'a> {
     pub(in crate::app) fn crypttab_doc_for_edit(&self) -> Result<CrypttabDocument> {
         if let Some(doc) = self.current_crypttab_doc() {
             return Ok(doc);
+        }
+        // A document parked in the Crypttab tab (possibly unsaved) wins
+        // over the file on disk, or a per-volume entry form would silently
+        // drop the parked edits.
+        if let Some(state) = &self.crypttab_tab {
+            return Ok(state.doc.clone());
         }
         match CrypttabDocument::read(&self.ctx.crypttab_path) {
             Ok(doc) => Ok(doc),

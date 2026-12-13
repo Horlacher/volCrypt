@@ -8,10 +8,11 @@ pub mod table;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::{Clear, Widget};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Clear, Paragraph, Widget};
 use ratatui::Frame;
 
-use crate::app::{is_modal, App, Screen};
+use crate::app::{is_modal, App, Screen, Tab};
 use table::sanitize_controls;
 
 /// Dim overlay drawn over the base screen behind modal dialogs.
@@ -76,6 +77,100 @@ fn draw_screen(frame: &mut Frame, app: &App, screen: &Screen) {
         | Screen::Message { .. }
         | Screen::Help { .. } => dialogs::render(frame, app, screen),
         Screen::Back => {}
+    }
+}
+
+/// Shared one-line header for the three tab screens.
+///
+/// The active tab is reversed/bold (the same treatment as the active
+/// sort column), the others are dimmed; a dirty crypttab editor adds a
+/// `●` marker to its tab so unsaved changes are visible from anywhere.
+/// Per-tab context (volume count/filter, crypttab path, format device)
+/// follows the tabs, and a switching hint sits at the right edge when
+/// the width allows. Narrow terminals drop the hint, then the context;
+/// the tabs themselves stay.
+pub fn render_tab_header(frame: &mut Frame, app: &App, area: Rect, active: Tab) {
+    use ratatui::layout::{Alignment, Constraint, Layout};
+
+    let crypttab_dirty = app.crypttab_dirty();
+    let mut spans: Vec<Span> = vec![Span::styled(
+        " volCrypt ",
+        Style::default().add_modifier(Modifier::BOLD),
+    )];
+    for tab in [Tab::Volumes, Tab::Crypttab, Tab::Format] {
+        let text = if tab == Tab::Crypttab && crypttab_dirty {
+            format!(" {} ● ", tab.label())
+        } else {
+            format!(" {} ", tab.label())
+        };
+        let style = if tab == active {
+            Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            colored(app, Color::DarkGray)
+        };
+        spans.push(Span::styled(text, style));
+        spans.push(Span::raw(" "));
+    }
+    let tabs_line = Line::from(spans.clone());
+    let context = tab_header_context(app, active);
+    let mut context_spans = spans;
+    if !context.is_empty() {
+        context_spans.push(Span::styled(
+            "  ".to_string(),
+            colored(app, Color::DarkGray),
+        ));
+        context_spans.push(Span::raw(context.clone()));
+    }
+    let context_line = Line::from(context_spans);
+    let hint = "Tab switch tab ";
+    let hint_width = hint.chars().count() as u16;
+    if area.width >= context_line.width() as u16 + hint_width {
+        let chunks =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(hint_width)]).split(area);
+        frame.render_widget(Paragraph::new(context_line), chunks[0]);
+        frame.render_widget(
+            Paragraph::new(hint)
+                .style(colored(app, Color::DarkGray))
+                .alignment(Alignment::Right),
+            chunks[1],
+        );
+    } else if area.width >= context_line.width() as u16 {
+        frame.render_widget(Paragraph::new(context_line), area);
+    } else {
+        frame.render_widget(Paragraph::new(tabs_line), area);
+    }
+}
+
+/// Context text shown after the tabs in [`render_tab_header`].
+fn tab_header_context(app: &App, active: Tab) -> String {
+    match active {
+        Tab::Volumes => {
+            let filter = app
+                .filter_input
+                .as_deref()
+                .map(|input| input.to_string())
+                .or_else(|| (!app.filter.is_empty()).then(|| app.filter.clone()))
+                .unwrap_or_default();
+            let count = app.devices.len();
+            let mut text = format!("{} volume{}", count, if count == 1 { "" } else { "s" });
+            if !filter.is_empty() {
+                text.push_str(&format!(" · /{}", sanitize_controls(&filter)));
+            }
+            text
+        }
+        Tab::Crypttab => sanitize_controls(&app.ctx.crypttab_path.display().to_string()),
+        Tab::Format => match &app.screen {
+            Screen::Format(state) if !state.options.device.is_empty() => {
+                sanitize_controls(&state.options.device)
+            }
+            Screen::Format(_) => "no partitions".to_string(),
+            _ => match &app.format_tab {
+                Some(state) if !state.options.device.is_empty() => {
+                    sanitize_controls(&state.options.device)
+                }
+                _ => String::new(),
+            },
+        },
     }
 }
 
