@@ -254,6 +254,17 @@ pub const SOURCE_KEY_FILE: &str = "key file";
 pub const CREATE_KEYFILE_LABEL: &str = "create keyfile";
 pub const CREATE_KEYFILE_NO: &str = "no";
 pub const CREATE_KEYFILE_YES: &str = "yes";
+pub const ADVANCED_OPTIONS_LABEL: &str = "advanced options";
+pub const ADVANCED_OPTIONS_YES: &str = "yes";
+pub const ADVANCED_PBKDF_LABEL: &str = "advanced: PBKDF";
+pub const ADVANCED_TIME_LABEL: &str = "advanced: time cost (ms)";
+pub const ADVANCED_MEMORY_LABEL: &str = "advanced: memory (KiB)";
+pub const ADVANCED_THREADS_LABEL: &str = "advanced: parallel threads";
+pub const ADVANCED_ITERATIONS_LABEL: &str = "advanced: PBKDF2 iterations";
+pub const PBKDF_DEFAULT: &str = "default";
+pub const PBKDF_ARGON2ID: &str = "argon2id";
+pub const PBKDF_ARGON2I: &str = "argon2i";
+pub const PBKDF_PBKDF2: &str = "pbkdf2";
 pub const VOLUME_KEYS_DIR: &str = "/etc/volume-keys";
 pub const CRYPTTAB_COMMON_OPTIONS_NOTE: &str = "\
 Commonly used options (comma-separated; not exhaustive):
@@ -481,6 +492,59 @@ pub fn sync_key_form(form: &mut Form) {
             );
             let slot = preserved_value(&old, "slot (empty = next)").unwrap_or_default();
             fields.push(FormField::text("slot (empty = next)", slot));
+
+            let advanced = old
+                .iter()
+                .find(|field| field.label == ADVANCED_OPTIONS_LABEL)
+                .is_some_and(|field| field.value == ADVANCED_OPTIONS_YES);
+            fields.push(FormField::choice(
+                ADVANCED_OPTIONS_LABEL,
+                vec![CREATE_KEYFILE_NO.into(), ADVANCED_OPTIONS_YES.into()],
+                0,
+            ));
+            if advanced {
+                let pbkdf = old
+                    .iter()
+                    .find(|field| field.label == ADVANCED_PBKDF_LABEL)
+                    .map(|field| field.value.as_str())
+                    .unwrap_or(PBKDF_DEFAULT);
+                fields.push(FormField::choice(
+                    ADVANCED_PBKDF_LABEL,
+                    vec![
+                        PBKDF_DEFAULT.into(),
+                        PBKDF_ARGON2ID.into(),
+                        PBKDF_ARGON2I.into(),
+                        PBKDF_PBKDF2.into(),
+                    ],
+                    0,
+                ));
+                match pbkdf {
+                    PBKDF_DEFAULT => {
+                        fields.push(
+                            FormField::text(ADVANCED_TIME_LABEL, "")
+                                .with_placeholder("cryptsetup default"),
+                        );
+                    }
+                    PBKDF_ARGON2ID | PBKDF_ARGON2I => {
+                        for label in [
+                            ADVANCED_TIME_LABEL,
+                            ADVANCED_MEMORY_LABEL,
+                            ADVANCED_THREADS_LABEL,
+                        ] {
+                            fields.push(
+                                FormField::text(label, "").with_placeholder("cryptsetup default"),
+                            );
+                        }
+                    }
+                    PBKDF_PBKDF2 => {
+                        fields.push(
+                            FormField::text(ADVANCED_ITERATIONS_LABEL, "")
+                                .with_placeholder("cryptsetup default"),
+                        );
+                    }
+                    _ => {}
+                }
+            }
         }
         FormPurpose::RemoveKey { .. } => {
             let source = old

@@ -63,11 +63,63 @@ impl<'a> App<'a> {
     ) -> Result<Option<Screen>> {
         let existing_source = form.value_by_label("existing source");
         let new_source = form.value_by_label("new source");
-        let slot = form
-            .value_by_label("slot (empty = next)")
-            .trim()
-            .parse()
-            .ok();
+        let slot_raw = form.value_by_label("slot (empty = next)").trim();
+        let slot = if slot_raw.is_empty() {
+            None
+        } else {
+            match slot_raw.parse::<u32>() {
+                Ok(slot) => Some(slot),
+                Err(_) => {
+                    return Ok(Some(form_error(
+                        form,
+                        "slot must be a number (or empty for the next free slot)",
+                    )))
+                }
+            }
+        };
+        let pbkdf = if form.value_by_label(ADVANCED_OPTIONS_LABEL) == ADVANCED_OPTIONS_YES {
+            match form.value_by_label(ADVANCED_PBKDF_LABEL) {
+                PBKDF_ARGON2ID => match argon2_options(&form) {
+                    Ok((iter_time_ms, memory_kib, threads)) => actions::KeySlotPbkdf::Argon2id {
+                        iter_time_ms,
+                        memory_kib,
+                        threads,
+                    },
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
+                },
+                PBKDF_ARGON2I => match argon2_options(&form) {
+                    Ok((iter_time_ms, memory_kib, threads)) => actions::KeySlotPbkdf::Argon2i {
+                        iter_time_ms,
+                        memory_kib,
+                        threads,
+                    },
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
+                },
+                PBKDF_PBKDF2 => match optional_number(&form, ADVANCED_ITERATIONS_LABEL) {
+                    Ok(iterations) => actions::KeySlotPbkdf::Pbkdf2 { iterations },
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
+                },
+                PBKDF_DEFAULT => match optional_number(&form, ADVANCED_TIME_LABEL) {
+                    Ok(iter_time_ms) => actions::KeySlotPbkdf::Default { iter_time_ms },
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
+                },
+                _ => actions::KeySlotPbkdf::Default { iter_time_ms: None },
+            }
+        } else {
+            actions::KeySlotPbkdf::Default { iter_time_ms: None }
+        };
+        let argon2 = matches!(
+            pbkdf,
+            actions::KeySlotPbkdf::Argon2id { .. } | actions::KeySlotPbkdf::Argon2i { .. }
+        );
+        if argon2
+            && self
+                .find_device_row(&device)
+                .and_then(|row| row.header.header())
+                .is_some_and(|header| header.version == 1)
+        {
+            return Ok(Some(form_error(form, "argon2 is only supported on LUKS2")));
+        }
 
         let (existing, existing_secret) = match key_input(&form, existing_source, "existing ")
             .and_then(KeyInput::into_key_file)
@@ -82,9 +134,10 @@ impl<'a> App<'a> {
 
         // Keyslots live on the LUKS container device, not on the opened mapper.
         let device = self.resolve_header_device(&device);
+        let options = actions::KeySlotOptions { slot, pbkdf };
         let screen = match new_key {
             KeyInput::File(new_key) => {
-                let steps = actions::add_key_steps(&device, &existing, &new_key, slot);
+                let steps = actions::add_key_steps(&device, &existing, &new_key, &options);
                 self.run_steps_screen("add key", &steps)
             }
             KeyInput::Passphrase(new_pass) => {
@@ -92,7 +145,7 @@ impl<'a> App<'a> {
                     &device,
                     &existing,
                     new_pass.as_bytes(),
-                    slot,
+                    &options,
                 );
                 self.run_steps_screen("add key", &steps)
             }
@@ -651,6 +704,33 @@ fn key_input(form: &Form, source: &str, prefix: &str) -> Result<KeyInput, String
         }
         Ok(KeyInput::Passphrase(passphrase))
     }
+}
+
+/// Parse an optional numeric advanced field: empty is "cryptsetup default".
+fn optional_number(form: &Form, label: &str) -> Result<Option<u64>, String> {
+    let raw = form.value_by_label(label).trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let value = raw
+        .parse::<u64>()
+        .map_err(|_| format!("{label} must be a number"))?;
+    if value == 0 {
+        return Err(format!("{label} must be greater than zero"));
+    }
+    Ok(Some(value))
+}
+
+type Argon2Numbers = (Option<u64>, Option<u64>, Option<u32>);
+
+fn argon2_options(form: &Form) -> Result<Argon2Numbers, String> {
+    let iter_time_ms = optional_number(form, ADVANCED_TIME_LABEL)?;
+    let memory_kib = optional_number(form, ADVANCED_MEMORY_LABEL)?;
+    let threads = optional_number(form, ADVANCED_THREADS_LABEL)?
+        .map(u32::try_from)
+        .transpose()
+        .map_err(|_| format!("{ADVANCED_THREADS_LABEL} is too large"))?;
+    Ok((iter_time_ms, memory_kib, threads))
 }
 
 /// Read the new key of an add/change form and validate a new passphrase.

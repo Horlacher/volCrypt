@@ -377,7 +377,11 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             key_slot,
         } => {
             let device = actions::resolve_target_device(ctx, device)?;
-            let steps = actions::add_key_steps(&device, existing_key_file, new_key_file, *key_slot);
+            let options = actions::KeySlotOptions {
+                slot: *key_slot,
+                ..Default::default()
+            };
+            let steps = actions::add_key_steps(&device, existing_key_file, new_key_file, &options);
             execute::execute_steps_or_preview(ctx.runner, &steps, cli.dry_run, cli.json)?;
             if !cli.dry_run && !cli.json {
                 println!(

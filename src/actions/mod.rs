@@ -340,11 +340,15 @@ mod tests {
 
     #[test]
     fn add_key_workflow_verifies_then_adds_then_verifies() {
+        let options = KeySlotOptions {
+            slot: Some(2),
+            ..Default::default()
+        };
         let steps = add_key_steps(
             "/dev/sda1",
             Path::new("/old.key"),
             Path::new("/new.key"),
-            Some(2),
+            &options,
         );
         assert_eq!(steps.len(), 3);
         assert_eq!(steps[0].plan.args[0], "open");
@@ -359,8 +363,12 @@ mod tests {
 
     #[test]
     fn add_key_with_new_secret_uses_positional_stdin_and_verifies_new_key() {
+        let options = KeySlotOptions {
+            slot: Some(2),
+            ..Default::default()
+        };
         let steps =
-            add_key_steps_with_new_secret("/dev/sda1", Path::new("/old.key"), b"hunter2", Some(2));
+            add_key_steps_with_new_secret("/dev/sda1", Path::new("/old.key"), b"hunter2", &options);
         assert_eq!(steps.len(), 3);
         assert_eq!(steps[0].plan.args[3], "/old.key");
         assert_eq!(steps[0].plan.stdin, None);
@@ -372,6 +380,130 @@ mod tests {
         assert_eq!(steps[2].plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
         assert!(!steps[1].plan.shell_line().contains("hunter2"));
         assert!(!steps[2].plan.shell_line().contains("hunter2"));
+    }
+
+    #[test]
+    fn add_key_default_options_leave_argv_unchanged() {
+        let plan = add_key_plan(
+            "/dev/sda1",
+            Path::new("/old.key"),
+            Path::new("/new.key"),
+            &KeySlotOptions::default(),
+        );
+        assert_eq!(
+            plan.args,
+            [
+                "luksAddKey",
+                "/dev/sda1",
+                "/new.key",
+                "--key-file",
+                "/old.key",
+            ]
+        );
+    }
+
+    #[test]
+    fn add_key_default_pbkdf_with_time_cost_sets_iter_time_only() {
+        let options = KeySlotOptions {
+            slot: None,
+            pbkdf: KeySlotPbkdf::Default {
+                iter_time_ms: Some(3000),
+            },
+        };
+        let plan = add_key_plan(
+            "/dev/sda1",
+            Path::new("/old.key"),
+            Path::new("/new.key"),
+            &options,
+        );
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "--iter-time" && pair[1] == "3000"));
+        assert!(!plan.args.contains(&"--pbkdf".to_string()));
+    }
+
+    #[test]
+    fn add_key_argon2id_options_are_ordered_before_the_device_terminator() {
+        let options = KeySlotOptions {
+            slot: Some(3),
+            pbkdf: KeySlotPbkdf::Argon2id {
+                iter_time_ms: Some(1500),
+                memory_kib: Some(65536),
+                threads: Some(4),
+            },
+        };
+        let plan = add_key_plan(
+            "-disk.img",
+            Path::new("/old.key"),
+            Path::new("/new.key"),
+            &options,
+        );
+        assert_eq!(
+            plan.args,
+            [
+                "luksAddKey",
+                "--key-file",
+                "/old.key",
+                "--key-slot",
+                "3",
+                "--pbkdf",
+                "argon2id",
+                "--iter-time",
+                "1500",
+                "--pbkdf-memory",
+                "65536",
+                "--pbkdf-parallel",
+                "4",
+                "--",
+                "-disk.img",
+                "/new.key",
+            ]
+        );
+    }
+
+    #[test]
+    fn add_key_pbkdf2_iterations_use_the_force_flag() {
+        let options = KeySlotOptions {
+            slot: None,
+            pbkdf: KeySlotPbkdf::Pbkdf2 {
+                iterations: Some(250_000),
+            },
+        };
+        let plan = add_key_plan(
+            "/dev/sda1",
+            Path::new("/old.key"),
+            Path::new("/new.key"),
+            &options,
+        );
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "--pbkdf" && pair[1] == "pbkdf2"));
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "--pbkdf-force-iterations" && pair[1] == "250000"));
+    }
+
+    #[test]
+    fn add_key_stdin_options_keep_the_dash_positional_and_existing_key_file() {
+        let options = KeySlotOptions {
+            slot: Some(1),
+            pbkdf: KeySlotPbkdf::Argon2i {
+                iter_time_ms: None,
+                memory_kib: Some(1024),
+                threads: None,
+            },
+        };
+        let plan =
+            add_key_plan_with_new_secret("/dev/sda1", Path::new("/old.key"), b"new", &options);
+        assert_eq!(plan.args[2], "-");
+        assert_eq!(plan.args[3], "--key-file");
+        assert_eq!(plan.args[4], "/old.key");
+        assert!(plan.args.contains(&"--pbkdf-memory".to_string()));
+        assert!(!plan.args.contains(&"--iter-time".to_string()));
+        assert_eq!(plan.stdin.as_deref(), Some(b"new".as_slice()));
     }
 
     #[test]

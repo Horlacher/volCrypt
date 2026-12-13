@@ -178,7 +178,12 @@ impl<'a> App<'a> {
             ));
         }
 
-        let steps = actions::add_key_steps(&keyslot_device, &existing_key, &keyfile, None);
+        let steps = actions::add_key_steps(
+            &keyslot_device,
+            &existing_key,
+            &keyfile,
+            &actions::KeySlotOptions::default(),
+        );
         for step in steps {
             let output = self.run_plan("Creating keyfile + key slot...", &step.plan);
             if !output.success {
