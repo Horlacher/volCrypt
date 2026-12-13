@@ -2130,3 +2130,66 @@ fn footer_and_header_keys_are_bold_glyphs() {
         );
     }
 }
+
+#[test]
+fn help_keys_are_bold_but_keep_their_colors() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+
+    // Normal keys stay yellow, descriptions stay plain: bold is the part
+    // borrowed from the footers, the color coding is help-specific.
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Help {
+        scroll: 0,
+        view: HelpView::Volumes,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let key = find_cell(&terminal, "⏎").expect("help Enter glyph");
+    assert_eq!(key.fg, Color::Yellow);
+    assert!(
+        key.modifier.contains(Modifier::BOLD),
+        "help key is not bold like a footer key"
+    );
+    let description = label_cell(&terminal, "actions").expect("help description");
+    assert_eq!(description.fg, Color::Reset);
+    assert!(
+        !description.modifier.contains(Modifier::BOLD),
+        "help description is bold like its key"
+    );
+
+    // Destructive entries stay red, key and description alike.
+    app.screen = Screen::Help {
+        scroll: 0,
+        view: HelpView::Format,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let key = find_cell(&terminal, "⏎").expect("destructive help Enter glyph");
+    assert_eq!(key.fg, Color::Red);
+    assert!(key.modifier.contains(Modifier::BOLD));
+
+    // With color off, bold is the only thing separating key from
+    // description, in help just as in the footers.
+    app.settings.color = false;
+    app.screen = Screen::Help {
+        scroll: 0,
+        view: HelpView::Volumes,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let key = find_cell(&terminal, "⏎").expect("help Enter glyph without color");
+    assert_eq!(key.fg, Color::Reset);
+    assert!(
+        key.modifier.contains(Modifier::BOLD),
+        "help key loses its emphasis with color off"
+    );
+}

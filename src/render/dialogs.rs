@@ -854,9 +854,9 @@ fn render_help(frame: &mut Frame, app: &App, scroll: u16, view: HelpView) {
         for &(key, desc) in entries {
             let destructive = desc.contains("(destructive)");
             let key_style = if destructive {
-                colored(app, Color::Red)
+                colored(app, Color::Red).add_modifier(Modifier::BOLD)
             } else {
-                colored(app, Color::Yellow)
+                colored(app, Color::Yellow).add_modifier(Modifier::BOLD)
             };
             let desc_style = if destructive {
                 colored(app, Color::Red)

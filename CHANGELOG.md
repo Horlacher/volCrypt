@@ -31,7 +31,9 @@ All notable changes to volCrypt are documented here. The format is based on
 - Footer and header key hints bold the key itself and keep its description
   dim, and use the `⏎` / `⇥` glyphs instead of the words `Enter` / `Tab`,
   so the key to press stands out from the action it triggers. The help
-  page's key column uses the same glyphs (`⇥ / ⇧⇥` for Tab / Shift+Tab).
+  page's key column uses the same glyphs (`⇥ / ⇧⇥` for Tab / Shift+Tab)
+  and bold keys, while keeping its yellow/red key colors and plain
+  descriptions readable.
 
 ## [0.2.0] - 2026-12-13
 
