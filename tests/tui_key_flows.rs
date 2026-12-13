@@ -214,7 +214,7 @@ fn add_key_flow_drops_a_hidden_key_file_when_switching_to_passphrase() {
     let mut app = App::new(&ctx);
     app.screen = keys_screen();
 
-    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('c'));
     tab(&mut app);
     type_text(&mut app, "/tmp/stale-existing.key");
     backtab(&mut app);
@@ -240,7 +240,7 @@ fn add_key_flow_drops_a_hidden_key_file_when_switching_to_passphrase() {
     assert_eq!(calls[2].args[2], "--key-file=-");
     assert_eq!(calls[2].stdin.as_deref(), Some(b"new-pass".as_slice()));
     match &app.screen {
-        Screen::Message { title, .. } => assert_eq!(title, "add key"),
+        Screen::Message { title, .. } => assert_eq!(title, "create key"),
         other => panic!("expected success message, got {other:?}"),
     }
 }
@@ -255,7 +255,7 @@ fn add_key_flow_drops_a_hidden_passphrase_when_switching_to_key_file() {
     let mut app = App::new(&ctx);
     app.screen = keys_screen();
 
-    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('c'));
     choose_next(&mut app);
     tab(&mut app);
     type_text(&mut app, "stale-pass");
@@ -523,7 +523,7 @@ fn add_key_advanced_toggle_shows_and_hides_pbkdf_fields() {
     let mut app = App::new(&ctx);
     app.screen = keys_screen();
 
-    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('c'));
     assert!(!form_labels(&app).contains(&"advanced: PBKDF".into()));
 
     enable_advanced_options(&mut app);
@@ -555,7 +555,7 @@ fn add_key_hidden_advanced_values_do_not_leak_into_the_command() {
     let mut app = App::new(&ctx);
     app.screen = keys_screen();
 
-    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('c'));
     fill_add_key_required(&mut app);
     enable_advanced_options(&mut app);
     choose_argon2id(&mut app);
@@ -598,7 +598,7 @@ fn add_key_passes_visible_advanced_options_to_cryptsetup() {
     let mut app = App::new(&ctx);
     app.screen = keys_screen();
 
-    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('c'));
     fill_add_key_required(&mut app);
     enable_advanced_options(&mut app);
     choose_argon2id(&mut app);
@@ -629,7 +629,7 @@ fn add_key_passes_time_cost_with_the_default_pbkdf() {
     let mut app = App::new(&ctx);
     app.screen = keys_screen();
 
-    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('c'));
     fill_add_key_required(&mut app);
     enable_advanced_options(&mut app);
     set_field(&mut app, "advanced: time cost (ms)", "3000");
@@ -655,7 +655,7 @@ fn add_key_rejects_an_invalid_slot_before_running_anything() {
     let mut app = App::new(&ctx);
     app.screen = keys_screen();
 
-    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('c'));
     fill_add_key_required(&mut app);
     set_field(&mut app, "slot (empty = next)", "not-a-slot");
     runner.clear_calls();
@@ -675,7 +675,7 @@ fn add_key_rejects_zero_and_overflow_advanced_numbers() {
     let mut app = App::new(&ctx);
     app.screen = keys_screen();
 
-    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('c'));
     fill_add_key_required(&mut app);
     enable_advanced_options(&mut app);
     choose_argon2id(&mut app);
@@ -716,7 +716,7 @@ fn add_key_rejects_argon2_for_a_luks1_header() {
     app.devices = vec![luks1];
     app.screen = keys_screen();
 
-    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('c'));
     fill_add_key_required(&mut app);
     enable_advanced_options(&mut app);
     choose_argon2id(&mut app);
@@ -759,7 +759,7 @@ fn keys_screen_refreshes_and_clamps_when_popped() {
         backup_exists: true,
     }];
     app.screen = Screen::Message {
-        title: "add key".into(),
+        title: "create key".into(),
         text: "ok".into(),
     };
 

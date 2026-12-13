@@ -642,7 +642,7 @@ fn render_keys(
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(Span::styled(
-                " a add · e edit · t test · b backup header · Esc back",
+                " c create · e edit · t test · b backup header · Esc back",
                 colored(app, Color::DarkGray),
             )),
             Line::from(vec![

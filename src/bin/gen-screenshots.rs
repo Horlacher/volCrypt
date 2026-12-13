@@ -920,7 +920,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
 
     // 12. Add-key dialog with mixed sources selected.
     let mut form = Form {
-        title: "Add key".into(),
+        title: "Create key".into(),
         fields: Vec::new(),
         focus: 0,
         purpose: FormPurpose::AddKey {

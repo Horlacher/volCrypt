@@ -61,11 +61,11 @@ be typed.
 
 The result message reports the outcome once the command ran.
 
-## Add key
+## Create key
 
 ![Add key dialog](media/add-key-dialog.svg)
 
-`a` adds a slot. The existing and the new key can each come from a passphrase or a key
+`c` creates a slot. The existing and the new key can each come from a passphrase or a key
 file, so a new key file can be written while authorizing with the old passphrase.
 
 ## File picker

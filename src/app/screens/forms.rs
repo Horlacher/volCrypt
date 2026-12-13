@@ -32,7 +32,7 @@ impl<'a> App<'a> {
 
     pub(in crate::app) fn add_key_form(&self, device: String) -> Screen {
         let mut form = Form::new(
-            format!("Add key to {device}"),
+            format!("Create key on {device}"),
             FormPurpose::AddKey { device },
             Vec::new(),
         );
@@ -187,7 +187,7 @@ impl<'a> App<'a> {
         Screen::Form(Form::new(
             match &existing {
                 Some(entry) => format!("Edit {}", entry.name),
-                None => "Add crypttab entry".into(),
+                None => "Create crypttab entry".into(),
             },
             FormPurpose::CrypttabEntry {
                 original: existing.as_ref().map(|entry| entry.name.clone()),
@@ -270,7 +270,7 @@ impl<'a> App<'a> {
             })
         };
         let title = match label {
-            Some(label) => format!("Add crypttab entry for {label}"),
+            Some(label) => format!("Create crypttab entry for {label}"),
             None => {
                 let identity = device.display_name();
                 let identity = if identity == "-" {
@@ -278,7 +278,7 @@ impl<'a> App<'a> {
                 } else {
                     identity
                 };
-                format!("Add crypttab entry for {identity}")
+                format!("Create crypttab entry for {identity}")
             }
         };
         Ok(Screen::Form(Form::new(

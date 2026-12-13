@@ -266,7 +266,7 @@ impl<'a> App<'a> {
                 *selected = (*selected + 1).min(len.saturating_sub(1));
             }
             KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
-            KeyCode::Char('a') => {
+            KeyCode::Char('c') => {
                 next = Some(self.add_key_form(device.to_string()));
             }
             KeyCode::Char('e') | KeyCode::Enter => {
@@ -291,7 +291,7 @@ impl<'a> App<'a> {
                 if enabled <= 1 {
                     next = Some(Screen::Message {
                         title: "refusing to remove the last key".into(),
-                        text: "This is the only usable key slot. Add another key first.".into(),
+                        text: "This is the only usable key slot. Create another key first.".into(),
                     });
                 } else if let Some(slot) = slot {
                     next = Some(self.remove_key_form(device.to_string(), slot));
@@ -337,7 +337,7 @@ impl<'a> App<'a> {
                 *selected = (*selected + 1).min(len.saturating_sub(1));
             }
             KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
-            KeyCode::Char('a') => {
+            KeyCode::Char('c') => {
                 next = Some(self.crypttab_form_from_doc(doc, None));
             }
             KeyCode::Char('e') | KeyCode::Enter => {
@@ -716,7 +716,7 @@ impl<'a> App<'a> {
         let runner = self.ctx.runner;
         let progress_label = match title {
             "close" => "Locking...".into(),
-            "add key" => "Adding key...".into(),
+            "create key" => "Creating key...".into(),
             _ => format!("{title}..."),
         };
         let result = self.run_animated(progress_label.as_str(), move || {

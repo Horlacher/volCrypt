@@ -640,7 +640,7 @@ fn escape_closes_the_picker_without_touching_the_field() {
 #[test]
 fn key_forms_mark_existing_and_new_key_files_for_browsing() {
     let mut form = Form::new(
-        "Add key",
+        "Create key",
         FormPurpose::AddKey {
             device: "/dev/sda1".into(),
         },
