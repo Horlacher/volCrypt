@@ -1912,3 +1912,71 @@ fn tab_header_highlights_active_tab_and_marks_dirty_crypttab() {
         "active Crypttab tab is not highlighted"
     );
 }
+
+#[test]
+fn crypttab_footer_border_is_white_like_volumes() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+
+    // The row above the volumes footer's key hints is a white (Reset)
+    // border; the crypttab footer's border must match it, not inherit
+    // the hint text's DarkGray.
+    let mut volumes = App::new(&ctx);
+    volumes.devices = vec![sample_device()];
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &volumes))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let hint_row = text
+        .lines()
+        .position(|line| line.contains("↑↓ move"))
+        .expect("volumes footer hints");
+    let border = terminal
+        .backend()
+        .buffer()
+        .cell((0, (hint_row - 2) as u16))
+        .expect("volumes footer border cell");
+    assert_eq!(border.symbol(), "─");
+    assert_eq!(
+        border.fg,
+        Color::Reset,
+        "volumes footer border is not white"
+    );
+
+    let mut crypttab = App::new(&ctx);
+    crypttab.screen = Screen::Crypttab {
+        doc: volcrypt::crypttab::CrypttabDocument::parse("root\tUUID=abc\tnone\tluks\n"),
+        selected: 0,
+        dirty: false,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &crypttab))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let hint_row = text
+        .lines()
+        .position(|line| line.contains("a add · e/Enter"))
+        .expect("crypttab footer hints");
+    let buffer = terminal.backend().buffer();
+    let border = buffer
+        .cell((0, (hint_row - 1) as u16))
+        .expect("crypttab footer border cell");
+    assert_eq!(border.symbol(), "─");
+    assert_eq!(
+        border.fg,
+        Color::Reset,
+        "crypttab footer border is grey, unlike volumes"
+    );
+    let hint = buffer
+        .cell((1, hint_row as u16))
+        .expect("crypttab footer hint cell");
+    assert_eq!(
+        hint.fg,
+        Color::DarkGray,
+        "crypttab footer hint lost its dim styling"
+    );
+}
