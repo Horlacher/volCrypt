@@ -9,7 +9,7 @@ use ratatui::Frame;
 use crate::app::{App, Screen};
 use crate::model::{HeaderProbe, OpenState, Severity, WarningIndicator};
 use crate::render::table::sanitize_controls;
-use crate::render::{centered_area, colored};
+use crate::render::{centered_area, colored, hint_line};
 
 fn field(app: &App, label: &str, value: &str, color: Option<Color>) -> Line<'static> {
     let value_style = color.map(|c| colored(app, c)).unwrap_or_default();
@@ -96,8 +96,7 @@ fn render_inspect(
     frame.render_widget(paragraph, chunks[0]);
 
     frame.render_widget(
-        Paragraph::new(render_inspect_footer(device, report))
-            .style(colored(app, Color::DarkGray))
+        Paragraph::new(render_inspect_footer(app, device, report))
             .block(Block::default().borders(Borders::TOP)),
         chunks[1],
     );
@@ -201,9 +200,10 @@ fn render_inspect_preamble(app: &App, report: &crate::model::InspectReport) -> V
 }
 
 fn render_inspect_footer(
+    app: &App,
     device: &crate::model::Device,
     report: &crate::model::InspectReport,
-) -> String {
+) -> Line<'static> {
     let state_hint = match device.open {
         OpenState::Opened => "l lock",
         _ => "u unlock · U options",
@@ -211,11 +211,14 @@ fn render_inspect_footer(
     let mount_hint = if report.fstab.is_empty() {
         ""
     } else if report.fstab.len() > 1 {
-        " · Tab fstab · m mount"
+        " · ⇥ fstab · m mount"
     } else {
         " · m mount"
     };
-    format!(" Esc back · j/k scroll · PgUp/PgDn · {state_hint}{mount_hint}")
+    hint_line(
+        app,
+        &format!(" Esc back · j/k scroll · PgUp/PgDn · {state_hint}{mount_hint}"),
+    )
 }
 
 fn render_backing(app: &App, backing: &crate::model::LsblkInfo) -> Vec<Line<'static>> {
@@ -639,16 +642,21 @@ fn render_keys(
     .highlight_symbol("▶ ");
     let mut state = TableState::default().with_selected(Some(selected));
     frame.render_stateful_widget(table, chunks[1], &mut state);
+    let destructive_key = colored(app, Color::Red).add_modifier(Modifier::BOLD);
+    let destructive = colored(app, Color::Red);
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from(Span::styled(
+            hint_line(
+                app,
                 " c create · e edit · t test · b backup header · Esc back",
-                colored(app, Color::DarkGray),
-            )),
+            ),
             Line::from(vec![
-                Span::styled(" r remove (destructive)", colored(app, Color::Red)),
+                Span::raw(" "),
+                Span::styled("r", destructive_key),
+                Span::styled(" remove (destructive)", destructive),
                 Span::styled(" · ", colored(app, Color::DarkGray)),
-                Span::styled("w wipe all (destructive)", colored(app, Color::Red)),
+                Span::styled("w", destructive_key),
+                Span::styled(" wipe all (destructive)", destructive),
             ]),
         ]),
         chunks[2],
@@ -704,10 +712,10 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
         }
     }
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        " ↑↓ select · ←/→ change · Enter edit · Esc back",
-        colored(app, Color::DarkGray),
-    )));
+    lines.push(hint_line(
+        app,
+        " ↑↓ select · ←/→ change · ⏎ edit · Esc back",
+    ));
     frame.render_widget(
         Paragraph::new(lines).block(Block::default().title(" Settings ").borders(Borders::ALL)),
         area,

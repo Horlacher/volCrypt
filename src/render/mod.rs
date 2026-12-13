@@ -122,18 +122,13 @@ pub fn render_tab_header(frame: &mut Frame, app: &App, area: Rect, active: Tab) 
         context_spans.push(Span::raw(context.clone()));
     }
     let context_line = Line::from(context_spans);
-    let hint = "Tab switch tab ";
-    let hint_width = hint.chars().count() as u16;
+    let hint = hint_line(app, "⇥ switch tab ");
+    let hint_width = hint.width() as u16;
     if area.width >= context_line.width() as u16 + hint_width {
         let chunks =
             Layout::horizontal([Constraint::Min(0), Constraint::Length(hint_width)]).split(area);
         frame.render_widget(Paragraph::new(context_line), chunks[0]);
-        frame.render_widget(
-            Paragraph::new(hint)
-                .style(colored(app, Color::DarkGray))
-                .alignment(Alignment::Right),
-            chunks[1],
-        );
+        frame.render_widget(Paragraph::new(hint).alignment(Alignment::Right), chunks[1]);
     } else if area.width >= context_line.width() as u16 {
         frame.render_widget(Paragraph::new(context_line), area);
     } else {
@@ -180,6 +175,38 @@ pub fn colored(app: &App, color: Color) -> Style {
     } else {
         Style::default()
     }
+}
+
+/// Spans for a footer hint: `key description · key description` with each
+/// key (the first token of a segment) in bold and the descriptions dim, so
+/// the key to press stands out from its action. Hint strings use the `⏎`
+/// and `⇥` glyphs instead of the multi-letter names `Enter` and `Tab`.
+pub fn hint_spans(app: &App, hint: &str) -> Vec<Span<'static>> {
+    let description_style = colored(app, Color::DarkGray);
+    let key_style = Style::default().add_modifier(Modifier::BOLD);
+    let mut spans = Vec::new();
+    let leading_len = hint.len() - hint.trim_start().len();
+    if leading_len > 0 {
+        spans.push(Span::raw(hint[..leading_len].to_string()));
+    }
+    for (index, segment) in hint[leading_len..].split(" · ").enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(" · ", description_style));
+        }
+        match segment.split_once(' ') {
+            Some((key, description)) => {
+                spans.push(Span::styled(key.to_string(), key_style));
+                spans.push(Span::styled(format!(" {description}"), description_style));
+            }
+            None => spans.push(Span::styled(segment.to_string(), key_style)),
+        }
+    }
+    spans
+}
+
+/// A footer hint line built from [`hint_spans`].
+pub fn hint_line(app: &App, hint: &str) -> Line<'static> {
+    Line::from(hint_spans(app, hint))
 }
 
 pub fn centered_area(

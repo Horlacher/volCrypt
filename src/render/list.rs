@@ -8,11 +8,11 @@ use ratatui::Frame;
 
 use crate::app::{App, SortColumn, Tab};
 use crate::model::{OpenState, Severity, WarningIndicator};
-use crate::render::colored;
 use crate::render::table::{
     format_size, pad_right, responsive_layout, truncate_end, truncate_middle,
     uuid_display_with_peers, MAIN_COLUMNS,
 };
+use crate::render::{colored, hint_line, hint_spans};
 
 /// Gap between the fixed footer columns.
 const FOOTER_GAP: usize = 2;
@@ -237,20 +237,20 @@ fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
     }
     if !state_action.is_empty() {
         device_line.push(Span::raw(" ".repeat(FOOTER_GAP)));
-        device_line.push(Span::styled(
-            truncate_end(
-                &format!("Enter actions · i inspect · {state_action}"),
+        device_line.extend(hint_spans(
+            app,
+            &truncate_end(
+                &format!("⏎ actions · i inspect · {state_action}"),
                 action_width,
             ),
-            colored(app, Color::DarkGray),
         ));
     }
     let footer = vec![
         Line::from(device_line),
-        Line::from(Span::styled(
+        hint_line(
+            app,
             " ↑↓ move · / filter · S sort · r refresh · h help · q quit",
-            colored(app, Color::DarkGray),
-        )),
+        ),
     ];
     frame.render_widget(
         Paragraph::new(footer).block(Block::default().borders(Borders::TOP)),
