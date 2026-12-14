@@ -322,9 +322,34 @@ impl Picker {
     }
 }
 
+fn passwd_home_dir(uid: libc::uid_t) -> Option<PathBuf> {
+    unsafe {
+        let pw = libc::getpwuid(uid);
+        if pw.is_null() {
+            return None;
+        }
+        let dir = (*pw).pw_dir;
+        if dir.is_null() {
+            return None;
+        }
+        let cstr = std::ffi::CStr::from_ptr(dir);
+        let s = cstr.to_str().ok()?;
+        if s.is_empty() {
+            return None;
+        }
+        let path = PathBuf::from(s);
+        path.is_absolute().then_some(path)
+    }
+}
+
 fn home_dir() -> PathBuf {
+    let euid = unsafe { libc::geteuid() };
+    if euid == 0 {
+        return passwd_home_dir(euid).unwrap_or_else(|| PathBuf::from("/root"));
+    }
     std::env::var_os("HOME")
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
