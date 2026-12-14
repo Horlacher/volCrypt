@@ -223,6 +223,7 @@ impl SortColumn {
 pub struct Settings {
     pub target_unlock_secs: f64,
     pub color: bool,
+    pub keyfile_dir: std::path::PathBuf,
 }
 
 impl Default for Settings {
@@ -230,11 +231,15 @@ impl Default for Settings {
         Self {
             target_unlock_secs: 2.0,
             color: true,
+            keyfile_dir: std::path::PathBuf::from(VOLUME_KEYS_DIR),
         }
     }
 }
 
-pub const SETTINGS_ROWS: usize = 5;
+pub const SETTINGS_ROWS: usize = 6;
+
+/// Built-in default directory for generated and browsed keyfiles.
+pub const VOLUME_KEYS_DIR: &str = "/etc/volume-keys";
 
 fn next_workers(count: usize) -> usize {
     match count {
@@ -248,7 +253,10 @@ fn next_workers(count: usize) -> usize {
 mod form;
 pub use form::*;
 
-pub use settings::{shared_target_unlock_secs, shared_worker_count};
+pub use settings::{
+    keyfile_dir, normalize_keyfile_dir, persisted_path_is_trusted, shared_keyfile_dir,
+    shared_target_unlock_secs, shared_worker_count,
+};
 
 mod confirm;
 pub use confirm::ConfirmAction;
@@ -409,6 +417,7 @@ pub enum Screen {
     Format(FormatState),
     Settings {
         selected: usize,
+        picker: Option<crate::picker::Picker>,
     },
     Help {
         scroll: u16,
@@ -1174,7 +1183,7 @@ fn crypttab_warnings(ctx: &Context<'_>, doc: &CrypttabDocument) -> Vec<String> {
     warnings
 }
 
-fn cycle_form_choice(form: &mut Form, forward: bool) {
+fn cycle_form_choice(form: &mut Form, forward: bool, keyfile_dir: &std::path::Path) {
     let is_crypttab = matches!(&form.purpose, FormPurpose::CrypttabEntry { .. });
     let focused_create_keyfile = form
         .fields
@@ -1184,7 +1193,7 @@ fn cycle_form_choice(form: &mut Form, forward: bool) {
     if let Some(field) = form.fields.get_mut(form.focus) {
         field.cycle_choice(forward);
     }
-    sync_key_form(form);
+    sync_key_form(form, keyfile_dir);
     if is_crypttab
         && focused_create_keyfile
         && was_create_keyfile

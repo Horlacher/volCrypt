@@ -687,7 +687,7 @@ fn key_forms_mark_existing_and_new_key_files_for_browsing() {
         FormField::choice("existing source", choices.clone(), 1),
         FormField::choice("new source", choices, 1),
     ];
-    sync_key_form(&mut form);
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
     let existing = form
         .fields
         .iter()
@@ -824,7 +824,7 @@ fn add_crypttab_entry_offers_optional_generated_keyfile_and_key_slot() {
         .iter()
         .position(|field| field.label == CREATE_KEYFILE_LABEL)
         .unwrap();
-    cycle_form_choice(&mut form, true);
+    cycle_form_choice(&mut form, true, std::path::Path::new(VOLUME_KEYS_DIR));
 
     assert_eq!(
         form.value_by_label(CREATE_KEYFILE_LABEL),
@@ -842,7 +842,7 @@ fn add_crypttab_entry_offers_optional_generated_keyfile_and_key_slot() {
         .iter()
         .any(|field| field.label == "existing passphrase"));
 
-    cycle_form_choice(&mut form, true);
+    cycle_form_choice(&mut form, true, std::path::Path::new(VOLUME_KEYS_DIR));
     assert_eq!(form.value_by_label(CREATE_KEYFILE_LABEL), CREATE_KEYFILE_NO);
     assert_eq!(form.value_by_label("key file"), "-");
 }
@@ -852,6 +852,15 @@ fn generated_crypttab_keyfile_path_is_in_volume_keys_dir() {
     let path = generated_keyfile_path("cryptroot");
     assert_eq!(path, PathBuf::from(VOLUME_KEYS_DIR).join("cryptroot.key"));
     assert_eq!(safe_keyfile_stem("crypt root/.."), "crypt_root_..");
+}
+
+#[test]
+fn generated_crypttab_keyfile_path_honors_configured_dir() {
+    let dir = PathBuf::from("/srv/keys");
+    let path = generated_keyfile_path_in(&dir, "cryptroot");
+    assert_eq!(path, dir.join("cryptroot.key"));
+    let available = available_generated_keyfile_path_in(&dir, "cryptroot");
+    assert_eq!(available, dir.join("cryptroot.key"));
 }
 
 #[test]
@@ -873,7 +882,7 @@ fn submitting_create_keyfile_prepares_confirmation_without_mutating_yet() {
         .find(|field| field.label == CREATE_KEYFILE_LABEL)
         .unwrap();
     create.value = CREATE_KEYFILE_YES.into();
-    sync_key_form(&mut form);
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
     let keyfile_value = form.value_by_label("key file").to_string();
     let secret = form
         .fields
@@ -931,7 +940,7 @@ fn submitting_create_keyfile_requires_an_existing_key() {
         .find(|field| field.label == CREATE_KEYFILE_LABEL)
         .unwrap();
     create.value = CREATE_KEYFILE_YES.into();
-    sync_key_form(&mut form);
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
 
     let screen = app.submit_form(form).unwrap().unwrap();
     let Screen::Form(form) = screen else {
@@ -1447,7 +1456,7 @@ fn key_forms_expose_explicit_source_selection() {
     {
         field.value = "key file".into();
     }
-    sync_key_form(&mut form);
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
     assert!(form
         .fields
         .iter()
@@ -1470,7 +1479,7 @@ fn key_form_rejects_mixed_or_missing_source_input() {
         },
         Vec::new(),
     );
-    sync_key_form(&mut form);
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
     let next = app.submit_form(form).unwrap().unwrap();
     let Screen::Form(form) = next else {
         panic!("expected form")
@@ -1505,7 +1514,7 @@ fn key_form_rejects_mixed_or_missing_source_input() {
         },
         Vec::new(),
     );
-    sync_key_form(&mut form);
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
     if let Some(field) = form
         .fields
         .iter_mut()
@@ -1513,7 +1522,7 @@ fn key_form_rejects_mixed_or_missing_source_input() {
     {
         field.value = "passphrase".into();
     }
-    sync_key_form(&mut form);
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
     assert!(form.fields.iter().any(|f| f.label == "existing passphrase"));
     let next = app.submit_form(form).unwrap().unwrap();
     let Screen::Form(form) = next else {
@@ -1552,7 +1561,7 @@ fn sync_key_form_sets_fields_per_purpose_and_source() {
         },
         Vec::new(),
     );
-    sync_key_form(&mut remove);
+    sync_key_form(&mut remove, std::path::Path::new(VOLUME_KEYS_DIR));
     assert_eq!(labels(&remove), vec!["source", "passphrase"]);
     assert!(!remove.fields.iter().any(|f| f.label.contains("repeat")));
 
@@ -1563,7 +1572,7 @@ fn sync_key_form_sets_fields_per_purpose_and_source() {
         },
         Vec::new(),
     );
-    sync_key_form(&mut add);
+    sync_key_form(&mut add, std::path::Path::new(VOLUME_KEYS_DIR));
     assert_eq!(
         labels(&add),
         vec![
@@ -1588,7 +1597,7 @@ fn sync_key_form_sets_fields_per_purpose_and_source() {
         .find(|f| f.label == "new source")
         .unwrap()
         .value = "key file".into();
-    sync_key_form(&mut add);
+    sync_key_form(&mut add, std::path::Path::new(VOLUME_KEYS_DIR));
     assert_eq!(
         labels(&add),
         vec![
@@ -1619,7 +1628,7 @@ fn sync_key_form_preserves_values_and_clamps_focus() {
         },
         Vec::new(),
     );
-    sync_key_form(&mut form);
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
     // Fill values.
     form.fields
         .iter_mut()
@@ -1654,7 +1663,7 @@ fn sync_key_form_preserves_values_and_clamps_focus() {
         .iter()
         .position(|f| f.label == "repeat new passphrase")
         .unwrap();
-    sync_key_form(&mut form);
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
 
     assert_eq!(form.value_by_label("new passphrase"), "new-secret");
     assert_eq!(form.value_by_label("repeat new passphrase"), "new-secret");
@@ -1673,7 +1682,7 @@ fn sync_key_form_preserves_values_and_clamps_focus() {
         .find(|f| f.label == "new source")
         .unwrap()
         .value = "key file".into();
-    sync_key_form(&mut form);
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
     assert!(form.focus < form.fields.len());
     assert_eq!(form.cursor, form.fields[form.focus].value.chars().count());
 }
@@ -1693,7 +1702,7 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
         },
         Vec::new(),
     );
-    sync_key_form(&mut add);
+    sync_key_form(&mut add, std::path::Path::new(VOLUME_KEYS_DIR));
     add.fields
         .iter_mut()
         .find(|f| f.label == "existing source")
@@ -1704,7 +1713,7 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
         .find(|f| f.label == "new source")
         .unwrap()
         .value = "key file".into();
-    sync_key_form(&mut add);
+    sync_key_form(&mut add, std::path::Path::new(VOLUME_KEYS_DIR));
     add.fields
         .iter_mut()
         .find(|f| f.label == "existing passphrase")
@@ -1723,13 +1732,13 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
         },
         Vec::new(),
     );
-    sync_key_form(&mut add);
+    sync_key_form(&mut add, std::path::Path::new(VOLUME_KEYS_DIR));
     add.fields
         .iter_mut()
         .find(|f| f.label == "existing source")
         .unwrap()
         .value = "passphrase".into();
-    sync_key_form(&mut add);
+    sync_key_form(&mut add, std::path::Path::new(VOLUME_KEYS_DIR));
     add.fields
         .iter_mut()
         .find(|f| f.label == "existing passphrase")
@@ -1761,7 +1770,7 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
         },
         Vec::new(),
     );
-    sync_key_form(&mut change);
+    sync_key_form(&mut change, std::path::Path::new(VOLUME_KEYS_DIR));
     // Manually inject a conflicting value to simulate stale/mixed state.
     change
         .fields
@@ -1788,7 +1797,7 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
         },
         Vec::new(),
     );
-    sync_key_form(&mut change);
+    sync_key_form(&mut change, std::path::Path::new(VOLUME_KEYS_DIR));
     change
         .fields
         .iter_mut()
@@ -1860,7 +1869,7 @@ fn keyfile_unlock_submission_runs_immediately_without_another_confirmation() {
         .find(|f| f.label == "source")
         .unwrap()
         .value = SOURCE_KEY_FILE.into();
-    sync_key_form(&mut form);
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
     form.fields
         .iter_mut()
         .find(|f| f.label == "key file path")
@@ -1923,11 +1932,17 @@ fn settings_toggles_update_context_workers_and_df_units() {
     assert!(app.ctx.df_human);
     assert_eq!(app.ctx.workers, 4);
 
-    app.screen = Screen::Settings { selected: 2 };
+    app.screen = Screen::Settings {
+        selected: 0,
+        picker: None,
+    };
     app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE))
         .unwrap();
     assert!(!app.ctx.df_human);
-    app.screen = Screen::Settings { selected: 4 };
+    app.screen = Screen::Settings {
+        selected: 0,
+        picker: None,
+    };
     app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE))
         .unwrap();
     assert_eq!(app.ctx.workers, 8);
@@ -2722,7 +2737,10 @@ fn help_opens_per_view_and_returns_to_the_origin() {
         );
     }
 
-    app.screen = Screen::Settings { selected: 1 };
+    app.screen = Screen::Settings {
+        selected: 1,
+        picker: None,
+    };
     for code in help_keys {
         press(&mut app, code);
         assert!(
@@ -2738,7 +2756,13 @@ fn help_opens_per_view_and_returns_to_the_origin() {
         );
         press(&mut app, KeyCode::Esc);
         assert!(
-            matches!(app.screen, Screen::Settings { selected: 1 }),
+            matches!(
+                app.screen,
+                Screen::Settings {
+                    selected: 1,
+                    picker: None
+                }
+            ),
             "closing settings help did not return to settings: {:?}",
             app.screen
         );
@@ -2852,6 +2876,7 @@ fn help_does_not_open_while_typing() {
     form.picker = Some(crate::picker::Picker::open(
         &dir.path().to_string_lossy(),
         Browse::OpenFile,
+        None,
         &crate::testkit::RealFs,
     ));
     app.screen = Screen::Form(form);

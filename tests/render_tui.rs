@@ -730,6 +730,7 @@ fn secret_form_fields_are_masked() {
             secret: true,
             choices: None,
             browse: volcrypt::picker::Browse::None,
+            browse_start: None,
             placeholder: None,
         }],
         focus: 0,
@@ -740,6 +741,7 @@ fn secret_form_fields_are_masked() {
         note: None,
         cursor: 0,
         picker: None,
+        warning_confirmed: false,
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -776,6 +778,7 @@ fn form_placeholders_show_only_for_unfocused_empty_fields() {
         note: None,
         cursor: 0,
         picker: None,
+        warning_confirmed: false,
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -1070,16 +1073,20 @@ fn settings_dialog_renders_over_the_main_screen() {
     let mut app = App::new(&ctx);
     app.devices = vec![sample_device()];
     app.back_stack = vec![Screen::Main];
-    app.screen = Screen::Settings { selected: 1 };
+    app.screen = Screen::Settings {
+        selected: 4,
+        picker: None,
+    };
     let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
     terminal
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    assert!(text.contains("new LUKS key derivation (s)"));
+    assert!(text.contains("unlock target (s)"));
     assert!(text.contains("probe workers"));
-    assert!(text.contains("Concurrent checks; output order is preserved."));
-    assert!(text.contains("crypttab"));
+    assert!(text.contains("key directory"));
+    assert!(text.contains("crypttab path"));
+    assert!(text.contains("/etc/volume-keys"));
     assert!(
         text.contains("volCrypt"),
         "main screen missing behind dialog:\n{text}"
@@ -1241,6 +1248,7 @@ fn smaller_dialog_does_not_keep_old_dialog_text() {
                 secret: false,
                 choices: None,
                 browse: volcrypt::picker::Browse::None,
+                browse_start: None,
                 placeholder: None,
             })
             .collect(),
@@ -1252,6 +1260,7 @@ fn smaller_dialog_does_not_keep_old_dialog_text() {
         note: None,
         cursor: 0,
         picker: None,
+        warning_confirmed: false,
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -1298,8 +1307,9 @@ fn choice_field_renders_selector_without_text_cursor() {
         note: None,
         cursor: 0,
         picker: None,
+        warning_confirmed: false,
     };
-    volcrypt::app::sync_key_form(&mut form);
+    volcrypt::app::sync_key_form(&mut form, std::path::Path::new("/etc/volume-keys"));
     // Focus is on the choice field ("source") by default.
     assert!(form.fields[form.focus].is_choice());
     app.screen = Screen::Form(form);
@@ -1333,7 +1343,7 @@ fn path_picker_renders_entries_and_save_mode() {
     let mut app = App::new(&ctx);
     let path = dir.path().join("cryptroot.bak");
     std::fs::write(&path, b"header").unwrap();
-    let picker = Picker::open(&path.to_string_lossy(), Browse::SaveFile, &RealFs);
+    let picker = Picker::open(&path.to_string_lossy(), Browse::SaveFile, None, &RealFs);
     app.screen = Screen::Form(Form {
         title: "Backup header".into(),
         fields: vec![
@@ -1347,6 +1357,7 @@ fn path_picker_renders_entries_and_save_mode() {
         note: None,
         cursor: 0,
         picker: Some(picker),
+        warning_confirmed: false,
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -1381,6 +1392,7 @@ fn browsable_field_shows_the_picker_hint() {
         note: None,
         cursor: 0,
         picker: None,
+        warning_confirmed: false,
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -1413,6 +1425,7 @@ fn crypttab_keyfile_and_create_keyfile_have_yellow_per_field_hints() {
         note: None,
         cursor: 0,
         picker: None,
+        warning_confirmed: false,
     });
 
     let backend = TestBackend::new(140, 50);
@@ -1506,6 +1519,7 @@ fn existing_source_explains_key_slot_authorization() {
         note: None,
         cursor: 0,
         picker: None,
+        warning_confirmed: false,
     });
 
     let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();

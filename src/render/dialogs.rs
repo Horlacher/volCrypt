@@ -207,7 +207,9 @@ fn render_form_value(
 }
 
 fn render_form_hint(app: &App, form: &crate::app::Form, field_label: &str) -> Vec<Line<'static>> {
-    let Some(hint) = rendered_field_hint(form, field_label) else {
+    let Some(hint) =
+        rendered_field_hint(form, field_label, Some(app.settings.keyfile_dir.as_path()))
+    else {
         return Vec::new();
     };
     sanitize_text_block(&hint)
@@ -221,7 +223,11 @@ fn render_form_hint(app: &App, form: &crate::app::Form, field_label: &str) -> Ve
         .collect()
 }
 
-fn rendered_field_hint(form: &crate::app::Form, field_label: &str) -> Option<String> {
+fn rendered_field_hint(
+    form: &crate::app::Form,
+    field_label: &str,
+    keyfile_dir: Option<&std::path::Path>,
+) -> Option<String> {
     match (&form.purpose, field_label) {
         (crate::app::FormPurpose::CrypttabEntry { .. }, "key file") => {
             Some("Key file '-' means *no* key file.".into())
@@ -229,10 +235,12 @@ fn rendered_field_hint(form: &crate::app::Form, field_label: &str) -> Option<Str
         (crate::app::FormPurpose::CrypttabEntry { .. }, "existing source") => {
             Some("Required to authorize adding the new key slot.".into())
         }
-        (crate::app::FormPurpose::CrypttabEntry { .. }, "create keyfile") => Some(
-            "Create an additional key slot with a random keyfile in /etc/volume-keys for use in crypttab"
-                .into(),
-        ),
+        (crate::app::FormPurpose::CrypttabEntry { .. }, "create keyfile") => Some(format!(
+            "Create an additional key slot with a random keyfile in {} for use in crypttab",
+            keyfile_dir
+                .unwrap_or_else(|| std::path::Path::new(crate::app::VOLUME_KEYS_DIR))
+                .display()
+        )),
         (crate::app::FormPurpose::CrypttabEntry { .. }, "options") => {
             Some(crate::app::CRYPTTAB_COMMON_OPTIONS_NOTE.into())
         }
@@ -241,9 +249,9 @@ fn rendered_field_hint(form: &crate::app::Form, field_label: &str) -> Option<Str
              LABEL= references, initramfs and /dev/disk/by-label symlinks."
                 .into(),
         ),
-        (crate::app::FormPurpose::FormatOptions { .. }, "label") => Some(
-            "LUKS2 label (optional, max 48 bytes). Empty leaves it unset.".into(),
-        ),
+        (crate::app::FormPurpose::FormatOptions { .. }, "label") => {
+            Some("LUKS2 label (optional, max 48 bytes). Empty leaves it unset.".into())
+        }
         _ => None,
     }
 }
@@ -255,6 +263,7 @@ pub(crate) fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker
         Browse::OpenFile => "Open file",
         Browse::SaveFile => "Save file",
         Browse::SelectDir => "Select directory",
+        Browse::OpenDir => "Select directory",
         Browse::ReadOnly => "Browse",
         Browse::None => "Path",
     };
@@ -363,7 +372,11 @@ fn render_picker_hint(picker: &crate::picker::Picker) -> &'static str {
     if picker.filter_input.is_some() {
         " ⏎ apply · Esc cancel"
     } else if picker.name_focus {
-        " ⏎ save · Esc back to list"
+        if picker.creating_dir {
+            " ⏎ create dir · Esc back to list"
+        } else {
+            " ⏎ save · Esc back to list"
+        }
     } else {
         match picker.mode {
             Browse::SaveFile => {
@@ -371,6 +384,9 @@ fn render_picker_hint(picker: &crate::picker::Picker) -> &'static str {
             }
             Browse::SelectDir => {
                 " ↑↓ move · ⏎ open · Space choose · s cwd · . hidden · / filter · Esc cancel"
+            }
+            Browse::OpenDir => {
+                " ↑↓ move · ⏎ open · x select dir · O new dir · . hidden · / filter · Esc cancel"
             }
             Browse::ReadOnly => " ↑↓ move · ⏎ open · ⌫ parent · . hidden · / filter · Esc close",
             Browse::OpenFile | Browse::None => {

@@ -803,7 +803,7 @@ fn main() {
         },
         Vec::new(),
     );
-    volcrypt::app::sync_key_form(&mut form);
+    volcrypt::app::sync_key_form(&mut form, std::path::Path::new("/etc/volume-keys"));
     form.focus = 1;
     if let Some(field) = form.fields.iter_mut().find(|f| f.label == "passphrase") {
         field.value = "correct horse battery staple".into();
@@ -934,8 +934,9 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         note: None,
         cursor: 0,
         picker: None,
+        warning_confirmed: false,
     };
-    volcrypt::app::sync_key_form(&mut form);
+    volcrypt::app::sync_key_form(&mut form, std::path::Path::new("/etc/volume-keys"));
     if let Some(field) = form.fields.iter_mut().find(|f| f.label == "passphrase") {
         field.value = "correct horse battery staple".into();
     }
@@ -979,8 +980,9 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         note: None,
         cursor: 0,
         picker: None,
+        warning_confirmed: false,
     };
-    volcrypt::app::sync_key_form(&mut form);
+    volcrypt::app::sync_key_form(&mut form, std::path::Path::new("/etc/volume-keys"));
     if let Some(field) = form
         .fields
         .iter_mut()
@@ -991,7 +993,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
     if let Some(field) = form.fields.iter_mut().find(|f| f.label == "new source") {
         field.value = "key file".into();
     }
-    volcrypt::app::sync_key_form(&mut form);
+    volcrypt::app::sync_key_form(&mut form, std::path::Path::new("/etc/volume-keys"));
     // Fill example values for readability.
     if let Some(field) = form
         .fields
@@ -1032,6 +1034,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         name_cursor: 0,
         name_focus: false,
         save_dir: None,
+        creating_dir: false,
         error: None,
     };
     app.back_stack = vec![Screen::Main];
@@ -1046,6 +1049,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         note: None,
         cursor: 0,
         picker: Some(picker),
+        warning_confirmed: false,
     });
     shot(&out_dir, &app, "picker");
 
@@ -1058,7 +1062,10 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
     shot(&out_dir, &app, "help");
 
     // 15. Settings popup over the dimmed main screen.
-    app.screen = Screen::Settings { selected: 0 };
+    app.screen = Screen::Settings {
+        selected: 0,
+        picker: None,
+    };
     shot(&out_dir, &app, "settings");
 
     // 16. Result message over the dimmed main screen.

@@ -124,6 +124,7 @@ Build with package-level defaults through `mkVolcrypt`. Instead of
 volcrypt.lib.mkVolcrypt pkgs {
   settings = {
     crypttab_path = "/etc/crypttab";   # string; default /etc/crypttab
+    keyfile_dir = "/etc/volume-keys";  # string; default /etc/volume-keys
     color = true;                       # bool; default true
     target_unlock_secs = 2.0;          # positive number; default 2
     worker_count = 4;                  # positive integer; default 4

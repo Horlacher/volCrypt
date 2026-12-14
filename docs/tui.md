@@ -155,14 +155,19 @@ Removing a key slot, end to end:
 
 ## Settings (`,`)
 
-| Key                  | Action                          |
-| -------------------- | ------------------------------- |
-| `Esc` / `q`          | back                            |
-| `↑`/`↓`, `j`/`k`     | select                          |
-| `←`/`→`, `+`/`-`     | change value                    |
-| `Enter`              | edit / toggle                   |
-| `p` / `c` / `d` / `w` | jump to path / color / human sizes / workers |
-| `h` / `F1` / `?`     | help for this screen            |
+| Key                  | Action                                          |
+| -------------------- | ----------------------------------------------- |
+| `Esc` / `q`          | back                                            |
+| `↑`/`↓`, `j`/`k`     | select                                          |
+| `←`/`→`, `+`/`-`     | change value                                    |
+| `Enter`              | edit / toggle                                   |
+| `F2` / `Ctrl+O`      | open path picker (key directory / crypttab path) |
+| `w` / `c` / `d` / `p` | jump to workers / color / df units / crypttab path |
+| `h` / `F1` / `?`     | help for this screen                            |
+
+Rows: unlock target (seconds), probe workers, color, df units, key directory,
+crypttab path. `key directory` is used both for generated random keyfiles and as
+the default starting directory when opening key files.
 
 ## Status line
 

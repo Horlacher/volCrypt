@@ -15,6 +15,7 @@ impl<'a> App<'a> {
             FormPurpose::EditLabel { device } => self.submit_edit_label(form, device),
             FormPurpose::CrypttabEntry { original } => self.submit_crypttab_entry(form, original),
             FormPurpose::SettingsCrypttab => self.submit_settings_crypttab(form),
+            FormPurpose::SettingsKeyDir => self.submit_settings_key_dir(form),
             FormPurpose::FormatPickFile { state } => self.submit_format_pick_file(form, state),
             FormPurpose::FormatOptions { state } => self.submit_format_options(form, state),
             FormPurpose::FormatAdvanced { state, passphrase } => {
@@ -639,6 +640,64 @@ impl<'a> App<'a> {
         // A parked editor document belongs to the previous path.
         self.crypttab_tab = None;
         self.refresh();
+        Ok(Some(Screen::Back))
+    }
+
+    pub(in crate::app) fn submit_settings_key_dir(
+        &mut self,
+        mut form: Form,
+    ) -> Result<Option<Screen>> {
+        let raw = form.value(0).trim();
+        let normalized = match crate::app::settings::normalize_keyfile_dir(raw) {
+            Ok(path) => path,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
+
+        if !form.warning_confirmed {
+            let mut warnings: Vec<String> = Vec::new();
+            if let Ok(meta) = std::fs::symlink_metadata(&normalized) {
+                if meta.is_dir() {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                        let mode = meta.permissions().mode();
+                        let euid = unsafe { libc::geteuid() };
+                        if meta.uid() != euid {
+                            warnings.push(format!(
+                                "directory is owned by uid {}, not current user ({euid})",
+                                meta.uid()
+                            ));
+                        }
+                        if mode & 0o077 != 0 {
+                            warnings.push(format!(
+                                "directory permissions are {:04o} (expected 0700)",
+                                mode & 0o777
+                            ));
+                        }
+                        if crate::actions::header::has_posix_acl(&normalized) {
+                            warnings.push("directory has POSIX ACLs".to_string());
+                        }
+                    }
+                }
+            }
+            if !crate::app::settings::persisted_path_is_trusted(&normalized.to_string_lossy()) {
+                warnings.push(
+                    "as root, this path would not be trusted when read back from settings.json; \
+                     use a root-owned path with no group/other permissions and no symlinked ancestors"
+                        .to_string(),
+                );
+            }
+            if !warnings.is_empty() {
+                form.warning_confirmed = true;
+                form.error = Some(format!(
+                    "warning: {}. Press Enter again to accept.",
+                    warnings.join("; ")
+                ));
+                return Ok(Some(Screen::Form(form)));
+            }
+        }
+
+        self.settings.keyfile_dir = normalized;
         Ok(Some(Screen::Back))
     }
 

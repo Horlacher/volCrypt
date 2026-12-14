@@ -94,8 +94,8 @@ impl<'a> App<'a> {
                     screen = new_screen;
                 }
             }
-            Screen::Settings { selected } => {
-                if let Some(new_screen) = self.handle_settings(selected, key) {
+            Screen::Settings { selected, picker } => {
+                if let Some(new_screen) = self.handle_settings(selected, picker, key)? {
                     screen = new_screen;
                 }
             }
@@ -397,8 +397,69 @@ impl<'a> App<'a> {
     pub(super) fn handle_settings(
         &mut self,
         selected: &mut usize,
+        picker: &mut Option<Picker>,
         key: KeyEvent,
-    ) -> Option<Screen> {
+    ) -> Result<Option<Screen>> {
+        if let Some(active) = picker.as_mut() {
+            match active.handle_key(key, self.ctx.fs) {
+                PickerOutcome::None => return Ok(None),
+                PickerOutcome::Cancel => {
+                    *picker = None;
+                    return Ok(None);
+                }
+                PickerOutcome::Selected(path) => {
+                    *picker = None;
+                    let value = path.to_string_lossy().into_owned();
+                    match *selected {
+                        4 => match crate::app::settings::normalize_keyfile_dir(&value) {
+                            Ok(normalized) => {
+                                self.settings.keyfile_dir = normalized;
+                            }
+                            Err(err) => {
+                                return Ok(Some(self.message("invalid key directory", err)));
+                            }
+                        },
+                        5 => match crate::app::settings::normalize_keyfile_dir(&value) {
+                            Ok(normalized) => {
+                                self.ctx.crypttab_path = normalized;
+                            }
+                            Err(err) => {
+                                return Ok(Some(self.message("invalid crypttab path", err)));
+                            }
+                        },
+                        _ => {}
+                    }
+                    return Ok(None);
+                }
+            }
+        }
+
+        let open_picker = key.code == KeyCode::F(2)
+            || (key.code == KeyCode::Char('o') && key.modifiers.contains(KeyModifiers::CONTROL));
+        if open_picker {
+            match *selected {
+                4 => {
+                    *picker = Some(Picker::open(
+                        &self.settings.keyfile_dir.to_string_lossy(),
+                        Browse::OpenDir,
+                        None,
+                        self.ctx.fs,
+                    ));
+                    return Ok(None);
+                }
+                5 => {
+                    *picker = Some(Picker::open(
+                        &self.ctx.crypttab_path.to_string_lossy(),
+                        Browse::OpenFile,
+                        None,
+                        self.ctx.fs,
+                    ));
+                    return Ok(None);
+                }
+                _ => {}
+            }
+        }
+
         let mut next = None;
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => next = Some(Screen::Back),
@@ -408,6 +469,22 @@ impl<'a> App<'a> {
             KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
             KeyCode::Right | KeyCode::Char('+') | KeyCode::Enter => match *selected {
                 0 => {
+                    self.settings.target_unlock_secs += 1.0;
+                }
+                1 => self.ctx.workers = next_workers(self.ctx.workers),
+                2 => self.settings.color = !self.settings.color,
+                3 => self.ctx.df_human = !self.ctx.df_human,
+                4 => {
+                    next = Some(Screen::Form(Form::new(
+                        "key directory",
+                        FormPurpose::SettingsKeyDir,
+                        vec![
+                            FormField::text("path", self.settings.keyfile_dir.to_string_lossy())
+                                .with_browse(Browse::OpenDir),
+                        ],
+                    )));
+                }
+                5 => {
                     next = Some(Screen::Form(Form::new(
                         "crypttab path",
                         FormPurpose::SettingsCrypttab,
@@ -417,24 +494,32 @@ impl<'a> App<'a> {
                         ],
                     )));
                 }
-                1 => self.settings.color = !self.settings.color,
-                2 => self.ctx.df_human = !self.ctx.df_human,
-                3 => self.settings.target_unlock_secs += 1.0,
-                4 => self.ctx.workers = next_workers(self.ctx.workers),
                 _ => {}
             },
             KeyCode::Left | KeyCode::Char('-') => match *selected {
-                1 => self.settings.color = !self.settings.color,
-                2 => self.ctx.df_human = !self.ctx.df_human,
-                3 => {
+                0 => {
                     self.settings.target_unlock_secs =
                         (self.settings.target_unlock_secs - 1.0).max(1.0);
                 }
-                4 => self.ctx.workers = next_workers(self.ctx.workers),
+                1 => self.ctx.workers = next_workers(self.ctx.workers),
+                2 => self.settings.color = !self.settings.color,
+                3 => self.ctx.df_human = !self.ctx.df_human,
                 _ => {}
             },
+            KeyCode::Char('w') => {
+                *selected = 1;
+                self.ctx.workers = next_workers(self.ctx.workers);
+            }
+            KeyCode::Char('c') => {
+                *selected = 2;
+                self.settings.color = !self.settings.color;
+            }
+            KeyCode::Char('d') => {
+                *selected = 3;
+                self.ctx.df_human = !self.ctx.df_human;
+            }
             KeyCode::Char('p') => {
-                *selected = 0;
+                *selected = 5;
                 next = Some(Screen::Form(Form::new(
                     "crypttab path",
                     FormPurpose::SettingsCrypttab,
@@ -444,21 +529,9 @@ impl<'a> App<'a> {
                     ],
                 )));
             }
-            KeyCode::Char('c') => {
-                *selected = 1;
-                self.settings.color = !self.settings.color;
-            }
-            KeyCode::Char('w') => {
-                *selected = 4;
-                self.ctx.workers = next_workers(self.ctx.workers);
-            }
-            KeyCode::Char('d') => {
-                *selected = 2;
-                self.ctx.df_human = !self.ctx.df_human;
-            }
             _ => {}
         }
-        next
+        Ok(next)
     }
 
     pub(super) fn handle_help(&mut self, scroll: &mut u16, key: KeyEvent) -> Option<Screen> {
@@ -588,7 +661,12 @@ impl<'a> App<'a> {
                 }
             }
             KeyCode::Char('f') => return self.format_screen(),
-            KeyCode::Char(',') => return Ok(Some(Screen::Settings { selected: 0 })),
+            KeyCode::Char(',') => {
+                return Ok(Some(Screen::Settings {
+                    selected: 0,
+                    picker: None,
+                }))
+            }
             _ => {}
         }
         Ok(None)
