@@ -441,7 +441,7 @@ impl<'a> App<'a> {
                 4 => {
                     *picker = Some(Picker::open(
                         &self.settings.keyfile_dir.to_string_lossy(),
-                        Browse::OpenDir,
+                        Browse::SelectDir,
                         None,
                         self.ctx.fs,
                     ));
@@ -480,7 +480,7 @@ impl<'a> App<'a> {
                         FormPurpose::SettingsKeyDir,
                         vec![
                             FormField::text("path", self.settings.keyfile_dir.to_string_lossy())
-                                .with_browse(Browse::OpenDir),
+                                .with_browse(Browse::SelectDir),
                         ],
                     )));
                 }

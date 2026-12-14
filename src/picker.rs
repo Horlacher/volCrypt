@@ -20,8 +20,6 @@ pub enum Browse {
     SaveFile,
     /// Pick an existing directory.
     SelectDir,
-    /// Pick an existing directory (Enter navigates, `x` selects current dir).
-    OpenDir,
     /// Navigate without selecting anything (for example browsing a mount).
     ReadOnly,
 }
@@ -54,11 +52,11 @@ pub struct Picker {
     /// Save mode: the file name being edited.
     pub name: String,
     pub name_cursor: usize,
-    /// Save/OpenDir mode: whether keystrokes edit the name instead of the list.
+    /// Save/dir-create mode: whether keystrokes edit the name instead of the list.
     pub name_focus: bool,
     /// Save mode: directory the selected file will be written into.
     pub save_dir: Option<PathBuf>,
-    /// OpenDir mode: typing a new directory name to create.
+    /// SelectDir mode: typing a new directory name to create.
     pub creating_dir: bool,
     pub error: Option<String>,
 }
@@ -201,10 +199,10 @@ impl Picker {
                 PickerOutcome::Selected(self.cwd.clone())
             }
             KeyCode::Char(' ') if self.mode == Browse::SelectDir => self.choose_dir(),
-            KeyCode::Char('x') if self.mode == Browse::OpenDir => {
+            KeyCode::Char('x') if self.mode == Browse::SelectDir => {
                 PickerOutcome::Selected(self.cwd.clone())
             }
-            KeyCode::Char('O') if self.mode == Browse::OpenDir => {
+            KeyCode::Char('O') if self.mode == Browse::SelectDir => {
                 self.name.clear();
                 self.name_cursor = 0;
                 self.name_focus = true;
@@ -251,7 +249,7 @@ impl Picker {
             .filter(|name| needle.is_empty() || name.to_lowercase().contains(&needle))
             .filter_map(|name| {
                 let is_dir = fs.is_dir(&cwd_path.join(&name).to_string_lossy());
-                let dirs_only = matches!(mode, Browse::SelectDir | Browse::OpenDir);
+                let dirs_only = mode == Browse::SelectDir;
                 (!dirs_only || is_dir).then_some(PickerEntry { name, is_dir })
             })
             .collect();
@@ -316,9 +314,7 @@ impl Picker {
                 self.name_focus = true;
                 PickerOutcome::None
             }
-            Browse::None | Browse::SelectDir | Browse::OpenDir | Browse::ReadOnly => {
-                PickerOutcome::None
-            }
+            Browse::None | Browse::SelectDir | Browse::ReadOnly => PickerOutcome::None,
         }
     }
 
@@ -516,7 +512,7 @@ mod tests {
     fn open_dir_selects_current_directory_with_x() {
         let dir = tempfile::tempdir().unwrap();
         let fs = RealFs;
-        let mut picker = Picker::open("", Browse::OpenDir, Some(dir.path().to_path_buf()), &fs);
+        let mut picker = Picker::open("", Browse::SelectDir, Some(dir.path().to_path_buf()), &fs);
         let outcome = picker.handle_key(key(KeyCode::Char('x')), &fs);
         assert_eq!(outcome, PickerOutcome::Selected(dir.path().to_path_buf()));
     }
