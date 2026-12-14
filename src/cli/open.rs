@@ -54,7 +54,8 @@ pub(super) fn plan_open_or_manual(
     } else {
         None
     };
-    let plan = actions::plan_manual_open_typed(ctx, name, key_file, passphrase.as_deref(), kind_override);
+    let plan =
+        actions::plan_manual_open_typed(ctx, name, key_file, passphrase.as_deref(), kind_override);
     if let Some(mut secret) = passphrase {
         use zeroize::Zeroize;
         secret.zeroize();

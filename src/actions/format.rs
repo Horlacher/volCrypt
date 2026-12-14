@@ -144,7 +144,9 @@ pub fn format_device_guard_reasons(
     device: &str,
 ) -> Vec<String> {
     let mut reasons = Vec::new();
-    let resolved = fs.resolve_link(device).unwrap_or_else(|| device.to_string());
+    let resolved = fs
+        .resolve_link(device)
+        .unwrap_or_else(|| device.to_string());
     let candidates = |value: &str| {
         let mut out = vec![value.to_string()];
         if let Some(r) = fs.resolve_link(value) {
@@ -166,12 +168,7 @@ pub fn format_device_guard_reasons(
         // Also check direct findmnt source match for block devices.
         let out = runner.run("findmnt", &["-n", "-o", "TARGET", "--source", target]);
         if out.success {
-            for line in out
-                .stdout
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-            {
+            for line in out.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
                 let msg = format!("mounted at {line}");
                 if !reasons.contains(&msg) {
                     reasons.push(msg);
@@ -200,7 +197,9 @@ pub fn format_device_guard_reasons(
         let source = root.stdout.trim();
         if !source.is_empty() {
             let source_candidates = candidates(source);
-            let source_real = fs.resolve_link(source).unwrap_or_else(|| source.to_string());
+            let source_real = fs
+                .resolve_link(source)
+                .unwrap_or_else(|| source.to_string());
             let mut all_source = source_candidates;
             if !all_source.contains(&source_real) {
                 all_source.push(source_real);

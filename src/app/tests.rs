@@ -354,8 +354,16 @@ fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
         panic!("expected a run-plan confirmation");
     };
     assert_eq!(token, None);
-    assert!(plan.args.contains(&"/dev/nvme0n1p2".to_string()), "{:?}", plan.args);
-    assert!(!plan.args.iter().any(|arg| arg == "cryptroot"), "{:?}", plan.args);
+    assert!(
+        plan.args.contains(&"/dev/nvme0n1p2".to_string()),
+        "{:?}",
+        plan.args
+    );
+    assert!(
+        !plan.args.iter().any(|arg| arg == "cryptroot"),
+        "{:?}",
+        plan.args
+    );
 }
 
 #[test]

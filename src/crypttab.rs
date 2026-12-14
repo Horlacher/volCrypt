@@ -697,7 +697,10 @@ impl CrypttabDocument {
                             let _ = std::fs::remove_file(&candidate);
                             return Err(err);
                         }
-                        std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(mode))?;
+                        std::fs::set_permissions(
+                            &candidate,
+                            std::fs::Permissions::from_mode(mode),
+                        )?;
                         preserve_ownership(&candidate, meta);
                         backup_path = Some(candidate);
                         break;

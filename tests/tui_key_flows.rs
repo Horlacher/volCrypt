@@ -144,14 +144,16 @@ fn value_after<'a>(args: &'a [String], flag: &str) -> &'a str {
 
 fn is_secret_path(path: &str) -> bool {
     let path = std::path::Path::new(path);
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
     let parent = path
         .parent()
         .and_then(|parent| parent.file_name())
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    (name.starts_with("volcrypt-secret-") || name == "secret")
-        && parent.starts_with("volcrypt-")
+    (name.starts_with("volcrypt-secret-") || name == "secret") && parent.starts_with("volcrypt-")
 }
 
 #[test]
