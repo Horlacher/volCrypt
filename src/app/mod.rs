@@ -6,8 +6,6 @@ use anyhow::Result;
 use std::path::PathBuf;
 
 #[cfg(test)]
-use crate::benchmark;
-#[cfg(test)]
 use crate::picker::Browse;
 use crossterm::event::{self, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::{cursor, execute, terminal};
@@ -343,6 +341,7 @@ impl HelpView {
             Screen::Settings { .. } => Some(HelpView::Settings),
             Screen::Actions { .. } => Some(HelpView::Actions),
             Screen::Back
+            | Screen::Replace(_)
             | Screen::Form(_)
             | Screen::Confirm { .. }
             | Screen::Help { .. }
@@ -378,6 +377,9 @@ pub enum Screen {
     Main,
     /// Navigation sentinel: return to the previous screen. Never rendered.
     Back,
+    /// Navigation sentinel: replace the current screen without touching the
+    /// back stack. Never rendered.
+    Replace(Box<Screen>),
     Inspect {
         report: Box<InspectReport>,
         scroll: u16,
@@ -830,8 +832,8 @@ impl<'a> App<'a> {
         // Tab switching is resolved before the per-screen handlers so it
         // behaves identically on every top-level tab screen and never
         // pushes onto the back stack. Leaving a tab parks its state;
-        // Esc/q on the Crypttab and Format tabs returns to Volumes the
-        // same way, except that a dirty crypttab still asks first.
+        // Esc/q on the Crypttab tab returns to Volumes the same way,
+        // except that a dirty crypttab still asks first.
         if let Some(target) = self.tab_target_for_key(&key) {
             self.switch_tab(target);
             return Ok(Flow::Continue);
@@ -1093,6 +1095,9 @@ impl<'a> App<'a> {
 
     /// Resolve a screen transition against the navigation stack.
     fn navigate(&mut self, previous: &Screen, next: Screen) -> Screen {
+        if let Screen::Replace(inner) = next {
+            return self.navigate(previous, *inner);
+        }
         if matches!(next, Screen::Back) {
             let mut popped = self.back_stack.pop().unwrap_or(Screen::Main);
             self.refresh_keys_screen(&mut popped);

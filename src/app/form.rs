@@ -6,6 +6,36 @@ use crate::benchmark;
 use crate::picker::{Browse, Picker};
 use anyhow::bail;
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SecretBytes(Vec<u8>);
+
+impl SecretBytes {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for SecretBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl Drop for SecretBytes {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.0.zeroize();
+    }
+}
+
 #[derive(Clone)]
 pub struct FormField {
     pub label: String,
@@ -130,24 +160,53 @@ impl FormField {
 
 #[derive(Debug, Clone)]
 pub enum FormPurpose {
-    Unlock { target: String },
-    AddKey { device: String },
-    RemoveKey { device: String, slot: u32 },
-    ChangeKey { device: String },
-    TestKey { device: String, slot: Option<u32> },
-    HeaderBackup { device: String },
-    HeaderRestore { device: String },
-    Wipe { device: String },
-    EditLabel { device: String },
-    CrypttabEntry { original: Option<String> },
+    Unlock {
+        target: String,
+    },
+    AddKey {
+        device: String,
+    },
+    RemoveKey {
+        device: String,
+        slot: u32,
+    },
+    ChangeKey {
+        device: String,
+    },
+    TestKey {
+        device: String,
+        slot: Option<u32>,
+    },
+    HeaderBackup {
+        device: String,
+    },
+    HeaderRestore {
+        device: String,
+    },
+    Wipe {
+        device: String,
+    },
+    EditLabel {
+        device: String,
+    },
+    CrypttabEntry {
+        original: Option<String>,
+    },
     SettingsCrypttab,
-    FormatPickFile { state: Box<FormatState> },
-    FormatOptions { state: Box<FormatState> },
+    FormatPickFile {
+        state: Box<FormatState>,
+    },
+    FormatOptions {
+        state: Box<FormatState>,
+    },
     FormatAdvanced {
         state: Box<FormatState>,
-        passphrase: Option<Vec<u8>>,
+        passphrase: Option<SecretBytes>,
     },
-    FormatPost { options: FormatOptions, target: crate::app::format::FormatTarget },
+    FormatPost {
+        options: FormatOptions,
+        target: crate::app::format::FormatTarget,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -205,6 +264,9 @@ impl Form {
     pub fn zeroize_secrets(&mut self) {
         for field in &mut self.fields {
             field.zeroize_value();
+        }
+        if let FormPurpose::FormatAdvanced { passphrase, .. } = &mut self.purpose {
+            *passphrase = None;
         }
     }
 }
@@ -810,7 +872,11 @@ pub fn sync_format_form(form: &mut Form) {
     fields.push(FormField::choice(
         "pbkdf",
         vec![FORMAT_PBKDF_RECOMMENDED.into(), FORMAT_PBKDF_MANUAL.into()],
-        if pbkdf_mode == FORMAT_PBKDF_MANUAL { 1 } else { 0 },
+        if pbkdf_mode == FORMAT_PBKDF_MANUAL {
+            1
+        } else {
+            0
+        },
     ));
     if version != "LUKS1" {
         fields.push(FormField::text("label", "").with_placeholder("(no label)"));
@@ -818,7 +884,11 @@ pub fn sync_format_form(form: &mut Form) {
     fields.push(FormField::choice(
         "advanced options",
         vec![CREATE_KEYFILE_NO.into(), ADVANCED_OPTIONS_YES.into()],
-        if advanced == ADVANCED_OPTIONS_YES { 1 } else { 0 },
+        if advanced == ADVANCED_OPTIONS_YES {
+            1
+        } else {
+            0
+        },
     ));
 
     preserve_fields(&mut fields, &old);

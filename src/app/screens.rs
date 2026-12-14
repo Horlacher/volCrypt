@@ -109,7 +109,7 @@ impl<'a> App<'a> {
                 // the screen it was raised from.
                 screen = Screen::Back;
             }
-            Screen::Back => {} // resolved by App::navigate
+            Screen::Back | Screen::Replace(_) => {} // resolved by App::navigate
         }
         Ok((screen, Flow::Continue))
     }

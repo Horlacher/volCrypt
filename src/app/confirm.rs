@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use crate::actions::{FormatOptions, SecretFile};
+use crate::app::form::SecretBytes;
 
 #[derive(Debug, Clone)]
 pub enum ConfirmAction {
@@ -34,8 +35,13 @@ pub enum ConfirmAction {
     },
     Format {
         options: FormatOptions,
-        passphrase: Option<Vec<u8>>,
+        passphrase: Option<SecretBytes>,
         target: crate::app::format::FormatTarget,
+        /// Confirmation token the user must type. `FORMAT` when unguarded,
+        /// or the target short name when guard reasons are present.
+        expected_token: String,
+        /// Guard reasons shown at confirmation time; rechecked before execution.
+        guard_reasons: Vec<String>,
     },
     EditLabel {
         plan: crate::actions::CommandPlan,
