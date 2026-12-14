@@ -12,14 +12,42 @@ pub fn sanitize_text_block(text: &str) -> String {
     sanitize_controls_with(text, true)
 }
 
+fn is_unsafe_terminal_char(ch: char) -> bool {
+    if ch.is_control() {
+        return true;
+    }
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{070F}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202F}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
+}
+
 fn sanitize_controls_with(text: &str, preserve_tab_newline: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         if preserve_tab_newline && (ch == '\t' || ch == '\n') {
             out.push(ch);
-        } else if ch.is_control() {
+        } else if is_unsafe_terminal_char(ch) {
             let code = ch as u32;
-            out.push_str(&format!("\\x{code:02x}"));
+            if code <= 0xff {
+                out.push_str(&format!("\\x{code:02x}"));
+            } else {
+                out.push_str(&format!("\\u{{{code:x}}}"));
+            }
         } else {
             out.push(ch);
         }
