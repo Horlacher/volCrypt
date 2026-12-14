@@ -9,7 +9,6 @@ use ratatui::widgets::{
 };
 use ratatui::Frame;
 
-
 use crate::app::{App, ConfirmAction, HelpView, Screen, SortColumn, Tab};
 use crate::picker::Browse;
 use crate::render::table::{sanitize_controls, sanitize_text_block};
@@ -373,9 +372,7 @@ fn render_picker_hint(picker: &crate::picker::Picker) -> &'static str {
             Browse::SelectDir => {
                 " ↑↓ move · ⏎ open · Space choose · s cwd · . hidden · / filter · Esc cancel"
             }
-            Browse::ReadOnly => {
-                " ↑↓ move · ⏎ open · ⌫ parent · . hidden · / filter · Esc close"
-            }
+            Browse::ReadOnly => " ↑↓ move · ⏎ open · ⌫ parent · . hidden · / filter · Esc close",
             Browse::OpenFile | Browse::None => {
                 " ↑↓ move · ⏎ select · ⌫ parent · . hidden · / filter · Esc cancel"
             }
@@ -534,18 +531,38 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
     let chunks = Layout::vertical([Constraint::Min(5), Constraint::Length(2)]).split(inner);
 
     // Build flat rows with group headers, then window around selection.
-    struct R { text: Line<'static>, selectable: bool, index: Option<usize> }
+    struct R {
+        text: Line<'static>,
+        index: Option<usize>,
+    }
     let mut rows: Vec<R> = Vec::new();
     let mut last_group: Option<&str> = None;
     for (idx, row) in state.targets.iter().enumerate() {
         let group = match &row.target {
-            crate::app::format::FormatTarget::Block { kind: crate::app::format::BlockKind::Disk, .. } => "Disks & USB sticks",
-            crate::app::format::FormatTarget::Block { kind: crate::app::format::BlockKind::Partition, .. } => "Partitions",
+            crate::app::format::FormatTarget::Block {
+                kind: crate::app::format::BlockKind::Disk,
+                ..
+            } => "Disks & USB sticks",
+            crate::app::format::FormatTarget::Block {
+                kind: crate::app::format::BlockKind::Partition,
+                ..
+            } => "Partitions",
             crate::app::format::FormatTarget::File { .. } => "File containers",
         };
         if last_group != Some(group) {
-            if last_group.is_some() { rows.push(R { text: Line::from(""), selectable: false, index: None }); }
-            rows.push(R { text: Line::from(Span::styled(format!(" {group}"), colored(app, Color::DarkGray))), selectable: false, index: None });
+            if last_group.is_some() {
+                rows.push(R {
+                    text: Line::from(""),
+                    index: None,
+                });
+            }
+            rows.push(R {
+                text: Line::from(Span::styled(
+                    format!(" {group}"),
+                    colored(app, Color::DarkGray),
+                )),
+                index: None,
+            });
             last_group = Some(group);
         }
         let selected = idx == state.selected;
@@ -556,20 +573,51 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
             let path = row.target.display_path();
             let size = row.size.clone().unwrap_or_else(|| "?".into());
             let ident = row.identity.clone().unwrap_or_default();
-            if ident.is_empty() { format!("{path:<16} {size:>6}") } else { format!("{path:<16} {size:>6}  {ident}") }
+            if ident.is_empty() {
+                format!("{path:<16} {size:>6}")
+            } else {
+                format!("{path:<16} {size:>6}  {ident}")
+            }
         };
-        let style = if selected { Style::default().add_modifier(Modifier::BOLD) } else { Style::default() };
-        rows.push(R { text: Line::from(Span::raw(format!(" {marker} {label}"))).style(style), selectable: true, index: Some(idx) });
+        let style = if selected {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        rows.push(R {
+            text: Line::from(Span::raw(format!(" {marker} {label}"))).style(style),
+            index: Some(idx),
+        });
         if selected && !row.is_file_picker() {
             for w in &row.warnings {
-                rows.push(R { text: Line::from(Span::styled(format!("     ⚠ {}", sanitize_controls(w)), colored(app, Color::Yellow))), selectable: false, index: None });
+                rows.push(R {
+                    text: Line::from(Span::styled(
+                        format!("     ⚠ {}", sanitize_controls(w)),
+                        colored(app, Color::Yellow),
+                    )),
+                    index: None,
+                });
             }
         }
     }
     let max_lines = chunks[0].height as usize;
-    let sel_row = rows.iter().position(|r| r.index == Some(state.selected)).unwrap_or(0);
-    let start = if rows.len() <= max_lines { 0 } else { sel_row.saturating_sub(max_lines / 2).min(rows.len().saturating_sub(max_lines)) };
-    let mut lines: Vec<Line> = rows.into_iter().skip(start).take(max_lines).map(|r| r.text).collect();
+    let sel_row = rows
+        .iter()
+        .position(|r| r.index == Some(state.selected))
+        .unwrap_or(0);
+    let start = if rows.len() <= max_lines {
+        0
+    } else {
+        sel_row
+            .saturating_sub(max_lines / 2)
+            .min(rows.len().saturating_sub(max_lines))
+    };
+    let mut lines: Vec<Line> = rows
+        .into_iter()
+        .skip(start)
+        .take(max_lines)
+        .map(|r| r.text)
+        .collect();
 
     if let Some(err) = &state.error {
         lines.push(Line::from(""));
@@ -581,8 +629,11 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chunks[0]);
     frame.render_widget(
-        Paragraph::new(hint_line(app, " j/k move · ⏎ choose · f file picker · r rescan · Esc cancel · ? help"))
-            .wrap(Wrap { trim: false }),
+        Paragraph::new(hint_line(
+            app,
+            " j/k move · ⏎ choose · f file picker · r rescan · Esc cancel · ? help",
+        ))
+        .wrap(Wrap { trim: false }),
         chunks[1],
     );
 }

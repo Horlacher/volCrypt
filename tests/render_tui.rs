@@ -1027,17 +1027,30 @@ fn format_wizard_shows_plan_and_partitions() {
         volcrypt::actions::LuksVersion::Luks2,
     );
     app.screen = Screen::Format(volcrypt::app::FormatState {
-        targets: vec![volcrypt::app::format::TargetRow {
-            target: volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition },
-            size: Some("1G".into()), identity: None, warnings: vec![], probed: true, pkname: Some("sda".into()),
-        }, volcrypt::app::format::TargetRow::file_picker()],
+        targets: vec![
+            volcrypt::app::format::TargetRow {
+                target: volcrypt::app::format::FormatTarget::Block {
+                    path: "/dev/sda1".into(),
+                    kind: volcrypt::app::format::BlockKind::Partition,
+                },
+                size: Some("1G".into()),
+                identity: None,
+                warnings: vec![],
+                probed: true,
+                pkname: Some("sda".into()),
+            },
+            volcrypt::app::format::TargetRow::file_picker(),
+        ],
         selected: 0,
         version: volcrypt::actions::LuksVersion::Luks2,
         options,
         recommendation: None,
         benchmark: None,
         error: None,
-        target: Some(volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition }),
+        target: Some(volcrypt::app::format::FormatTarget::Block {
+            path: "/dev/sda1".into(),
+            kind: volcrypt::app::format::BlockKind::Partition,
+        }),
     });
     let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
     terminal
@@ -1135,7 +1148,12 @@ fn help_overlay_lists_only_the_current_view() {
                 "pick file container",
                 "rescan targets",
             ],
-            &["wipe all keys", "manage keys", "test key slot", "toggle LUKS1 / LUKS2"],
+            &[
+                "wipe all keys",
+                "manage keys",
+                "test key slot",
+                "toggle LUKS1 / LUKS2",
+            ],
         ),
         (
             HelpView::Inspect,
@@ -1685,10 +1703,22 @@ fn format_wizard_shows_selected_partition_beyond_first_window() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = empty_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
-    let targets: Vec<volcrypt::app::format::TargetRow> = (1..=20).map(|n| volcrypt::app::format::TargetRow {
-        target: volcrypt::app::format::FormatTarget::Block { path: format!("/dev/disk{n:02}"), kind: volcrypt::app::format::BlockKind::Partition },
-        size: Some("1G".into()), identity: None, warnings: vec![], probed: true, pkname: Some("disk".into()),
-    }).chain(std::iter::once(volcrypt::app::format::TargetRow::file_picker())).collect();
+    let targets: Vec<volcrypt::app::format::TargetRow> = (1..=20)
+        .map(|n| volcrypt::app::format::TargetRow {
+            target: volcrypt::app::format::FormatTarget::Block {
+                path: format!("/dev/disk{n:02}"),
+                kind: volcrypt::app::format::BlockKind::Partition,
+            },
+            size: Some("1G".into()),
+            identity: None,
+            warnings: vec![],
+            probed: true,
+            pkname: Some("disk".into()),
+        })
+        .chain(std::iter::once(
+            volcrypt::app::format::TargetRow::file_picker(),
+        ))
+        .collect();
     app.screen = Screen::Format(volcrypt::app::FormatState {
         targets,
         selected: 15,
@@ -1700,7 +1730,10 @@ fn format_wizard_shows_selected_partition_beyond_first_window() {
         recommendation: None,
         benchmark: None,
         error: None,
-        target: Some(volcrypt::app::format::FormatTarget::Block { path: "/dev/disk16".into(), kind: volcrypt::app::format::BlockKind::Partition }),
+        target: Some(volcrypt::app::format::FormatTarget::Block {
+            path: "/dev/disk16".into(),
+            kind: volcrypt::app::format::BlockKind::Partition,
+        }),
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
     terminal

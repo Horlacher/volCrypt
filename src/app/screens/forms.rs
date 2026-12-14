@@ -336,9 +336,8 @@ impl<'a> App<'a> {
         let mut note = None;
         if let Some(device) = self.selected_device() {
             if device.open == crate::model::OpenState::Opened {
-                note = Some(
-                    "Opened mapper selected; choose a block device or file to format.".into(),
-                );
+                note =
+                    Some("Opened mapper selected; choose a block device or file to format.".into());
             } else {
                 let candidate = device
                     .device_path
@@ -422,15 +421,21 @@ impl<'a> App<'a> {
             }
             KeyCode::Left if focused_is_choice => {
                 cycle_form_choice(form, false);
-                if matches!(form.purpose, FormPurpose::FormatOptions { .. }) { crate::app::form::sync_format_form(form); }
+                if matches!(form.purpose, FormPurpose::FormatOptions { .. }) {
+                    crate::app::form::sync_format_form(form);
+                }
             }
             KeyCode::Right if focused_is_choice => {
                 cycle_form_choice(form, true);
-                if matches!(form.purpose, FormPurpose::FormatOptions { .. }) { crate::app::form::sync_format_form(form); }
+                if matches!(form.purpose, FormPurpose::FormatOptions { .. }) {
+                    crate::app::form::sync_format_form(form);
+                }
             }
             KeyCode::Char(' ') if focused_is_choice => {
                 cycle_form_choice(form, true);
-                if matches!(form.purpose, FormPurpose::FormatOptions { .. }) { crate::app::form::sync_format_form(form); }
+                if matches!(form.purpose, FormPurpose::FormatOptions { .. }) {
+                    crate::app::form::sync_format_form(form);
+                }
             }
             KeyCode::Backspace if !focused_is_choice => edit_field(form, |chars, cursor| {
                 if *cursor > 0 {
