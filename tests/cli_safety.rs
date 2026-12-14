@@ -127,10 +127,15 @@ fn dry_run_destructive_commands_preview_without_confirmation() {
     let dir = tempfile::TempDir::new().unwrap();
     let device = dir.path().join("device.img");
     std::fs::write(&device, b"").unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, b"").unwrap();
+    let crypttab = crypttab.to_str().unwrap();
     let bin = env!("CARGO_BIN_EXE_volcrypt");
 
     let wipe = Command::new(bin)
         .args([
+            "--crypttab",
+            crypttab,
             "--dry-run",
             "wipe",
             device.to_str().unwrap(),
@@ -148,6 +153,8 @@ fn dry_run_destructive_commands_preview_without_confirmation() {
 
     let restore = Command::new(bin)
         .args([
+            "--crypttab",
+            crypttab,
             "--dry-run",
             "restore-header",
             device.to_str().unwrap(),
@@ -237,8 +244,17 @@ fn label_refuses_non_luks2_devices() {
     let dir = tempfile::TempDir::new().unwrap();
     let device = dir.path().join("device.img");
     std::fs::write(&device, b"not a luks header").unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, b"").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
-        .args(["--dry-run", "label", device.to_str().unwrap(), "backup"])
+        .args([
+            "--crypttab",
+            crypttab.to_str().unwrap(),
+            "--dry-run",
+            "label",
+            device.to_str().unwrap(),
+            "backup",
+        ])
         .output()
         .unwrap();
     assert!(!out.status.success());
