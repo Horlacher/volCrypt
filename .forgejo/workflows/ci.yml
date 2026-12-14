@@ -45,3 +45,6 @@ jobs:
 
       - name: Test without system crypt tools
         run: ./scripts/test-without-system-tools.sh
+
+      - name: Docs drift check
+        run: ./scripts/check-docs.sh

@@ -8,7 +8,7 @@ is the release version without the leading `v`; `<arch>` is the architecture in
 the artifact name. Run the command in the directory containing the download.
 Distro packages depend on `cryptsetup`.
 
-To build from source, see [Development](docs/development.md).
+To build from source, see [Development](development.md).
 
 ### Debian, Ubuntu and derivatives
 

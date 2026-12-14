@@ -52,6 +52,7 @@ because they need real tools and take about a minute.
 | CLI table layout | `tests/cli_table.rs` |
 | inspect integration | `tests/inspect_integration.rs` |
 | fixed regressions | `tests/open_bugs_regressions.rs` |
+| security-audit regressions (timeouts, passphrase handling, backup permissions, mount refusal) | `tests/security_audit_regressions.rs` |
 | real cryptsetup workflows (format, key slots, header backup/restore, label, wipe, open/close) | `tests/system_cryptsetup.rs` |
 | upstream cryptsetup drift | `tests/cryptsetup_defaults.rs`, `.forgejo/workflows/drift.yml` |
 
