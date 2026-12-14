@@ -34,6 +34,7 @@ pub(super) fn run_format(
     passphrase_stdin: &bool,
     create_keyfile: &Option<PathBuf>,
     write_crypttab: &Option<String>,
+    force: &bool,
     yes: &bool,
 ) -> Result<()> {
     if let Some(value) = *target_seconds {
@@ -97,6 +98,12 @@ pub(super) fn run_format(
     {
         bail!("--key-file - is not supported; use --passphrase-stdin");
     }
+    if create_keyfile
+        .as_deref()
+        .is_some_and(|path| path.as_os_str() == "-")
+    {
+        bail!("--create-keyfile - is not supported; pass a real file path");
+    }
     if write_crypttab.is_some() {
         let keyfile = if let Some(path) = key_file {
             path.to_string_lossy().into_owned()
@@ -106,6 +113,26 @@ pub(super) fn run_format(
             "-".into()
         };
         super::crypttab::validate_crypttab_field("keyfile", &keyfile)?;
+    }
+    if execute && unsafe { libc::geteuid() } != 0 {
+        bail!("format requires root privileges");
+    }
+    let guard_reasons = actions::format_device_guard_reasons(ctx.runner, ctx.fs, device);
+    if !guard_reasons.is_empty() {
+        let msg = format!(
+            "refusing to format {}: {}",
+            crate::render::table::sanitize_controls(device),
+            guard_reasons.join("; ")
+        );
+        if execute && !*force {
+            bail!("{msg}; pass --force to override");
+        }
+        if !cli.json {
+            eprintln!("warning: {msg}");
+            if execute {
+                eprintln!("proceeding because --force was set");
+            }
+        }
     }
     options.key_file = key_file.clone();
     if let Some(path) = create_keyfile {
@@ -145,12 +172,15 @@ pub(super) fn run_format(
         };
     }
     let plan = if *passphrase_stdin {
-        let passphrase = if cli.dry_run {
+        let mut passphrase = if cli.dry_run {
             Vec::new()
         } else {
             read_passphrase(true, "Volume passphrase: ")?
         };
-        actions::format_plan_with_passphrase(&options, &passphrase)
+        let plan = actions::format_plan_with_passphrase(&options, &passphrase);
+        use zeroize::Zeroize;
+        passphrase.zeroize();
+        plan
     } else {
         actions::format_plan(&options)
     };

@@ -26,18 +26,21 @@ pub(super) fn plan_open_or_manual(
         // devices should not ask for a passphrase.
         actions::ensure_open_target(ctx, &entry.name, &entry.device)?;
         if key_file.is_none() && (!entry.has_keyfile() || passphrase_stdin) {
-            let passphrase = if dry_run {
+            let mut passphrase = if dry_run {
                 Vec::new()
             } else {
                 read_passphrase(passphrase_stdin, &format!("Passphrase for {name}: "))?
             };
-            return actions::plan_open_with_secret_typed(
+            let plan = actions::plan_open_with_secret_typed(
                 ctx,
                 name,
                 None,
                 Some(&passphrase),
                 kind_override,
             );
+            use zeroize::Zeroize;
+            passphrase.zeroize();
+            return plan;
         }
         return actions::plan_open_typed(ctx, name, key_file, kind_override);
     }
@@ -51,12 +54,21 @@ pub(super) fn plan_open_or_manual(
     } else {
         None
     };
-    actions::plan_manual_open_typed(ctx, name, key_file, passphrase.as_deref(), kind_override)
+    let plan = actions::plan_manual_open_typed(ctx, name, key_file, passphrase.as_deref(), kind_override);
+    if let Some(mut secret) = passphrase {
+        use zeroize::Zeroize;
+        secret.zeroize();
+    }
+    plan
 }
 
 pub(super) fn read_passphrase(stdin_only: bool, prompt: &str) -> Result<Vec<u8>> {
     if !stdin_only && std::io::stdin().is_terminal() {
-        return Ok(rpassword::prompt_password(prompt)?.into_bytes());
+        let pass = rpassword::prompt_password(prompt)?.into_bytes();
+        if pass.is_empty() {
+            bail!("no passphrase provided");
+        }
+        return Ok(pass);
     }
     if stdin_only && std::io::stdin().is_terminal() {
         bail!(
