@@ -3,7 +3,8 @@
 #
 # Usage: scripts/package-rpm.sh <binary> <version> [output-dir]
 #
-# rpmbuild must be installed. RPM_ARCH overrides the detected architecture.
+# rpmbuild must be installed. RPM_ARCH overrides the detected architecture and
+# PACKAGER overrides the spec Packager field.
 set -euo pipefail
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
@@ -16,6 +17,8 @@ version=$2
 out=${3:-dist}
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=scripts/package-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/package-env.sh"
 binary=$(cd "$(dirname "$binary")" && pwd)/$(basename "$binary")
 [ -x "$binary" ] || { echo "error: $binary is not executable" >&2; exit 1; }
 
@@ -32,6 +35,7 @@ case "$(uname -m)" in
     *) default_arch=$(uname -m) ;;
 esac
 rpm_arch=${RPM_ARCH:-$default_arch}
+packager=${PACKAGER:-$package_maintainer_default}
 
 command -v rpmbuild >/dev/null 2>&1 || {
     echo "error: rpmbuild is not installed" >&2
@@ -69,6 +73,7 @@ Release:        1%{?dist}
 Summary:        TUI and CLI for crypttab-managed encrypted volumes
 License:        AGPL-3.0-or-later
 URL:            https://codeberg.org/horlacher/volCrypt
+Packager:       $packager
 Requires:       cryptsetup
 BuildArch:      $rpm_arch
 
