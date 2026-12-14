@@ -71,8 +71,16 @@ fn unique_suffix() -> u128 {
         .as_nanos()
 }
 
+/// Build a command with cryptsetup's output pinned to English: the assertions
+/// parse its field names and markers.
+fn command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    command.env("LC_ALL", "C");
+    command
+}
+
 fn command_works(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
+    command(program)
         .args(args)
         .output()
         .is_ok_and(|output| output.status.success())
@@ -81,7 +89,7 @@ fn command_works(program: &str, args: &[&str]) -> bool {
 fn require_cryptsetup() -> bool {
     // `--version` alone would accept a mock; compiled-in defaults identify a
     // real cryptsetup, the same check the drift suite uses.
-    let real = Command::new("cryptsetup")
+    let real = command("cryptsetup")
         .arg("--help")
         .output()
         .is_ok_and(|output| {
@@ -111,14 +119,14 @@ fn device_mapper_ready() -> bool {
 }
 
 fn volcrypt(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+    command(env!("CARGO_BIN_EXE_volcrypt"))
         .args(args)
         .output()
         .expect("run volcrypt")
 }
 
 fn volcrypt_stdin(args: &[&str], stdin: &[u8]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+    let mut child = command(env!("CARGO_BIN_EXE_volcrypt"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -135,14 +143,14 @@ fn volcrypt_stdin(args: &[&str], stdin: &[u8]) -> Output {
 }
 
 fn cryptsetup(args: &[&str]) -> Output {
-    Command::new("cryptsetup")
+    command("cryptsetup")
         .args(args)
         .output()
         .expect("run cryptsetup")
 }
 
 fn cryptsetup_stdin(args: &[&str], stdin: &[u8]) -> Output {
-    let mut child = Command::new("cryptsetup")
+    let mut child = command("cryptsetup")
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -287,7 +295,7 @@ fn add_key_with_options(
     options: &volcrypt::actions::KeySlotOptions,
 ) {
     let plan = volcrypt::actions::add_key_plan(fixture.image_str(), existing, new, options);
-    let output = Command::new(&plan.program)
+    let output = command(&plan.program)
         .args(&plan.args)
         .output()
         .expect("run cryptsetup luksAddKey");
@@ -722,9 +730,7 @@ impl MappingGuard {
 impl Drop for MappingGuard {
     fn drop(&mut self) {
         if self.armed {
-            let _ = Command::new("cryptsetup")
-                .args(["close", &self.name])
-                .output();
+            let _ = command("cryptsetup").args(["close", &self.name]).output();
         }
     }
 }

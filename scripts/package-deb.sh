@@ -91,9 +91,12 @@ EOF
 mkdir -p "$out"
 deb="volcrypt_${version}_${deb_arch}.deb"
 deb_opts=()
-if dpkg-deb --help 2>&1 | grep -q -- '--root-owner-group'; then
-    deb_opts+=(--root-owner-group)
-fi
+# Capture first: under `pipefail`, `grep -q` exiting on a match would make
+# dpkg-deb's SIGPIPE fail the pipeline.
+dpkg_help=$(dpkg-deb --help 2>&1) || true
+case "$dpkg_help" in
+    *--root-owner-group*) deb_opts+=(--root-owner-group) ;;
+esac
 dpkg-deb --build "${deb_opts[@]}" "$pkg" "$out/$deb"
 ( cd "$out" && sha256sum "$deb" > "$deb.sha256" )
 

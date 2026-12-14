@@ -6,6 +6,15 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- The weekly drift workflow, the system-test script and the deb packager no
+  longer pipe tool help into `grep -q`. With the runners' `pipefail`, grep
+  exiting on a match surfaced the writer's SIGPIPE as a failure, so a real
+  cryptsetup was reported as missing. The drift checks also pin `LC_ALL=C`
+  (cryptsetup output is parsed for English markers) and print the help text
+  they saw when they fail.
+
 ## [0.4.1] - 2026-12-14
 
 ### Fixed
