@@ -46,6 +46,15 @@ impl std::fmt::Debug for CommandPlan {
     }
 }
 
+impl Drop for CommandPlan {
+    fn drop(&mut self) {
+        if let Some(stdin) = &mut self.stdin {
+            use zeroize::Zeroize;
+            stdin.zeroize();
+        }
+    }
+}
+
 impl CommandPlan {
     pub fn new(program: impl Into<String>, args: Vec<String>) -> Self {
         Self {
@@ -153,50 +162,104 @@ pub struct SecretFile {
 
 impl SecretFile {
     pub fn create(secret: &[u8]) -> Result<Self> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let name = format!("volcrypt-secret-{}-{nanos}-{counter}", std::process::id());
+        use std::os::unix::fs::DirBuilderExt;
         let base = secret_base_dir();
-        let dir = base.join(format!("volcrypt-{}-{nanos}-{counter}", std::process::id()));
-        std::fs::create_dir(&dir)
-            .with_context(|| format!("creating secret directory {}", dir.display()))?;
-        let path = dir.join(name);
-        let result = (|| -> Result<()> {
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .with_context(|| format!("creating secret file {}", path.display()))?;
-            file.write_all(secret)?;
-            file.flush()?;
-            Ok(())
-        })();
-        if let Err(err) = result {
-            let _ = std::fs::remove_file(&path);
-            let _ = std::fs::remove_dir(&dir);
-            return Err(err);
+        for _ in 0..8 {
+            let mut random = [0u8; 16];
+            std::fs::File::open("/dev/urandom")
+                .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut random))
+                .with_context(|| "reading /dev/urandom for secret file name")?;
+            let suffix = random
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            let dir = base.join(format!("volcrypt-{suffix}"));
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("creating secret directory {}", dir.display()))
+                }
+            }
+            let path = dir.join("secret");
+            let result = (|| -> Result<()> {
+                // Ensure mode is 0700 even if the directory somehow pre-existed in
+                // a race; create_new below still protects the file itself.
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)
+                    .with_context(|| format!("creating secret file {}", path.display()))?;
+                file.write_all(secret)?;
+                file.sync_all()?;
+                Ok(())
+            })();
+            match result {
+                Ok(()) => {
+                    return Ok(Self {
+                        path,
+                        dir: Some(dir),
+                    });
+                }
+                Err(err)
+                    if err
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists) =>
+                {
+                    let _ = std::fs::remove_file(&path);
+                    let _ = std::fs::remove_dir(&dir);
+                    continue;
+                }
+                Err(err) => {
+                    let _ = Self::wipe_file(&path);
+                    let _ = std::fs::remove_dir(&dir);
+                    return Err(err);
+                }
+            }
         }
-        Ok(Self {
-            path,
-            dir: Some(dir),
-        })
+        bail!("could not create a unique secret file directory");
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    fn wipe_file(path: &Path) -> std::io::Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        if !meta.file_type().is_file() {
+            return std::fs::remove_file(path);
+        }
+        let len = meta.len() as usize;
+        if len > 0 {
+            if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(path) {
+                let zeros = vec![0u8; len.min(4096)];
+                let mut remaining = len;
+                let _ = file.seek(SeekFrom::Start(0));
+                while remaining > 0 {
+                    let chunk = remaining.min(zeros.len());
+                    if file.write_all(&zeros[..chunk]).is_err() {
+                        break;
+                    }
+                    remaining -= chunk;
+                }
+                let _ = file.sync_all();
+            }
+        }
+        std::fs::remove_file(path)
+    }
 }
 
 impl Drop for SecretFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = Self::wipe_file(&self.path);
         if let Some(dir) = &self.dir {
             let _ = std::fs::remove_dir(dir);
         }
@@ -372,9 +435,11 @@ mod tests {
         assert_eq!(steps.len(), 3);
         assert_eq!(steps[0].plan.args[3], "/old.key");
         assert_eq!(steps[0].plan.stdin, None);
-        assert_eq!(steps[1].plan.args[2], "-");
-        assert_eq!(steps[1].plan.args[4], "/old.key");
-        assert_eq!(steps[1].plan.args[6], "2");
+        assert_eq!(steps[1].plan.args[0], "luksAddKey");
+        assert!(steps[1].plan.args.windows(2).any(|w| w[0] == "--key-file" && w[1] == "/old.key"));
+        assert!(steps[1].plan.args.windows(2).any(|w| w[0] == "--key-slot" && w[1] == "2"));
+        assert_eq!(steps[1].plan.args.last().map(String::as_str), Some("-"));
+        assert!(steps[1].plan.args.contains(&"--".to_string()));
         assert_eq!(steps[1].plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
         assert_eq!(steps[2].plan.args[2], "--key-file=-");
         assert_eq!(steps[2].plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
@@ -498,9 +563,12 @@ mod tests {
         };
         let plan =
             add_key_plan_with_new_secret("/dev/sda1", Path::new("/old.key"), b"new", &options);
-        assert_eq!(plan.args[2], "-");
-        assert_eq!(plan.args[3], "--key-file");
-        assert_eq!(plan.args[4], "/old.key");
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|w| w[0] == "--key-file" && w[1] == "/old.key"));
+        assert_eq!(plan.args.last().map(String::as_str), Some("-"));
+        assert!(plan.args.contains(&"--".to_string()));
         assert!(plan.args.contains(&"--pbkdf-memory".to_string()));
         assert!(!plan.args.contains(&"--iter-time".to_string()));
         assert_eq!(plan.stdin.as_deref(), Some(b"new".as_slice()));
@@ -518,12 +586,13 @@ mod tests {
             plan.args,
             [
                 "luksChangeKey",
-                "/dev/sda1",
-                "-",
                 "--key-file",
                 "/old.key",
                 "--key-slot",
                 "1",
+                "--",
+                "/dev/sda1",
+                "-",
             ]
         );
         assert_eq!(plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
