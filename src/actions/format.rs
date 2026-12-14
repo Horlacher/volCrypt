@@ -11,6 +11,7 @@ use super::CommandPlan;
 
 /// Create a random 64-byte keyfile with mode 0600.
 pub fn create_random_keyfile(path: &Path) -> Result<PathBuf> {
+    use zeroize::Zeroize;
     let mut random = [0u8; 64];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut random))
@@ -26,13 +27,20 @@ pub fn create_random_keyfile(path: &Path) -> Result<PathBuf> {
             .with_context(|| format!("creating keyfile {}", path.display()))?;
         created = true;
         file.write_all(&random)?;
+        file.sync_all()?;
         Ok(())
     })();
+    random.zeroize();
     if let Err(err) = result {
         if created {
             let _ = std::fs::remove_file(path);
         }
         return Err(err);
+    }
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
     }
     Ok(path.to_path_buf())
 }
@@ -127,6 +135,88 @@ pub fn format_plan_with_passphrase(options: &FormatOptions, passphrase: &[u8]) -
             .into()
     });
     plan
+}
+
+/// Reasons a format target should not be reformatted without an explicit override.
+pub fn format_device_guard_reasons(
+    runner: &dyn crate::backend::CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    device: &str,
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    let resolved = fs.resolve_link(device).unwrap_or_else(|| device.to_string());
+    let candidates = |value: &str| {
+        let mut out = vec![value.to_string()];
+        if let Some(r) = fs.resolve_link(value) {
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        out
+    };
+    let targets = candidates(device);
+    let resolved_targets = candidates(&resolved);
+
+    // Mounted as a source itself.
+    for target in targets.iter().chain(resolved_targets.iter()) {
+        let mounts = crate::backend::findmnt_df::mount_targets(runner, target);
+        if !mounts.is_empty() {
+            reasons.push(format!("mounted at {}", mounts.join(", ")));
+        }
+        // Also check direct findmnt source match for block devices.
+        let out = runner.run("findmnt", &["-n", "-o", "TARGET", "--source", target]);
+        if out.success {
+            for line in out
+                .stdout
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+            {
+                let msg = format!("mounted at {line}");
+                if !reasons.contains(&msg) {
+                    reasons.push(msg);
+                }
+            }
+        }
+    }
+
+    // Active mapper backing device.
+    let open = crate::backend::dmsetup::open_mappings(runner);
+    for name in open {
+        if let Some(backing) = crate::backend::cryptsetup::status_device(runner, &name) {
+            let backing_candidates = candidates(&backing);
+            if backing_candidates
+                .iter()
+                .any(|b| targets.contains(b) || resolved_targets.contains(b))
+            {
+                reasons.push(format!("active mapper backing device for '{name}'"));
+            }
+        }
+    }
+
+    // Root filesystem source.
+    let root = runner.run("findmnt", &["-n", "-o", "SOURCE", "/"]);
+    if root.success {
+        let source = root.stdout.trim();
+        if !source.is_empty() {
+            let source_candidates = candidates(source);
+            let source_real = fs.resolve_link(source).unwrap_or_else(|| source.to_string());
+            let mut all_source = source_candidates;
+            if !all_source.contains(&source_real) {
+                all_source.push(source_real);
+            }
+            if all_source
+                .iter()
+                .any(|s| targets.contains(s) || resolved_targets.contains(s))
+            {
+                reasons.push("backs the root filesystem".to_string());
+            }
+        }
+    }
+
+    reasons.sort();
+    reasons.dedup();
+    reasons
 }
 
 pub fn format_plan(options: &FormatOptions) -> CommandPlan {
