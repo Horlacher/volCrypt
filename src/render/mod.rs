@@ -107,16 +107,16 @@ fn draw_screen(frame: &mut Frame, app: &App, screen: &Screen) {
         | Screen::Confirm { .. }
         | Screen::Message { .. }
         | Screen::Help { .. } => dialogs::render(frame, app, screen),
-        Screen::Back => {}
+        Screen::Back | Screen::Replace(_) => {}
     }
 }
 
-/// Shared one-line header for the three tab screens.
+/// Shared one-line header for the tab screens (Volumes, Crypttab).
 ///
 /// The active tab is reversed/bold (the same treatment as the active
 /// sort column), the others are dimmed; a dirty crypttab editor adds a
 /// `●` marker to its tab so unsaved changes are visible from anywhere.
-/// Per-tab context (volume count/filter, crypttab path, format device)
+/// Per-tab context (volume count/filter, crypttab path)
 /// follows the tabs, and a switching hint sits at the right edge when
 /// the width allows. Narrow terminals drop the hint, then the context;
 /// the tabs themselves stay.
@@ -185,7 +185,6 @@ fn tab_header_context(app: &App, active: Tab) -> String {
             text
         }
         Tab::Crypttab => sanitize_controls(&app.ctx.crypttab_path.display().to_string()),
-
     }
 }
 

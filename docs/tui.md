@@ -72,18 +72,38 @@ Unlocking a closed volume, end to end:
 
 Opened with `f` from Volumes. Format is a modal flow (not a tab).
 
+Steps: target -> options -> (advanced, optional) -> confirm -> post-format.
+
 | Key              | Action                          |
 | ---------------- | ------------------------------- |
 | `↑`/`↓`, `j`/`k` | select target                   |
 | `Enter`          | choose target / open options    |
 | `f`              | pick a file container           |
 | `r`              | rescan targets                  |
-| `Esc` / `q`      | back to Volumes                 |
+| `Esc` / `q`      | back one step                   |
 | `h` / `F1` / `?` | help for this screen            |
 
-The options step is a normal form (Tab/Shift-Tab moves between fields).
-Choose a key source (key file, create key file, or passphrase), then
-confirm with the typed `FORMAT` token.
+Target: pick a block device/partition or an existing file container.
+
+Options (form): choose LUKS version, key source, PBKDF mode and (LUKS2)
+label. Key source is one of:
+
+- key file (existing path)
+- create key file (a new random key file is created on confirmation)
+- passphrase (entered twice; never written to disk)
+
+Advanced (optional): cipher, key size, PBKDF parameters and (LUKS2)
+subsystem.
+
+Confirm: shows target, size, identity, any guard reasons, child
+partitions for disks, the destructive warning and the exact `cryptsetup`
+plan. Type `FORMAT` to confirm. If guard reasons are present, type the
+target short name (e.g. `sda1` or the file name) to explicitly override
+the guards.
+
+Post-format: optionally add a crypttab entry and/or open the volume now.
+Passphrase-formatted volumes open via the unlock form (the passphrase is
+not retained).
 
 ## Inspect (`i`)
 

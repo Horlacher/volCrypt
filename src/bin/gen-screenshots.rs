@@ -855,7 +855,10 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
     options.label = Some("data".into());
     let targets = vec![
         volcrypt::app::format::TargetRow {
-            target: volcrypt::app::format::FormatTarget::Block { path: "/dev/sda".into(), kind: volcrypt::app::format::BlockKind::Disk },
+            target: volcrypt::app::format::FormatTarget::Block {
+                path: "/dev/sda".into(),
+                kind: volcrypt::app::format::BlockKind::Disk,
+            },
             size: Some("500G".into()),
             identity: None,
             warnings: vec![],
@@ -863,7 +866,10 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
             pkname: None,
         },
         volcrypt::app::format::TargetRow {
-            target: volcrypt::app::format::FormatTarget::Block { path: "/dev/sdb".into(), kind: volcrypt::app::format::BlockKind::Disk },
+            target: volcrypt::app::format::FormatTarget::Block {
+                path: "/dev/sdb".into(),
+                kind: volcrypt::app::format::BlockKind::Disk,
+            },
             size: Some("7.5G".into()),
             identity: Some("USB".into()),
             warnings: vec![],
@@ -871,7 +877,10 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
             pkname: None,
         },
         volcrypt::app::format::TargetRow {
-            target: volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition },
+            target: volcrypt::app::format::FormatTarget::Block {
+                path: "/dev/sda1".into(),
+                kind: volcrypt::app::format::BlockKind::Partition,
+            },
             size: Some("500G".into()),
             identity: Some("ext4".into()),
             warnings: vec!["mounted at /home".into()],
@@ -879,7 +888,10 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
             pkname: Some("sda".into()),
         },
         volcrypt::app::format::TargetRow {
-            target: volcrypt::app::format::FormatTarget::Block { path: "/dev/nvme0n1p2".into(), kind: volcrypt::app::format::BlockKind::Partition },
+            target: volcrypt::app::format::FormatTarget::Block {
+                path: "/dev/nvme0n1p2".into(),
+                kind: volcrypt::app::format::BlockKind::Partition,
+            },
             size: Some("64G".into()),
             identity: Some("LUKS2 root".into()),
             warnings: vec![],
@@ -902,7 +914,10 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         }),
         benchmark: None,
         error: None,
-        target: Some(volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition }),
+        target: Some(volcrypt::app::format::FormatTarget::Block {
+            path: "/dev/sda1".into(),
+            kind: volcrypt::app::format::BlockKind::Partition,
+        }),
     });
     shot(&out_dir, &app, "format");
 
