@@ -5,7 +5,7 @@ use crate::model::{DfUsage, MountPoint};
 
 /// Mount targets backed by `source` (a mapper path).
 pub fn mount_targets(runner: &dyn CommandRunner, source: &str) -> Vec<String> {
-    let out = runner.run("findmnt", &["-rn", "-o", "TARGET", source]);
+    let out = runner.run("findmnt", &["-rn", "-o", "TARGET", "--", source]);
     if !out.success {
         return Vec::new();
     }
@@ -18,7 +18,7 @@ pub fn mount_targets(runner: &dyn CommandRunner, source: &str) -> Vec<String> {
 }
 
 fn findmnt_field(runner: &dyn CommandRunner, target: &str, field: &str) -> Option<String> {
-    let out = runner.run("findmnt", &["-rn", "-o", field, target]);
+    let out = runner.run("findmnt", &["-rn", "-o", field, "--", target]);
     if !out.success {
         return None;
     }
@@ -31,7 +31,7 @@ fn findmnt_field(runner: &dyn CommandRunner, target: &str, field: &str) -> Optio
 }
 
 fn blkid_label(runner: &dyn CommandRunner, source: &str) -> Option<String> {
-    let out = runner.run("blkid", &["-o", "value", "-s", "LABEL", source]);
+    let out = runner.run("blkid", &["-o", "value", "-s", "LABEL", "--", source]);
     if !out.success {
         return None;
     }
@@ -76,13 +76,14 @@ fn df_usage(
             vec![
                 size_flag,
                 "--output=source,size,used,avail,pcent,target",
+                "--",
                 target,
             ],
             vec!["source", "size", "used", "avail", "pcent", "target"],
         )
     } else {
         (
-            vec![size_flag, "--output=size,used,avail,pcent", target],
+            vec![size_flag, "--output=size,used,avail,pcent", "--", target],
             vec!["size", "used", "avail", "pcent"],
         )
     };

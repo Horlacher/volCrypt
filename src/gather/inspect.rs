@@ -300,12 +300,12 @@ pub(super) fn keyfile_info(
 ) -> KeyfileInfo {
     let exists = fs.path_exists(path);
     let mode = runner
-        .run("stat", &["-c", "%a", path])
+        .run("stat", &["-c", "%a", "--", path])
         .stdout
         .trim()
         .to_string();
     let perms = runner
-        .run("stat", &["-c", "%A", path])
+        .run("stat", &["-c", "%A", "--", path])
         .stdout
         .trim()
         .to_string();
@@ -315,7 +315,7 @@ pub(super) fn keyfile_info(
         .as_deref()
         .and_then(|mode| u32::from_str_radix(mode, 8).ok())
         .map(|mode| mode & 0o077 != 0)
-        .unwrap_or(false);
+        .unwrap_or(exists);
     KeyfileInfo {
         path: path.to_string(),
         exists,

@@ -66,7 +66,7 @@ pub fn plan_close(
         for mount in &mounts {
             steps.push(PlanStep {
                 label: format!("lazy-unmount {mount}"),
-                plan: CommandPlan::new("umount", vec!["-l".into(), mount.clone()]),
+                plan: CommandPlan::new("umount", vec!["-l".into(), "--".into(), mount.clone()]),
             });
         }
     }
@@ -114,5 +114,5 @@ pub fn resolve_target_device(ctx: &Context<'_>, target: &str) -> Result<String> 
 
 /// Mount an fstab target (uses the existing fstab entry, if any).
 pub fn mount_plan(target: &str) -> CommandPlan {
-    CommandPlan::new("mount", vec![target.to_string()])
+    CommandPlan::new("mount", vec!["--".into(), target.to_string()])
 }
