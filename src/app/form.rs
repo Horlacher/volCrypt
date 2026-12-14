@@ -236,6 +236,11 @@ pub fn parse_options_strict(raw: &str) -> Result<Vec<String>, String> {
         if token == "-" {
             return Err("options must not contain a bare '-' token".into());
         }
+        if token.starts_with('-') {
+            return Err(format!(
+                "option '{token}' must not start with '-'; dash-prefixed options are not supported"
+            ));
+        }
         if token.chars().any(char::is_whitespace) {
             return Err(format!("option '{token}' must not contain whitespace"));
         }
