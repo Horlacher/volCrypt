@@ -19,7 +19,7 @@
         }:
         pkgs.rustPlatform.buildRustPackage {
           pname = "volcrypt";
-          version = "0.4.1";
+          version = "0.4.2";
           src = self;
           cargoLock.lockFile = ./Cargo.lock;
 
