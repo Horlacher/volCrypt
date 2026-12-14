@@ -112,7 +112,9 @@ lifecycle above, not just unlocking.
   `ps` or `/proc/<pid>/cmdline`. Interactive prompts are no-echo;
   `--passphrase-stdin` reads a pipe (`--key-file -` is rejected).
 - TUI dialogs pass secrets to `cryptsetup` through temporary `0600` files in a
-  `0700` directory (removed on drop); input buffers are zeroized.
+  `0700` directory (removed on drop); primary TUI passphrase input buffers are
+  zeroized after use (see [trust model](docs/security.md) for the remaining
+  in-memory copies and core-dump/swap limitations).
 - Restoring a header additionally requires `--i-know-this-device` and a
   device-path read-back.
 - Ordinary locking closes the volume right away and refreshes the table
