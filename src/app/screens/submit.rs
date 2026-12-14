@@ -30,23 +30,29 @@ impl<'a> App<'a> {
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
         let in_crypttab = crate::crypttab::find_by_name(&self.ctx.entries()?, &target).is_some();
-        let plan = match input {
+        let plan = match &input {
             KeyInput::File(key_file) => {
                 if in_crypttab {
-                    actions::plan_open(&self.ctx, &target, Some(&key_file))?
+                    actions::plan_open(&self.ctx, &target, Some(key_file))?
                 } else {
-                    actions::plan_manual_open(&self.ctx, &target, Some(&key_file), None)?
+                    actions::plan_manual_open(&self.ctx, &target, Some(key_file), None)?
                 }
             }
             KeyInput::Passphrase(passphrase) => {
-                let passphrase = passphrase.as_bytes();
+                let passphrase_bytes = passphrase.as_bytes();
                 if in_crypttab {
-                    actions::plan_open_with_secret(&self.ctx, &target, None, Some(passphrase))?
+                    actions::plan_open_with_secret(
+                        &self.ctx,
+                        &target,
+                        None,
+                        Some(passphrase_bytes),
+                    )?
                 } else {
-                    actions::plan_manual_open(&self.ctx, &target, None, Some(passphrase))?
+                    actions::plan_manual_open(&self.ctx, &target, None, Some(passphrase_bytes))?
                 }
             }
         };
+        drop(input);
         Ok(Some(self.confirm_run_plan(
             "unlock".into(),
             plan,
@@ -135,9 +141,9 @@ impl<'a> App<'a> {
         // Keyslots live on the LUKS container device, not on the opened mapper.
         let device = self.resolve_header_device(&device);
         let options = actions::KeySlotOptions { slot, pbkdf };
-        let screen = match new_key {
-            KeyInput::File(new_key) => {
-                let steps = actions::add_key_steps(&device, &existing, &new_key, &options);
+        let screen = match &new_key {
+            KeyInput::File(new_key_path) => {
+                let steps = actions::add_key_steps(&device, &existing, new_key_path, &options);
                 self.run_steps_screen("create key", &format!("added key to '{device}'"), &steps)
             }
             KeyInput::Passphrase(new_pass) => {
@@ -150,6 +156,7 @@ impl<'a> App<'a> {
                 self.run_steps_screen("create key", &format!("added key to '{device}'"), &steps)
             }
         };
+        drop(new_key);
         drop(existing_secret);
         Ok(Some(screen))
     }
@@ -262,9 +269,9 @@ impl<'a> App<'a> {
         };
         // Keyslots live on the LUKS container device, not on the opened mapper.
         let device = self.resolve_header_device(&device);
-        let plan = match new_key {
-            KeyInput::File(new_key) => {
-                actions::change_key_plan(&device, &current_key, &new_key, slot)
+        let plan = match &new_key {
+            KeyInput::File(new_key_path) => {
+                actions::change_key_plan(&device, &current_key, new_key_path, slot)
             }
             KeyInput::Passphrase(new_pass) => actions::change_key_plan_with_new_secret(
                 &device,
@@ -273,6 +280,7 @@ impl<'a> App<'a> {
                 slot,
             ),
         };
+        drop(new_key);
         Ok(Some(Screen::Confirm {
             title: "Edit keyslot".into(),
             text: plan.shell_line(),
@@ -725,6 +733,15 @@ enum KeyInput {
     Passphrase(String),
 }
 
+impl Drop for KeyInput {
+    fn drop(&mut self) {
+        if let KeyInput::Passphrase(value) = self {
+            use zeroize::Zeroize;
+            value.zeroize();
+        }
+    }
+}
+
 /// Read the key selected by `source` from a form. `prefix` names the fields
 /// (`""`, `"existing "` or `"current "`).
 fn key_input(form: &Form, source: &str, prefix: &str) -> Result<KeyInput, String> {
@@ -804,13 +821,16 @@ fn new_key_input(form: &Form, source: &str) -> Result<KeyInput, String> {
 impl KeyInput {
     /// The path for `--key-file`, plus the temporary secret file that has to
     /// stay alive until the command ran.
-    fn into_key_file(self) -> Result<(PathBuf, Option<std::sync::Arc<SecretFile>>), String> {
-        match self {
-            KeyInput::File(path) => Ok((path, None)),
+    fn into_key_file(mut self) -> Result<(PathBuf, Option<std::sync::Arc<SecretFile>>), String> {
+        match &mut self {
+            KeyInput::File(path) => Ok((std::mem::take(path), None)),
             KeyInput::Passphrase(passphrase) => {
+                let mut bytes = std::mem::take(passphrase);
                 let secret = std::sync::Arc::new(
-                    SecretFile::create(passphrase.as_bytes()).map_err(|err| err.to_string())?,
+                    SecretFile::create(bytes.as_bytes()).map_err(|err| err.to_string())?,
                 );
+                use zeroize::Zeroize;
+                bytes.zeroize();
                 let path = secret.path().to_path_buf();
                 Ok((path, Some(secret)))
             }

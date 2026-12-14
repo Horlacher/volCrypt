@@ -602,3 +602,26 @@ fn crypttab_volume_open_under_different_mapper_name_shows_actual_open_mapping() 
     assert_eq!(data.mounts[0].source, "/dev/mapper/luks-abc");
     assert_eq!(data.mounts[0].target, "/mnt/data");
 }
+
+#[test]
+fn duplicate_crypttab_name_uses_first_entry_consistently() {
+    let mut fx = Fixture::new();
+    // Same mapping name twice, different devices. First entry must win for the
+    // gathered device path and the attached crypttab record.
+    fx.crypttab = "data\t/dev/sda1\t-\tluks\ndata\t/dev/sdb1\t-\tluks\n".into();
+    fx.block = vec!["/dev/sda1".into(), "/dev/sdb1".into()];
+    fx.luks = HashMap::from([
+        ("/dev/sda1".to_string(), "UUID-A".to_string()),
+        ("/dev/sdb1".to_string(), "UUID-B".to_string()),
+    ]);
+    let (_dir, crypttab, runner, fs) = fx.build();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    let devices = volcrypt::gather::gather_devices(&ctx).unwrap();
+    let data = devices
+        .iter()
+        .find(|d| d.name == "data")
+        .expect("data row present");
+    assert_eq!(data.device_path.as_deref(), Some("/dev/sda1"));
+    let entry = data.crypttab.as_ref().expect("crypttab entry attached");
+    assert_eq!(entry.device, "/dev/sda1");
+}

@@ -14,7 +14,7 @@ pub use crate::crypttab::parse_crypttab_mode;
 
 mod close;
 mod format;
-mod header;
+pub(crate) mod header;
 mod keys;
 mod label;
 mod open;
