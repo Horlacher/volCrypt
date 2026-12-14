@@ -229,7 +229,10 @@ fn persisted_crypttab_path_is_trusted(value: &str) -> bool {
         return false;
     }
     if let Ok(meta) = std::fs::symlink_metadata(&path) {
-        if meta.file_type().is_symlink() || meta.uid() != euid {
+        if meta.file_type().is_symlink()
+            || meta.uid() != euid
+            || meta.permissions().mode() & 0o022 != 0
+        {
             return false;
         }
     }
@@ -283,6 +286,9 @@ fn atomic_write_settings(path: &PathBuf, contents: &[u8]) -> std::io::Result<()>
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temp, path)?;
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
         Ok(())
     })();
     if result.is_err() {
