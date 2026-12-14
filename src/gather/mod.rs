@@ -59,8 +59,18 @@ impl<'a> Context<'a> {
     }
 
     pub fn entries(&self) -> Result<Vec<CrypttabEntry>> {
-        crypttab::load_entries(&self.crypttab_path)
-            .map_err(|err| anyhow::anyhow!("reading {}: {err}", self.crypttab_path.display()))
+        crypttab::load_entries(&self.crypttab_path).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::PermissionDenied
+                && unsafe { libc::geteuid() } != 0
+            {
+                anyhow::anyhow!(
+                    "reading {}: {err} (run as root, or use --crypttab to point at a readable file)",
+                    self.crypttab_path.display()
+                )
+            } else {
+                anyhow::anyhow!("reading {}: {err}", self.crypttab_path.display())
+            }
+        })
     }
 }
 
@@ -365,5 +375,26 @@ mod tests {
         assert_eq!(state.open, OpenState::Opened);
         assert_eq!(state.container.as_deref(), Some("/dev/sda1"));
         assert_eq!(state.device.as_deref(), Some("/dev/sda1"));
+    }
+
+    #[test]
+    fn entries_permission_denied_mentions_root_when_unprivileged() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            // Root ignores file mode; can't exercise PermissionDenied portably.
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crypttab");
+        std::fs::write(&path, "data UUID=abc none luks\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let runner = crate::backend::SystemRunner;
+        let fs = crate::testkit::RealFs;
+        let ctx = super::Context::new(&runner, &fs).with_crypttab(path.clone());
+        let err = ctx.entries().unwrap_err().to_string();
+        assert!(err.contains("Permission denied"), "{err}");
+        assert!(err.contains("run as root"), "{err}");
+        assert!(err.contains("--crypttab"), "{err}");
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
     }
 }
