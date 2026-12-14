@@ -13,8 +13,9 @@
         pkgs:
         {
           # Package-level defaults. Supported keys: crypttab_path, color,
-          # target_unlock_secs, worker_count, df_units. Per-user settings can
-          # override these unless the caller explicitly selects another source.
+          # target_unlock_secs, worker_count, df_units, keyfile_dir. Per-user
+          # settings can override these unless the caller explicitly selects
+          # another source.
           settings ? { },
         }:
         pkgs.rustPlatform.buildRustPackage {

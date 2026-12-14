@@ -20,6 +20,8 @@ pub enum Browse {
     SaveFile,
     /// Pick an existing directory.
     SelectDir,
+    /// Pick an existing directory (Enter navigates, `x` selects current dir).
+    OpenDir,
     /// Navigate without selecting anything (for example browsing a mount).
     ReadOnly,
 }
@@ -52,19 +54,26 @@ pub struct Picker {
     /// Save mode: the file name being edited.
     pub name: String,
     pub name_cursor: usize,
-    /// Save mode: whether keystrokes edit the name instead of the list.
+    /// Save/OpenDir mode: whether keystrokes edit the name instead of the list.
     pub name_focus: bool,
     /// Save mode: directory the selected file will be written into.
     pub save_dir: Option<PathBuf>,
+    /// OpenDir mode: typing a new directory name to create.
+    pub creating_dir: bool,
     pub error: Option<String>,
 }
 
 impl Picker {
     /// Open a picker for `value`, starting in its directory when possible.
-    pub fn open(value: &str, mode: Browse, fs: &dyn FsProbe) -> Self {
+    pub fn open(
+        value: &str,
+        mode: Browse,
+        browse_start: Option<PathBuf>,
+        fs: &dyn FsProbe,
+    ) -> Self {
         let raw = value.trim();
         let path = if raw.is_empty() || raw == "-" {
-            home_dir()
+            browse_start.unwrap_or_else(home_dir)
         } else {
             absolute(PathBuf::from(raw))
         };
@@ -99,6 +108,7 @@ impl Picker {
             name_cursor: 0,
             name_focus: false,
             save_dir: (mode == Browse::SaveFile).then_some(requested_cwd),
+            creating_dir: false,
             error: None,
         };
         picker.name_cursor = picker.name.chars().count();
@@ -120,7 +130,7 @@ impl Picker {
             return PickerOutcome::None;
         }
         if self.name_focus {
-            return self.handle_name_key(key);
+            return self.handle_name_key(key, fs);
         }
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => PickerOutcome::Cancel,
@@ -183,13 +193,25 @@ impl Picker {
             }
             KeyCode::Tab if self.mode == Browse::SaveFile => {
                 self.name_focus = true;
+                self.creating_dir = false;
                 PickerOutcome::None
             }
-            KeyCode::Char('s') if self.mode == Browse::SaveFile => self.confirm_name(),
+            KeyCode::Char('s') if self.mode == Browse::SaveFile => self.confirm_name(fs),
             KeyCode::Char('s') if self.mode == Browse::SelectDir => {
                 PickerOutcome::Selected(self.cwd.clone())
             }
             KeyCode::Char(' ') if self.mode == Browse::SelectDir => self.choose_dir(),
+            KeyCode::Char('x') if self.mode == Browse::OpenDir => {
+                PickerOutcome::Selected(self.cwd.clone())
+            }
+            KeyCode::Char('O') if self.mode == Browse::OpenDir => {
+                self.name.clear();
+                self.name_cursor = 0;
+                self.name_focus = true;
+                self.creating_dir = true;
+                self.error = None;
+                PickerOutcome::None
+            }
             _ => PickerOutcome::None,
         }
     }
@@ -229,7 +251,8 @@ impl Picker {
             .filter(|name| needle.is_empty() || name.to_lowercase().contains(&needle))
             .filter_map(|name| {
                 let is_dir = fs.is_dir(&cwd_path.join(&name).to_string_lossy());
-                (mode != Browse::SelectDir || is_dir).then_some(PickerEntry { name, is_dir })
+                let dirs_only = matches!(mode, Browse::SelectDir | Browse::OpenDir);
+                (!dirs_only || is_dir).then_some(PickerEntry { name, is_dir })
             })
             .collect();
         entries.sort_by(|a, b| {
@@ -293,7 +316,9 @@ impl Picker {
                 self.name_focus = true;
                 PickerOutcome::None
             }
-            Browse::None | Browse::SelectDir | Browse::ReadOnly => PickerOutcome::None,
+            Browse::None | Browse::SelectDir | Browse::OpenDir | Browse::ReadOnly => {
+                PickerOutcome::None
+            }
         }
     }
 
@@ -338,10 +363,13 @@ impl Picker {
         }
     }
 
-    fn handle_name_key(&mut self, key: KeyEvent) -> PickerOutcome {
+    fn handle_name_key(&mut self, key: KeyEvent, fs: &dyn FsProbe) -> PickerOutcome {
         match key.code {
-            KeyCode::Esc | KeyCode::Tab => self.name_focus = false,
-            KeyCode::Enter => return self.confirm_name(),
+            KeyCode::Esc | KeyCode::Tab => {
+                self.name_focus = false;
+                self.creating_dir = false;
+            }
+            KeyCode::Enter => return self.confirm_name(fs),
             KeyCode::Backspace if self.name_cursor > 0 => {
                 let mut chars: Vec<char> = self.name.chars().collect();
                 chars.remove(self.name_cursor - 1);
@@ -374,14 +402,40 @@ impl Picker {
         PickerOutcome::None
     }
 
-    fn confirm_name(&mut self) -> PickerOutcome {
-        if self.name.trim().is_empty() {
-            self.error = Some("file name is required".into());
+    fn confirm_name(&mut self, fs: &dyn FsProbe) -> PickerOutcome {
+        let name = self.name.trim().to_string();
+        if name.is_empty() {
+            self.error = Some(if self.creating_dir {
+                "directory name is required".into()
+            } else {
+                "file name is required".into()
+            });
             self.name_focus = true;
             return PickerOutcome::None;
         }
+        if self.creating_dir {
+            if name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+                self.error = Some("invalid directory name".into());
+                self.name_focus = true;
+                return PickerOutcome::None;
+            }
+            let path = self.cwd.join(&name);
+            if fs.path_exists(&path.to_string_lossy()) {
+                self.error = Some(format!("already exists: {}", path.display()));
+                self.name_focus = true;
+                return PickerOutcome::None;
+            }
+            if let Err(err) = fs.create_dir(&path.to_string_lossy()) {
+                self.error = Some(format!("cannot create directory: {err}"));
+                self.name_focus = true;
+                return PickerOutcome::None;
+            }
+            self.creating_dir = false;
+            self.name_focus = false;
+            return PickerOutcome::Selected(path);
+        }
         let output_dir = self.save_dir.clone().unwrap_or_else(|| self.cwd.clone());
-        PickerOutcome::Selected(output_dir.join(self.name.trim()))
+        PickerOutcome::Selected(output_dir.join(name))
     }
 }
 
@@ -451,12 +505,29 @@ mod tests {
     }
 
     #[test]
+    fn open_uses_browse_start_for_empty_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let fs = RealFs;
+        let picker = Picker::open("", Browse::OpenFile, Some(dir.path().to_path_buf()), &fs);
+        assert_eq!(picker.cwd, dir.path());
+    }
+
+    #[test]
+    fn open_dir_selects_current_directory_with_x() {
+        let dir = tempfile::tempdir().unwrap();
+        let fs = RealFs;
+        let mut picker = Picker::open("", Browse::OpenDir, Some(dir.path().to_path_buf()), &fs);
+        let outcome = picker.handle_key(key(KeyCode::Char('x')), &fs);
+        assert_eq!(outcome, PickerOutcome::Selected(dir.path().to_path_buf()));
+    }
+
+    #[test]
     fn opens_in_the_parent_and_preselects_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("data.key");
         std::fs::write(&file, b"secret").unwrap();
         let fs = RealFs;
-        let mut picker = Picker::open(&file.to_string_lossy(), Browse::OpenFile, &fs);
+        let mut picker = Picker::open(&file.to_string_lossy(), Browse::OpenFile, None, &fs);
         assert_eq!(picker.cwd, dir.path());
         assert_eq!(picker.selected_entry().unwrap().name, "data.key");
         assert_eq!(
@@ -470,7 +541,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fs = RealFs;
         let initial = dir.path().join("header.bak");
-        let mut picker = Picker::open(&initial.to_string_lossy(), Browse::SaveFile, &fs);
+        let mut picker = Picker::open(&initial.to_string_lossy(), Browse::SaveFile, None, &fs);
         assert_eq!(picker.name, "header.bak");
         picker.handle_key(key(KeyCode::Tab), &fs);
         for _ in 0.."header.bak".len() {
@@ -489,7 +560,7 @@ mod tests {
     fn empty_save_name_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let fs = RealFs;
-        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::SaveFile, &fs);
+        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::SaveFile, None, &fs);
         picker.handle_key(key(KeyCode::Tab), &fs);
         assert_eq!(
             picker.handle_key(key(KeyCode::Enter), &fs),
@@ -504,7 +575,7 @@ mod tests {
         std::fs::write(dir.path().join(".hidden"), b"x").unwrap();
         std::fs::write(dir.path().join("visible.key"), b"x").unwrap();
         let fs = RealFs;
-        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::OpenFile, &fs);
+        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::OpenFile, None, &fs);
         assert!(!picker.entries.iter().any(|entry| entry.name == ".hidden"));
         picker.handle_key(key(KeyCode::Char('.')), &fs);
         assert!(picker.entries.iter().any(|entry| entry.name == ".hidden"));
@@ -526,7 +597,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("keys")).unwrap();
         let fs = RealFs;
-        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::OpenFile, &fs);
+        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::OpenFile, None, &fs);
         // First entry is `..`, then the directory.
         picker.selected = 1;
         assert_eq!(picker.selected_entry().unwrap().name, "keys");
@@ -540,7 +611,7 @@ mod tests {
     fn escape_cancels() {
         let dir = tempfile::tempdir().unwrap();
         let fs = RealFs;
-        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::OpenFile, &fs);
+        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::OpenFile, None, &fs);
         assert_eq!(
             picker.handle_key(key(KeyCode::Esc), &fs),
             PickerOutcome::Cancel
@@ -554,7 +625,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("beta")).unwrap();
         std::fs::write(dir.path().join("file.txt"), b"x").unwrap();
         let fs = RealFs;
-        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::SelectDir, &fs);
+        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::SelectDir, None, &fs);
         assert!(!picker.entries.iter().any(|entry| entry.name == "file.txt"));
         let index = picker
             .entries
@@ -578,7 +649,7 @@ mod tests {
     fn select_dir_can_choose_the_current_directory() {
         let dir = tempfile::tempdir().unwrap();
         let fs = RealFs;
-        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::SelectDir, &fs);
+        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::SelectDir, None, &fs);
         assert_eq!(
             picker.handle_key(key(KeyCode::Char('s')), &fs),
             PickerOutcome::Selected(dir.path().to_path_buf())
@@ -591,7 +662,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         std::fs::write(dir.path().join("file"), b"x").unwrap();
         let fs = RealFs;
-        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::ReadOnly, &fs);
+        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::ReadOnly, None, &fs);
         let index = picker
             .entries
             .iter()
@@ -625,7 +696,7 @@ mod tests {
         std::fs::write(dir.path().join("visible.key"), b"x").unwrap();
         std::fs::write(dir.path().join("other.txt"), b"x").unwrap();
         let fs = RealFs;
-        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::OpenFile, &fs);
+        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::OpenFile, None, &fs);
         picker.handle_key(key(KeyCode::Char('/')), &fs);
         for c in "vis".chars() {
             picker.handle_key(key(KeyCode::Char(c)), &fs);
@@ -646,7 +717,7 @@ mod tests {
         std::fs::write(dir.path().join("b"), b"x").unwrap();
         std::fs::write(dir.path().join(".hidden"), b"x").unwrap();
         let fs = RealFs;
-        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::OpenFile, &fs);
+        let mut picker = Picker::open(&dir.path().to_string_lossy(), Browse::OpenFile, None, &fs);
         let index = picker
             .entries
             .iter()

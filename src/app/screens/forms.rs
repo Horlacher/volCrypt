@@ -13,7 +13,7 @@ impl<'a> App<'a> {
             FormPurpose::Unlock { target },
             Vec::new(),
         );
-        sync_key_form(&mut form);
+        sync_key_form(&mut form, &self.settings.keyfile_dir);
         form.note = match format {
             crate::model::VolumeFormat::Bitlk => {
                 Some("BitLocker: enter the passphrase or the 48-digit recovery key.".into())
@@ -36,7 +36,7 @@ impl<'a> App<'a> {
             FormPurpose::AddKey { device },
             Vec::new(),
         );
-        sync_key_form(&mut form);
+        sync_key_form(&mut form, &self.settings.keyfile_dir);
         Screen::Form(form)
     }
 
@@ -46,7 +46,7 @@ impl<'a> App<'a> {
             FormPurpose::RemoveKey { device, slot },
             Vec::new(),
         );
-        sync_key_form(&mut form);
+        sync_key_form(&mut form, &self.settings.keyfile_dir);
         Screen::Form(form)
     }
 
@@ -56,7 +56,7 @@ impl<'a> App<'a> {
             FormPurpose::ChangeKey { device },
             Vec::new(),
         );
-        sync_key_form(&mut form);
+        sync_key_form(&mut form, &self.settings.keyfile_dir);
         Screen::Form(form)
     }
 
@@ -66,7 +66,7 @@ impl<'a> App<'a> {
             FormPurpose::TestKey { device, slot },
             Vec::new(),
         );
-        sync_key_form(&mut form);
+        sync_key_form(&mut form, &self.settings.keyfile_dir);
         Screen::Form(form)
     }
 
@@ -420,21 +420,21 @@ impl<'a> App<'a> {
                 form.cursor = field_len(form);
             }
             KeyCode::Left if focused_is_choice => {
-                cycle_form_choice(form, false);
+                cycle_form_choice(form, false, &self.settings.keyfile_dir);
                 if matches!(form.purpose, FormPurpose::FormatOptions { .. }) {
-                    crate::app::form::sync_format_form(form);
+                    crate::app::form::sync_format_form(form, &self.settings.keyfile_dir);
                 }
             }
             KeyCode::Right if focused_is_choice => {
-                cycle_form_choice(form, true);
+                cycle_form_choice(form, true, &self.settings.keyfile_dir);
                 if matches!(form.purpose, FormPurpose::FormatOptions { .. }) {
-                    crate::app::form::sync_format_form(form);
+                    crate::app::form::sync_format_form(form, &self.settings.keyfile_dir);
                 }
             }
             KeyCode::Char(' ') if focused_is_choice => {
-                cycle_form_choice(form, true);
+                cycle_form_choice(form, true, &self.settings.keyfile_dir);
                 if matches!(form.purpose, FormPurpose::FormatOptions { .. }) {
-                    crate::app::form::sync_format_form(form);
+                    crate::app::form::sync_format_form(form, &self.settings.keyfile_dir);
                 }
             }
             KeyCode::Backspace if !focused_is_choice => edit_field(form, |chars, cursor| {
@@ -472,7 +472,12 @@ impl<'a> App<'a> {
         if field.browse == Browse::None {
             return;
         }
-        form.picker = Some(Picker::open(&field.value, field.browse, self.ctx.fs));
+        form.picker = Some(Picker::open(
+            &field.value,
+            field.browse,
+            field.browse_start.clone(),
+            self.ctx.fs,
+        ));
     }
 
     pub(in crate::app) fn handle_picker_key(

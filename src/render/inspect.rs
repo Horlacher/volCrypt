@@ -49,7 +49,12 @@ pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
             *selected,
             *backup_exists,
         ),
-        Screen::Settings { selected } => render_settings(frame, app, *selected),
+        Screen::Settings { selected, picker } => {
+            render_settings(frame, app, *selected);
+            if let Some(picker) = picker {
+                crate::render::dialogs::render_picker(frame, app, picker);
+            }
+        }
         _ => {}
     }
 }
@@ -666,10 +671,8 @@ fn render_keys(
 fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
     let settings = &app.settings;
     let rows = [
-        (
-            "crypttab",
-            sanitize_controls(&app.ctx.crypttab_path.display().to_string()),
-        ),
+        ("unlock target (s)", settings.target_unlock_secs.to_string()),
+        ("probe workers", app.ctx.workers.to_string()),
         (
             "color",
             if settings.color { "on" } else { "off" }.to_string(),
@@ -679,12 +682,15 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
             if app.ctx.df_human { "human" } else { "bytes" }.into(),
         ),
         (
-            "new LUKS key derivation (s)",
-            settings.target_unlock_secs.to_string(),
+            "key directory",
+            sanitize_controls(&settings.keyfile_dir.display().to_string()),
         ),
-        ("probe workers", app.ctx.workers.to_string()),
+        (
+            "crypttab path",
+            sanitize_controls(&app.ctx.crypttab_path.display().to_string()),
+        ),
     ];
-    let area = centered_area(frame.area(), 64, 55);
+    let area = centered_area(frame.area(), 72, 60);
     frame.render_widget(Clear, area);
     let mut lines = vec![Line::from("")];
     for (index, (label, value)) in rows.iter().enumerate() {
@@ -714,7 +720,7 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
     lines.push(Line::from(""));
     lines.push(hint_line(
         app,
-        " ↑↓ select · ←/→ change · ⏎ edit · Esc back",
+        " ↑↓ select · ←/→ change · ⏎ edit · F2/Ctrl+O pick · w workers · c color · d df · p crypttab · Esc back",
     ));
     frame.render_widget(
         Paragraph::new(lines).block(Block::default().title(" Settings ").borders(Borders::ALL)),

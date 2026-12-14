@@ -1202,6 +1202,7 @@ fn bug39_save_file_picker_preserves_nonexistent_directory_components() {
     let mut picker = volcrypt::picker::Picker::open(
         requested.to_str().unwrap(),
         volcrypt::picker::Browse::SaveFile,
+        None,
         &fs,
     );
     let outcome = picker.handle_key(

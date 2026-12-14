@@ -96,4 +96,6 @@ pub trait FsProbe: Send + Sync {
     fn read_dir(&self, path: &str) -> Vec<String>;
     /// Whether `path` is a directory (follows symlinks).
     fn is_dir(&self, path: &str) -> bool;
+    /// Create a directory (mode 0700 on real fs).
+    fn create_dir(&self, path: &str) -> Result<(), String>;
 }

@@ -1,9 +1,9 @@
 //! Persisted TUI settings (XDG `volcrypt/settings.json`).
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
-use super::App;
+use super::{App, VOLUME_KEYS_DIR};
 
 fn current_user_is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
@@ -30,16 +30,99 @@ fn settings_config_path() -> Option<std::path::PathBuf> {
     Some(base.join("volcrypt").join("settings.json"))
 }
 
+/// Lexically normalize an absolute path: trim, reject control chars/empty,
+/// drop `.`, resolve `..` by popping, reject escapes above `/`.
+/// Does not resolve symlinks.
+pub fn normalize_keyfile_dir(value: &str) -> Result<PathBuf, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err("path must not be empty".into());
+    }
+    if value.chars().any(|c| c.is_control()) {
+        return Err("path must not contain control characters".into());
+    }
+    let path = Path::new(value);
+    if !path.is_absolute() {
+        return Err("path must be absolute".into());
+    }
+    let mut normalized = PathBuf::from("/");
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return Err("path escapes /".into());
+                }
+            }
+            Component::Normal(part) => normalized.push(part),
+            Component::Prefix(_) => return Err("unsupported path prefix".into()),
+        }
+    }
+    Ok(normalized)
+}
+
+/// Whether a persisted path value is trusted.
+///
+/// Non-root: always true.
+/// Root: reject non-absolute values, then walk from the path up to `/`.
+/// For every component that exists: reject symlinks, non-root owners,
+/// `mode & 0o022 != 0`, and POSIX ACLs. Missing components are skipped.
+pub fn persisted_path_is_trusted(value: &str) -> bool {
+    if !current_user_is_root() {
+        return true;
+    }
+    let value = value.trim();
+    if value.is_empty() {
+        return false;
+    }
+    let path = Path::new(value);
+    if !path.is_absolute() {
+        return false;
+    }
+    let euid = unsafe { libc::geteuid() };
+    let mut current = path.to_path_buf();
+    loop {
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                use std::os::unix::fs::MetadataExt;
+                if meta.file_type().is_symlink()
+                    || meta.uid() != euid
+                    || meta.permissions().mode() & 0o022 != 0
+                    || crate::actions::header::has_posix_acl(&current)
+                {
+                    return false;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+        if !current.pop() {
+            break;
+        }
+    }
+    true
+}
+
+fn trusted_or_normalized_keyfile_dir(value: &str, trusted_source: bool) -> Option<PathBuf> {
+    let normalized = normalize_keyfile_dir(value).ok()?;
+    if trusted_source || persisted_path_is_trusted(normalized.to_string_lossy().as_ref()) {
+        Some(normalized)
+    } else {
+        None
+    }
+}
+
 /// Apply shared settings values without discarding fields the source omits.
 fn apply_settings(
     app: &mut App<'_>,
     value: &serde_json::Value,
     explicit_crypttab: bool,
-    trusted_crypttab_path: bool,
+    trusted_source: bool,
 ) {
     if !explicit_crypttab {
         if let Some(v) = value.get("crypttab_path").and_then(|v| v.as_str()) {
-            if !v.is_empty() && (trusted_crypttab_path || persisted_crypttab_path_is_trusted(v)) {
+            let v = v.trim();
+            if !v.is_empty() && (trusted_source || persisted_path_is_trusted(v)) {
                 app.ctx.crypttab_path = PathBuf::from(v);
             }
         }
@@ -57,6 +140,11 @@ fn apply_settings(
     }
     if let Some(v) = value.get("color").and_then(|v| v.as_bool()) {
         app.settings.color = v;
+    }
+    if let Some(v) = value.get("keyfile_dir").and_then(|v| v.as_str()) {
+        if let Some(path) = trusted_or_normalized_keyfile_dir(v, trusted_source) {
+            app.settings.keyfile_dir = path;
+        }
     }
 }
 
@@ -135,6 +223,31 @@ pub fn shared_worker_count() -> Option<usize> {
     result
 }
 
+/// Shared configured keyfile directory, or the built-in default.
+pub fn keyfile_dir() -> PathBuf {
+    shared_keyfile_dir().unwrap_or_else(|| PathBuf::from(VOLUME_KEYS_DIR))
+}
+
+/// Shared `keyfile_dir`, when configured by Nix or per-user settings.
+pub fn shared_keyfile_dir() -> Option<PathBuf> {
+    let mut result = None;
+    if let Some(value) = read_nix_defined_settings() {
+        if let Some(v) = value.get("keyfile_dir").and_then(|v| v.as_str()) {
+            if let Some(path) = trusted_or_normalized_keyfile_dir(v, true) {
+                result = Some(path);
+            }
+        }
+    }
+    if let Some(value) = read_persisted_settings() {
+        if let Some(v) = value.get("keyfile_dir").and_then(|v| v.as_str()) {
+            if let Some(path) = trusted_or_normalized_keyfile_dir(v, false) {
+                result = Some(path);
+            }
+        }
+    }
+    result
+}
+
 pub(super) fn save_persisted_settings(app: &App<'_>) {
     let Some(path) = settings_config_path() else {
         return;
@@ -157,6 +270,7 @@ pub(super) fn save_persisted_settings(app: &App<'_>) {
         "worker_count": app.ctx.workers,
         "df_units": if app.ctx.df_human { "human" } else { "bytes" },
         "color": app.settings.color,
+        "keyfile_dir": app.settings.keyfile_dir.to_string_lossy(),
     });
     let _ = atomic_write_settings(&path, value.to_string().as_bytes());
 }
@@ -222,42 +336,7 @@ fn settings_save_location_is_trusted(path: &PathBuf) -> bool {
     no_symlinked_ancestors(path)
 }
 
-fn persisted_crypttab_path_is_trusted(value: &str) -> bool {
-    if !current_user_is_root() {
-        return true;
-    }
-    use std::os::unix::fs::MetadataExt;
-    let euid = unsafe { libc::geteuid() };
-    let path = PathBuf::from(value);
-    if !path.is_absolute() || value.is_empty() {
-        return false;
-    }
-    if let Ok(meta) = std::fs::symlink_metadata(&path) {
-        if meta.file_type().is_symlink()
-            || meta.uid() != euid
-            || meta.permissions().mode() & 0o022 != 0
-            || crate::actions::header::has_posix_acl(&path)
-        {
-            return false;
-        }
-    }
-    let Some(parent) = path.parent() else {
-        return false;
-    };
-    let Ok(parent_meta) = std::fs::symlink_metadata(parent) else {
-        return false;
-    };
-    if parent_meta.file_type().is_symlink()
-        || parent_meta.uid() != euid
-        || parent_meta.permissions().mode() & 0o022 != 0
-        || crate::actions::header::has_posix_acl(parent)
-    {
-        return false;
-    }
-    no_symlinked_ancestors(&path)
-}
-
-fn no_symlinked_ancestors(path: &std::path::Path) -> bool {
+fn no_symlinked_ancestors(path: &Path) -> bool {
     let mut current = path.parent();
     while let Some(ancestor) = current {
         if !ancestor.as_os_str().is_empty() {
@@ -460,5 +539,69 @@ mod tests {
         assert!(!app.settings.color);
         assert_eq!(app.settings.target_unlock_secs, 12.0);
         assert!(!app.ctx.df_human);
+    }
+
+    #[test]
+    fn normalize_keyfile_dir_rejects_invalid_values() {
+        assert!(normalize_keyfile_dir("").is_err());
+        assert!(normalize_keyfile_dir("relative/path").is_err());
+        assert!(normalize_keyfile_dir("/ok/\0bad").is_err());
+        assert!(normalize_keyfile_dir("/ok/\n bad").is_err());
+    }
+
+    #[test]
+    fn normalize_keyfile_dir_normalizes_lexically() {
+        assert_eq!(
+            normalize_keyfile_dir("/srv/keys/./sub/../").unwrap(),
+            PathBuf::from("/srv/keys")
+        );
+        assert_eq!(
+            normalize_keyfile_dir("  /etc/volume-keys  ").unwrap(),
+            PathBuf::from("/etc/volume-keys")
+        );
+    }
+
+    #[test]
+    fn apply_settings_reads_keyfile_dir_and_ignores_invalid() {
+        let runner = crate::testkit::MockRunner::new();
+        let fs = crate::testkit::FakeFs::default();
+        let ctx = crate::gather::Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+        let default = app.settings.keyfile_dir.clone();
+
+        apply_settings(
+            &mut app,
+            &serde_json::json!({ "keyfile_dir": "/srv/keys" }),
+            false,
+            true,
+        );
+        assert_eq!(app.settings.keyfile_dir, PathBuf::from("/srv/keys"));
+
+        apply_settings(
+            &mut app,
+            &serde_json::json!({ "keyfile_dir": "relative" }),
+            false,
+            true,
+        );
+        assert_eq!(app.settings.keyfile_dir, PathBuf::from("/srv/keys"));
+
+        apply_settings(
+            &mut app,
+            &serde_json::json!({ "keyfile_dir": "" }),
+            false,
+            true,
+        );
+        assert_eq!(app.settings.keyfile_dir, PathBuf::from("/srv/keys"));
+
+        // omitted keeps existing
+        apply_settings(
+            &mut app,
+            &serde_json::json!({ "color": false }),
+            false,
+            true,
+        );
+        assert_eq!(app.settings.keyfile_dir, PathBuf::from("/srv/keys"));
+        assert!(!app.settings.color);
+        assert_eq!(default, PathBuf::from(VOLUME_KEYS_DIR));
     }
 }

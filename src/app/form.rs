@@ -45,6 +45,8 @@ pub struct FormField {
     pub choices: Option<Vec<String>>,
     /// When set, the field value can be picked with the built-in file browser.
     pub browse: Browse,
+    /// Starting directory for the picker when the value is empty or `-`.
+    pub browse_start: Option<PathBuf>,
     /// Hint shown in place of an empty value while the field is unfocused.
     pub placeholder: Option<String>,
 }
@@ -62,6 +64,7 @@ impl std::fmt::Debug for FormField {
             .field("secret", &self.secret)
             .field("choices", &self.choices)
             .field("browse", &self.browse)
+            .field("browse_start", &self.browse_start)
             .field("placeholder", &self.placeholder)
             .finish()
     }
@@ -81,6 +84,7 @@ impl FormField {
             secret: false,
             choices: None,
             browse: Browse::None,
+            browse_start: None,
             placeholder: None,
         }
     }
@@ -91,6 +95,7 @@ impl FormField {
             secret: true,
             choices: None,
             browse: Browse::None,
+            browse_start: None,
             placeholder: None,
         }
     }
@@ -102,12 +107,18 @@ impl FormField {
             secret: false,
             choices: Some(choices),
             browse: Browse::None,
+            browse_start: None,
             placeholder: None,
         }
     }
     /// Allow the built-in picker to fill this field.
     pub fn with_browse(mut self, browse: Browse) -> Self {
         self.browse = browse;
+        self
+    }
+    /// Start the picker in this directory when the field value is empty or `-`.
+    pub fn with_browse_start(mut self, dir: PathBuf) -> Self {
+        self.browse_start = Some(dir);
         self
     }
     /// Show a dimmed hint while the field is empty and unfocused.
@@ -193,6 +204,7 @@ pub enum FormPurpose {
         original: Option<String>,
     },
     SettingsCrypttab,
+    SettingsKeyDir,
     FormatPickFile {
         state: Box<FormatState>,
     },
@@ -221,6 +233,8 @@ pub struct Form {
     pub cursor: usize,
     /// Built-in file browser opened on the focused path field.
     pub picker: Option<Picker>,
+    /// Set after a warning was shown; a second submit accepts it.
+    pub warning_confirmed: bool,
 }
 
 impl Form {
@@ -238,6 +252,7 @@ impl Form {
             note: None,
             cursor,
             picker: None,
+            warning_confirmed: false,
         }
     }
 
@@ -337,7 +352,7 @@ pub const PBKDF_DEFAULT: &str = "default";
 pub const PBKDF_ARGON2ID: &str = "argon2id";
 pub const PBKDF_ARGON2I: &str = "argon2i";
 pub const PBKDF_PBKDF2: &str = "pbkdf2";
-pub const VOLUME_KEYS_DIR: &str = "/etc/volume-keys";
+
 pub const CRYPTTAB_COMMON_OPTIONS_NOTE: &str = "\
 Commonly used options (comma-separated; not exhaustive):
 luks, plain, swap, discard, readonly, noauto, nofail, _netdev
@@ -434,16 +449,15 @@ pub fn unique_crypttab_name(base: &str, used: impl Fn(&str) -> bool) -> String {
     base.to_string()
 }
 
-pub fn generated_keyfile_path(name: &str) -> PathBuf {
-    PathBuf::from(VOLUME_KEYS_DIR).join(format!("{}.key", safe_keyfile_stem(name)))
+pub fn generated_keyfile_path_in(dir: &std::path::Path, name: &str) -> PathBuf {
+    dir.join(format!("{}.key", safe_keyfile_stem(name)))
 }
 
-pub fn available_generated_keyfile_path(name: &str) -> PathBuf {
-    let first = generated_keyfile_path(name);
+pub fn available_generated_keyfile_path_in(dir: &std::path::Path, name: &str) -> PathBuf {
+    let first = generated_keyfile_path_in(dir, name);
     if !first.exists() {
         return first;
     }
-    let dir = PathBuf::from(VOLUME_KEYS_DIR);
     let stem = safe_keyfile_stem(name);
     for number in 1..1000 {
         let candidate = dir.join(format!("{stem}-{number}.key"));
@@ -452,6 +466,14 @@ pub fn available_generated_keyfile_path(name: &str) -> PathBuf {
         }
     }
     first
+}
+
+pub fn generated_keyfile_path(name: &str) -> PathBuf {
+    generated_keyfile_path_in(&super::settings::keyfile_dir(), name)
+}
+
+pub fn available_generated_keyfile_path(name: &str) -> PathBuf {
+    available_generated_keyfile_path_in(&super::settings::keyfile_dir(), name)
 }
 
 pub fn keyfile_disabled(value: &str) -> bool {
@@ -476,12 +498,17 @@ pub fn push_source_fields(
     pass_label: &str,
     file_label: &str,
     file_browse: Browse,
+    browse_start: Option<std::path::PathBuf>,
     include_repeat: bool,
     repeat_label: &str,
 ) {
     fields.push(source_choice(source_label, source));
     if is_key_file_source(source) {
-        fields.push(FormField::text(file_label, "").with_browse(file_browse));
+        let mut field = FormField::text(file_label, "").with_browse(file_browse);
+        if let Some(start) = browse_start {
+            field = field.with_browse_start(start);
+        }
+        fields.push(field);
     } else {
         fields.push(FormField::secret(pass_label));
         if include_repeat {
@@ -511,7 +538,7 @@ pub fn preserve_fields(new_fields: &mut [FormField], old_fields: &[FormField]) {
     }
 }
 
-pub fn sync_key_form(form: &mut Form) {
+pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
     let old = form.fields.clone();
     let mut fields: Vec<FormField> = Vec::new();
     let crypttab_create_keyfile = old
@@ -532,6 +559,7 @@ pub fn sync_key_form(form: &mut Form) {
                 "passphrase",
                 "key file path",
                 Browse::OpenFile,
+                Some(keyfile_dir.to_path_buf()),
                 false,
                 "",
             );
@@ -554,6 +582,7 @@ pub fn sync_key_form(form: &mut Form) {
                 "existing passphrase",
                 "existing key file path",
                 Browse::OpenFile,
+                Some(keyfile_dir.to_path_buf()),
                 false,
                 "",
             );
@@ -564,6 +593,7 @@ pub fn sync_key_form(form: &mut Form) {
                 "new passphrase",
                 "new key file path",
                 Browse::SaveFile,
+                Some(keyfile_dir.to_path_buf()),
                 true,
                 "repeat new passphrase",
             );
@@ -636,6 +666,7 @@ pub fn sync_key_form(form: &mut Form) {
                 "passphrase",
                 "key file path",
                 Browse::OpenFile,
+                Some(keyfile_dir.to_path_buf()),
                 false,
                 "",
             );
@@ -658,6 +689,7 @@ pub fn sync_key_form(form: &mut Form) {
                 "current passphrase",
                 "current key file path",
                 Browse::OpenFile,
+                Some(keyfile_dir.to_path_buf()),
                 false,
                 "",
             );
@@ -668,6 +700,7 @@ pub fn sync_key_form(form: &mut Form) {
                 "new passphrase",
                 "new key file path",
                 Browse::SaveFile,
+                Some(keyfile_dir.to_path_buf()),
                 true,
                 "repeat new passphrase",
             );
@@ -687,6 +720,7 @@ pub fn sync_key_form(form: &mut Form) {
                 "passphrase",
                 "key file path",
                 Browse::OpenFile,
+                Some(keyfile_dir.to_path_buf()),
                 false,
                 "",
             );
@@ -706,7 +740,8 @@ pub fn sync_key_form(form: &mut Form) {
                     "key file",
                     preserved_value(&old, "key file").unwrap_or_else(|| "-".into()),
                 )
-                .with_browse(Browse::OpenFile),
+                .with_browse(Browse::OpenFile)
+                .with_browse_start(keyfile_dir.to_path_buf()),
             );
             fields.push(FormField::text(
                 "options",
@@ -722,6 +757,7 @@ pub fn sync_key_form(form: &mut Form) {
                     "existing passphrase",
                     "existing key file path",
                     Browse::OpenFile,
+                    Some(keyfile_dir.to_path_buf()),
                     false,
                     "",
                 );
@@ -745,7 +781,7 @@ pub fn sync_key_form(form: &mut Form) {
             .iter_mut()
             .find(|field| field.label == "key file")
         {
-            field.value = available_generated_keyfile_path(&name)
+            field.value = available_generated_keyfile_path_in(keyfile_dir, &name)
                 .to_string_lossy()
                 .into_owned();
         }
@@ -815,7 +851,7 @@ pub const FORMAT_KEY_SOURCE_PASSPHRASE: &str = "passphrase";
 pub const FORMAT_PBKDF_RECOMMENDED: &str = "recommended";
 pub const FORMAT_PBKDF_MANUAL: &str = "manual";
 
-pub fn sync_format_form(form: &mut Form) {
+pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
     let old = form.fields.clone();
     let mut fields: Vec<FormField> = Vec::new();
     let version = old
@@ -859,14 +895,22 @@ pub fn sync_format_form(form: &mut Form) {
     ));
     match key_source {
         FORMAT_KEY_SOURCE_CREATE => {
-            fields.push(FormField::text("new keyfile", "").with_browse(Browse::SaveFile));
+            fields.push(
+                FormField::text("new keyfile", "")
+                    .with_browse(Browse::SaveFile)
+                    .with_browse_start(keyfile_dir.to_path_buf()),
+            );
         }
         FORMAT_KEY_SOURCE_PASSPHRASE => {
             fields.push(FormField::secret("passphrase"));
             fields.push(FormField::secret("repeat passphrase"));
         }
         _ => {
-            fields.push(FormField::text("key file", "").with_browse(Browse::OpenFile));
+            fields.push(
+                FormField::text("key file", "")
+                    .with_browse(Browse::OpenFile)
+                    .with_browse_start(keyfile_dir.to_path_buf()),
+            );
         }
     }
     fields.push(FormField::choice(

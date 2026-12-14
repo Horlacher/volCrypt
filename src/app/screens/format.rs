@@ -97,8 +97,34 @@ impl<'a> App<'a> {
             },
             Vec::new(),
         );
-        form.note = target.map(|t| format!("Target: {} ({})", t.display_path(), t.kind_label()));
-        sync_format_form(&mut form);
+        form.note = target
+            .as_ref()
+            .map(|t| format!("Target: {} ({})", t.display_path(), t.kind_label()));
+        sync_format_form(&mut form, &self.settings.keyfile_dir);
+        if let Some(field) = form
+            .fields
+            .iter_mut()
+            .find(|field| field.label == "new keyfile" && field.value.is_empty())
+        {
+            let name = target
+                .as_ref()
+                .map(|t| match t {
+                    crate::app::format::FormatTarget::Block { path, .. } => {
+                        path.rsplit('/').next().unwrap_or("volume").to_string()
+                    }
+                    crate::app::format::FormatTarget::File { path, .. } => path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "volume".to_string()),
+                })
+                .unwrap_or_else(|| "volume".to_string());
+            field.value = crate::app::form::available_generated_keyfile_path_in(
+                &self.settings.keyfile_dir,
+                &name,
+            )
+            .to_string_lossy()
+            .into_owned();
+        }
         Screen::Form(form)
     }
 

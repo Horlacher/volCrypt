@@ -137,7 +137,10 @@ impl FsProbe for FakeFs {
     }
 
     fn path_exists(&self, path: &str) -> bool {
-        self.exists.contains(path) || self.block.contains(path) || self.regular.contains(path)
+        self.exists.contains(path)
+            || self.block.contains(path)
+            || self.regular.contains(path)
+            || self.dirs.contains_key(path)
     }
 
     fn is_mapper_present(&self, name: &str) -> bool {
@@ -154,6 +157,11 @@ impl FsProbe for FakeFs {
 
     fn is_dir(&self, path: &str) -> bool {
         self.dirs.contains_key(path)
+    }
+
+    fn create_dir(&self, _path: &str) -> Result<(), String> {
+        // FakeFs is immutable; tests that need creation should use RealFs.
+        Err("create_dir not supported by FakeFs".into())
     }
 }
 
@@ -200,5 +208,13 @@ impl FsProbe for RealFs {
 
     fn is_dir(&self, path: &str) -> bool {
         Path::new(path).is_dir()
+    }
+
+    fn create_dir(&self, path: &str) -> Result<(), String> {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(path)
+            .map_err(|e| e.to_string())
     }
 }
