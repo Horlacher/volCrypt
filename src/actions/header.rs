@@ -69,6 +69,8 @@ pub fn prepare_private_directory(dir: &Path) -> Result<()> {
 }
 
 fn reject_symlinked_ancestors(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let euid = unsafe { libc::geteuid() };
     let mut ancestors = Vec::new();
     let mut current = Some(dir);
     while let Some(path) = current {
@@ -82,6 +84,27 @@ fn reject_symlinked_ancestors(dir: &Path) -> Result<()> {
         if let Ok(meta) = std::fs::symlink_metadata(path) {
             if meta.file_type().is_symlink() {
                 bail!("{} has a symlinked directory component", dir.display());
+            }
+            if meta.is_dir() {
+                if meta.uid() != euid {
+                    bail!(
+                        "{} has an ancestor {} not owned by current uid {}; choose a private directory",
+                        dir.display(),
+                        path.display(),
+                        euid
+                    );
+                }
+                let mode = meta.permissions().mode();
+                let writable_by_others = mode & 0o022 != 0;
+                let sticky = mode & 0o1000 != 0;
+                if writable_by_others && !sticky {
+                    bail!(
+                        "{} has an ancestor {} writable by group/others (mode {:04o}); choose a private directory",
+                        dir.display(),
+                        path.display(),
+                        mode & 0o7777
+                    );
+                }
             }
         }
     }
@@ -185,10 +208,20 @@ pub fn run_header_backup(
         let _ = std::fs::remove_file(&temp);
         return Ok(command_output);
     }
-    if let Err(err) = restrict_header_backup(&temp).and_then(|_| {
+    if let Err(err) = (|| -> Result<()> {
+        restrict_header_backup(&temp)?;
+        if let Ok(file) = std::fs::File::open(&temp) {
+            let _ = file.sync_all();
+        }
         std::fs::rename(&temp, output)
-            .with_context(|| format!("moving header backup into {}", output.display()))
-    }) {
+            .with_context(|| format!("moving header backup into {}", output.display()))?;
+        if let Some(parent) = output.parent() {
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+        Ok(())
+    })() {
         let _ = std::fs::remove_file(&temp);
         return Err(err);
     }
@@ -237,6 +270,84 @@ pub fn header_backup_plan(device: &str, output: &Path) -> CommandPlan {
             ],
         )
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderRestorePreflight {
+    pub backup_uuid: Option<String>,
+    pub target_uuid: Option<String>,
+    pub warning: Option<String>,
+}
+
+pub fn preflight_header_restore(
+    runner: &dyn CommandRunner,
+    device: &str,
+    input: &Path,
+) -> Result<HeaderRestorePreflight> {
+    let meta = std::fs::symlink_metadata(input)
+        .with_context(|| format!("reading header backup {}", input.display()))?;
+    if meta.file_type().is_symlink() {
+        bail!(
+            "refusing symlinked header backup {}; provide a regular file",
+            input.display()
+        );
+    }
+    if !meta.is_file() {
+        bail!("header backup {} is not a regular file", input.display());
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    let warning = if mode & 0o077 != 0 {
+        Some(format!(
+            "header backup {} is readable by group/others (mode {mode:04o}); it contains key material",
+            input.display()
+        ))
+    } else {
+        None
+    };
+
+    let dump = runner.run("cryptsetup", &["luksDump", &input.to_string_lossy()]);
+    if !dump.success {
+        bail!(
+            "header backup {} is not a readable LUKS header: {}",
+            input.display(),
+            dump.stderr.trim()
+        );
+    }
+    let backup_uuid = parse_uuid_from_luks_dump(&dump.stdout);
+
+    let target_dump = runner.run("cryptsetup", &["luksDump", device]);
+    let target_uuid = if target_dump.success {
+        parse_uuid_from_luks_dump(&target_dump.stdout)
+    } else {
+        None
+    };
+
+    if let (Some(backup), Some(target)) = (&backup_uuid, &target_uuid) {
+        if backup != target {
+            bail!(
+                "header backup UUID {backup} does not match target device UUID {target}; refusing restore"
+            );
+        }
+    }
+
+    Ok(HeaderRestorePreflight {
+        backup_uuid,
+        target_uuid,
+        warning,
+    })
+}
+
+fn parse_uuid_from_luks_dump(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("UUID:") {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
 }
 
 pub fn header_restore_plan(device: &str, input: &Path) -> CommandPlan {
