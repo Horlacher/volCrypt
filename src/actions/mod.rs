@@ -436,8 +436,16 @@ mod tests {
         assert_eq!(steps[0].plan.args[3], "/old.key");
         assert_eq!(steps[0].plan.stdin, None);
         assert_eq!(steps[1].plan.args[0], "luksAddKey");
-        assert!(steps[1].plan.args.windows(2).any(|w| w[0] == "--key-file" && w[1] == "/old.key"));
-        assert!(steps[1].plan.args.windows(2).any(|w| w[0] == "--key-slot" && w[1] == "2"));
+        assert!(steps[1]
+            .plan
+            .args
+            .windows(2)
+            .any(|w| w[0] == "--key-file" && w[1] == "/old.key"));
+        assert!(steps[1]
+            .plan
+            .args
+            .windows(2)
+            .any(|w| w[0] == "--key-slot" && w[1] == "2"));
         assert_eq!(steps[1].plan.args.last().map(String::as_str), Some("-"));
         assert!(steps[1].plan.args.contains(&"--".to_string()));
         assert_eq!(steps[1].plan.stdin.as_deref(), Some(b"hunter2".as_slice()));

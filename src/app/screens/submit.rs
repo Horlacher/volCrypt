@@ -374,14 +374,12 @@ impl<'a> App<'a> {
             )));
         }
         let target_device = self.resolve_header_device(&device);
-        let preflight = match actions::preflight_header_restore(self.ctx.runner, &target_device, &input) {
-            Ok(preflight) => preflight,
-            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
-        };
-        let mut text = format!(
-            "Restore {} into {target_device}?",
-            input.display()
-        );
+        let preflight =
+            match actions::preflight_header_restore(self.ctx.runner, &target_device, &input) {
+                Ok(preflight) => preflight,
+                Err(err) => return Ok(Some(form_error(form, err.to_string()))),
+            };
+        let mut text = format!("Restore {} into {target_device}?", input.display());
         if let Some(uuid) = &preflight.backup_uuid {
             text.push_str(&format!("\nBackup UUID: {uuid}"));
         }

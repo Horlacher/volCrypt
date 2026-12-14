@@ -550,7 +550,10 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 let preflight = actions::preflight_header_restore(ctx.runner, &device, input)?;
                 if let Some(warning) = &preflight.warning {
                     if !cli.json {
-                        eprintln!("warning: {}", crate::render::table::sanitize_controls(warning));
+                        eprintln!(
+                            "warning: {}",
+                            crate::render::table::sanitize_controls(warning)
+                        );
                     }
                 }
                 let typed = if std::io::stdin().is_terminal() {
