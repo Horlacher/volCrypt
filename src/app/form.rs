@@ -295,9 +295,7 @@ pub fn edit_field(form: &mut Form, edit: impl FnOnce(&mut Vec<char>, &mut usize)
         let mut old = std::mem::take(&mut field.value);
         use zeroize::Zeroize;
         old.zeroize();
-        for c in &mut chars {
-            *c = '\0';
-        }
+        chars.fill('\0');
         field.value = new_value;
     }
     form.cursor = cursor;

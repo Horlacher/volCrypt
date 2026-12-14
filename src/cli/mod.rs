@@ -312,9 +312,10 @@ fn trusted_root_path_entry(dir: &std::path::Path) -> bool {
         if symlink_meta.uid() != 0 {
             return false;
         }
-    } else if !symlink_meta.is_dir() {
-        return false;
-    } else if symlink_meta.uid() != 0 || symlink_meta.permissions().mode() & 0o022 != 0 {
+    } else if !symlink_meta.is_dir()
+        || symlink_meta.uid() != 0
+        || symlink_meta.permissions().mode() & 0o022 != 0
+    {
         return false;
     }
 
@@ -817,7 +818,6 @@ mod path_sanitization_tests {
                 && meta.permissions().mode() & 0o022 == 0
             {
                 assert!(trusted_root_path_entry(path));
-                return;
             }
         }
         // Host does not meet the expected shape; skip assertion.
