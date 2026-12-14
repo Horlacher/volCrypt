@@ -143,10 +143,15 @@ fn value_after<'a>(args: &'a [String], flag: &str) -> &'a str {
 }
 
 fn is_secret_path(path: &str) -> bool {
-    std::path::Path::new(path)
-        .file_name()
+    let path = std::path::Path::new(path);
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let parent = path
+        .parent()
+        .and_then(|parent| parent.file_name())
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("volcrypt-secret-"))
+        .unwrap_or("");
+    (name.starts_with("volcrypt-secret-") || name == "secret")
+        && parent.starts_with("volcrypt-")
 }
 
 #[test]
@@ -234,7 +239,8 @@ fn add_key_flow_drops_a_hidden_key_file_when_switching_to_passphrase() {
     let existing_key = value_after(&calls[0].args, "--key-file");
     assert!(is_secret_path(existing_key), "{existing_key}");
     assert_ne!(existing_key, "/tmp/stale-existing.key");
-    assert_eq!(calls[1].args[2], "-");
+    assert_eq!(calls[1].args.last().map(String::as_str), Some("-"));
+    assert!(calls[1].args.contains(&"--".to_string()));
     assert_eq!(calls[1].stdin.as_deref(), Some(b"new-pass".as_slice()));
     assert_eq!(value_after(&calls[1].args, "--key-file"), existing_key);
     assert_eq!(calls[2].args[2], "--key-file=-");
@@ -366,7 +372,14 @@ fn delete_removes_selected_keyslot() {
 #[test]
 fn remove_key_flow_works_for_both_sources() {
     let runner = MockRunner::new();
-    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let dump = two_slot_luks_dump();
+    runner.on("cryptsetup", move |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            CommandOutput::ok(dump.clone())
+        } else {
+            CommandOutput::ok("")
+        }
+    });
     let fs = FakeFs::new();
     let dir = TempDir::new().unwrap();
     let ctx = crypttab_context(&runner, &fs, &dir);
@@ -434,6 +447,33 @@ LUKS2 header:
     .to_string()
 }
 
+fn two_slot_luks_dump() -> String {
+    "\
+LUKS2 header:
+  Version:        2
+  UUID:           LUKS-UUID
+  Cipher:         aes-xts-plain64
+  Cipher key:     512 bits
+  PBKDF:          argon2id
+  Time cost:      4
+  Memory:         1048576
+  Threads:        4
+  Keyslots:
+    0: luks2
+\tPBKDF:      argon2id
+\tTime cost:  8
+\tMemory:     1048576
+\tThreads:    4
+    1: luks2
+\tPBKDF:      argon2id
+\tTime cost:  8
+\tMemory:     1048576
+\tThreads:    4
+  Tokens:
+"
+    .to_string()
+}
+
 fn refreshed_header(app: &App<'_>) -> Option<LuksHeader> {
     app.devices
         .iter()
@@ -448,13 +488,27 @@ fn refreshed_header(app: &App<'_>) -> Option<LuksHeader> {
 
 #[test]
 fn remove_key_success_closes_the_form_and_refreshes_the_keys_screen() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     let runner = MockRunner::new();
-    let dump = one_slot_luks_dump();
+    let before = two_slot_luks_dump();
+    let after = one_slot_luks_dump();
+    let removed = Arc::new(AtomicBool::new(false));
+    let removed_in_mock = removed.clone();
     runner.on("cryptsetup", move |args, _| {
-        if args.first().map(String::as_str) == Some("luksDump") {
-            CommandOutput::ok(dump.clone())
-        } else {
-            CommandOutput::ok("")
+        match args.first().map(String::as_str) {
+            Some("luksDump") => {
+                if removed_in_mock.load(Ordering::Relaxed) {
+                    CommandOutput::ok(after.clone())
+                } else {
+                    CommandOutput::ok(before.clone())
+                }
+            }
+            Some("luksKillSlot") => {
+                removed_in_mock.store(true, Ordering::Relaxed);
+                CommandOutput::ok("")
+            }
+            _ => CommandOutput::ok(""),
         }
     });
     let fs = FakeFs::new().with_block("/dev/sda1");
@@ -497,7 +551,7 @@ fn remove_key_success_closes_the_form_and_refreshes_the_keys_screen() {
 #[test]
 fn remove_key_failure_keeps_the_form_for_a_retry() {
     let runner = MockRunner::new();
-    let dump = one_slot_luks_dump();
+    let dump = two_slot_luks_dump();
     runner.on("cryptsetup", move |args, _| {
         match args.first().map(String::as_str) {
             Some("luksDump") => CommandOutput::ok(dump.clone()),
@@ -637,6 +691,8 @@ fn restore_header_success_closes_the_form() {
     });
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = TempDir::new().unwrap();
+    let backup = dir.path().join("data.bak");
+    std::fs::write(&backup, b"fake header").unwrap();
     let ctx = crypttab_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
     app.devices = vec![device()];
@@ -651,7 +707,7 @@ fn restore_header_success_closes_the_form() {
         press(&mut app, KeyCode::Down);
     }
     enter(&mut app);
-    type_text(&mut app, "/tmp/data.bak");
+    type_text(&mut app, &backup.to_string_lossy());
     tab(&mut app);
     type_text(&mut app, "/dev/sda1");
     enter(&mut app);
@@ -674,7 +730,14 @@ fn restore_header_success_closes_the_form() {
 #[test]
 fn remove_key_confirmation_escape_returns_to_the_form() {
     let runner = MockRunner::new();
-    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let dump = two_slot_luks_dump();
+    runner.on("cryptsetup", move |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            CommandOutput::ok(dump.clone())
+        } else {
+            CommandOutput::ok("")
+        }
+    });
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = TempDir::new().unwrap();
     let ctx = crypttab_context(&runner, &fs, &dir);
@@ -725,8 +788,9 @@ fn change_key_flow_works_for_both_sources() {
     let (_, plan, token, secrets) = run_plan(&app);
     assert_eq!(token.as_deref(), None);
     assert_eq!(plan.args[0], "luksChangeKey");
-    assert_eq!(plan.args[1], "/dev/sda1");
-    assert_eq!(plan.args[2], "-");
+    assert!(plan.args.contains(&"/dev/sda1".to_string()));
+    assert_eq!(plan.args.last().map(String::as_str), Some("-"));
+    assert!(plan.args.contains(&"--".to_string()));
     assert_eq!(plan.stdin.as_deref(), Some(b"new-pass".as_slice()));
     let old_key = value_after(&plan.args, "--key-file").to_string();
     assert!(is_secret_path(&old_key), "{old_key}");

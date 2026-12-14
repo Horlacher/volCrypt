@@ -167,6 +167,21 @@ impl<'a> App<'a> {
         };
         let secrets: Vec<_> = secret.into_iter().collect();
         let device = self.resolve_header_device(&device);
+        match actions::enabled_slot_count(self.ctx.runner, &device) {
+            Some(1) => {
+                return Ok(Some(form_error(
+                    form,
+                    "refusing to remove the last usable key slot",
+                )));
+            }
+            None => {
+                return Ok(Some(form_error(
+                    form,
+                    "cannot verify the remaining key slots; refusing to remove a key slot",
+                )));
+            }
+            _ => {}
+        }
         let plan = actions::remove_key_plan(&device, &key, slot);
         Ok(Some(Screen::Confirm {
             title: format!("Remove key slot {slot}"),
@@ -359,12 +374,27 @@ impl<'a> App<'a> {
             )));
         }
         let target_device = self.resolve_header_device(&device);
+        let preflight = match actions::preflight_header_restore(self.ctx.runner, &target_device, &input) {
+            Ok(preflight) => preflight,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
+        };
+        let mut text = format!(
+            "Restore {} into {target_device}?",
+            input.display()
+        );
+        if let Some(uuid) = &preflight.backup_uuid {
+            text.push_str(&format!("\nBackup UUID: {uuid}"));
+        }
+        if let Some(uuid) = &preflight.target_uuid {
+            text.push_str(&format!("\nTarget UUID: {uuid}"));
+        }
+        if let Some(warning) = &preflight.warning {
+            text.push_str(&format!("\nWarning: {warning}"));
+        }
+        text.push_str("\nType 'RESTORE' to confirm.");
         Ok(Some(Screen::Confirm {
             title: "Restore header".into(),
-            text: format!(
-                "Restore {} into {target_device}?\nType 'RESTORE' to confirm.",
-                input.display()
-            ),
+            text,
             typed: String::new(),
             action: ConfirmAction::RestoreHeader {
                 device: target_device,

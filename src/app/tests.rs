@@ -354,21 +354,30 @@ fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
         panic!("expected a run-plan confirmation");
     };
     assert_eq!(token, None);
-    assert_eq!(
-        plan.args.get(1).map(String::as_str),
-        Some("/dev/nvme0n1p2"),
-        "{:?}",
-        plan.args
-    );
+    assert!(plan.args.contains(&"/dev/nvme0n1p2".to_string()), "{:?}", plan.args);
+    assert!(!plan.args.iter().any(|arg| arg == "cryptroot"), "{:?}", plan.args);
 }
 
 #[test]
 fn restore_header_targets_container_device_not_crypttab_name() {
     let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| {
+        crate::backend::CommandOutput::ok("LUKS header information\nVersion: 2\nUUID: abc-123\n")
+    });
     let fs = FakeFs::new();
     let ctx = Context::new(&runner, &fs);
     let mut app = App::new(&ctx);
     app.devices = vec![test_device(None)];
+
+    let backup = std::env::temp_dir().join(format!(
+        "volcrypt-test-header-{}-{}.bak",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::write(&backup, b"fake header").unwrap();
 
     let form = Form::new(
         "Restore header",
@@ -376,7 +385,7 @@ fn restore_header_targets_container_device_not_crypttab_name() {
             device: "data".into(),
         },
         vec![
-            FormField::text("backup path", "/tmp/data.bak"),
+            FormField::text("backup path", backup.to_string_lossy().to_string()),
             FormField::text("type the device path to confirm", "/dev/sda1"),
         ],
     );
@@ -384,6 +393,7 @@ fn restore_header_targets_container_device_not_crypttab_name() {
         .submit_header_restore(form, "data".into())
         .unwrap()
         .unwrap();
+    let _ = std::fs::remove_file(&backup);
 
     let Screen::Confirm { action, text, .. } = result else {
         panic!("expected confirmation, got {result:?}");
