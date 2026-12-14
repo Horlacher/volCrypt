@@ -13,6 +13,14 @@ use crate::render::table::{sanitize_controls, sanitize_text_block};
 use super::{Cli, CrypttabCommand};
 
 pub(super) fn run_crypttab(ctx: &Context<'_>, command: &CrypttabCommand, cli: &Cli) -> Result<()> {
+    match command {
+        CrypttabCommand::Add { .. } | CrypttabCommand::Remove { .. } => {
+            if !cli.dry_run && unsafe { libc::geteuid() } != 0 {
+                anyhow::bail!("crypttab modification requires root privileges");
+            }
+        }
+        CrypttabCommand::List => {}
+    }
     let mut doc = if ctx.crypttab_path.exists() {
         CrypttabDocument::read(&ctx.crypttab_path)?
     } else {

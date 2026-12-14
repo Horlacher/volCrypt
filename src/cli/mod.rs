@@ -190,6 +190,9 @@ pub enum Command {
         /// After a successful format, add/replace this crypttab entry name.
         #[arg(long)]
         write_crypttab: Option<String>,
+        /// Allow formatting a mounted/active/root device (dangerous).
+        #[arg(long)]
+        force: bool,
         #[arg(long)]
         yes: bool,
     },
@@ -304,6 +307,7 @@ pub fn run_with_explicit_crypttab(cli: Cli, explicit_crypttab: bool) -> Result<(
                     "TUI requires a terminal; try a subcommand such as `volcrypt list` or `volcrypt inspect <name>`"
                 );
             }
+            require_root_for_mutation("TUI", false)?;
             crate::app::run(
                 &ctx,
                 crate::app::AppOptions {
@@ -316,10 +320,36 @@ pub fn run_with_explicit_crypttab(cli: Cli, explicit_crypttab: bool) -> Result<(
     }
 }
 
+fn warn_duplicate_crypttab_names(ctx: &Context<'_>, json: bool) {
+    if json {
+        return;
+    }
+    if let Ok(entries) = ctx.entries() {
+        let dupes = crate::crypttab::duplicate_names(&entries);
+        if !dupes.is_empty() {
+            eprintln!(
+                "warning: duplicate crypttab names (first entry wins): {}",
+                crate::render::table::sanitize_controls(&dupes.join(", "))
+            );
+        }
+    }
+}
+
+fn require_root_for_mutation(name: &str, dry_run: bool) -> Result<()> {
+    if dry_run {
+        return Ok(());
+    }
+    if unsafe { libc::geteuid() } != 0 {
+        bail!("{name} requires root privileges");
+    }
+    Ok(())
+}
+
 fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
     let color = use_color(cli.no_color, cli.json);
     match command {
         Command::List => {
+            warn_duplicate_crypttab_names(ctx, cli.json);
             let devices = gather::gather_devices(ctx)?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&devices)?);
@@ -328,6 +358,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             }
         }
         Command::Status { target: None } => {
+            warn_duplicate_crypttab_names(ctx, cli.json);
             let devices = gather::gather_devices(ctx)?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&devices)?);
@@ -339,6 +370,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             target: Some(target),
         }
         | Command::Inspect { target } => {
+            warn_duplicate_crypttab_names(ctx, cli.json);
             let report = gather::inspect_target(ctx, target)?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -352,6 +384,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             passphrase_stdin,
             type_,
         } => {
+            require_root_for_mutation("open", cli.dry_run)?;
             let plan = open::plan_open_or_manual(
                 ctx,
                 name,
@@ -367,6 +400,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             force,
             lazy_unmount,
         } => {
+            require_root_for_mutation("close", cli.dry_run)?;
             let (steps, _mounts) = actions::plan_close(ctx, name, *force, *lazy_unmount)?;
             execute::execute_steps_or_preview(ctx.runner, &steps, cli.dry_run, cli.json)?;
         }
@@ -376,6 +410,10 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             new_key_file,
             key_slot,
         } => {
+            require_root_for_mutation("add-key", cli.dry_run)?;
+            if existing_key_file.as_os_str() == "-" || new_key_file.as_os_str() == "-" {
+                bail!("'-' is not a supported key file path here; pass a real key file path");
+            }
             let device = actions::resolve_target_device(ctx, device)?;
             let options = actions::KeySlotOptions {
                 slot: *key_slot,
@@ -397,9 +435,13 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             yes,
             force,
         } => {
+            if key_file.as_os_str() == "-" {
+                bail!("'-' is not a supported key file path here; pass a real key file path");
+            }
             if !*yes && !cli.dry_run {
                 bail!("refusing to remove a key without --yes");
             }
+            require_root_for_mutation("remove-key", cli.dry_run)?;
             let device = actions::resolve_target_device(ctx, device)?;
             if !force && !cli.dry_run {
                 match actions::enabled_slot_count(ctx.runner, &device) {
@@ -414,12 +456,33 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             execute::execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::Wipe { device, confirm } => {
+            require_root_for_mutation("wipe", cli.dry_run)?;
             let original = device.clone();
-            let device = actions::resolve_target_device(ctx, device)?;
-            if !cli.dry_run && !actions::confirm_token_matches(confirm, &[&device, &original]) {
-                bail!("confirmation '{confirm}' does not match the device path '{device}'");
+            let resolved = actions::resolve_target_device(ctx, device)?;
+            if !cli.dry_run {
+                if original != resolved && confirm.trim() == original {
+                    bail!(
+                        "confirmation must match the resolved device path '{}', not the original spec '{}'",
+                        crate::render::table::sanitize_controls(&resolved),
+                        crate::render::table::sanitize_controls(&original)
+                    );
+                }
+                if !actions::confirm_token_matches(confirm, &[&resolved]) {
+                    bail!(
+                        "confirmation '{}' does not match the resolved device path '{}'",
+                        crate::render::table::sanitize_controls(confirm),
+                        crate::render::table::sanitize_controls(&resolved)
+                    );
+                }
+                if !cli.json {
+                    eprintln!(
+                        "resolved target: {} -> {}",
+                        crate::render::table::sanitize_controls(&original),
+                        crate::render::table::sanitize_controls(&resolved)
+                    );
+                }
             }
-            let plan = actions::wipe_plan(&device);
+            let plan = actions::wipe_plan(&resolved);
             execute::execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::ChangeKey {
@@ -428,11 +491,16 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             new_key_file,
             key_slot,
         } => {
+            require_root_for_mutation("change-key", cli.dry_run)?;
+            if key_file.as_os_str() == "-" || new_key_file.as_os_str() == "-" {
+                bail!("'-' is not a supported key file path here; pass a real key file path");
+            }
             let device = actions::resolve_target_device(ctx, device)?;
             let plan = actions::change_key_plan(&device, key_file, new_key_file, *key_slot);
             execute::execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::BackupHeader { device, output } => {
+            require_root_for_mutation("backup-header", cli.dry_run)?;
             let original = device.clone();
             let device = actions::resolve_target_device(ctx, device)?;
             let name = if original.contains('/')
@@ -476,8 +544,15 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             if !cli.dry_run && !*i_know_this_device {
                 bail!("restoring a header requires --i-know-this-device");
             }
+            require_root_for_mutation("restore-header", cli.dry_run)?;
             let device = actions::resolve_target_device(ctx, device)?;
             if !cli.dry_run {
+                let preflight = actions::preflight_header_restore(ctx.runner, &device, input)?;
+                if let Some(warning) = &preflight.warning {
+                    if !cli.json {
+                        eprintln!("warning: {}", crate::render::table::sanitize_controls(warning));
+                    }
+                }
                 let typed = if std::io::stdin().is_terminal() {
                     rpassword::prompt_password(format!(
                         "Type the device path to confirm restore into {}: ",
@@ -503,7 +578,10 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             label,
             subsystem,
             clear,
-        } => label::run_label(ctx, target, label, subsystem, clear, cli)?,
+        } => {
+            require_root_for_mutation("label", cli.dry_run)?;
+            label::run_label(ctx, target, label, subsystem, clear, cli)?
+        }
         Command::Format {
             device,
             luks1,
@@ -521,28 +599,32 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             passphrase_stdin,
             create_keyfile,
             write_crypttab,
+            force,
             yes,
-        } => format::run_format(
-            ctx,
-            cli,
-            device,
-            luks1,
-            cipher,
-            key_size,
-            label,
-            subsystem,
-            run_benchmark,
-            target_seconds,
-            memory_kib,
-            iter_time,
-            threads,
-            iterations,
-            key_file,
-            passphrase_stdin,
-            create_keyfile,
-            write_crypttab,
-            yes,
-        )?,
+        } => {
+            format::run_format(
+                ctx,
+                cli,
+                device,
+                luks1,
+                cipher,
+                key_size,
+                label,
+                subsystem,
+                run_benchmark,
+                target_seconds,
+                memory_kib,
+                iter_time,
+                threads,
+                iterations,
+                key_file,
+                passphrase_stdin,
+                create_keyfile,
+                write_crypttab,
+                force,
+                yes,
+            )?;
+        }
         Command::Benchmark { target_seconds } => {
             benchmark::run_benchmark(ctx.runner, cli.json, *target_seconds)?
         }
