@@ -6,6 +6,8 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-14
+
 ### Fixed
 
 - The weekly drift workflow, the system-test script and the deb packager no
