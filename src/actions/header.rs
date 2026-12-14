@@ -44,6 +44,12 @@ pub fn prepare_private_directory(dir: &Path) -> Result<()> {
                     dir.display()
                 );
             }
+            if has_posix_acl(dir) {
+                bail!(
+                    "{} has POSIX ACLs; choose a private directory without ACL grants",
+                    dir.display()
+                );
+            }
             check_directory_owner(dir, &meta)?;
             Ok(())
         }
@@ -66,6 +72,30 @@ pub fn prepare_private_directory(dir: &Path) -> Result<()> {
         }
         Err(err) => Err(err.into()),
     }
+}
+
+pub(crate) fn has_posix_acl(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return true;
+    };
+    for name in [c"system.posix_acl_access", c"system.posix_acl_default"] {
+        let size =
+            unsafe { libc::lgetxattr(c_path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
+        if size >= 0 {
+            return true;
+        }
+        let err = std::io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(code)
+                if code == libc::ENODATA
+                    || code == libc::ENOTSUP
+                    || code == libc::EOPNOTSUPP
+                    || code == libc::ENOENT => {}
+            _ => return true,
+        }
+    }
+    false
 }
 
 fn reject_symlinked_ancestors(dir: &Path) -> Result<()> {
@@ -103,6 +133,13 @@ fn reject_symlinked_ancestors(dir: &Path) -> Result<()> {
                         dir.display(),
                         path.display(),
                         mode & 0o7777
+                    );
+                }
+                if has_posix_acl(path) {
+                    bail!(
+                        "{} has an ancestor {} with POSIX ACLs; choose a private directory without ACL grants",
+                        dir.display(),
+                        path.display()
                     );
                 }
             }

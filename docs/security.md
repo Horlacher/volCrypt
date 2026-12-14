@@ -7,7 +7,8 @@
   already compromised, the tool cannot protect key material (see below).
 - **When running as root:** inherited `$CRYPTTAB` is ignored (use `--crypttab`)
   and `PATH` is replaced with verified trusted tool directories before command
-  execution.
+  execution (explicit system directories and root-owned Nix profile
+  generations; arbitrary `/nix/store` entries are not trusted).
 - **Refuses/guards:** ambiguous UUID prefixes, destructive operations without
   explicit confirmation, header backup into non-private directories, insecure
   keyfile modes (group/other bits; reported), missing keyfiles, invalid headers, and

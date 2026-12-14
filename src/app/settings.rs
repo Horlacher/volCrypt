@@ -171,6 +171,7 @@ fn settings_file_is_trusted(path: &PathBuf) -> bool {
         if meta.file_type().is_symlink()
             || meta.uid() != euid
             || meta.permissions().mode() & 0o077 != 0
+            || crate::actions::header::has_posix_acl(path)
         {
             return false;
         }
@@ -184,6 +185,7 @@ fn settings_file_is_trusted(path: &PathBuf) -> bool {
     if parent_meta.file_type().is_symlink()
         || parent_meta.uid() != euid
         || parent_meta.permissions().mode() & 0o077 != 0
+        || crate::actions::header::has_posix_acl(parent)
     {
         return false;
     }
@@ -200,6 +202,7 @@ fn settings_save_location_is_trusted(path: &PathBuf) -> bool {
         if meta.file_type().is_symlink()
             || meta.uid() != euid
             || meta.permissions().mode() & 0o077 != 0
+            || crate::actions::header::has_posix_acl(path)
         {
             return false;
         }
@@ -211,6 +214,7 @@ fn settings_save_location_is_trusted(path: &PathBuf) -> bool {
         if parent_meta.file_type().is_symlink()
             || parent_meta.uid() != euid
             || parent_meta.permissions().mode() & 0o077 != 0
+            || crate::actions::header::has_posix_acl(parent)
         {
             return false;
         }
@@ -232,6 +236,7 @@ fn persisted_crypttab_path_is_trusted(value: &str) -> bool {
         if meta.file_type().is_symlink()
             || meta.uid() != euid
             || meta.permissions().mode() & 0o022 != 0
+            || crate::actions::header::has_posix_acl(&path)
         {
             return false;
         }
@@ -245,6 +250,7 @@ fn persisted_crypttab_path_is_trusted(value: &str) -> bool {
     if parent_meta.file_type().is_symlink()
         || parent_meta.uid() != euid
         || parent_meta.permissions().mode() & 0o022 != 0
+        || crate::actions::header::has_posix_acl(parent)
     {
         return false;
     }
@@ -256,7 +262,8 @@ fn no_symlinked_ancestors(path: &std::path::Path) -> bool {
     while let Some(ancestor) = current {
         if !ancestor.as_os_str().is_empty() {
             if let Ok(meta) = std::fs::symlink_metadata(ancestor) {
-                if meta.file_type().is_symlink() {
+                if meta.file_type().is_symlink() || crate::actions::header::has_posix_acl(ancestor)
+                {
                     return false;
                 }
             }

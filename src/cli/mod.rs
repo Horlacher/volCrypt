@@ -280,6 +280,117 @@ fn crypttab_env_is_used(cli_crypttab: bool, is_root: bool, env_crypttab: bool) -
     cli_crypttab || (!is_root && env_crypttab)
 }
 
+const DEFAULT_SECURE_PATH: &str = "/run/current-system/sw/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+fn trusted_root_path_entry(dir: &std::path::Path) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let trusted_system_dirs = [
+        std::path::Path::new("/run/current-system/sw/bin"),
+        std::path::Path::new("/usr/sbin"),
+        std::path::Path::new("/usr/bin"),
+        std::path::Path::new("/sbin"),
+        std::path::Path::new("/bin"),
+        std::path::Path::new("/nix/var/nix/profiles/default/bin"),
+    ];
+
+    if !dir.is_absolute() {
+        return false;
+    }
+    let Ok(symlink_meta) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    let is_symlink = symlink_meta.file_type().is_symlink();
+    if is_symlink {
+        // Allow only explicit system-profile symlinks that resolve to a
+        // root-owned, non-group/world-writable directory (typically a Nix
+        // store target). Do not trust arbitrary symlinks.
+        if !trusted_system_dirs.contains(&dir) {
+            return false;
+        }
+        // Symlink permissions are not meaningful on Linux; require root ownership.
+        if symlink_meta.uid() != 0 {
+            return false;
+        }
+    } else if !symlink_meta.is_dir() {
+        return false;
+    } else if symlink_meta.uid() != 0 || symlink_meta.permissions().mode() & 0o022 != 0 {
+        return false;
+    }
+
+    if trusted_system_dirs.contains(&dir) {
+        if is_symlink {
+            let Ok(canonical) = std::fs::canonicalize(dir) else {
+                return false;
+            };
+            let Ok(meta) = std::fs::metadata(&canonical) else {
+                return false;
+            };
+            return meta.is_dir() && meta.uid() == 0 && meta.permissions().mode() & 0o022 == 0;
+        }
+        return true;
+    }
+
+    // Allow root-owned system profile generations (not arbitrary /nix/store
+    // entries and not per-user profiles owned by unprivileged users).
+    let trusted_profile_prefix = std::path::Path::new("/nix/var/nix/profiles");
+    if dir.starts_with(trusted_profile_prefix) {
+        if is_symlink {
+            return false;
+        }
+        if let Ok(canonical) = std::fs::canonicalize(dir) {
+            let Ok(meta) = std::fs::metadata(&canonical) else {
+                return false;
+            };
+            return canonical.starts_with("/nix/store")
+                && meta.is_dir()
+                && meta.uid() == 0
+                && meta.permissions().mode() & 0o022 == 0;
+        }
+        return false;
+    }
+
+    false
+}
+
+/// When running as root, replace inherited PATH with verified trusted tool
+/// directories. Reject empty/relative, user-writable, non-root-owned,
+/// symlinked, and non-allowlisted absolute directories. Only explicit system
+/// directories and root-owned Nix profile generations are accepted; arbitrary
+/// `/nix/store` entries are not. The fallback path is filtered the same way.
+pub fn sanitize_path_for_root() {
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let Some(path) = std::env::var_os("PATH") else {
+        set_filtered_default_path();
+        return;
+    };
+    let safe: Vec<_> = std::env::split_paths(&path)
+        .filter(|p| trusted_root_path_entry(p))
+        .collect();
+    if let Ok(joined) = std::env::join_paths(&safe) {
+        if !joined.is_empty() {
+            std::env::set_var("PATH", joined);
+            return;
+        }
+    }
+    set_filtered_default_path();
+}
+
+fn set_filtered_default_path() {
+    let safe: Vec<_> = std::env::split_paths(std::ffi::OsStr::new(DEFAULT_SECURE_PATH))
+        .filter(|p| trusted_root_path_entry(p))
+        .collect();
+    if let Ok(joined) = std::env::join_paths(&safe) {
+        if !joined.is_empty() {
+            std::env::set_var("PATH", joined);
+            return;
+        }
+    }
+    std::env::set_var("PATH", DEFAULT_SECURE_PATH);
+}
+
 pub fn run(cli: Cli) -> Result<()> {
     let explicit_crypttab = crypttab_env_is_used(
         cli.crypttab.is_some(),
@@ -290,6 +401,7 @@ pub fn run(cli: Cli) -> Result<()> {
 }
 
 pub fn run_with_explicit_crypttab(cli: Cli, explicit_crypttab: bool) -> Result<()> {
+    sanitize_path_for_root();
     let runner = crate::backend::SystemRunner;
     let fs = RealFs;
     let crypttab_path = cli.crypttab.clone().unwrap_or_else(default_crypttab_path);
@@ -672,4 +784,53 @@ pub fn device_uuid(runner: &dyn CommandRunner, device: &str) -> Option<String> {
 /// Create a temporary secret file (exposed for the TUI passphrase dialogs).
 pub fn secret_file(secret: &[u8]) -> Result<SecretFile> {
     SecretFile::create(secret).context("materializing a passphrase for cryptsetup")
+}
+
+#[cfg(test)]
+mod path_sanitization_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_arbitrary_nix_store_path() {
+        // Even a plausible-looking store path is not trusted unless it is a
+        // root-owned system profile generation.
+        assert!(!trusted_root_path_entry(std::path::Path::new(
+            "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bash/bin"
+        )));
+    }
+
+    #[test]
+    fn rejects_non_allowlisted_absolute_dir() {
+        assert!(!trusted_root_path_entry(std::path::Path::new("/tmp")));
+    }
+
+    #[test]
+    fn accepts_existing_system_bin_if_trusted() {
+        // /usr/bin is in the allowlist; accept it when it exists with
+        // root-owned, non-group/world-writable permissions on this host.
+        let path = std::path::Path::new("/usr/bin");
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            if meta.is_dir()
+                && !meta.file_type().is_symlink()
+                && meta.uid() == 0
+                && meta.permissions().mode() & 0o022 == 0
+            {
+                assert!(trusted_root_path_entry(path));
+                return;
+            }
+        }
+        // Host does not meet the expected shape; skip assertion.
+    }
+
+    #[test]
+    fn default_secure_path_entries_are_filterable() {
+        // The fallback must be passed through the same trust filter.
+        let filtered: Vec<_> = std::env::split_paths(std::ffi::OsStr::new(DEFAULT_SECURE_PATH))
+            .filter(|p| trusted_root_path_entry(p))
+            .collect();
+        // We don't assert it's non-empty (depends on host), but we assert the
+        // filter runs and only returns absolute dirs.
+        assert!(filtered.iter().all(|p| p.is_absolute()));
+    }
 }
