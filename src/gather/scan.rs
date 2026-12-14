@@ -217,8 +217,12 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
     let mut crypttab_entries: BTreeMap<String, String> = BTreeMap::new();
     let mut device_paths: BTreeMap<String, String> = BTreeMap::new();
     for entry in &entries {
-        crypttab_entries.insert(entry.name.clone(), entry.device.clone());
-        device_paths.insert(entry.name.clone(), entry.device.clone());
+        crypttab_entries
+            .entry(entry.name.clone())
+            .or_insert_with(|| entry.device.clone());
+        device_paths
+            .entry(entry.name.clone())
+            .or_insert_with(|| entry.device.clone());
     }
 
     let PartitionProbeScan {
