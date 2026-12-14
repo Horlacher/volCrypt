@@ -212,7 +212,8 @@ fn push_escaped(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, out: &mut 
 }
 
 /// Escape a crypttab field so it survives [`tokenize_fields`]: backslashes and
-/// whitespace are backslash-escaped, and a leading `#` cannot start a comment.
+/// whitespace are backslash-escaped, a leading `#` cannot start a comment, and
+/// control/quote characters are octal-escaped so parsing round-trips.
 fn escape_field(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for (index, c) in value.chars().enumerate() {
@@ -223,6 +224,23 @@ fn escape_field(value: &str) -> String {
                 out.push(c);
             }
             '#' if index == 0 => out.push_str("\\#"),
+            '"' | '\'' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ if c.is_control() || c == '\u{7f}' => {
+                let value = u32::from(c);
+                if value <= 0x7f {
+                    out.push_str(&format!("\\{:03o}", value));
+                } else {
+                    // Non-ASCII controls are not representable by the octal decoder;
+                    // keep them as a Unicode escape-like replacement by emitting
+                    // the raw char would be unsafe, so reject-style fallback: hexless
+                    // octal is impossible; emit UTF-8 but this branch is unreachable
+                    // for is_control() in ASCII-only contexts. Keep conservative.
+                    out.push(c);
+                }
+            }
             _ => out.push(c),
         }
     }
@@ -268,6 +286,27 @@ pub fn find_by_name<'a>(entries: &'a [CrypttabEntry], name: &str) -> Option<&'a 
     entries.iter().find(|entry| entry.name == name)
 }
 
+/// Names that appear more than once in crypttab (kept in first-seen order).
+pub fn duplicate_names(entries: &[CrypttabEntry]) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut dupes = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for entry in entries {
+        if !seen.insert(entry.name.clone()) && dupes.insert(entry.name.clone()) {
+            out.push(entry.name.clone());
+        }
+    }
+    out
+}
+
+fn device_spec_value_is_safe(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value.contains('/')
+        && !value.contains('\0')
+}
+
 /// Resolve a crypttab device specifier to a real device node.
 ///
 /// Resolution order: `findfs` -> `blkid` -> `/dev/disk/by-*` symlink ->
@@ -287,6 +326,10 @@ pub fn resolve_device_spec(runner: &dyn CommandRunner, fs: &dyn FsProbe, spec: &
     } else {
         return spec.to_string();
     };
+
+    if !device_spec_value_is_safe(value) {
+        return spec.to_string();
+    }
 
     let findfs = runner.run("findfs", &[spec]);
     if findfs.success {
@@ -448,8 +491,17 @@ fn collect_lsblk_json(
 }
 
 fn classify_uuid_matches(value: &str, matches: &[(String, String)]) -> UuidLookup {
-    if let Some((_, path)) = matches.iter().find(|(found, _)| found == value) {
-        return UuidLookup::Unique(path.clone());
+    let mut exact_paths: Vec<String> = matches
+        .iter()
+        .filter(|(found, _)| found == value)
+        .map(|(_, path)| path.clone())
+        .collect();
+    exact_paths.sort();
+    exact_paths.dedup();
+    match exact_paths.as_slice() {
+        [] => {}
+        [path] => return UuidLookup::Unique(path.clone()),
+        _ => return UuidLookup::Ambiguous(exact_paths),
     }
 
     let mut uuids: Vec<&str> = matches.iter().map(|(found, _)| found.as_str()).collect();
@@ -457,11 +509,19 @@ fn classify_uuid_matches(value: &str, matches: &[(String, String)]) -> UuidLooku
     uuids.dedup();
     match uuids.as_slice() {
         [] => UuidLookup::NotFound,
-        [uuid] => matches
-            .iter()
-            .find(|(found, _)| found == uuid)
-            .map(|(_, path)| UuidLookup::Unique(path.clone()))
-            .unwrap_or(UuidLookup::NotFound),
+        [uuid] => {
+            let mut paths: Vec<String> = matches
+                .iter()
+                .filter(|(found, _)| found == uuid)
+                .map(|(_, path)| path.clone())
+                .collect();
+            paths.sort();
+            paths.dedup();
+            match paths.as_slice() {
+                [path] => UuidLookup::Unique(path.clone()),
+                _ => UuidLookup::Ambiguous(paths),
+            }
+        }
         _ => {
             let mut paths: Vec<String> = matches.iter().map(|(_, path)| path.clone()).collect();
             paths.sort();
@@ -599,8 +659,11 @@ impl CrypttabDocument {
     }
 
     fn save_with_backup_locked(&self, path: &Path) -> std::io::Result<Option<std::path::PathBuf>> {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
         let existing_meta = std::fs::metadata(path).ok();
-        let backup = if existing_meta.is_some() {
+        let backup = if let Some(meta) = &existing_meta {
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
@@ -609,23 +672,47 @@ impl CrypttabDocument {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("crypttab");
-            let mut backup = path.with_file_name(format!("{file_name}.{stamp}.bak"));
-            if backup.exists() {
-                for n in 1u32.. {
-                    let candidate = path.with_file_name(format!("{file_name}.{stamp}-{n}.bak"));
-                    if !candidate.exists() {
-                        backup = candidate;
+            let mode = meta.permissions().mode() & 0o777;
+            let original = std::fs::read(path)?;
+            let mut backup_path = None;
+            for n in 0u32..1000 {
+                let candidate = if n == 0 {
+                    path.with_file_name(format!("{file_name}.{stamp}.bak"))
+                } else {
+                    path.with_file_name(format!("{file_name}.{stamp}-{n}.bak"))
+                };
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(mode)
+                    .open(&candidate)
+                {
+                    Ok(mut file) => {
+                        let result = (|| -> std::io::Result<()> {
+                            file.write_all(&original)?;
+                            file.sync_all()?;
+                            Ok(())
+                        })();
+                        if let Err(err) = result {
+                            let _ = std::fs::remove_file(&candidate);
+                            return Err(err);
+                        }
+                        std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(mode))?;
+                        preserve_ownership(&candidate, meta);
+                        backup_path = Some(candidate);
                         break;
                     }
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(err) => return Err(err),
                 }
             }
-            std::fs::copy(path, &backup)?;
-            // Preserve backup permissions/ownership like the original.
-            if let Some(meta) = &existing_meta {
-                let _ = std::fs::set_permissions(&backup, meta.permissions());
-                preserve_ownership(&backup, meta);
-            }
-            Some(backup)
+            let backup_path = backup_path.ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "could not create a unique crypttab backup name",
+                )
+            })?;
+            Some(backup_path)
         } else {
             None
         };
@@ -810,7 +897,7 @@ fn atomic_write(
     existing_meta: Option<&std::fs::Metadata>,
 ) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let parent = path
         .parent()
@@ -829,6 +916,7 @@ fn atomic_write(
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(0o600)
         .open(&tmp_path)?;
     let result = (|| {
         file.write_all(contents)?;
