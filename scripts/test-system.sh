@@ -10,13 +10,22 @@
 #   ./scripts/test-system.sh header_backup
 set -euo pipefail
 
+# cryptsetup translates its output; the checks and tests parse English markers.
+export LC_ALL=C
+
 if ! command -v cryptsetup >/dev/null 2>&1; then
     echo "error: cryptsetup is not installed" >&2
     exit 1
 fi
-if ! cryptsetup --help 2>/dev/null | grep -q 'Default compiled-in'; then
-    echo "error: cryptsetup does not report compiled-in defaults; is it a mock?" >&2
-    exit 1
-fi
+# Capture first: under `pipefail`, `grep -q` exiting on a match would make
+# cryptsetup's SIGPIPE fail the pipeline.
+help=$(cryptsetup --help 2>/dev/null) || true
+case "$help" in
+    *"Default compiled-in"*) ;;
+    *)
+        echo "error: cryptsetup does not report compiled-in defaults; is it a mock?" >&2
+        exit 1
+        ;;
+esac
 
 cargo test --test system_cryptsetup -- --ignored --nocapture --test-threads=1 "$@"

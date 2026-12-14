@@ -17,6 +17,13 @@ use volcrypt::actions::{format_plan, CommandPlan, FormatOptions, FormatPbkdf, Lu
 use volcrypt::app::Settings;
 use volcrypt::backend::cryptsetup::parse_luks_dump;
 
+/// cryptsetup translates its output; the assertions parse English markers.
+fn cryptsetup_command() -> Command {
+    let mut command = Command::new("cryptsetup");
+    command.env("LC_ALL", "C");
+    command
+}
+
 /// Excerpt of `cryptsetup --help` from cryptsetup 2.8.8.
 const CRYPTSETUP_HELP_FIXTURE: &str = "\
 cryptsetup 2.8.8 flags: UDEV BLKID KEYRING KERNEL_CAPI HW_OPAL
@@ -148,7 +155,7 @@ fn compare_with_volcrypt_defaults(defaults: &CompiledDefaults) {
 
 /// `cryptsetup --help` output, or `None` when cryptsetup is absent or mocked.
 fn cryptsetup_help() -> Option<String> {
-    let output = Command::new("cryptsetup").arg("--help").output().ok()?;
+    let output = cryptsetup_command().arg("--help").output().ok()?;
     let help = String::from_utf8_lossy(&output.stdout).into_owned();
     help.contains("Default compiled-in").then_some(help)
 }
@@ -171,6 +178,8 @@ fn installed_cryptsetup_defaults_match_our_format_defaults() {
 
 fn run_plan(plan: &CommandPlan) -> std::process::Output {
     let mut command = Command::new(&plan.program);
+    // Plans invoke cryptsetup, whose output the tests parse in English.
+    command.env("LC_ALL", "C");
     command.args(&plan.args);
     let Some(stdin) = &plan.stdin else {
         return command.output().expect("run cryptsetup");
@@ -193,7 +202,7 @@ fn sparse_image(dir: &tempfile::TempDir, name: &str) -> (std::path::PathBuf, std
 }
 
 fn luks_dump(device: &std::path::Path, args: &[&str]) -> std::process::Output {
-    let output = Command::new("cryptsetup")
+    let output = cryptsetup_command()
         .arg("luksDump")
         .args(args)
         .arg(device)
@@ -312,7 +321,7 @@ fn real_cryptsetup_benchmark_output_still_parses() {
         eprintln!("skipping: a real cryptsetup is not installed");
         return;
     }
-    let output = Command::new("cryptsetup")
+    let output = cryptsetup_command()
         .args(["benchmark", "--pbkdf", "argon2id"])
         .output()
         .expect("run cryptsetup benchmark");
