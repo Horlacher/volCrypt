@@ -6,6 +6,7 @@
 # The archive is assembled directly (.PKGINFO + .MTREE + payload) instead of
 # through makepkg, so it can be built on the Debian-based CI runner. pacman
 # installs the result. bsdtar (libarchive) and zstd must be installed.
+# PACKAGER overrides the .PKGINFO packager field.
 set -euo pipefail
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
@@ -18,6 +19,8 @@ version=$2
 out=${3:-dist}
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=scripts/package-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/package-env.sh"
 binary=$(cd "$(dirname "$binary")" && pwd)/$(basename "$binary")
 [ -x "$binary" ] || { echo "error: $binary is not executable" >&2; exit 1; }
 
@@ -32,7 +35,7 @@ case "$(uname -m)" in
     armv7l) arch=armv7h ;;
     *) arch=$(uname -m) ;;
 esac
-packager=${PACKAGER:-Fabian Horlacher <dev@example.com>}
+packager=${PACKAGER:-$package_maintainer_default}
 
 for tool in bsdtar zstd; do
     command -v "$tool" >/dev/null 2>&1 || {

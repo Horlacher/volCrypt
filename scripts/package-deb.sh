@@ -18,6 +18,8 @@ version=$2
 out=${3:-dist}
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=scripts/package-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/package-env.sh"
 binary=$(cd "$(dirname "$binary")" && pwd)/$(basename "$binary")
 [ -x "$binary" ] || { echo "error: $binary is not executable" >&2; exit 1; }
 
@@ -36,7 +38,7 @@ case "$(uname -m)" in
     *) default_arch=$(uname -m) ;;
 esac
 deb_arch=${DEB_ARCH:-$default_arch}
-maintainer=${MAINTAINER:-Fabian Horlacher <dev@example.com>}
+maintainer=${MAINTAINER:-$package_maintainer_default}
 
 command -v dpkg-deb >/dev/null 2>&1 || {
     echo "error: dpkg-deb is not installed" >&2
