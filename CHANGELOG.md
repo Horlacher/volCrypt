@@ -6,7 +6,22 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-14
+## [0.4.1] - 2026-12-14
+
+### Fixed
+
+- Security hardening across the CLI: mutating commands require root,
+  destructive prompts are stricter, paths and options are never
+  interpreted as flags, terminal output is sanitized, and secrets have
+  unguessable names and are zeroized on drop.
+- Header restore and format verify their inputs and reject in-use
+  targets; crypttab writes are atomic and synced, with first-wins
+  duplicate names.
+- TUI re-probes key slots after mutations, validates mount targets and
+  resolves root's home from passwd.
+- A permission-denied crypttab read hints to run as root.
+
+## [0.4.0] - 2026-12-13
 
 ### Added
 
