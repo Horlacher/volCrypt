@@ -257,6 +257,18 @@ impl<'a> App<'a> {
     }
 
     pub(in crate::app) fn confirm_mount(&mut self, target: String) -> Result<Screen> {
+        if !target.starts_with('/')
+            || target.starts_with('-')
+            || target.chars().any(|c| c == '\0' || c.is_control())
+        {
+            return Ok(Screen::Message {
+                title: "mount".into(),
+                text: format!(
+                    "refusing to mount unsafe target '{}'",
+                    crate::render::table::sanitize_controls(&target)
+                ),
+            });
+        }
         let plan = actions::mount_plan(&target);
         let output = self.run_plan("Mounting...", &plan);
         self.refresh();
