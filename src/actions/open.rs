@@ -26,7 +26,9 @@ pub fn cryptsetup_args_for_mode(mode: &CrypttabMode) -> (Vec<String>, Vec<String
         let opt = option.as_str();
         match opt {
             "" | "-" => {}
-            _ if opt.starts_with('-') => args.push(opt.to_string()),
+            _ if opt.starts_with('-') => warnings.push(format!(
+                "ignoring unsupported crypttab option '{opt}': dash-prefixed options are not forwarded to cryptsetup"
+            )),
             "discard" => args.push("--allow-discards".into()),
             "read-only" | "readonly" => args.push("--readonly".into()),
             "same-cpu-crypt"
