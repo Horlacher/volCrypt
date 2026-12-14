@@ -263,7 +263,6 @@ pub(crate) fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker
         Browse::OpenFile => "Open file",
         Browse::SaveFile => "Save file",
         Browse::SelectDir => "Select directory",
-        Browse::OpenDir => "Select directory",
         Browse::ReadOnly => "Browse",
         Browse::None => "Path",
     };
@@ -383,10 +382,7 @@ fn render_picker_hint(picker: &crate::picker::Picker) -> &'static str {
                 " ↑↓ move · ⏎ open · ⇥ name · s save · . hidden · / filter · Esc cancel"
             }
             Browse::SelectDir => {
-                " ↑↓ move · ⏎ open · Space choose · s cwd · . hidden · / filter · Esc cancel"
-            }
-            Browse::OpenDir => {
-                " ↑↓ move · ⏎ open · x select dir · O new dir · . hidden · / filter · Esc cancel"
+                " ↑↓ move · ⏎ open · x/Space select dir · O new dir · . hidden · / filter · Esc cancel"
             }
             Browse::ReadOnly => " ↑↓ move · ⏎ open · ⌫ parent · . hidden · / filter · Esc close",
             Browse::OpenFile | Browse::None => {
