@@ -19,7 +19,7 @@
         }:
         pkgs.rustPlatform.buildRustPackage {
           pname = "volcrypt";
-          version = "0.1.0";
+          version = "0.4.0";
           src = self;
           cargoLock.lockFile = ./Cargo.lock;
 
@@ -54,7 +54,7 @@
 
           meta = {
             description = "TUI and CLI for crypttab-managed encrypted volumes";
-            license = pkgs.lib.licenses.gpl3Plus;
+            license = pkgs.lib.licenses.agpl3Plus;
             homepage = "https://codeberg.org/horlacher/volCrypt";
             platforms = pkgs.lib.platforms.linux;
             mainProgram = "volcrypt";

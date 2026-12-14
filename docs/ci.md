@@ -42,8 +42,8 @@ tests locally with `./scripts/test-system.sh`.
 through `workflow_dispatch`:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
 
 The `release` job builds the binary once with `cargo build --release --locked`
