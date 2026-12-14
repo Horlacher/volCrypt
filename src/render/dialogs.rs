@@ -249,12 +249,14 @@ fn rendered_field_hint(form: &crate::app::Form, field_label: &str) -> Option<Str
     }
 }
 
-fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {
+pub(crate) fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {
     let area = centered_area(frame.area(), 80, 80);
     frame.render_widget(Clear, area);
     let title = match picker.mode {
         Browse::OpenFile => "Open file",
         Browse::SaveFile => "Save file",
+        Browse::SelectDir => "Select directory",
+        Browse::ReadOnly => "Browse",
         Browse::None => "Path",
     };
     let block = popup_block(title);
@@ -363,10 +365,21 @@ fn render_picker_hint(picker: &crate::picker::Picker) -> &'static str {
         " ⏎ apply · Esc cancel"
     } else if picker.name_focus {
         " ⏎ save · Esc back to list"
-    } else if picker.mode == Browse::SaveFile {
-        " ↑↓ move · ⏎ open · ⇥ name · s save · . hidden · / filter · Esc cancel"
     } else {
-        " ↑↓ move · ⏎ select · ⌫ parent · . hidden · / filter · Esc cancel"
+        match picker.mode {
+            Browse::SaveFile => {
+                " ↑↓ move · ⏎ open · ⇥ name · s save · . hidden · / filter · Esc cancel"
+            }
+            Browse::SelectDir => {
+                " ↑↓ move · ⏎ open · Space choose · s cwd · . hidden · / filter · Esc cancel"
+            }
+            Browse::ReadOnly => {
+                " ↑↓ move · ⏎ open · ⌫ parent · . hidden · / filter · Esc close"
+            }
+            Browse::OpenFile | Browse::None => {
+                " ↑↓ move · ⏎ select · ⌫ parent · . hidden · / filter · Esc cancel"
+            }
+        }
     }
 }
 
