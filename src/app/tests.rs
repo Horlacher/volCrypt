@@ -7,7 +7,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 fn run_animated_renders_multiple_ticks_and_restores_progress() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let rendered = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let rendered_for_hook = rendered.clone();
@@ -54,7 +54,7 @@ fn ordinary_lock_closes_without_a_confirmation() {
     });
     runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     let screen = app.lock_volume("cryptroot".into()).unwrap();
@@ -80,7 +80,7 @@ fn active_mount_lock_still_requires_explicit_force_or_lazy_choice() {
     runner.on_ok("findmnt", "/mnt\n");
     runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     let Screen::Confirm { action, .. } = app.lock_volume("cryptroot".into()).unwrap() else {
@@ -103,7 +103,7 @@ fn lock_volume_formats_active_mounts_and_instruction() {
     let runner = MockRunner::new();
     runner.on_ok("findmnt", "/\n/nix\n/home\n");
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     let screen = app.lock_volume("cryptroot".into()).unwrap();
@@ -277,7 +277,7 @@ fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
     let runner = MockRunner::new();
     runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
     let fs = FakeFs::new().with_block("/dev/nvme0n1p2");
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let mut device = test_device(None);
     device.key = "cryptroot".into();
@@ -373,7 +373,7 @@ fn restore_header_targets_container_device_not_crypttab_name() {
         crate::backend::CommandOutput::ok("LUKS header information\nVersion: 2\nUUID: abc-123\n")
     });
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.devices = vec![test_device(None)];
 
@@ -417,7 +417,7 @@ fn restore_header_targets_container_device_not_crypttab_name() {
 fn restore_header_form_warns_before_overwriting_the_header() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let app = App::new(&ctx);
 
     let Screen::Form(form) = app.header_restore_form("/dev/sda1".into()) else {
@@ -432,7 +432,7 @@ fn restore_header_form_warns_before_overwriting_the_header() {
 fn navigation_stack_returns_to_the_parent_screen() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     let current = app.screen.clone();
@@ -462,7 +462,7 @@ fn navigation_stack_returns_to_the_parent_screen() {
 fn dismissing_a_message_returns_to_the_screen_below_instead_of_main() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     let current = app.screen.clone();
@@ -494,7 +494,7 @@ fn dismissing_a_message_returns_to_the_screen_below_instead_of_main() {
 fn dismissing_a_submitted_forms_message_does_not_restore_the_form() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     let current = app.screen.clone();
@@ -528,7 +528,7 @@ fn dismissing_a_submitted_forms_message_does_not_restore_the_form() {
 fn dismissing_a_result_message_does_not_restore_the_consumed_confirmation() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     let current = app.screen.clone();
@@ -566,7 +566,7 @@ fn dismissing_a_result_message_does_not_restore_the_consumed_confirmation() {
 fn unprivileged_empty_tui_shows_privilege_hint() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     maybe_show_unprivileged_empty_warning(&mut app, false);
@@ -584,7 +584,7 @@ fn unprivileged_empty_tui_shows_privilege_hint() {
 fn privilege_hint_requires_non_root_and_no_visible_info() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     maybe_show_unprivileged_empty_warning(&mut app, true);
@@ -599,7 +599,7 @@ fn privilege_hint_requires_non_root_and_no_visible_info() {
 fn ctrl_o_opens_the_picker_and_writes_the_selected_path_back() {
     let runner = MockRunner::new();
     let fs = crate::testkit::RealFs;
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("data.key");
@@ -636,7 +636,7 @@ fn ctrl_o_opens_the_picker_and_writes_the_selected_path_back() {
 fn escape_closes_the_picker_without_touching_the_field() {
     let runner = MockRunner::new();
     let fs = crate::testkit::RealFs;
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let dir = tempfile::tempdir().unwrap();
     app.screen = Screen::Form(Form::new(
@@ -699,7 +699,7 @@ fn key_forms_mark_existing_and_new_key_files_for_browsing() {
 fn submitting_a_form_back_to_a_list_replaces_its_parent() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     let current = app.screen.clone();
@@ -737,7 +737,7 @@ fn submitting_a_form_back_to_a_list_replaces_its_parent() {
 fn switching_format_version_keeps_keyfile_and_ignores_stale_pbkdf() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let app = App::new(&ctx);
     let mut state = FormatState {
         partitions: vec!["/dev/sda1".into()],
@@ -776,7 +776,7 @@ fn switching_format_version_keeps_keyfile_and_ignores_stale_pbkdf() {
 fn format_keyfile_is_created_only_when_the_format_is_confirmed() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("data.key");
@@ -812,7 +812,7 @@ fn format_keyfile_is_created_only_when_the_format_is_confirmed() {
 fn add_crypttab_entry_offers_optional_generated_keyfile_and_key_slot() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let app = App::new(&ctx);
     let mut device = test_device(None);
     device.name = "cryptroot".into();
@@ -874,7 +874,7 @@ fn generated_crypttab_keyfile_path_is_in_volume_keys_dir() {
 fn submitting_create_keyfile_prepares_confirmation_without_mutating_yet() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let mut device = test_device(None);
     device.name = "cryptroot".into();
@@ -933,7 +933,7 @@ fn submitting_create_keyfile_prepares_confirmation_without_mutating_yet() {
 fn submitting_create_keyfile_requires_an_existing_key() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let mut form = match app.crypttab_form(None).unwrap() {
         Screen::Form(form) => form,
@@ -1303,7 +1303,7 @@ fn quick_unlock_then_upper_u_opens_the_dialog() {
 fn standalone_device_only_offers_the_unlock_dialog() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.devices = vec![test_device(None)];
     assert!(!app.action_items().contains(&ActionItem::Unlock));
@@ -1323,7 +1323,7 @@ fn luks_only_actions_are_gated_by_volume_format() {
 
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     let entry = CrypttabEntry {
@@ -1368,7 +1368,7 @@ fn luks_only_actions_are_gated_by_volume_format() {
 fn crypttab_editor_delete_key_removes_selected_entry() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let doc = CrypttabDocument::parse("root\tUUID=abc\tnone\tluks\n");
     app.screen = Screen::Crypttab {
@@ -1394,7 +1394,7 @@ fn crypttab_editor_delete_key_removes_selected_entry() {
 fn h_opens_help() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.handle_key(KeyEvent::new(
         KeyCode::Char('h'),
@@ -1408,7 +1408,7 @@ fn h_opens_help() {
 fn key_forms_expose_explicit_source_selection() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let app = App::new(&ctx);
 
     let Screen::Form(form) = app.add_key_form("/dev/sda1".into()) else {
@@ -1475,7 +1475,7 @@ fn key_forms_expose_explicit_source_selection() {
 fn key_form_rejects_mixed_or_missing_source_input() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     let mut form = Form::new(
@@ -1698,7 +1698,7 @@ fn sync_key_form_preserves_values_and_clamps_focus() {
 fn submit_validation_rejects_missing_mixed_and_mismatch() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     // Add-key: missing new key file when source is key file.
@@ -1933,7 +1933,7 @@ fn settings_crypttab_path_change_is_used_by_subsequent_reads() {
 fn settings_toggles_update_context_workers_and_df_units() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     assert!(app.ctx.df_human);
@@ -1969,7 +1969,7 @@ fn label_action_is_gated_to_luks2_headers() {
 
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     let mut luks2 = test_device(None);
@@ -2056,7 +2056,7 @@ fn crypttab_name_defaults_from_label_and_avoids_collisions() {
 fn edit_label_form_prefills_and_rejects_too_long_values() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let mut device = test_device(None);
     device.header = HeaderProbe::Valid(luks_header(2, Some("old"), Some("crypt")));
@@ -2097,7 +2097,7 @@ fn edit_label_form_prefills_and_rejects_too_long_values() {
 fn edit_label_form_leaves_unset_value_empty_with_placeholder() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let mut device = test_device(None);
     device.header = HeaderProbe::Valid(luks_header(2, None, None));
@@ -2219,7 +2219,7 @@ fn crypttab_saved_changes_do_not_trigger_discard_prompt() {
 fn status_survives_keys_inside_the_grace_window_and_clears_after() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.set_status(StatusKind::Success, "unlocked 'data'", None);
 
@@ -2243,7 +2243,7 @@ fn status_survives_keys_inside_the_grace_window_and_clears_after() {
 fn details_key_reopens_the_full_output_and_keeps_the_status() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.set_status(
         StatusKind::Success,
@@ -2267,7 +2267,7 @@ fn details_key_reopens_the_full_output_and_keeps_the_status() {
 fn help_never_clears_the_status() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.set_status(StatusKind::Success, "unlocked 'data'", None);
     app.status.as_mut().unwrap().shown_at = std::time::Instant::now() - STATUS_MIN_DISPLAY;
@@ -2287,7 +2287,7 @@ fn help_never_clears_the_status() {
 fn next_success_replaces_and_restamps_the_status() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.set_status(StatusKind::Success, "unlocked 'data'", None);
     app.status.as_mut().unwrap().shown_at = std::time::Instant::now() - STATUS_MIN_DISPLAY;
@@ -2307,7 +2307,7 @@ fn failure_modal_clears_the_status_immediately() {
         crate::backend::CommandOutput::fail(1, "boom")
     });
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.set_status(StatusKind::Success, "unlocked 'data'", None);
     app.screen = Screen::Confirm {
@@ -2339,7 +2339,7 @@ fn destructive_success_stays_modal_without_a_status() {
     let runner = MockRunner::new();
     runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.set_status(StatusKind::Success, "unlocked 'data'", None);
     app.screen = Screen::Confirm {
@@ -2365,6 +2365,15 @@ fn destructive_success_stays_modal_without_a_status() {
 fn press(app: &mut App<'_>, code: KeyCode) {
     app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
         .unwrap();
+}
+
+fn test_context<'a>(
+    runner: &'a MockRunner,
+    fs: &'a dyn crate::backend::FsProbe,
+) -> (tempfile::TempDir, Context<'a>) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::new(runner, fs).with_crypttab(dir.path().join("crypttab"));
+    (dir, ctx)
 }
 
 fn tab_test_context<'a>(
@@ -2465,7 +2474,7 @@ fn switching_tabs_preserves_unsaved_crypttab_edits() {
 fn switching_tabs_preserves_format_selection() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.screen = Screen::Format(FormatState {
         partitions: vec!["/dev/sda1".into(), "/dev/sdb1".into()],
@@ -2575,7 +2584,7 @@ fn quitting_with_parked_dirty_crypttab_asks_to_discard() {
 fn help_opens_per_view_and_returns_to_the_origin() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let help_keys = [KeyCode::F(1), KeyCode::Char('h'), KeyCode::Char('?')];
 
@@ -2799,7 +2808,7 @@ fn help_opens_per_view_and_returns_to_the_origin() {
 fn help_does_not_open_while_typing() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     // Volume filter: h/? are filter text, F1 is ignored.
@@ -2922,7 +2931,7 @@ fn help_does_not_open_while_typing() {
 fn format_version_key_cycles_and_digits_switch_tabs() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs);
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.screen = Screen::Format(FormatState {
         partitions: vec!["/dev/sda1".into()],

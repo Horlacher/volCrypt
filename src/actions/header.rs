@@ -116,11 +116,12 @@ fn reject_symlinked_ancestors(dir: &Path) -> Result<()> {
                 bail!("{} has a symlinked directory component", dir.display());
             }
             if meta.is_dir() {
-                if meta.uid() != euid {
+                if !ancestor_owner_allows(meta.uid(), euid) {
                     bail!(
-                        "{} has an ancestor {} not owned by current uid {}; choose a private directory",
+                        "{} has an ancestor {} owned by uid {}, not current uid {}; choose a private directory",
                         dir.display(),
                         path.display(),
+                        meta.uid(),
                         euid
                     );
                 }
@@ -150,6 +151,10 @@ fn reject_symlinked_ancestors(dir: &Path) -> Result<()> {
 
 fn directory_owner_allows(owner_uid: u32, euid: u32) -> bool {
     owner_uid == euid
+}
+
+fn ancestor_owner_allows(owner_uid: u32, euid: u32) -> bool {
+    owner_uid == euid || owner_uid == 0
 }
 
 fn check_directory_owner(dir: &Path, meta: &std::fs::Metadata) -> Result<()> {
@@ -420,5 +425,14 @@ mod tests {
         assert!(directory_owner_allows(1000, 1000));
         assert!(!directory_owner_allows(1000, 0));
         assert!(!directory_owner_allows(0, 1000));
+    }
+
+    #[test]
+    fn ancestor_owner_check_allows_root_but_rejects_other_unprivileged_uids() {
+        assert!(ancestor_owner_allows(0, 0));
+        assert!(ancestor_owner_allows(1000, 1000));
+        assert!(ancestor_owner_allows(0, 1000));
+        assert!(!ancestor_owner_allows(1001, 1000));
+        assert!(!ancestor_owner_allows(1000, 0));
     }
 }
