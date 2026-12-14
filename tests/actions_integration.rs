@@ -215,7 +215,7 @@ fn close_refuses_active_mounts_unless_forced_or_lazy() {
     let (steps, _) = plan_close(&ctx, "data", false, true).unwrap();
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0].plan.program, "umount");
-    assert_eq!(steps[0].plan.args, ["-l", "/mnt/data"]);
+    assert_eq!(steps[0].plan.args, ["-l", "--", "/mnt/data"]);
     assert_eq!(steps[1].plan.args, ["luksClose", "data"]);
 }
 
@@ -337,7 +337,7 @@ fn destructive_actions_require_confirmation_tokens() {
 fn mount_plan_uses_fstab_target() {
     let plan = actions::mount_plan("/data");
     assert_eq!(plan.program, "mount");
-    assert_eq!(plan.args, ["/data"]);
+    assert_eq!(plan.args, ["--", "/data"]);
 }
 
 #[test]
@@ -401,9 +401,16 @@ fn add_key_steps_with_new_secret_feed_stdin_to_add_and_verify() {
     assert_eq!(calls[0].stdin, None);
 
     assert_eq!(calls[1].args[0], "luksAddKey");
-    assert_eq!(calls[1].args[2], "-");
-    assert_eq!(calls[1].args[4], "/keys/old");
-    assert_eq!(calls[1].args[6], "3");
+    assert!(calls[1]
+        .args
+        .windows(2)
+        .any(|w| w[0] == "--key-file" && w[1] == "/keys/old"));
+    assert!(calls[1]
+        .args
+        .windows(2)
+        .any(|w| w[0] == "--key-slot" && w[1] == "3"));
+    assert_eq!(calls[1].args.last().map(String::as_str), Some("-"));
+    assert!(calls[1].args.contains(&"--".to_string()));
     assert_eq!(calls[1].stdin.as_deref(), Some(b"new-pass".as_slice()));
 
     assert_eq!(calls[2].args[0], "open");
@@ -424,7 +431,14 @@ fn change_key_with_new_secret_feeds_stdin_and_keeps_old_key_path() {
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].args,
-        ["luksChangeKey", "/dev/sda1", "-", "--key-file", "/keys/old",]
+        [
+            "luksChangeKey",
+            "--key-file",
+            "/keys/old",
+            "--",
+            "/dev/sda1",
+            "-",
+        ]
     );
     assert_eq!(calls[0].stdin.as_deref(), Some(b"new-pass".as_slice()));
     assert!(!plan.shell_line().contains("new-pass"));

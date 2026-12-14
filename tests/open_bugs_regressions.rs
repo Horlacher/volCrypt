@@ -727,7 +727,7 @@ UUID=my\040volume /mnt/source\134name ext4 defaults 0 2
     assert_eq!(my_volume.target, "/mnt/my volume");
     assert_eq!(
         volcrypt::actions::mount_plan(&my_volume.target).args,
-        vec!["/mnt/my volume".to_string()]
+        vec!["--".to_string(), "/mnt/my volume".to_string()]
     );
     let escaped_source = parsed
         .iter()
@@ -1372,6 +1372,9 @@ fn bug41_prepare_header_dir_checks_relative_parent_directory() {
 #[test]
 fn bug42_restore_header_accepts_volume_name_or_resolved_device_path() {
     let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| {
+        volcrypt::backend::CommandOutput::ok("LUKS header information\nVersion: 2\nUUID: abc\n")
+    });
     let fs = FakeFs::new();
     let ctx = volcrypt::gather::Context::new(&runner, &fs);
     let mut app = volcrypt::app::App::new(&ctx);
@@ -1411,13 +1414,16 @@ fn bug42_restore_header_accepts_volume_name_or_resolved_device_path() {
     });
     app.devices = vec![device];
 
+    let backup = std::env::temp_dir().join(format!("volcrypt-bug42-{}.bak", std::process::id()));
+    std::fs::write(&backup, b"fake").unwrap();
+
     let mut form = volcrypt::app::Form::new(
         "Restore header",
         volcrypt::app::FormPurpose::HeaderRestore {
             device: "data".into(),
         },
         vec![
-            volcrypt::app::FormField::text("backup path", "/tmp/header.bak"),
+            volcrypt::app::FormField::text("backup path", backup.to_string_lossy().to_string()),
             volcrypt::app::FormField::text("type the device path to confirm", "/dev/sda1"),
         ],
     );
@@ -1433,6 +1439,7 @@ fn bug42_restore_header_accepts_volume_name_or_resolved_device_path() {
     form.fields[1].value = "data".into();
     app.screen = Screen::Form(form);
     let _ = app.handle_key(key(KeyCode::Enter)).unwrap();
+    let _ = std::fs::remove_file(&backup);
     assert!(matches!(
         app.screen,
         Screen::Confirm {

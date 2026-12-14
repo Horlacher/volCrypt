@@ -129,7 +129,11 @@ impl World {
         let mount_fields = self.mount_fields.clone();
         runner.on("findmnt", move |args, _| {
             let field = args.get(2).map(String::as_str).unwrap_or("");
-            let target = args.get(3).map(String::as_str).unwrap_or("");
+            let target = if let Some(pos) = args.iter().position(|a| a == "--") {
+                args.get(pos + 1).map(String::as_str).unwrap_or("")
+            } else {
+                args.get(3).map(String::as_str).unwrap_or("")
+            };
             if field == "TARGET" {
                 let list = mounts.get(target).cloned().unwrap_or_default();
                 return CommandOutput::ok(list.join("\n"));

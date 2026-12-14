@@ -140,7 +140,11 @@ impl Fixture {
         runner.on("df", |_, _| CommandOutput::ok(""));
         let mounts = self.mounts.clone();
         runner.on("findmnt", move |args, _| {
-            let source = args.get(3).map(String::as_str).unwrap_or("");
+            let source = if let Some(pos) = args.iter().position(|a| a == "--") {
+                args.get(pos + 1).map(String::as_str).unwrap_or("")
+            } else {
+                args.get(3).map(String::as_str).unwrap_or("")
+            };
             match mounts.get(source) {
                 Some(targets) => CommandOutput::ok(format!("{}\n", targets.join("\n"))),
                 None => CommandOutput::ok(""),
