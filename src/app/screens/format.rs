@@ -17,13 +17,11 @@ impl<'a> App<'a> {
     ) -> Result<Option<Screen>> {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => return Ok(Some(Screen::Back)),
-            KeyCode::Down | KeyCode::Char('j') => {
-                if !state.targets.is_empty() {
-                    state.selected = (state.selected + 1).min(state.targets.len() - 1);
-                    state.error = None;
-                    self.sync_format_target(state);
-                    self.probe_format_target(state);
-                }
+            KeyCode::Down | KeyCode::Char('j') if !state.targets.is_empty() => {
+                state.selected = (state.selected + 1).min(state.targets.len() - 1);
+                state.error = None;
+                self.sync_format_target(state);
+                self.probe_format_target(state);
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 state.selected = state.selected.saturating_sub(1);
@@ -46,7 +44,11 @@ impl<'a> App<'a> {
                     return Ok(Some(self.format_file_picker(state)));
                 }
                 match &row.target {
-                    FormatTarget::File { exists: false, path, .. } => {
+                    FormatTarget::File {
+                        exists: false,
+                        path,
+                        ..
+                    } => {
                         state.error = Some(format!(
                             "file {} does not exist; create-file is not available yet",
                             path.display()
@@ -149,73 +151,41 @@ impl<'a> App<'a> {
                         }
                         parts.join(" ")
                     });
-                let mut warnings = self
-                    .run_animated("Checking guards...", move || {
-                        actions::format_device_guard_reasons(runner, fs, path)
-                    });
-                if matches!(kind, BlockKind::Disk) {
-                    let disk_name = path.rsplit('/').next().unwrap_or(path).to_string();
-                    let children: Vec<String> = state
-                        .targets
-                        .iter()
-                        .filter_map(|row| match &row.target {
-                            FormatTarget::Block {
-                                path: child_path,
-                                kind: BlockKind::Partition,
-                            } => {
-                                let child_name =
-                                    child_path.rsplit('/').next().unwrap_or(child_path);
-                                let by_pkname = row
-                                    .pkname
-                                    .as_deref()
-                                    .is_some_and(|pk| pk == disk_name);
-                                let by_name = child_name.starts_with(&disk_name)
-                                    && child_name.len() > disk_name.len();
-                                (by_pkname || by_name).then(|| child_path.clone())
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    for child in children {
-                        let child_reasons = self.run_animated("Checking guards...", {
-                            let child = child.clone();
-                            move || actions::format_device_guard_reasons(runner, fs, &child)
-                        });
-                        for reason in child_reasons {
-                            warnings.push(format!("{child}: {reason}"));
-                        }
-                    }
-                }
-                warnings.sort();
-                warnings.dedup();
+                let child_paths = if matches!(kind, BlockKind::Disk) {
+                    crate::app::format::disk_child_paths(path, &state.targets)
+                } else {
+                    Vec::new()
+                };
+                let target_for_guard = target.clone();
+                let warnings = self.run_animated("Checking guards...", move || {
+                    crate::app::format::format_target_guard_reasons(
+                        runner,
+                        fs,
+                        &target_for_guard,
+                        &child_paths,
+                    )
+                });
                 (identity, warnings)
             }
             FormatTarget::File { path, exists, .. } => {
-                let mut warnings = Vec::new();
                 let identity = if *exists {
                     let path_str = path.display().to_string();
-                    let id = self
-                        .run_animated("Inspecting file...", move || {
-                            crate::backend::lsblk::fs_identity(runner, &path_str)
-                        })
-                        .map(|info| info.fstype);
-                    // attached-loop warning
-                    let path_buf = path.clone();
-                    let attached = self.run_animated("Checking mounts...", move || {
-                        find_attached_loop(runner, fs, &path_buf)
-                    });
-                    if let Some(loop_dev) = attached {
-                        warnings.push(format!("attached to loop device {loop_dev}"));
-                        let loop_reasons = self.run_animated("Checking guards...", move || {
-                            actions::format_device_guard_reasons(runner, fs, &loop_dev)
-                        });
-                        warnings.extend(loop_reasons);
-                    }
-                    id
+                    self.run_animated("Inspecting file...", move || {
+                        crate::backend::lsblk::fs_identity(runner, &path_str)
+                    })
+                    .map(|info| info.fstype)
                 } else {
-                    warnings.push("file does not exist (creation not available yet)".into());
                     None
                 };
+                let target_for_guard = target.clone();
+                let warnings = self.run_animated("Checking guards...", move || {
+                    crate::app::format::format_target_guard_reasons(
+                        runner,
+                        fs,
+                        &target_for_guard,
+                        &[],
+                    )
+                });
                 (identity, warnings)
             }
         };
@@ -225,24 +195,4 @@ impl<'a> App<'a> {
             row.probed = true;
         }
     }
-}
-
-fn find_attached_loop(
-    runner: &dyn crate::backend::CommandRunner,
-    fs: &dyn crate::backend::FsProbe,
-    path: &std::path::Path,
-) -> Option<String> {
-    let target = fs
-        .resolve_link(&path.display().to_string())
-        .unwrap_or_else(|| path.display().to_string());
-    let out = runner.run("losetup", &["-j", &target]);
-    if !out.success {
-        return None;
-    }
-    out.stdout
-        .lines()
-        .next()
-        .and_then(|line| line.split(':').next())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
 }

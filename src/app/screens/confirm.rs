@@ -44,7 +44,16 @@ impl<'a> App<'a> {
                 options,
                 passphrase,
                 target,
-            } => self.confirm_format(options, passphrase, target, typed),
+                expected_token,
+                guard_reasons,
+            } => self.confirm_format(
+                options,
+                passphrase,
+                target,
+                expected_token,
+                guard_reasons,
+                typed,
+            ),
         }
     }
 
@@ -312,72 +321,70 @@ impl<'a> App<'a> {
     pub(in crate::app) fn confirm_format(
         &mut self,
         options: FormatOptions,
-        passphrase: Option<Vec<u8>>,
+        passphrase: Option<crate::app::form::SecretBytes>,
         target: crate::app::format::FormatTarget,
+        expected_token: String,
+        guard_reasons_at_confirm: Vec<String>,
         typed: &str,
     ) -> Result<Screen> {
-        if typed.trim() != "FORMAT" {
+        if typed.trim() != expected_token {
             return Ok(self.message("not formatted", "confirmation text did not match"));
         }
-        if options.key_file.is_none() && passphrase.is_none() {
-            return Ok(self.message(
-                "format failed",
-                "a key source is required (key file or passphrase)",
-            ));
-        }
 
-        // Guards (block devices).
+        // Re-check guard reasons at execution time.
         let runner = self.ctx.runner;
         let fs = self.ctx.fs;
-        let mut guard_reasons = Vec::new();
-        match &target {
-            crate::app::format::FormatTarget::Block { path, kind } => {
-                guard_reasons.extend(actions::format_device_guard_reasons(runner, fs, path));
-                if matches!(kind, crate::app::format::BlockKind::Disk) {
-                    let disk_name = path.rsplit('/').next().unwrap_or(path).to_string();
-                    // best-effort: check common child names via lsblk scan
-                    let blocks = crate::backend::lsblk::list_format_targets(runner, fs);
-                    for b in blocks {
-                        if matches!(b.kind, crate::backend::lsblk::BlockTargetKind::Partition)
-                            && b.pkname.as_deref() == Some(disk_name.as_str())
-                        {
-                            for reason in actions::format_device_guard_reasons(runner, fs, &b.path) {
-                                guard_reasons.push(format!("{}: {reason}", b.path));
-                            }
-                        }
-                    }
-                }
+        let child_paths = match &target {
+            crate::app::format::FormatTarget::Block {
+                path,
+                kind: crate::app::format::BlockKind::Disk,
+            } => crate::app::format::disk_child_paths_from_scan(runner, fs, path),
+            _ => Vec::new(),
+        };
+        let guard_reasons_now =
+            crate::app::format::format_target_guard_reasons(runner, fs, &target, &child_paths);
+        if guard_reasons_now != guard_reasons_at_confirm {
+            let mut msg = String::from("Target guards changed since confirmation:\n");
+            for r in &guard_reasons_now {
+                msg.push_str(&format!("- {r}\n"));
             }
-            crate::app::format::FormatTarget::File { path, exists, .. } => {
-                if !*exists {
-                    return Ok(self.message("format failed", "file does not exist; creation not available yet"));
-                }
-                let path_str = path.display().to_string();
-                let out = runner.run("losetup", &["-j", &path_str]);
-                if out.success {
-                    for line in out.stdout.lines() {
-                        if let Some(dev) = line.split(':').next().map(str::trim).filter(|s| !s.is_empty()) {
-                            guard_reasons.push(format!("attached to loop device {dev}"));
-                        }
-                    }
-                }
+            if guard_reasons_now.is_empty() {
+                msg.push_str("Guards cleared; review the target again before formatting.\n");
             }
-        }
-        guard_reasons.sort();
-        guard_reasons.dedup();
-        if !guard_reasons.is_empty() {
-            let mut msg = String::from("Refusing to format:\n");
-            for r in &guard_reasons { msg.push_str(&format!("- {r}\n")); }
             return Ok(self.message("format blocked", msg));
+        }
+
+        if let crate::app::format::FormatTarget::File { path, .. } = &target {
+            let metadata = match std::fs::metadata(path) {
+                Ok(m) => m,
+                Err(err) => {
+                    return Ok(self.message(
+                        "format failed",
+                        format!("cannot read {}: {err}", path.display()),
+                    ));
+                }
+            };
+            if !metadata.is_file() {
+                return Ok(self.message(
+                    "format failed",
+                    format!("{} is not a regular file", path.display()),
+                ));
+            }
         }
 
         if options.create_key_file {
             if let Some(path) = &options.key_file {
-                actions::create_random_keyfile(path)?;
+                if let Err(err) = actions::create_random_keyfile(path) {
+                    return Ok(self.message(
+                        "format failed",
+                        format!("creating key file {}: {err}", path.display()),
+                    ));
+                }
             }
         }
+
         let plan = if let Some(pass) = &passphrase {
-            actions::format_plan_with_passphrase(&options, pass)
+            actions::format_plan_with_passphrase(&options, pass.as_slice())
         } else {
             actions::format_plan(&options)
         };
@@ -390,6 +397,7 @@ impl<'a> App<'a> {
             ));
         }
 
+        // Post-format form
         let default_name = match &target {
             crate::app::format::FormatTarget::Block { path, .. } => {
                 path.rsplit('/').next().unwrap_or("volume").to_string()
@@ -400,30 +408,27 @@ impl<'a> App<'a> {
                 .unwrap_or("container")
                 .to_string(),
         };
-        let default_name = crate::app::crypttab_name_from_label(&default_name).unwrap_or(default_name);
-        let keyfile_val = options
+        let default_name = crate::app::form::unique_crypttab_name(&default_name, |_| false);
+        let keyfile_value = options
             .key_file
             .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(|p| p.display().to_string())
             .unwrap_or_default();
-        let opts_default = if matches!(target, crate::app::format::FormatTarget::File { .. }) {
-            "luks,noauto"
-        } else {
-            "luks"
-        };
-        Ok(Screen::Form(
-            Form::new(
-                "Format complete",
-                FormPurpose::FormatPost { options, target },
-                vec![
-                    FormField::choice("open now", vec!["no".into(), "yes".into()], 0),
-                    FormField::text("name", default_name),
-                    FormField::choice("add to crypttab", vec!["yes".into(), "no".into()], 0),
-                    FormField::text("key file", keyfile_val).with_browse(Browse::OpenFile),
-                    FormField::text("options", opts_default),
-                ],
-            )
-            .with_note("Volume formatted. You can open it now and/or add a crypttab entry."),
-        ))
+        let form = Form::new(
+            "Format complete — next steps",
+            FormPurpose::FormatPost {
+                options: options.clone(),
+                target: target.clone(),
+            },
+            vec![
+                FormField::choice("add to crypttab", vec!["no".into(), "yes".into()], 1),
+                FormField::text("name", default_name),
+                FormField::text("key file", keyfile_value)
+                    .with_browse(crate::picker::Browse::OpenFile),
+                FormField::text("options", "luks"),
+                FormField::choice("open now", vec!["no".into(), "yes".into()], 0),
+            ],
+        );
+        Ok(Screen::Form(form))
     }
 }

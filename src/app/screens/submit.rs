@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::form::SecretBytes;
 
 impl<'a> App<'a> {
     pub(in crate::app) fn submit_form(&mut self, form: Form) -> Result<Option<Screen>> {
@@ -16,8 +17,12 @@ impl<'a> App<'a> {
             FormPurpose::SettingsCrypttab => self.submit_settings_crypttab(form),
             FormPurpose::FormatPickFile { state } => self.submit_format_pick_file(form, state),
             FormPurpose::FormatOptions { state } => self.submit_format_options(form, state),
-            FormPurpose::FormatAdvanced { state, passphrase } => self.submit_format_advanced(form, state, passphrase),
-            FormPurpose::FormatPost { options, target } => self.submit_format_post(form, options, target),
+            FormPurpose::FormatAdvanced { state, passphrase } => {
+                self.submit_format_advanced(form, state, passphrase)
+            }
+            FormPurpose::FormatPost { options, target } => {
+                self.submit_format_post(form, options, target)
+            }
         }
     }
 
@@ -647,20 +652,36 @@ impl<'a> App<'a> {
             return Ok(Some(form_error(form, "file path is required")));
         }
         let p = PathBuf::from(&path);
-        let exists = p.exists();
-        let size_bytes = std::fs::metadata(&p).ok().map(|m| m.len());
-        let size = size_bytes.map(human_bytes);
-        if !exists {
+        let metadata = match std::fs::metadata(&p) {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Some(form_error(
+                    form,
+                    format!(
+                        "{path} does not exist; creating new container files is not available yet"
+                    ),
+                )));
+            }
+            Err(err) => {
+                return Ok(Some(form_error(
+                    form,
+                    format!("cannot read {}: {err}", p.display()),
+                )));
+            }
+        };
+        if !metadata.is_file() {
             return Ok(Some(form_error(
                 form,
-                format!("{path} does not exist; creating new container files is not available yet"),
+                format!("{} is not a regular file", p.display()),
             )));
         }
+        let size_bytes = Some(metadata.len());
+        let size = size_bytes.map(human_bytes);
         // Replace or add file target row (keep picker row at end).
         let row = crate::app::format::TargetRow {
             target: crate::app::format::FormatTarget::File {
                 path: p.clone(),
-                exists,
+                exists: true,
                 size_bytes,
             },
             size,
@@ -669,7 +690,9 @@ impl<'a> App<'a> {
             probed: false,
             pkname: None,
         };
-        if let Some(pos) = state.targets.iter().position(|r| matches!(&r.target, crate::app::format::FormatTarget::File { path: fp, .. } if !fp.as_os_str().is_empty() && fp == &p)) {
+        if let Some(pos) = state.targets.iter().position(|r| {
+            matches!(&r.target, crate::app::format::FormatTarget::File { path: fp, .. } if !fp.as_os_str().is_empty() && fp == &p)
+        }) {
             state.targets[pos] = row;
             state.selected = pos;
         } else {
@@ -680,12 +703,12 @@ impl<'a> App<'a> {
         state.error = None;
         self.sync_format_target(&mut state);
         self.probe_format_target(&mut state);
-        Ok(Some(Screen::Format(*state)))
+        Ok(Some(Screen::Replace(Box::new(Screen::Format(*state)))))
     }
 
     pub(in crate::app) fn submit_format_options(
         &mut self,
-        form: Form,
+        mut form: Form,
         mut state: Box<FormatState>,
     ) -> Result<Option<Screen>> {
         // Apply options from form
@@ -701,30 +724,41 @@ impl<'a> App<'a> {
         state.options.version = version;
 
         let key_source = form.value_by_label("key source").to_string();
-        let mut passphrase: Option<String> = None;
+        let mut passphrase: Option<SecretBytes> = None;
         match key_source.as_str() {
             FORMAT_KEY_SOURCE_CREATE => {
                 let path = form.value_by_label("new keyfile").trim();
-                if path.is_empty() { return Ok(Some(form_error(form, "new keyfile path is required"))); }
+                if path.is_empty() {
+                    return Ok(Some(form_error(form, "new keyfile path is required")));
+                }
                 state.options.key_file = Some(PathBuf::from(path));
                 state.options.create_key_file = true;
             }
             FORMAT_KEY_SOURCE_PASSPHRASE => {
                 let p1 = form.value_by_label("passphrase").to_string();
                 let p2 = form.value_by_label("repeat passphrase").to_string();
-                if p1.is_empty() { return Ok(Some(form_error(form, "passphrase is required"))); }
-                if p1 != p2 { return Ok(Some(form_error(form, "passphrases do not match"))); }
-                passphrase = Some(p1);
+                if p1.is_empty() {
+                    return Ok(Some(form_error(form, "passphrase is required")));
+                }
+                if p1 != p2 {
+                    return Ok(Some(form_error(form, "passphrases do not match")));
+                }
+                passphrase = Some(SecretBytes::new(p1.as_bytes().to_vec()));
                 state.options.key_file = None;
                 state.options.create_key_file = false;
             }
             _ => {
                 let path = form.value_by_label("key file").trim();
-                if path.is_empty() { return Ok(Some(form_error(form, "key file path is required"))); }
+                if path.is_empty() {
+                    return Ok(Some(form_error(form, "key file path is required")));
+                }
                 state.options.key_file = Some(PathBuf::from(path));
                 state.options.create_key_file = false;
             }
         }
+
+        // Secret field values are no longer needed after extraction.
+        form.zeroize_secrets();
 
         if version == LuksVersion::Luks2 {
             let label = form.value_by_label("label").to_string();
@@ -741,16 +775,25 @@ impl<'a> App<'a> {
             // run benchmark now if needed
             if state.recommendation.is_none() || state.benchmark.is_none() {
                 let runner = self.ctx.runner;
-                let out = self.run_animated("Benchmarking...", move || runner.run("cryptsetup", &["benchmark"]));
+                let out = self.run_animated("Benchmarking...", move || {
+                    runner.run("cryptsetup", &["benchmark"])
+                });
                 if out.success {
                     let bench = benchmark::parse(&out.stdout);
                     let rec = match version {
                         LuksVersion::Luks2 => bench.argon2id.as_ref().map(|argon| {
-                            benchmark::recommend_argon2id(argon, self.settings.target_unlock_secs, None, None)
+                            benchmark::recommend_argon2id(
+                                argon,
+                                self.settings.target_unlock_secs,
+                                None,
+                                None,
+                            )
                         }),
-                        LuksVersion::Luks1 => bench.pbkdf2_sha512.or(bench.pbkdf2_sha256).map(|iters| {
-                            benchmark::recommend_pbkdf2(iters, self.settings.target_unlock_secs)
-                        }),
+                        LuksVersion::Luks1 => {
+                            bench.pbkdf2_sha512.or(bench.pbkdf2_sha256).map(|iters| {
+                                benchmark::recommend_pbkdf2(iters, self.settings.target_unlock_secs)
+                            })
+                        }
                     };
                     state.benchmark = Some(bench);
                     state.recommendation = rec;
@@ -769,12 +812,12 @@ impl<'a> App<'a> {
                 "Advanced format options",
                 FormPurpose::FormatAdvanced {
                     state: state.clone(),
-                    passphrase: passphrase.clone().map(|p| p.into_bytes()),
+                    passphrase,
                 },
                 Vec::new(),
             );
             sync_format_advanced_form(&mut adv, version == LuksVersion::Luks2);
-            return Ok(Some(Screen::Form(adv)));
+            return Ok(Some(Screen::Replace(Box::new(Screen::Form(adv)))));
         }
 
         self.finish_format_to_confirm(*state, passphrase)
@@ -784,34 +827,75 @@ impl<'a> App<'a> {
         &mut self,
         form: Form,
         mut state: Box<FormatState>,
-        passphrase: Option<Vec<u8>>,
+        passphrase: Option<SecretBytes>,
     ) -> Result<Option<Screen>> {
         let version = state.version;
         if version == LuksVersion::Luks2 {
-            let memory_kib: u64 = form.value_by_label("memory (KiB)").trim().parse().map_err(|_| anyhow::anyhow!("memory must be a number")).unwrap_or(1048576);
-            let iter_time_ms: u64 = form.value_by_label("time cost (ms)").trim().parse().unwrap_or(2000);
-            let threads: u32 = form.value_by_label("parallel threads").trim().parse().unwrap_or(4);
-            state.options.pbkdf = FormatPbkdf::Argon2id { memory_kib, iter_time_ms, threads };
+            let memory_kib = match parse_positive_u64(
+                form.value_by_label("memory (KiB)"),
+                "memory (KiB)",
+                1_048_576,
+            ) {
+                Ok(v) => v,
+                Err(msg) => return Ok(Some(form_error(form, msg))),
+            };
+            let iter_time_ms = match parse_positive_u64(
+                form.value_by_label("time cost (ms)"),
+                "time cost (ms)",
+                2000,
+            ) {
+                Ok(v) => v,
+                Err(msg) => return Ok(Some(form_error(form, msg))),
+            };
+            let threads = match parse_positive_u32(
+                form.value_by_label("parallel threads"),
+                "parallel threads",
+                4,
+            ) {
+                Ok(v) => v,
+                Err(msg) => return Ok(Some(form_error(form, msg))),
+            };
+            state.options.pbkdf = FormatPbkdf::Argon2id {
+                memory_kib,
+                iter_time_ms,
+                threads,
+            };
         } else {
-            let iterations: u64 = form.value_by_label("PBKDF2 iterations").trim().parse().unwrap_or(100000);
+            let iterations = match parse_positive_u64(
+                form.value_by_label("PBKDF2 iterations"),
+                "PBKDF2 iterations",
+                100_000,
+            ) {
+                Ok(v) => v,
+                Err(msg) => return Ok(Some(form_error(form, msg))),
+            };
             state.options.pbkdf = FormatPbkdf::Pbkdf2 { iterations };
         }
         let cipher = form.value_by_label("cipher").trim();
-        if !cipher.is_empty() { state.options.cipher = cipher.to_string(); }
-        let key_size: u32 = form.value_by_label("key size (bits)").trim().parse().unwrap_or(state.options.key_size);
+        if cipher.is_empty() {
+            return Ok(Some(form_error(form, "cipher is required")));
+        }
+        state.options.cipher = cipher.to_string();
+        let key_size = match parse_positive_u32(
+            form.value_by_label("key size (bits)"),
+            "key size (bits)",
+            state.options.key_size,
+        ) {
+            Ok(v) => v,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
         state.options.key_size = key_size;
         let subsystem = form.value_by_label("subsystem").trim().to_string();
         if version == LuksVersion::Luks2 {
             state.options.subsystem = (!subsystem.is_empty()).then_some(subsystem);
         }
-        let passphrase = passphrase.map(|b| String::from_utf8_lossy(&b).into_owned());
         self.finish_format_to_confirm(*state, passphrase)
     }
 
     fn finish_format_to_confirm(
         &mut self,
         state: FormatState,
-        passphrase: Option<String>,
+        passphrase: Option<SecretBytes>,
     ) -> Result<Option<Screen>> {
         let Some(target) = state.target.clone() else {
             return Ok(Some(self.message("format", "no target selected")));
@@ -820,100 +904,116 @@ impl<'a> App<'a> {
             return Ok(Some(self.message("format", "no target selected")));
         }
         let options = state.options.clone();
-        let passphrase_bytes = passphrase.as_deref().map(|p| p.as_bytes().to_vec());
 
         // Build preview plan
-        let plan = if let Some(bytes) = &passphrase_bytes {
-            actions::format_plan_with_passphrase(&options, bytes)
+        let plan = if let Some(bytes) = &passphrase {
+            actions::format_plan_with_passphrase(&options, bytes.as_slice())
         } else {
             actions::format_plan(&options)
         };
 
-        // Guard reasons
         let runner = self.ctx.runner;
         let fs = self.ctx.fs;
-        let mut guard_reasons: Vec<String> = Vec::new();
-        match &target {
-            crate::app::format::FormatTarget::Block { path, kind } => {
-                guard_reasons.extend(actions::format_device_guard_reasons(runner, fs, path));
-                if matches!(kind, crate::app::format::BlockKind::Disk) {
-                    // aggregate children
-                    let disk_name = path.rsplit('/').next().unwrap_or(path).to_string();
-                    let children: Vec<String> = state.targets.iter().filter_map(|row| match &row.target {
-                        crate::app::format::FormatTarget::Block { path: child_path, kind: crate::app::format::BlockKind::Partition } => {
-                            let child_name = child_path.rsplit('/').next().unwrap_or(child_path);
-                            let by_pkname = row.pkname.as_deref().is_some_and(|pk| pk == disk_name);
-                            let by_name = child_name.starts_with(&disk_name) && child_name.len() > disk_name.len();
-                            (by_pkname || by_name).then(|| child_path.clone())
-                        }
-                        _ => None,
-                    }).collect();
-                    for child in children {
-                        for reason in actions::format_device_guard_reasons(runner, fs, &child) {
-                            guard_reasons.push(format!("{child}: {reason}"));
-                        }
-                    }
-                }
-            }
-            crate::app::format::FormatTarget::File { path, exists, .. } => {
-                if !*exists {
-                    guard_reasons.push("file does not exist (creation not available yet)".into());
-                }
-                // attached loop check
-                let path_str = path.display().to_string();
-                let out = runner.run("losetup", &["-j", &path_str]);
-                if out.success {
-                    for line in out.stdout.lines() {
-                        if let Some(dev) = line.split(':').next().map(str::trim).filter(|s| !s.is_empty()) {
-                            guard_reasons.push(format!("attached to loop device {dev}"));
-                            for reason in actions::format_device_guard_reasons(runner, fs, dev) {
-                                guard_reasons.push(format!("{dev}: {reason}"));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        guard_reasons.sort();
-        guard_reasons.dedup();
-        if !guard_reasons.is_empty() {
-            let mut msg = String::from("Refusing to format:\n");
-            for r in &guard_reasons { msg.push_str(&format!("- {r}\n")); }
-            return Ok(Some(self.message("format blocked", msg)));
-        }
+        let child_paths = match &target {
+            crate::app::format::FormatTarget::Block {
+                path,
+                kind: crate::app::format::BlockKind::Disk,
+            } => crate::app::format::disk_child_paths(path, &state.targets),
+            _ => Vec::new(),
+        };
+        let guard_reasons =
+            crate::app::format::format_target_guard_reasons(runner, fs, &target, &child_paths);
 
         let mut text = String::new();
-        let size = state.targets.iter().find(|r| r.target == target).and_then(|r| r.size.clone());
-        let identity = state.targets.iter().find(|r| r.target == target).and_then(|r| r.identity.clone());
-        text.push_str(&format!("Target: {} ({})\n", target.display_path(), target.kind_label()));
-        if let Some(size) = size { text.push_str(&format!("Size: {size}\n")); }
-        if let Some(identity) = identity { text.push_str(&format!("Identity: {identity}\n")); }
+        let selected_row = state.targets.iter().find(|r| r.target == target);
+        let size = selected_row.and_then(|r| r.size.clone());
+        let identity = selected_row.and_then(|r| r.identity.clone());
+        text.push_str(&format!(
+            "Target: {} ({})\n",
+            target.display_path(),
+            target.kind_label()
+        ));
+        if let Some(size) = size {
+            text.push_str(&format!("Size: {size}\n"));
+        }
+        if let Some(identity) = identity {
+            text.push_str(&format!("Identity: {identity}\n"));
+        }
+        if let crate::app::format::FormatTarget::Block {
+            kind: crate::app::format::BlockKind::Disk,
+            ..
+        } = &target
+        {
+            for child in &child_paths {
+                if let Some(row) = state.targets.iter().find(|r| {
+                    matches!(&r.target, crate::app::format::FormatTarget::Block { path, .. } if path == child)
+                }) {
+                    let child_size = row.size.clone().unwrap_or_else(|| "?".into());
+                    let child_ident = row.identity.clone().unwrap_or_default();
+                    if child_ident.is_empty() {
+                        text.push_str(&format!("  contains {child}  {child_size}\n"));
+                    } else {
+                        text.push_str(&format!("  contains {child}  {child_size}  {child_ident}\n"));
+                    }
+                } else {
+                    text.push_str(&format!("  contains {child}\n"));
+                }
+            }
+        }
+        for reason in &guard_reasons {
+            text.push_str(&format!("⚠ {reason}\n"));
+        }
         text.push_str("This DESTROYS every header and key slot on the target.\n");
         text.push_str(&format!("{}\n", plan.shell_line()));
-        text.push_str("Type 'FORMAT' to confirm.");
+        let expected_token = if guard_reasons.is_empty() {
+            "FORMAT".to_string()
+        } else {
+            crate::app::format::guard_confirmation_token(&target)
+        };
+        if guard_reasons.is_empty() {
+            text.push_str("Type 'FORMAT' to confirm.");
+        } else {
+            text.push_str(&format!(
+                "Type '{}' to confirm (override guards).",
+                expected_token
+            ));
+        }
 
-        // Pass secret via SecretFile if passphrase was provided? format_plan_with_passphrase already embeds it in plan.stdin.
-        // But we must not store secret in FormatState. The plan carries stdin bytes; that's in the ConfirmAction plan.
-        // Also create_key_file will be handled at confirm time.
         Ok(Some(Screen::Confirm {
             title: "Format device".into(),
             text,
             typed: String::new(),
             action: ConfirmAction::Format {
                 options,
-                passphrase: passphrase_bytes,
+                passphrase,
                 target,
+                expected_token,
+                guard_reasons,
             },
         }))
     }
 
     pub(in crate::app) fn sync_format_options_from_recommendation(&self, state: &mut FormatState) {
         match (&state.recommendation, state.version) {
-            (Some(benchmark::Recommendation::Argon2id { memory_kib, threads, estimated_secs, .. }), LuksVersion::Luks2) => {
-                state.options.pbkdf = FormatPbkdf::Argon2id { memory_kib: *memory_kib, iter_time_ms: (*estimated_secs).max(1) * 1000, threads: *threads };
+            (
+                Some(benchmark::Recommendation::Argon2id {
+                    memory_kib,
+                    threads,
+                    estimated_secs,
+                    ..
+                }),
+                LuksVersion::Luks2,
+            ) => {
+                state.options.pbkdf = FormatPbkdf::Argon2id {
+                    memory_kib: *memory_kib,
+                    iter_time_ms: (*estimated_secs).max(1) * 1000,
+                    threads: *threads,
+                };
             }
             (Some(benchmark::Recommendation::Pbkdf2 { iterations, .. }), LuksVersion::Luks1) => {
-                state.options.pbkdf = FormatPbkdf::Pbkdf2 { iterations: *iterations };
+                state.options.pbkdf = FormatPbkdf::Pbkdf2 {
+                    iterations: *iterations,
+                };
             }
             _ => {}
         }
@@ -922,7 +1022,7 @@ impl<'a> App<'a> {
     pub(in crate::app) fn submit_format_post(
         &mut self,
         form: Form,
-        _options: FormatOptions,
+        options: FormatOptions,
         target: crate::app::format::FormatTarget,
     ) -> Result<Option<Screen>> {
         let open_now = form.value_by_label("open now") == "yes";
@@ -931,60 +1031,182 @@ impl<'a> App<'a> {
         let key_file = form.value_by_label("key file").trim().to_string();
         let options_str = form.value_by_label("options").trim().to_string();
 
-        if add_crypttab {
-            let mut doc = self.crypttab_doc_for_edit()?;
-            let keyfile_val = if key_file.is_empty() { "-".into() } else { key_file.clone() };
-            let opts = if options_str.is_empty() { vec!["luks".into()] } else { parse_options_strict(&options_str).map_err(|e| anyhow::anyhow!(e))? };
-            let device = match &target {
-                crate::app::format::FormatTarget::Block { path, .. } => path.clone(),
-                crate::app::format::FormatTarget::File { path, .. } => path.display().to_string(),
-            };
-            let entry_name = if name.is_empty() { "volume".into() } else { name.clone() };
-            doc.upsert(crate::model::CrypttabEntry { name: entry_name.clone(), device, keyfile: keyfile_val, options: opts });
-            // save? better just open editor dirty
-            // But spec says "add to crypttab" - we can save directly? safer to show in editor as dirty.
-            let selected = doc.entries().iter().position(|e| e.name == entry_name).unwrap_or(0);
-            // store for return; but we may also open.
-            if !open_now {
-                self.back_stack.clear();
-                return Ok(Some(Screen::Crypttab { doc, selected, dirty: true }));
+        if add_crypttab || open_now {
+            if name.is_empty() {
+                return Ok(Some(form_error(form, "name is required")));
             }
-            // if open_now too, save? keep dirty and proceed to open.
-            // For simplicity open then show crypttab.
-            self.crypttab_tab = Some(CrypttabTabState { doc, selected, dirty: true });
+            if let Err(msg) = validate_crypttab_field("name", &name, false) {
+                return Ok(Some(form_error(form, msg)));
+            }
+        }
+
+        let parsed_options = if options_str.is_empty() {
+            vec!["luks".to_string()]
+        } else {
+            match parse_options_strict(&options_str) {
+                Ok(opts) => opts,
+                Err(msg) => return Ok(Some(form_error(form, msg))),
+            }
+        };
+
+        if add_crypttab && !key_file.is_empty() {
+            if let Err(msg) = validate_crypttab_field("key file", &key_file, false) {
+                return Ok(Some(form_error(form, msg)));
+            }
+        }
+
+        let target_path = match &target {
+            crate::app::format::FormatTarget::Block { path, .. } => path.clone(),
+            crate::app::format::FormatTarget::File { path, .. } => path.display().to_string(),
+        };
+
+        // Prepare crypttab entry if requested.
+        let mut crypttab_screen: Option<Screen> = None;
+        if add_crypttab {
+            let mut doc = match self.crypttab_doc_for_edit() {
+                Ok(doc) => doc,
+                Err(err) => {
+                    return Ok(Some(form_error(
+                        form,
+                        format!("cannot read crypttab: {err}"),
+                    )))
+                }
+            };
+            let keyfile_val = if key_file.is_empty() {
+                "-".to_string()
+            } else {
+                key_file.clone()
+            };
+            let entry_name = name.clone();
+            doc.upsert(crate::model::CrypttabEntry {
+                name: entry_name.clone(),
+                device: target_path.clone(),
+                keyfile: keyfile_val,
+                options: parsed_options.clone(),
+            });
+            let selected = doc
+                .entries()
+                .iter()
+                .position(|e| e.name == entry_name)
+                .unwrap_or(0);
+            crypttab_screen = Some(Screen::Crypttab {
+                doc,
+                selected,
+                dirty: true,
+            });
         }
 
         if open_now {
-            if name.is_empty() {
-                return Ok(Some(self.message("format", "name is required to open")));
+            // Use key file when present. If the volume was formatted with a
+            // passphrase, the secret was not retained; route to the unlock form.
+            if key_file.is_empty() {
+                let unlock = self.unlock_form(target_path.clone());
+                if let Some(ct) = crypttab_screen {
+                    // Show crypttab editor; user can open after saving/review.
+                    self.back_stack.clear();
+                    self.set_status(
+                        StatusKind::Info,
+                        format!("formatted; review crypttab entry for '{name}' then unlock"),
+                        None,
+                    );
+                    return Ok(Some(ct));
+                }
+                self.back_stack.clear();
+                self.set_status(
+                    StatusKind::Info,
+                    "formatted; enter passphrase to unlock".to_string(),
+                    None,
+                );
+                return Ok(Some(unlock));
             }
-            // Use key file if present
-            let open_res = if !key_file.is_empty() {
-                let k = PathBuf::from(&key_file);
-                actions::plan_manual_open(&self.ctx, &name, Some(&k), None)
-            } else {
-                // passphrase was used for format - we don't have it anymore.
-                return Ok(Some(self.message("format", "Volume formatted. Open it from Volumes (passphrase was not retained).")));
-            };
+
+            let key_path = PathBuf::from(&key_file);
+            let open_res =
+                actions::plan_manual_open(&self.ctx, &target_path, Some(&key_path), None);
             match open_res {
                 Ok(plan) => {
                     let out = self.run_plan("Opening...", &plan);
                     self.refresh();
                     if !out.success {
-                        return Ok(Some(self.message("open failed", command_message_text(&plan.shell_line(), &out))));
+                        // Keep a useful screen; do not lose post-format context.
+                        let msg = command_message_text(&plan.shell_line(), &out);
+                        if let Some(ct) = crypttab_screen {
+                            self.set_status(
+                                StatusKind::Info,
+                                format!("open failed for '{name}'"),
+                                Some(msg),
+                            );
+                            self.back_stack.clear();
+                            return Ok(Some(ct));
+                        }
+                        let mut retry = Form::new(
+                            "Format complete — next steps",
+                            FormPurpose::FormatPost {
+                                options: options.clone(),
+                                target: target.clone(),
+                            },
+                            vec![
+                                FormField::choice(
+                                    "add to crypttab",
+                                    vec!["no".into(), "yes".into()],
+                                    if add_crypttab { 1 } else { 0 },
+                                ),
+                                FormField::text("name", name.clone()),
+                                FormField::text("key file", key_file.clone())
+                                    .with_browse(crate::picker::Browse::OpenFile),
+                                FormField::text("options", options_str.clone()),
+                                FormField::choice(
+                                    "open now",
+                                    vec!["no".into(), "yes".into()],
+                                    if open_now { 1 } else { 0 },
+                                ),
+                            ],
+                        );
+                        retry.error = Some(msg);
+                        return Ok(Some(Screen::Form(retry)));
+                    }
+                    if let Some(ct) = crypttab_screen {
+                        self.back_stack.clear();
+                        self.set_status(
+                            StatusKind::Success,
+                            format!("formatted and opened '{name}'"),
+                            Some(command_message_text(&plan.shell_line(), &out)),
+                        );
+                        return Ok(Some(ct));
                     }
                     self.back_stack.clear();
-                    self.set_status(StatusKind::Success, format!("formatted and opened '{name}'"), Some(command_message_text(&plan.shell_line(), &out)));
+                    self.set_status(
+                        StatusKind::Success,
+                        format!("formatted and opened '{name}'"),
+                        Some(command_message_text(&plan.shell_line(), &out)),
+                    );
                     return Ok(Some(Screen::Main));
                 }
-                Err(err) => return Ok(Some(self.message("open failed", err.to_string()))),
+                Err(err) => {
+                    if let Some(ct) = crypttab_screen {
+                        self.set_status(StatusKind::Info, format!("open failed: {err}"), None);
+                        self.back_stack.clear();
+                        return Ok(Some(ct));
+                    }
+                    return Ok(Some(self.message("open failed", err.to_string())));
+                }
             }
         }
 
+        if let Some(ct) = crypttab_screen {
+            self.back_stack.clear();
+            self.set_status(
+                StatusKind::Success,
+                "formatted; crypttab entry ready to review".to_string(),
+                None,
+            );
+            return Ok(Some(ct));
+        }
+
         self.back_stack.clear();
+        self.set_status(StatusKind::Success, "format complete".to_string(), None);
         Ok(Some(Screen::Main))
     }
-
     pub(in crate::app) fn after_command(
         &mut self,
         title: &str,
@@ -1041,10 +1263,15 @@ impl<'a> App<'a> {
 fn human_bytes(bytes: u64) -> String {
     const K: f64 = 1024.0;
     let b = bytes as f64;
-    if b >= K*K*K { format!("{:.1}G", b/(K*K*K)) }
-    else if b >= K*K { format!("{:.1}M", b/(K*K)) }
-    else if b >= K { format!("{:.1}K", b/K) }
-    else { format!("{bytes}B") }
+    if b >= K * K * K {
+        format!("{:.1}G", b / (K * K * K))
+    } else if b >= K * K {
+        format!("{:.1}M", b / (K * K))
+    } else if b >= K {
+        format!("{:.1}K", b / K)
+    } else {
+        format!("{bytes}B")
+    }
 }
 
 fn form_error(form: Form, message: impl Into<String>) -> Screen {
@@ -1163,4 +1390,32 @@ impl KeyInput {
             }
         }
     }
+}
+
+fn parse_positive_u64(raw: &str, label: &str, default: u64) -> Result<u64, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(default);
+    }
+    let value: u64 = raw
+        .parse()
+        .map_err(|_| format!("{label} must be a positive number"))?;
+    if value == 0 {
+        return Err(format!("{label} must be greater than zero"));
+    }
+    Ok(value)
+}
+
+fn parse_positive_u32(raw: &str, label: &str, default: u32) -> Result<u32, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(default);
+    }
+    let value: u32 = raw
+        .parse()
+        .map_err(|_| format!("{label} must be a positive number"))?;
+    if value == 0 {
+        return Err(format!("{label} must be greater than zero"));
+    }
+    Ok(value)
 }

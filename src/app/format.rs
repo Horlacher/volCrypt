@@ -12,7 +12,10 @@ pub enum BlockKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatTarget {
-    Block { path: String, kind: BlockKind },
+    Block {
+        path: String,
+        kind: BlockKind,
+    },
     File {
         path: PathBuf,
         exists: bool,
@@ -124,5 +127,142 @@ impl FormatState {
 
     pub fn selected_row_mut(&mut self) -> Option<&mut TargetRow> {
         self.targets.get_mut(self.selected)
+    }
+}
+
+/// Guard reasons for a format target.
+///
+/// For disks, `child_paths` should contain the target's child partition paths.
+/// For files, the path is resolved and attached loop devices are guarded too.
+pub fn format_target_guard_reasons(
+    runner: &dyn crate::backend::CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    target: &FormatTarget,
+    child_paths: &[String],
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    match target {
+        FormatTarget::Block { path, kind } => {
+            reasons.extend(crate::actions::format_device_guard_reasons(
+                runner, fs, path,
+            ));
+            if matches!(kind, BlockKind::Disk) {
+                for child in child_paths {
+                    for reason in crate::actions::format_device_guard_reasons(runner, fs, child) {
+                        reasons.push(format!("{child}: {reason}"));
+                    }
+                }
+            }
+        }
+        FormatTarget::File { path, exists, .. } => {
+            if !*exists {
+                reasons.push("file does not exist (creation not available yet)".into());
+            }
+            let resolved = fs
+                .resolve_link(&path.display().to_string())
+                .unwrap_or_else(|| path.display().to_string());
+            let out = runner.run("losetup", &["-j", &resolved]);
+            if out.success {
+                for line in out.stdout.lines() {
+                    if let Some(dev) = line
+                        .split(':')
+                        .next()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        reasons.push(format!("attached to loop device {dev}"));
+                        for reason in crate::actions::format_device_guard_reasons(runner, fs, dev) {
+                            reasons.push(format!("{dev}: {reason}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    reasons.sort();
+    reasons.dedup();
+    reasons
+}
+
+/// Child partition paths for a disk target, using PKNAME when available.
+pub fn disk_child_paths(disk_path: &str, rows: &[TargetRow]) -> Vec<String> {
+    let disk_name = disk_path
+        .rsplit('/')
+        .next()
+        .unwrap_or(disk_path)
+        .to_string();
+    let mut children: Vec<String> = rows
+        .iter()
+        .filter_map(|row| match &row.target {
+            FormatTarget::Block {
+                path: child_path,
+                kind: BlockKind::Partition,
+            } => {
+                let child_name = child_path.rsplit('/').next().unwrap_or(child_path);
+                let by_pkname = row.pkname.as_deref().is_some_and(|pk| pk == disk_name);
+                let by_name =
+                    child_name.starts_with(&disk_name) && child_name.len() > disk_name.len();
+                (by_pkname || by_name).then(|| child_path.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    children.sort();
+    children.dedup();
+    children
+}
+
+/// Child partition paths for a disk target discovered from a fresh lsblk scan.
+pub fn disk_child_paths_from_scan(
+    runner: &dyn crate::backend::CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    disk_path: &str,
+) -> Vec<String> {
+    let disk_name = disk_path
+        .rsplit('/')
+        .next()
+        .unwrap_or(disk_path)
+        .to_string();
+    let mut children: Vec<String> = crate::backend::lsblk::list_format_targets(runner, fs)
+        .into_iter()
+        .filter_map(|block| {
+            let child_name = block
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&block.path)
+                .to_string();
+            let is_partition = matches!(
+                block.kind,
+                crate::backend::lsblk::BlockTargetKind::Partition
+            );
+            if !is_partition {
+                return None;
+            }
+            let by_pkname = block.pkname.as_deref().is_some_and(|pk| pk == disk_name);
+            let by_name = child_name.starts_with(&disk_name) && child_name.len() > disk_name.len();
+            (by_pkname || by_name).then_some(block.path)
+        })
+        .collect();
+    children.sort();
+    children.dedup();
+    children
+}
+
+/// Short confirmation token for a guarded target.
+pub fn guard_confirmation_token(target: &FormatTarget) -> String {
+    match target {
+        FormatTarget::Block { path, .. } => path
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(path)
+            .to_string(),
+        FormatTarget::File { path, .. } => path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("file")
+            .to_string(),
     }
 }

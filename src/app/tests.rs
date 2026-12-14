@@ -1,5 +1,5 @@
 use super::*;
-use crate::actions::{FormatOptions, FormatPbkdf, LuksVersion};
+use crate::actions::{FormatOptions, LuksVersion};
 use crate::testkit::{FakeFs, MockRunner};
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -156,6 +156,8 @@ fn destructive_classification_covers_data_loss_actions_only() {
             path: "/dev/sda1".into(),
             kind: crate::app::format::BlockKind::Partition,
         },
+        expected_token: "FORMAT".into(),
+        guard_reasons: Vec::new(),
     }
     .is_destructive());
     assert!(ConfirmAction::RunPlan {
@@ -753,9 +755,17 @@ fn format_screen_opens_from_volumes_with_f() {
     let mut app = App::new(&ctx);
     app.screen = Screen::Main;
     press(&mut app, KeyCode::Char('f'));
-    assert!(matches!(app.screen, Screen::Format(_)), "f should open format: {:?}", app.screen);
+    assert!(
+        matches!(app.screen, Screen::Format(_)),
+        "f should open format: {:?}",
+        app.screen
+    );
     press(&mut app, KeyCode::Esc);
-    assert!(matches!(app.screen, Screen::Main), "Esc should return to volumes: {:?}", app.screen);
+    assert!(
+        matches!(app.screen, Screen::Main),
+        "Esc should return to volumes: {:?}",
+        app.screen
+    );
 }
 
 #[test]
@@ -769,9 +779,17 @@ fn tab_keys_only_cycle_volumes_and_crypttab() {
     press(&mut app, KeyCode::Tab);
     assert!(matches!(app.screen, Screen::Crypttab { .. }));
     press(&mut app, KeyCode::Tab);
-    assert!(matches!(app.screen, Screen::Main), "Tab should cycle only Volumes/Crypttab: {:?}", app.screen);
+    assert!(
+        matches!(app.screen, Screen::Main),
+        "Tab should cycle only Volumes/Crypttab: {:?}",
+        app.screen
+    );
     press(&mut app, KeyCode::Char('3'));
-    assert!(matches!(app.screen, Screen::Main), "3 should not open format tab: {:?}", app.screen);
+    assert!(
+        matches!(app.screen, Screen::Main),
+        "3 should not open format tab: {:?}",
+        app.screen
+    );
 }
 
 #[test]
@@ -2367,17 +2385,29 @@ fn tab_keys_cycle_tabs_and_number_keys_jump_directly() {
     assert_eq!(app.current_tab(), Some(Tab::Volumes));
 
     press(&mut app, KeyCode::Tab);
-    assert!(matches!(app.screen, Screen::Crypttab { .. }), "{:?}", app.screen);
+    assert!(
+        matches!(app.screen, Screen::Crypttab { .. }),
+        "{:?}",
+        app.screen
+    );
     assert!(app.back_stack.is_empty(), "tab switch pushed a parent");
 
     press(&mut app, KeyCode::Char('3'));
-    assert!(matches!(app.screen, Screen::Crypttab { .. }), "3 must not open format tab: {:?}", app.screen);
+    assert!(
+        matches!(app.screen, Screen::Crypttab { .. }),
+        "3 must not open format tab: {:?}",
+        app.screen
+    );
 
     press(&mut app, KeyCode::Tab);
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
 
     press(&mut app, KeyCode::BackTab);
-    assert!(matches!(app.screen, Screen::Crypttab { .. }), "{:?}", app.screen);
+    assert!(
+        matches!(app.screen, Screen::Crypttab { .. }),
+        "{:?}",
+        app.screen
+    );
 
     press(&mut app, KeyCode::Char('1'));
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
@@ -2431,8 +2461,6 @@ fn switching_tabs_preserves_unsaved_crypttab_edits() {
     assert_eq!(doc.entries()[0].name, "data");
     assert_eq!(*selected, 0);
 }
-
-
 
 #[test]
 fn dirty_crypttab_esc_prompts_but_tab_switch_parks_instead() {
@@ -2590,17 +2618,20 @@ fn help_opens_per_view_and_returns_to_the_origin() {
     }
 
     app.screen = Screen::Format(FormatState {
-        targets: vec![crate::app::format::TargetRow {
-            target: crate::app::format::FormatTarget::Block {
-                path: "/dev/sda1".into(),
-                kind: crate::app::format::BlockKind::Partition,
+        targets: vec![
+            crate::app::format::TargetRow {
+                target: crate::app::format::FormatTarget::Block {
+                    path: "/dev/sda1".into(),
+                    kind: crate::app::format::BlockKind::Partition,
+                },
+                size: Some("1G".into()),
+                identity: None,
+                warnings: vec![],
+                probed: true,
+                pkname: Some("sda".into()),
             },
-            size: Some("1G".into()),
-            identity: None,
-            warnings: vec![],
-            probed: true,
-            pkname: Some("sda".into()),
-        }, crate::app::format::TargetRow::file_picker()],
+            crate::app::format::TargetRow::file_picker(),
+        ],
         selected: 0,
         version: LuksVersion::Luks2,
         options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
@@ -2882,17 +2913,20 @@ fn format_target_screen_esc_returns_to_volumes() {
     // simulate format screen on top of main
     app.back_stack.push(Screen::Main);
     app.screen = Screen::Format(FormatState {
-        targets: vec![crate::app::format::TargetRow {
-            target: crate::app::format::FormatTarget::Block {
-                path: "/dev/sda1".into(),
-                kind: crate::app::format::BlockKind::Partition,
+        targets: vec![
+            crate::app::format::TargetRow {
+                target: crate::app::format::FormatTarget::Block {
+                    path: "/dev/sda1".into(),
+                    kind: crate::app::format::BlockKind::Partition,
+                },
+                size: Some("1G".into()),
+                identity: None,
+                warnings: vec![],
+                probed: true,
+                pkname: Some("sda".into()),
             },
-            size: Some("1G".into()),
-            identity: None,
-            warnings: vec![],
-            probed: true,
-            pkname: Some("sda".into()),
-        }, crate::app::format::TargetRow::file_picker()],
+            crate::app::format::TargetRow::file_picker(),
+        ],
         selected: 0,
         version: LuksVersion::Luks2,
         options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
@@ -2906,5 +2940,4 @@ fn format_target_screen_esc_returns_to_volumes() {
     });
     press(&mut app, KeyCode::Esc);
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
-
 }
