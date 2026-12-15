@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::FormatState;
-use crate::actions::{FormatPbkdf, SecretFile};
+use crate::actions::{FormatOptions, FormatPbkdf, SecretFile};
 use crate::benchmark;
 use crate::picker::{Browse, Picker};
 use anyhow::bail;
@@ -147,6 +147,7 @@ pub enum FormPurpose {
         state: Box<FormatState>,
         passphrase: Option<Vec<u8>>,
     },
+    FormatPost { options: FormatOptions, target: crate::app::format::FormatTarget },
 }
 
 #[derive(Debug, Clone)]

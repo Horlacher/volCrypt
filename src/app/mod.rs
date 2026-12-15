@@ -1107,7 +1107,7 @@ impl<'a> App<'a> {
             return next;
         }
         // A completed format confirmation must not remain underneath the
-        // optional post-format crypttab form and be re-entered with Enter.
+        // post-format form and be re-entered with Enter.
         if matches!(
             previous,
             Screen::Confirm {
@@ -1116,6 +1116,7 @@ impl<'a> App<'a> {
             }
         ) && matches!(next, Screen::Form(_))
         {
+            self.back_stack.clear();
             return next;
         }
         // A confirmation that already ran must not remain underneath its
