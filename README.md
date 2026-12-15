@@ -35,9 +35,9 @@ way `mount /data` reads `/etc/fstab`.
 - **Find volumes any way**: name, path, `UUID=`, `LABEL=`, UUID prefix,
   `/dev/disk/by-*`, custom mappers; crypttab + standalone + offline.
 - **Crypttab keyfile generation**: `create keyfile = yes` adds random `0600`
-  keyfile in `/etc/volume-keys` + verified LUKS key slot authorized by an
-  existing key, links it; save crypttab. `-` / `none` / omitted = no keyfile;
-  existing keyfiles can be linked.
+  keyfile in the configured key directory (default `/etc/volume-keys`) + verified
+  LUKS key slot authorized by an existing key, links it; save crypttab.
+  `-` / `none` / omitted = no keyfile; existing keyfiles can be linked.
 - **Guarded destructive actions**: `--dry-run`; verify→add→verify; explicit
   confirmation for remove/wipe/restore; `--force` for the last key slot;
   keyfile permission checks; atomic, backed-up crypttab edits.

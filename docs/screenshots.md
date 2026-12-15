@@ -115,8 +115,9 @@ Volumes keys, under `Commands — Volumes`.
 
 ![Settings](media/settings.svg)
 
-`,` edits the crypttab path, color mode, `df` units, the target unlock time for new
-LUKS keys and the probe worker count.
+`,` edits the crypttab path, color mode, `df` units, the target unlock time for
+new LUKS keys, the probe worker count and the key directory used for generated
+and browsed key files.
 
 ## Result messages
 
