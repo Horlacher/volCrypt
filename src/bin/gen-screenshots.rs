@@ -178,6 +178,9 @@ fn sample_devices() -> Vec<Device> {
                     avail: "40G".into(),
                     percent: "35%".into(),
                 }),
+                capacity_key: None,
+                fsroot: None,
+                stack: Vec::new(),
             }],
             ..base_device("cryptroot")
         },
@@ -220,6 +223,9 @@ fn sample_devices() -> Vec<Device> {
                     avail: "355G".into(),
                     percent: "26%".into(),
                 }),
+                capacity_key: None,
+                fsroot: None,
+                stack: Vec::new(),
             }],
             ..base_device("data")
         },

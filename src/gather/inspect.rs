@@ -202,7 +202,17 @@ fn build_inspect_report(
 
     let mounts: Vec<MountPoint> = if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping)
     {
-        findmnt_df::mounts_for(ctx.runner, &format!("/dev/mapper/{mapping}"), ctx.df_human)
+        let inv = findmnt_df::MountInventory::scan(ctx.runner, ctx.fs);
+        let df = if ctx.df_human {
+            findmnt_df::DfRequest::Human
+        } else {
+            findmnt_df::DfRequest::Bytes
+        };
+        if let Some(devno) = findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping) {
+            inv.under(ctx.runner, &[devno], df)
+        } else {
+            Vec::new()
+        }
     } else {
         Vec::new()
     };

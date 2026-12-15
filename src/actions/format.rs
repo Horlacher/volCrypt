@@ -304,13 +304,30 @@ pub fn format_device_guard_reasons(
     let targets = candidates(device);
     let resolved_targets = candidates(&resolved);
 
-    // Mounted as a source itself.
+    // Mounted as a source itself (or has mounted descendants).
+    let inv = crate::backend::findmnt_df::MountInventory::scan(runner, fs);
+    let mut mount_roots: Vec<String> = Vec::new();
     for target in targets.iter().chain(resolved_targets.iter()) {
-        let mounts = crate::backend::findmnt_df::mount_targets(runner, target);
-        if !mounts.is_empty() {
-            reasons.push(format!("mounted at {}", mounts.join(", ")));
+        if let Some(devno) = crate::backend::findmnt_df::device_devno(&inv.graph, fs, target) {
+            if !mount_roots.iter().any(|r| r == &devno) {
+                mount_roots.push(devno);
+            }
         }
-        // Also check direct findmnt source match for block devices.
+    }
+    if !mount_roots.is_empty() {
+        for m in inv.under(
+            runner,
+            &mount_roots,
+            crate::backend::findmnt_df::DfRequest::None,
+        ) {
+            let msg = format!("mounted at {}", m.target);
+            if !reasons.contains(&msg) {
+                reasons.push(msg);
+            }
+        }
+    }
+    // Also check direct source match for non-graph/block-name cases.
+    for target in targets.iter().chain(resolved_targets.iter()) {
         let out = runner.run("findmnt", &["-n", "-o", "TARGET", "--source", target]);
         if out.success {
             for line in out.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {

@@ -84,15 +84,7 @@ pub fn build_device_index(
 }
 
 pub(super) fn lsblk_pair_value(line: &str, key: &str) -> String {
-    let needle = format!("{key}=\"");
-    let Some(start) = line.find(&needle) else {
-        return String::new();
-    };
-    let value = &line[start + needle.len()..];
-    let Some(end) = value.find('"') else {
-        return String::new();
-    };
-    value[..end].to_string()
+    crate::backend::lsblk::lsblk_pair_value(line, key)
 }
 
 /// Probe a path for a volume header and a stable identifier.
@@ -259,6 +251,14 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             loop_file_by_mapper.insert(name.clone(), file);
         }
     }
+
+    let mount_inventory = if open_names.is_empty() {
+        None
+    } else {
+        Some(crate::backend::findmnt_df::MountInventory::scan(
+            ctx.runner, ctx.fs,
+        ))
+    };
 
     let mut crypttab_entries: BTreeMap<String, String> = BTreeMap::new();
     let mut device_paths: BTreeMap<String, String> = BTreeMap::new();
@@ -440,17 +440,21 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
         let container = (!inspect.is_empty() && inspect != "-").then(|| inspect.clone());
         let mount_mapper = mapper_name.clone().unwrap_or_else(|| mapping.clone());
         let mounts = if open == OpenState::Opened {
-            findmnt_df::mount_targets(ctx.runner, &format!("/dev/mapper/{mount_mapper}"))
-                .into_iter()
-                .map(|target| MountPoint {
-                    target,
-                    source: format!("/dev/mapper/{mount_mapper}"),
-                    fstype: None,
-                    options: None,
-                    label: None,
-                    df: None,
-                })
-                .collect()
+            if let Some(inv) = &mount_inventory {
+                if let Some(devno) =
+                    crate::backend::findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mount_mapper)
+                {
+                    inv.under(
+                        ctx.runner,
+                        &[devno],
+                        crate::backend::findmnt_df::DfRequest::None,
+                    )
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            }
         } else {
             Vec::new()
         };

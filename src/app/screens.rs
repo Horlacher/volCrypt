@@ -808,9 +808,10 @@ impl<'a> App<'a> {
     /// mount still needs an explicit `lazy` or `force` choice.
     pub(super) fn lock_volume(&mut self, mapping: String) -> Result<Screen> {
         let runner = self.ctx.runner;
+        let fs = self.ctx.fs;
         let mapping_for_mounts = mapping.clone();
         let mounts = self.run_animated("Checking mounts...", move || {
-            mapping_mounts(runner, &mapping_for_mounts)
+            mapping_mounts(runner, fs, &mapping_for_mounts)
         });
         if mounts.is_empty() {
             return self.confirm_force_close(mapping, false, "");
