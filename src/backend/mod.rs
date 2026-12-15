@@ -98,6 +98,10 @@ pub struct PathMetadata {
 pub trait FsProbe: Send + Sync {
     fn is_block_device(&self, path: &str) -> bool;
     fn is_regular_file(&self, path: &str) -> bool;
+    /// Byte length of a regular file; `None` when unknown or not a file.
+    fn file_size(&self, _path: &str) -> Option<u64> {
+        None
+    }
     fn path_exists(&self, path: &str) -> bool;
     fn is_mapper_present(&self, name: &str) -> bool;
     /// Resolve a symlink; `None` when it cannot be resolved.

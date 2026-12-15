@@ -706,7 +706,7 @@ impl<'a> App<'a> {
                 if needle.is_empty() {
                     return true;
                 }
-                let in_crypttab = if device.in_crypttab() { "YES" } else { "NO" };
+                let in_crypttab = device.ctab_label();
                 let size = crate::render::table::format_size(
                     device
                         .backing
@@ -746,7 +746,7 @@ impl<'a> App<'a> {
                     state_lifecycle_rank(left.open).cmp(&state_lifecycle_rank(right.open))
                 }
                 SortColumn::Mapping => left.display_name().cmp(right.display_name()),
-                SortColumn::Crypttab => left.in_crypttab().cmp(&right.in_crypttab()),
+                SortColumn::Crypttab => left.source.ctab_rank().cmp(&right.source.ctab_rank()),
                 SortColumn::Warn => left
                     .warning_indicator()
                     .rank()

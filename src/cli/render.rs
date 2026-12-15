@@ -98,9 +98,10 @@ pub fn render_device_table(devices: &[Device], color: bool, total_width: usize) 
             name_cell
         };
 
-        let in_crypttab = if device.in_crypttab() { "YES" } else { "NO" };
-        let ctab_raw = pad_right(in_crypttab, ctab_width);
-        let ctab_cell = if device.in_crypttab() {
+        let ctab_raw = pad_right(device.ctab_label(), ctab_width);
+        let ctab_cell = if device.is_session() {
+            paint(color, YELLOW, &ctab_raw)
+        } else if device.in_crypttab() {
             paint(color, GREEN, &ctab_raw)
         } else {
             paint(color, GREY, &ctab_raw)

@@ -16,6 +16,8 @@ struct Fixture {
     luks: HashMap<String, String>,
     bitlk: HashMap<String, String>,
     status: HashMap<String, String>,
+    loop_backing: HashMap<String, String>,
+    file_sizes: HashMap<String, u64>,
     open: Vec<String>,
     parts: Vec<String>,
     block: Vec<String>,
@@ -43,6 +45,7 @@ impl Fixture {
         let bitlk = self.bitlk.clone();
         let dump = self.dump.clone();
         let status = self.status.clone();
+        let loop_backing = self.loop_backing.clone();
         let labels = self.labels.clone();
         let subsystems = self.subsystems.clone();
         let runner = MockRunner::new();
@@ -76,7 +79,13 @@ impl Fixture {
                 Some("status") => {
                     let mapper = args.get(1).map(String::as_str).unwrap_or("");
                     match status.get(mapper) {
-                        Some(dev) => CommandOutput::ok(format!("  device: {dev}\n")),
+                        Some(dev) => {
+                            let loop_line = loop_backing
+                                .get(mapper)
+                                .map(|file| format!("  loop: {file}\n"))
+                                .unwrap_or_default();
+                            CommandOutput::ok(format!("  device: {dev}\n{loop_line}"))
+                        }
                         None => CommandOutput::fail(1, "not open"),
                     }
                 }
@@ -161,6 +170,9 @@ impl Fixture {
         for path in &self.regular {
             fs = fs.with_regular(path);
         }
+        for (path, size) in &self.file_sizes {
+            fs = fs.with_file_size(path, *size);
+        }
         for (from, to) in &self.links {
             fs = fs.with_link(from, to);
         }
@@ -219,7 +231,7 @@ fn scenario_2_offline_by_uuid_path() {
 }
 
 #[test]
-fn scenario_3_present_regular_file_is_closed_na() {
+fn scenario_3_present_regular_file_without_header_is_closed_invalid() {
     let mut fx = Fixture::new();
     let src = "/tmp/volcrypt-sdasrc";
     fx.crypttab = format!("plain\t{src}\t-\t-\n");
@@ -229,7 +241,83 @@ fn scenario_3_present_regular_file_is_closed_na() {
     let device = &devices[0];
     assert_eq!(device.device_path.as_deref(), Some(src));
     assert_eq!(device.open, OpenState::Closed);
-    assert_eq!(device.header, HeaderProbe::Na);
+    assert_eq!(device.header, HeaderProbe::Invalid);
+}
+
+#[test]
+fn file_container_in_crypttab_shows_header_format_and_size() {
+    let mut fx = Fixture::new();
+    let src = "/tmp/container.img";
+    fx.crypttab = format!("vault\t{src}\t-\tluks,noauto\n");
+    fx.luks.insert(src.into(), "FILE-UUID-1".into());
+    fx.file_sizes.insert(src.into(), 1024 * 1024 * 1024);
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1);
+    let device = &devices[0];
+    assert_eq!(device.name, "vault");
+    assert!(device.in_crypttab());
+    assert_eq!(device.device_path.as_deref(), Some(src));
+    assert_eq!(device.container.as_deref(), Some(src));
+    assert_eq!(device.open, OpenState::Closed);
+    assert!(matches!(device.header, HeaderProbe::Valid(_)));
+    assert_eq!(device.volume_format(), VolumeFormat::Luks2);
+    assert_eq!(device.uid.as_deref(), Some("FILE-UUID-1"));
+    assert_eq!(
+        device.backing.as_ref().and_then(|b| b.size.as_deref()),
+        Some("1G")
+    );
+}
+
+#[test]
+fn open_loop_backed_mapper_not_in_crypttab_resolves_to_backing_file() {
+    let mut fx = Fixture::new();
+    let src = "/tmp/open-container.img";
+    fx.open = vec!["mapperx".into()];
+    fx.status.insert("mapperx".into(), "/dev/loop0".into());
+    fx.loop_backing.insert("mapperx".into(), src.into());
+    fx.regular = vec![src.into()];
+    fx.luks.insert(src.into(), "OPEN-FILE-UUID".into());
+    fx.file_sizes.insert(src.into(), 512 * 1024 * 1024);
+    fx.block = vec!["/dev/loop0".into()];
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1, "{devices:?}");
+    let device = &devices[0];
+    assert_eq!(device.name, "mapperx");
+    assert!(!device.in_crypttab());
+    assert_eq!(device.ctab_label(), "NO");
+    assert_eq!(device.open, OpenState::Opened);
+    assert_eq!(device.mapper.as_deref(), Some("mapperx"));
+    assert_eq!(device.device_path.as_deref(), Some(src));
+    assert_eq!(device.container.as_deref(), Some(src));
+    assert!(matches!(device.header, HeaderProbe::Valid(_)));
+    assert_eq!(
+        device.backing.as_ref().and_then(|b| b.size.as_deref()),
+        Some("512M")
+    );
+}
+
+#[test]
+fn open_loop_backed_crypttab_file_shows_file_not_loop_device() {
+    let mut fx = Fixture::new();
+    let src = "/tmp/vault.img";
+    fx.crypttab = format!("vault\t{src}\t-\tluks,noauto\n");
+    fx.open = vec!["vault".into()];
+    fx.status.insert("vault".into(), "/dev/loop3".into());
+    fx.loop_backing.insert("vault".into(), src.into());
+    fx.regular = vec![src.into()];
+    fx.luks.insert(src.into(), "VAULT-UUID".into());
+    fx.file_sizes.insert(src.into(), 2 * 1024 * 1024 * 1024);
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1, "{devices:?}");
+    let device = &devices[0];
+    assert_eq!(device.open, OpenState::Opened);
+    assert_eq!(device.device_path.as_deref(), Some(src));
+    assert_eq!(device.container.as_deref(), Some(src));
+    assert_eq!(device.ctab_label(), "YES");
+    assert_eq!(
+        device.backing.as_ref().and_then(|b| b.size.as_deref()),
+        Some("2G")
+    );
 }
 
 #[test]

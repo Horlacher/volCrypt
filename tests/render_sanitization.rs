@@ -230,6 +230,7 @@ fn bug50_cli_inspect_emits_no_terminal_controls() {
                 cipher: Some(payload.clone()),
                 key_size: Some(payload.clone()),
                 device: Some(payload.clone()),
+                loop_backing: Some(payload.clone()),
                 r#type: Some(payload.clone()),
                 read_only: false,
             }),

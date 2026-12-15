@@ -235,8 +235,29 @@ pub fn ensure_open_target(ctx: &Context<'_>, mapping: &str, device_spec: &str) -
     if !ctx.fs.path_exists(&device) {
         bail!("backing device '{device}' for '{mapping}' does not exist");
     }
+    let device_key = ctx
+        .fs
+        .resolve_link(&device)
+        .unwrap_or_else(|| device.clone());
+    let loop_files = crate::backend::lsblk::loop_backing_files(ctx.runner);
     for name in &open {
-        if crate::backend::cryptsetup::status_device(ctx.runner, name).as_deref() == Some(&device) {
+        let status = crate::backend::cryptsetup::status(ctx.runner, name);
+        let mut candidates: Vec<String> = Vec::new();
+        if let Some(backing) = &status.device {
+            candidates.push(backing.clone());
+            if let Some(file) = loop_files.get(backing) {
+                candidates.push(file.clone());
+            }
+        }
+        if let Some(file) = &status.loop_backing {
+            candidates.push(file.clone());
+        }
+        let already_open = candidates.iter().any(|candidate| {
+            candidate == &device
+                || ctx.fs.resolve_link(candidate).as_deref() == Some(device_key.as_str())
+                || ctx.fs.resolve_link(candidate).as_deref() == Some(device.as_str())
+        });
+        if already_open {
             bail!("device '{device}' is already open as '{name}'");
         }
     }

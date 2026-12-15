@@ -17,6 +17,9 @@ struct World {
     dump: Option<String>,
     bitlk: HashMap<String, String>,
     status: HashMap<String, String>,
+    loop_backing: HashMap<String, String>,
+    regular: Vec<String>,
+    file_sizes: HashMap<String, u64>,
     open: Vec<String>,
     block: Vec<String>,
     mappers: Vec<String>,
@@ -48,6 +51,7 @@ impl World {
         let dump = self.dump.clone();
         let bitlk = self.bitlk.clone();
         let status = self.status.clone();
+        let loop_backing = self.loop_backing.clone();
         runner.on("cryptsetup", move |args, _| match args.first().map(String::as_str) {
             Some("luksDump") => {
                 if let Some(dump) = &dump {
@@ -77,9 +81,15 @@ impl World {
             Some("status") => {
                 let mapper = args.get(1).map(String::as_str).unwrap_or("");
                 match status.get(mapper) {
-                    Some(dev) => CommandOutput::ok(format!(
-                        "  type: LUKS2\n  cipher: aes-xts-plain64\n  keysize: 512 bits\n  device: {dev}\n  mode: read/write\n"
-                    )),
+                    Some(dev) => {
+                        let loop_line = loop_backing
+                            .get(mapper)
+                            .map(|file| format!("  loop: {file}\n"))
+                            .unwrap_or_default();
+                        CommandOutput::ok(format!(
+                            "  type: LUKS2\n  cipher: aes-xts-plain64\n  keysize: 512 bits\n  device: {dev}\n{loop_line}  mode: read/write\n"
+                        ))
+                    }
                     None => CommandOutput::fail(1, "not open"),
                 }
             }
@@ -161,6 +171,12 @@ impl World {
         let mut fs = FakeFs::new();
         for path in &self.block {
             fs = fs.with_block(path);
+        }
+        for path in &self.regular {
+            fs = fs.with_regular(path);
+        }
+        for (path, size) in &self.file_sizes {
+            fs = fs.with_file_size(path, *size);
         }
         for mapper in &self.mappers {
             fs = fs.with_mapper(mapper);
@@ -560,6 +576,61 @@ fn inspect_populates_fstab_refs_from_configured_fstab() {
     assert_eq!(report.fstab.len(), 1);
     assert_eq!(report.fstab[0].spec, "UUID=DATA-UUID");
     assert_eq!(report.fstab[0].target, "/mnt/data");
+}
+
+#[test]
+fn inspect_open_loop_backed_container_resolves_file_mounts_and_size() {
+    let src = "/tmp/inspect-container.img";
+    let world = World {
+        crypttab: String::new(),
+        dump: Some("Version: 2\nUUID: LOOP-UUID\nCipher: aes-xts-plain64\n".into()),
+        open: vec!["vaultmap".into()],
+        mappers: vec!["vaultmap".into()],
+        status: HashMap::from([("vaultmap".to_string(), "/dev/loop0".to_string())]),
+        loop_backing: HashMap::from([("vaultmap".to_string(), src.to_string())]),
+        regular: vec![src.into()],
+        file_sizes: HashMap::from([(src.to_string(), 1024 * 1024 * 1024)]),
+        block: vec!["/dev/loop0".into()],
+        mounts: HashMap::from([(
+            "/dev/mapper/vaultmap".to_string(),
+            vec!["/mnt/vault".to_string()],
+        )]),
+        ..Default::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(&built.crypttab);
+    let report = inspect_target(&ctx, "vaultmap").unwrap();
+    assert_eq!(report.device.open, OpenState::Opened);
+    assert_eq!(report.device.container.as_deref(), Some(src));
+    assert_eq!(report.device.device_path.as_deref(), Some(src));
+    assert!(
+        matches!(report.device.header, HeaderProbe::Valid(_)),
+        "{:?}",
+        report.device.header
+    );
+    assert_eq!(
+        report
+            .device
+            .backing
+            .as_ref()
+            .and_then(|b| b.size.as_deref()),
+        Some("1G")
+    );
+    assert_eq!(report.device.mounts.len(), 1);
+    assert_eq!(report.device.mounts[0].target, "/mnt/vault");
+    assert_eq!(
+        report
+            .open_mode
+            .and_then(|mode| mode.loop_backing)
+            .as_deref(),
+        Some(src)
+    );
+
+    // Inspecting by the file path resolves to the same open mapper.
+    let by_path = inspect_target(&ctx, src).unwrap();
+    assert_eq!(by_path.device.open, OpenState::Opened);
+    assert_eq!(by_path.device.mapper.as_deref(), Some("vaultmap"));
+    assert_eq!(by_path.device.container.as_deref(), Some(src));
 }
 
 #[test]

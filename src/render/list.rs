@@ -101,9 +101,14 @@ fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
                     .filter(|size| !size.is_empty())
                     .unwrap_or("-"),
             );
+            let ctab_style = if device.is_session() {
+                colored(app, Color::Yellow)
+            } else {
+                Style::default()
+            };
             let mut cells = vec![
                 Cell::from(truncate_end(device.display_name(), name_width)),
-                Cell::from(if device.in_crypttab() { "YES" } else { "NO" }),
+                Cell::from(device.ctab_label()).style(ctab_style),
                 Cell::from(truncate_end(device.open.label(), state_width)).style(state_style),
                 Cell::from(truncate_end(warning.label(), warn_width)).style(warning_style),
                 Cell::from(
@@ -177,7 +182,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
     let (identity, mount_text, mount_style, actions_text) = match app.selected_device() {
         Some(device) => {
             let display = device.display_name();
-            let identity = if display == "-" || display.is_empty() {
+            let mut identity = if display == "-" || display.is_empty() {
                 device
                     .device_path
                     .as_deref()
@@ -186,6 +191,9 @@ fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
             } else {
                 display.to_string()
             };
+            if device.is_session() {
+                identity.push_str(" (temporary · not in crypttab)");
+            }
             let (mount_text, mount_style) = match device.mounts.as_slice() {
                 [] => ("○ not mounted".to_string(), colored(app, Color::DarkGray)),
                 [only] => (format!("● {}", only.target), colored(app, Color::Green)),

@@ -439,6 +439,8 @@ fn is_unset_placeholder(value: &str) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CryptsetupStatus {
     pub device: Option<String>,
+    /// Backing file from the `loop:` line, when the mapper is loop-backed.
+    pub loop_backing: Option<String>,
     pub r#type: Option<String>,
     pub cipher: Option<String>,
     pub keysize: Option<String>,
@@ -452,6 +454,7 @@ impl CryptsetupStatus {
             cipher: self.cipher.clone(),
             key_size: self.keysize.clone(),
             device: self.device.clone(),
+            loop_backing: self.loop_backing.clone(),
             r#type: self.r#type.clone(),
             read_only: self
                 .mode
@@ -475,6 +478,7 @@ pub fn parse_status(text: &str) -> CryptsetupStatus {
         }
         match key.trim() {
             "device" => status.device = Some(value.to_string()),
+            "loop" => status.loop_backing = Some(value.to_string()),
             "type" => status.r#type = Some(value.to_string()),
             "cipher" => status.cipher = Some(value.to_string()),
             "keysize" => status.keysize = Some(value.to_string()),
@@ -502,6 +506,19 @@ pub fn status(runner: &dyn CommandRunner, mapper: &str) -> CryptsetupStatus {
 /// The backing device reported by `cryptsetup status` (the `device:` line).
 pub fn status_device(runner: &dyn CommandRunner, mapper: &str) -> Option<String> {
     status(runner, mapper).device
+}
+
+/// The backing file reported by `cryptsetup status` (the `loop:` line) when
+/// the mapper sits on a loop device.
+pub fn status_loop_backing(runner: &dyn CommandRunner, mapper: &str) -> Option<String> {
+    status(runner, mapper).loop_backing
+}
+
+/// Container to display for an open mapper: the backing file for loop-backed
+/// mappers, otherwise the backing device.
+pub fn status_container(runner: &dyn CommandRunner, mapper: &str) -> Option<String> {
+    let status = status(runner, mapper);
+    status.loop_backing.or(status.device)
 }
 
 #[cfg(test)]
@@ -613,6 +630,29 @@ LUKS2 header:
 
         let ro = parse_status("  mode:    read-only\n");
         assert!(ro.open_mode().read_only);
+    }
+
+    #[test]
+    fn parses_loop_backing_from_status() {
+        let text = "\
+container is active.
+  type:    LUKS2
+  cipher:  aes-xts-plain64
+  keysize: 512 bits
+  device:  /dev/loop0
+  loop:    /home/user/container.img
+  mode:    read/write
+";
+        let status = parse_status(text);
+        assert_eq!(status.device.as_deref(), Some("/dev/loop0"));
+        assert_eq!(
+            status.loop_backing.as_deref(),
+            Some("/home/user/container.img")
+        );
+        assert_eq!(
+            status.open_mode().loop_backing.as_deref(),
+            Some("/home/user/container.img")
+        );
     }
 
     #[test]
