@@ -45,17 +45,19 @@ pub(super) fn run_format(
         Some(raw) => Some(actions::parse_container_size(raw).map_err(|err| anyhow::anyhow!(err))?),
         None => None,
     };
+    let device_exists = ctx.fs.path_exists(device)
+        || ctx.fs.is_block_device(device)
+        || ctx.fs.is_regular_file(device)
+        || std::fs::symlink_metadata(device).is_ok();
     if create_size.is_some() {
-        let device_exists = ctx.fs.path_exists(device)
-            || ctx.fs.is_block_device(device)
-            || ctx.fs.is_regular_file(device)
-            || std::fs::symlink_metadata(device).is_ok();
         if device_exists {
             bail!(
                 "--size creates a new file container, but '{device}' already exists; \
                  refusing to resize or truncate it (format without --size to reformat in place)"
             );
         }
+    } else if !device_exists {
+        bail!("'{device}' does not exist; pass --size to create a file container");
     }
     let execute = *yes && !cli.dry_run;
     if iterations.is_some() && (memory_kib.is_some() || iter_time.is_some() || threads.is_some()) {
@@ -154,14 +156,6 @@ pub(super) fn run_format(
     options.key_file = key_file.clone();
     if let Some(path) = create_keyfile {
         options.key_file = Some(path.clone());
-        if execute {
-            actions::create_random_keyfile(path)?;
-        } else if cli.dry_run {
-            eprintln!(
-                "would create a random key file at {}",
-                crate::render::table::sanitize_controls(&path.display().to_string())
-            );
-        }
     }
     if !*passphrase_stdin && options.key_file.is_none() {
         bail!("format requires a key source: pass --key-file, --create-keyfile, or --passphrase-stdin");
@@ -202,6 +196,34 @@ pub(super) fn run_format(
         actions::format_plan(&options)
     };
     let mut created_container = false;
+    let mut created_keyfile = false;
+    let orphan_note = |container: bool, keyfile: bool| -> String {
+        match (container, keyfile) {
+            (true, true) => format!(
+                "\nthe new container file {} and key file {} were created and left in place; \
+                 remove them yourself before retrying",
+                crate::render::table::sanitize_controls(device),
+                create_keyfile
+                    .as_ref()
+                    .map(|path| crate::render::table::sanitize_controls(&path.display().to_string()))
+                    .unwrap_or_else(|| "<keyfile>".into())
+            ),
+            (true, false) => format!(
+                "\nthe new container file {} was created and left in place; \
+                 remove it yourself before retrying",
+                crate::render::table::sanitize_controls(device)
+            ),
+            (false, true) => format!(
+                "\nthe key file {} was created and left in place; \
+                 remove it yourself before retrying",
+                create_keyfile
+                    .as_ref()
+                    .map(|path| crate::render::table::sanitize_controls(&path.display().to_string()))
+                    .unwrap_or_else(|| "<keyfile>".into())
+            ),
+            (false, false) => String::new(),
+        }
+    };
     if let Some(bytes) = create_size {
         let device_path = std::path::Path::new(device);
         for warning in actions::container_parent_warnings(device_path) {
@@ -223,17 +245,19 @@ pub(super) fn run_format(
             );
         }
     }
-    let orphan_note = |created: bool| -> String {
-        if created {
-            format!(
-                "\nthe new container file {} was created and left in place; \
-                 remove it yourself before retrying",
-                crate::render::table::sanitize_controls(device)
-            )
-        } else {
-            String::new()
+    if let Some(path) = create_keyfile {
+        if execute {
+            if let Err(err) = actions::create_random_keyfile(path) {
+                bail!("{err}{}", orphan_note(created_container, false));
+            }
+            created_keyfile = true;
+        } else if cli.dry_run && !cli.json {
+            eprintln!(
+                "would create a random key file at {}",
+                crate::render::table::sanitize_controls(&path.display().to_string())
+            );
         }
-    };
+    }
     if !cli.json {
         println!("# format plan");
     }
@@ -264,26 +288,59 @@ pub(super) fn run_format(
             }
             _ => None,
         };
-        let value = match crypttab_json {
+        let mut value = match crypttab_json {
             Some(crypttab) => serde_json::json!({
                 "plan": plan_json,
                 "crypttab": crypttab,
             }),
             None => plan_json,
         };
+        if let Some(bytes) = create_size {
+            let device_path = std::path::Path::new(device);
+            let warnings: Vec<String> = actions::container_parent_warnings(device_path)
+                .into_iter()
+                .map(|w| crate::render::table::sanitize_controls(&w))
+                .collect();
+            let create_file = serde_json::json!({
+                "path": crate::render::table::sanitize_controls(device),
+                "bytes": bytes,
+                "size": actions::format_container_size(bytes),
+                "parent_warnings": warnings,
+                "created": created_container,
+            });
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("create_file".into(), create_file);
+            } else {
+                value = serde_json::json!({ "plan": value, "create_file": create_file });
+            }
+        }
+        if create_keyfile.is_some() {
+            let create_keyfile_json = serde_json::json!({
+                "path": create_keyfile
+                    .as_ref()
+                    .map(|path| crate::render::table::sanitize_controls(&path.display().to_string()))
+                    .unwrap_or_default(),
+                "created": created_keyfile,
+            });
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("create_keyfile".into(), create_keyfile_json);
+            } else {
+                value = serde_json::json!({ "plan": value, "create_keyfile": create_keyfile_json });
+            }
+        }
         if let Some(output) = &output {
             if !output.success {
                 bail!(
                     "command failed with status {:?}{}",
                     output.code,
-                    orphan_note(created_container)
+                    orphan_note(created_container, created_keyfile)
                 );
             }
         }
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         if let Err(err) = execute_or_preview(ctx.runner, &plan, !execute, false) {
-            bail!("{err}{}", orphan_note(created_container));
+            bail!("{err}{}", orphan_note(created_container, created_keyfile));
         }
         if execute {
             if let Some(name) = write_crypttab {
