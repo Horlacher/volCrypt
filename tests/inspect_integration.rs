@@ -122,7 +122,24 @@ impl World {
 
         let fields = self.fields.clone();
         let uuid_listing = self.uuid_listing.clone();
+        let open_for_lsblk = self.open.clone();
+        let mappers_for_lsblk = self.mappers.clone();
         runner.on("lsblk", move |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                let mut out = String::new();
+                let mut names: Vec<String> = open_for_lsblk.clone();
+                for m in &mappers_for_lsblk {
+                    if !names.iter().any(|n| n == m) { names.push(m.clone()); }
+                }
+                for (i, _name) in names.iter().enumerate() {
+                    let dm = format!("dm-{i}");
+                    let devno = format!("253:{i}");
+                    out.push_str(&format!(
+                        "NAME=\"{dm}\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"{devno}\"\n"
+                    ));
+                }
+                return CommandOutput::ok(out);
+            }
             if args.iter().any(|arg| arg == "NAME,TYPE") {
                 return CommandOutput::ok("");
             }
@@ -151,7 +168,33 @@ impl World {
 
         let mounts = self.mounts.clone();
         let mount_fields = self.mount_fields.clone();
+        let open_for_findmnt = self.open.clone();
+        let mappers_for_findmnt = self.mappers.clone();
         runner.on("findmnt", move |args, _| {
+            let is_global = args.iter().any(|a| a.contains("MAJ:MIN"));
+            if is_global {
+                let mut names: Vec<String> = open_for_findmnt.clone();
+                for m in &mappers_for_findmnt {
+                    if !names.iter().any(|n| n == m) { names.push(m.clone()); }
+                }
+                let mut out = String::new();
+                for (i, name) in names.iter().enumerate() {
+                    let devno = format!("253:{i}");
+                    let source = format!("/dev/mapper/{name}");
+                    if let Some(targets) = mounts.get(&source) {
+                        for t in targets {
+                            let fstype = mount_fields.get(&(t.clone(), "FSTYPE".to_string())).cloned().unwrap_or_default();
+                            let options = mount_fields.get(&(t.clone(), "OPTIONS".to_string())).cloned().unwrap_or_default();
+                            let fsroot = mount_fields.get(&(t.clone(), "FSROOT".to_string())).cloned().unwrap_or_else(|| "/".into());
+                            let uuid = mount_fields.get(&(t.clone(), "UUID".to_string())).cloned().unwrap_or_default();
+                            let label = mount_fields.get(&(t.clone(), "LABEL".to_string())).cloned().unwrap_or_default();
+                            let src = mount_fields.get(&(t.clone(), "SOURCE".to_string())).cloned().unwrap_or_else(|| source.clone());
+                            out.push_str(&format!("{t} {src} {fstype} {options} {fsroot} {uuid} {label} {devno}\n"));
+                        }
+                    }
+                }
+                return CommandOutput::ok(out);
+            }
             let field = args.get(2).map(String::as_str).unwrap_or("");
             let target = if let Some(pos) = args.iter().position(|a| a == "--") {
                 args.get(pos + 1).map(String::as_str).unwrap_or("")
@@ -197,6 +240,24 @@ impl World {
         }
         for (from, to) in &self.links {
             fs = fs.with_link(from, to);
+        }
+        // Synthesize /dev/mapper symlinks for mount discovery.
+        let mut mapper_names: Vec<String> = self.open.clone();
+        for m in &self.mappers {
+            if !mapper_names.iter().any(|n| n == m) { mapper_names.push(m.clone()); }
+        }
+        if !mapper_names.is_empty() {
+            let mut existing = fs.dirs.get("/dev/mapper").cloned().unwrap_or_default();
+            for n in &mapper_names {
+                if !existing.iter().any(|e| e == n) { existing.push(n.clone()); }
+            }
+            fs.dirs.insert("/dev/mapper".into(), existing);
+            for (i, name) in mapper_names.iter().enumerate() {
+                let link = format!("/dev/mapper/{name}");
+                if !fs.links.contains_key(&link) {
+                    fs = fs.with_link(link, format!("/dev/dm-{i}"));
+                }
+            }
         }
 
         Built {

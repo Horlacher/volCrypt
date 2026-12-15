@@ -77,9 +77,24 @@ fn ordinary_lock_closes_without_a_confirmation() {
 #[test]
 fn active_mount_lock_still_requires_explicit_force_or_lazy_choice() {
     let runner = MockRunner::new();
-    runner.on_ok("findmnt", "/mnt\n");
+    runner.on("lsblk", |args, _| {
+        if args.iter().any(|a| a.contains("MAJ:MIN")) {
+            crate::backend::CommandOutput::ok(
+                "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
+            )
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    runner.on("findmnt", |_, _| {
+        crate::backend::CommandOutput::ok("/mnt /dev/mapper/cryptroot ext4 rw / u l 253:0\n")
+    });
     runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
-    let fs = FakeFs::new();
+    let mut fs = FakeFs::new();
+    fs.dirs
+        .insert("/dev/mapper".into(), vec!["cryptroot".into()]);
+    fs.links
+        .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
@@ -101,8 +116,27 @@ fn active_mount_lock_still_requires_explicit_force_or_lazy_choice() {
 #[test]
 fn lock_volume_formats_active_mounts_and_instruction() {
     let runner = MockRunner::new();
-    runner.on_ok("findmnt", "/\n/nix\n/home\n");
-    let fs = FakeFs::new();
+    runner.on("lsblk", |args, _| {
+        if args.iter().any(|a| a.contains("MAJ:MIN")) {
+            crate::backend::CommandOutput::ok(
+                "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
+            )
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    runner.on("findmnt", |_, _| {
+        crate::backend::CommandOutput::ok(
+            "/ /dev/mapper/cryptroot ext4 rw / u l 253:0\n\
+/nix /dev/mapper/cryptroot ext4 rw / u l 253:0\n\
+/home /dev/mapper/cryptroot ext4 rw / u l 253:0\n",
+        )
+    });
+    let mut fs = FakeFs::new();
+    fs.dirs
+        .insert("/dev/mapper".into(), vec!["cryptroot".into()]);
+    fs.links
+        .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 

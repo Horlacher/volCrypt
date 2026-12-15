@@ -222,8 +222,23 @@ fn close_refuses_active_mounts_unless_forced_or_lazy() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
     runner.on("dmsetup", |_, _| CommandOutput::ok("data\n"));
-    runner.on("findmnt", |_, _| CommandOutput::ok("/mnt/data\n"));
-    let fs = FakeFs::new();
+    runner.on("lsblk", |args, _| {
+        if args.iter().any(|a| a.contains("MAJ:MIN")) {
+            CommandOutput::ok(
+                "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda1\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
+            )
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+    runner.on("findmnt", |_, _| {
+        CommandOutput::ok("/mnt/data /dev/mapper/data ext4 rw / u l 253:0\n")
+    });
+    let mut fs = FakeFs::new();
+    fs.dirs
+        .insert("/dev/mapper".into(), vec!["data".into()]);
+    fs.links
+        .insert("/dev/mapper/data".into(), "/dev/dm-0".into());
     let ctx = context(&runner, &fs, &dir, "");
 
     let err = plan_close(&ctx, "data", false, false).unwrap_err();
