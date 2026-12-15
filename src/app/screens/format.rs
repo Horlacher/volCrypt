@@ -94,6 +94,7 @@ impl<'a> App<'a> {
             "Format options",
             FormPurpose::FormatOptions {
                 state: Box::new(state.clone()),
+                parked: Vec::new(),
             },
             Vec::new(),
         );

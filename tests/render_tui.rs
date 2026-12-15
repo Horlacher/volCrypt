@@ -420,6 +420,37 @@ fn main_footer_columns_are_fixed_width_and_ellipsize() {
 }
 
 #[test]
+fn main_footer_shows_the_format_hint_with_and_without_a_device() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+
+    app.devices = vec![sample_device()];
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let footer = text
+        .lines()
+        .find(|line| line.contains("⏎ actions"))
+        .unwrap();
+    assert!(footer.contains("· f format"), "{footer}");
+    assert!(!footer.contains('…'), "{footer}");
+
+    app.devices.clear();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let footer = text.lines().rev().nth(1).unwrap();
+    assert!(footer.contains("f format"), "{footer}");
+    assert!(!footer.contains('…'), "{footer}");
+}
+
+#[test]
 fn main_footer_mount_column_fits_first_mount_and_overflow_count() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
@@ -2401,7 +2432,22 @@ fn format_options_form_scrolls_to_the_focused_field_on_a_short_terminal() {
 fn format_disk_confirm_renders_children_and_guards() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
-    format_lsblk(&runner);
+    runner.on("lsblk", |args, _| {
+        if args.iter().any(|arg| arg == "NAME,SIZE,TYPE,PKNAME") {
+            CommandOutput::ok("sda 32G disk\nsda1 32G part sda\n")
+        } else if args.iter().any(|arg| arg == "/dev/sda1") {
+            let field = args
+                .iter()
+                .find(|arg| matches!(arg.as_str(), "FSTYPE" | "LABEL" | "UUID"));
+            match field.map(String::as_str) {
+                Some("FSTYPE") => CommandOutput::ok("ext4\n"),
+                Some("UUID") => CommandOutput::ok("child-uuid\n"),
+                _ => CommandOutput::ok(""),
+            }
+        } else {
+            CommandOutput::ok("")
+        }
+    });
     runner.on("findmnt", |args, _| {
         if args.iter().any(|arg| arg == "/dev/sda1") {
             CommandOutput::ok("/boot\n")
@@ -2432,7 +2478,7 @@ fn format_disk_confirm_renders_children_and_guards() {
     let text = render_to_text(&terminal);
     for expected in [
         "Target: /dev/sda (disk)",
-        "contains /dev/sda1",
+        "contains /dev/sda1  32G  ext4 uuid=child-uuid",
         "⚠ /dev/sda1: mounted at /boot",
         "cryptsetup luksFormat",
         "Type 'sda' to confirm",

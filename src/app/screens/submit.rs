@@ -17,10 +17,7 @@ impl<'a> App<'a> {
             FormPurpose::SettingsCrypttab => self.submit_settings_crypttab(form),
             FormPurpose::SettingsKeyDir => self.submit_settings_key_dir(form),
             FormPurpose::FormatPickFile { state } => self.submit_format_pick_file(form, state),
-            FormPurpose::FormatOptions { state } => self.submit_format_options(form, state),
-            FormPurpose::FormatAdvanced { state, passphrase } => {
-                self.submit_format_advanced(form, state, passphrase)
-            }
+            FormPurpose::FormatOptions { state, .. } => self.submit_format_options(form, state),
             FormPurpose::FormatPost { options, target } => {
                 self.submit_format_post(form, options, target)
             }
@@ -842,8 +839,71 @@ impl<'a> App<'a> {
             state.options.label = None;
         }
 
+        let advanced = form.value_by_label("advanced options") == ADVANCED_OPTIONS_YES;
         let pbkdf_mode = form.value_by_label("pbkdf").to_string();
-        if pbkdf_mode == FORMAT_PBKDF_RECOMMENDED {
+        if advanced {
+            // The visible advanced fields are authoritative: they win over a
+            // "recommended" benchmark selection.
+            if version == LuksVersion::Luks2 {
+                let memory_kib = match parse_positive_u64(
+                    form.value_by_label("memory (KiB)"),
+                    "memory (KiB)",
+                    1_048_576,
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
+                };
+                let iter_time_ms = match parse_positive_u64(
+                    form.value_by_label("time cost (ms)"),
+                    "time cost (ms)",
+                    2000,
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
+                };
+                let threads = match parse_positive_u32(
+                    form.value_by_label("parallel threads"),
+                    "parallel threads",
+                    4,
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
+                };
+                state.options.pbkdf = FormatPbkdf::Argon2id {
+                    memory_kib,
+                    iter_time_ms,
+                    threads,
+                };
+            } else {
+                let iterations = match parse_positive_u64(
+                    form.value_by_label("PBKDF2 iterations"),
+                    "PBKDF2 iterations",
+                    100_000,
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
+                };
+                state.options.pbkdf = FormatPbkdf::Pbkdf2 { iterations };
+            }
+            let cipher = form.value_by_label("cipher").trim();
+            if cipher.is_empty() {
+                return Ok(Some(form_error(form, "cipher is required")));
+            }
+            state.options.cipher = cipher.to_string();
+            let key_size = match parse_positive_u32(
+                form.value_by_label("key size (bits)"),
+                "key size (bits)",
+                state.options.key_size,
+            ) {
+                Ok(v) => v,
+                Err(msg) => return Ok(Some(form_error(form, msg))),
+            };
+            state.options.key_size = key_size;
+            if version == LuksVersion::Luks2 {
+                let subsystem = form.value_by_label("subsystem").trim().to_string();
+                state.options.subsystem = (!subsystem.is_empty()).then_some(subsystem);
+            }
+        } else if pbkdf_mode == FORMAT_PBKDF_RECOMMENDED {
             // run benchmark now if needed
             if state.recommendation.is_none() || state.benchmark.is_none() {
                 let runner = self.ctx.runner;
@@ -878,89 +938,6 @@ impl<'a> App<'a> {
             // manual defaults already set by defaults()
         }
 
-        let advanced = form.value_by_label("advanced options") == ADVANCED_OPTIONS_YES;
-        if advanced {
-            let mut adv = Form::new(
-                "Advanced format options",
-                FormPurpose::FormatAdvanced {
-                    state: state.clone(),
-                    passphrase,
-                },
-                Vec::new(),
-            );
-            sync_format_advanced_form(&mut adv, version == LuksVersion::Luks2);
-            return Ok(Some(Screen::Form(adv)));
-        }
-
-        self.finish_format_to_confirm(*state, passphrase)
-    }
-
-    pub(in crate::app) fn submit_format_advanced(
-        &mut self,
-        form: Form,
-        mut state: Box<FormatState>,
-        passphrase: Option<SecretBytes>,
-    ) -> Result<Option<Screen>> {
-        let version = state.version;
-        if version == LuksVersion::Luks2 {
-            let memory_kib = match parse_positive_u64(
-                form.value_by_label("memory (KiB)"),
-                "memory (KiB)",
-                1_048_576,
-            ) {
-                Ok(v) => v,
-                Err(msg) => return Ok(Some(form_error(form, msg))),
-            };
-            let iter_time_ms = match parse_positive_u64(
-                form.value_by_label("time cost (ms)"),
-                "time cost (ms)",
-                2000,
-            ) {
-                Ok(v) => v,
-                Err(msg) => return Ok(Some(form_error(form, msg))),
-            };
-            let threads = match parse_positive_u32(
-                form.value_by_label("parallel threads"),
-                "parallel threads",
-                4,
-            ) {
-                Ok(v) => v,
-                Err(msg) => return Ok(Some(form_error(form, msg))),
-            };
-            state.options.pbkdf = FormatPbkdf::Argon2id {
-                memory_kib,
-                iter_time_ms,
-                threads,
-            };
-        } else {
-            let iterations = match parse_positive_u64(
-                form.value_by_label("PBKDF2 iterations"),
-                "PBKDF2 iterations",
-                100_000,
-            ) {
-                Ok(v) => v,
-                Err(msg) => return Ok(Some(form_error(form, msg))),
-            };
-            state.options.pbkdf = FormatPbkdf::Pbkdf2 { iterations };
-        }
-        let cipher = form.value_by_label("cipher").trim();
-        if cipher.is_empty() {
-            return Ok(Some(form_error(form, "cipher is required")));
-        }
-        state.options.cipher = cipher.to_string();
-        let key_size = match parse_positive_u32(
-            form.value_by_label("key size (bits)"),
-            "key size (bits)",
-            state.options.key_size,
-        ) {
-            Ok(v) => v,
-            Err(msg) => return Ok(Some(form_error(form, msg))),
-        };
-        state.options.key_size = key_size;
-        let subsystem = form.value_by_label("subsystem").trim().to_string();
-        if version == LuksVersion::Luks2 {
-            state.options.subsystem = (!subsystem.is_empty()).then_some(subsystem);
-        }
         self.finish_format_to_confirm(*state, passphrase)
     }
 
@@ -1017,18 +994,31 @@ impl<'a> App<'a> {
         } = &target
         {
             for child in &child_paths {
-                if let Some(row) = state.targets.iter().find(|r| {
+                let row = state.targets.iter().find(|r| {
                     matches!(&r.target, crate::app::format::FormatTarget::Block { path, .. } if path == child)
-                }) {
-                    let child_size = row.size.clone().unwrap_or_else(|| "?".into());
-                    let child_ident = row.identity.clone().unwrap_or_default();
-                    if child_ident.is_empty() {
-                        text.push_str(&format!("  contains {child}  {child_size}\n"));
-                    } else {
-                        text.push_str(&format!("  contains {child}  {child_size}  {child_ident}\n"));
+                });
+                let child_size = row
+                    .and_then(|row| row.size.clone())
+                    .unwrap_or_else(|| "?".into());
+                let probed = crate::backend::lsblk::fs_identity(runner, child).map(|info| {
+                    let mut parts = vec![info.fstype];
+                    if let Some(label) = info.label.filter(|value| !value.is_empty()) {
+                        parts.push(format!("label={label}"));
                     }
+                    if let Some(uuid) = info.uuid.filter(|value| !value.is_empty()) {
+                        parts.push(format!("uuid={uuid}"));
+                    }
+                    parts.join(" ")
+                });
+                let child_ident = probed
+                    .or_else(|| row.and_then(|row| row.identity.clone()))
+                    .unwrap_or_default();
+                if child_ident.is_empty() {
+                    text.push_str(&format!("  contains {child}  {child_size}\n"));
                 } else {
-                    text.push_str(&format!("  contains {child}\n"));
+                    text.push_str(&format!(
+                        "  contains {child}  {child_size}  {child_ident}\n"
+                    ));
                 }
             }
         }

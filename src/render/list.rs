@@ -19,7 +19,7 @@ const FOOTER_GAP: usize = 2;
 
 /// Comfortable widths for identity, mount and actions. The footer stops
 /// growing once these fit; it never stretches across the full terminal.
-const FOOTER_BASE_WIDTHS: [usize; 3] = [25, 24, 38];
+const FOOTER_BASE_WIDTHS: [usize; 3] = [25, 24, 44];
 
 /// The device column stays readable but never dominates: 14 to 25 cells.
 const FOOTER_IDENTITY_MIN: usize = 14;
@@ -174,7 +174,7 @@ fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
 }
 
 fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
-    let (identity, mount_text, mount_style, state_action) = match app.selected_device() {
+    let (identity, mount_text, mount_style, actions_text) = match app.selected_device() {
         Some(device) => {
             let display = device.display_name();
             let identity = if display == "-" || display.is_empty() {
@@ -198,13 +198,18 @@ fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
                 OpenState::Opened => "l lock",
                 OpenState::Closed | OpenState::Offline => "u unlock",
             };
-            (identity, mount_text, mount_style, state_action)
+            (
+                identity,
+                mount_text,
+                mount_style,
+                format!("⏎ actions · i inspect · {state_action} · f format"),
+            )
         }
         None => (
             "(no device)".to_string(),
             String::new(),
             Style::default(),
-            "",
+            "f format".to_string(),
         ),
     };
     let [identity_width, mount_width, action_width] = footer_columns(area.width as usize);
@@ -235,16 +240,8 @@ fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
             mount_style,
         ));
     }
-    if !state_action.is_empty() {
-        device_line.push(Span::raw(" ".repeat(FOOTER_GAP)));
-        device_line.extend(hint_spans(
-            app,
-            &truncate_end(
-                &format!("⏎ actions · i inspect · {state_action}"),
-                action_width,
-            ),
-        ));
-    }
+    device_line.push(Span::raw(" ".repeat(FOOTER_GAP)));
+    device_line.extend(hint_spans(app, &truncate_end(&actions_text, action_width)));
     let footer = vec![
         Line::from(device_line),
         hint_line(

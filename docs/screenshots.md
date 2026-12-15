@@ -13,8 +13,8 @@ dialogs are drawn over the dimmed screen below them, exactly as in the running T
 The merged crypttab + disk-scan table. Ten volumes cover the interesting states:
 `OPENED`, `CLOSED` and `OFFLINE`; LUKS1, LUKS2, BitLocker and plain; crypttab-managed
 (`YES`) and standalone (`NO`) rows; and `OK`, `WARN`, `ERROR` and `N/A` findings. The
-selected `data` volume is mounted, so the footer shows its format, mount point and the
-`lock` action.
+selected `data` volume is mounted, so the footer shows its format, mount point, the
+`lock` action and the `f format` entry point.
 
 ## Actions
 

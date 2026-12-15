@@ -210,10 +210,9 @@ pub enum FormPurpose {
     },
     FormatOptions {
         state: Box<FormatState>,
-    },
-    FormatAdvanced {
-        state: Box<FormatState>,
-        passphrase: Option<SecretBytes>,
+        /// Advanced fields hidden by collapsing the section or by a version
+        /// switch, kept so expanding again restores what was typed.
+        parked: Vec<FormField>,
     },
     FormatPost {
         options: FormatOptions,
@@ -279,9 +278,6 @@ impl Form {
     pub fn zeroize_secrets(&mut self) {
         for field in &mut self.fields {
             field.zeroize_value();
-        }
-        if let FormPurpose::FormatAdvanced { passphrase, .. } = &mut self.purpose {
-            *passphrase = None;
         }
     }
 }
@@ -851,8 +847,27 @@ pub const FORMAT_KEY_SOURCE_PASSPHRASE: &str = "passphrase";
 pub const FORMAT_PBKDF_RECOMMENDED: &str = "recommended";
 pub const FORMAT_PBKDF_MANUAL: &str = "manual";
 
+/// Labels of the format fields that only appear while advanced options are
+/// expanded. They are parked when hidden so a collapse or version switch does
+/// not lose what was typed.
+const FORMAT_ADVANCED_LABELS: [&str; 7] = [
+    "memory (KiB)",
+    "time cost (ms)",
+    "parallel threads",
+    "PBKDF2 iterations",
+    "cipher",
+    "key size (bits)",
+    "subsystem",
+];
+
 pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
     let mut old = form.fields.clone();
+    let (seed, mut parked) = match &mut form.purpose {
+        FormPurpose::FormatOptions { state, parked } => {
+            (Some(state.options.clone()), std::mem::take(parked))
+        }
+        _ => (None, Vec::new()),
+    };
     let mut fields: Vec<FormField> = Vec::new();
     let version = old
         .iter()
@@ -935,36 +950,67 @@ pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
         },
     ));
 
+    if advanced == ADVANCED_OPTIONS_YES {
+        let seed = seed.as_ref();
+        if version != "LUKS1" {
+            let (memory, time, threads) = match seed.map(|s| &s.pbkdf) {
+                Some(FormatPbkdf::Argon2id {
+                    memory_kib,
+                    iter_time_ms,
+                    threads,
+                }) => (
+                    memory_kib.to_string(),
+                    iter_time_ms.to_string(),
+                    threads.to_string(),
+                ),
+                _ => ("1048576".into(), "2000".into(), "4".into()),
+            };
+            fields.push(FormField::text("memory (KiB)", memory));
+            fields.push(FormField::text("time cost (ms)", time));
+            fields.push(FormField::text("parallel threads", threads));
+        } else {
+            let iterations = match seed.map(|s| &s.pbkdf) {
+                Some(FormatPbkdf::Pbkdf2 { iterations }) => iterations.to_string(),
+                _ => "100000".into(),
+            };
+            fields.push(FormField::text("PBKDF2 iterations", iterations));
+        }
+        let cipher = seed
+            .map(|s| s.cipher.clone())
+            .unwrap_or_else(|| "aes-xts-plain64".into());
+        let key_size = seed
+            .map(|s| s.key_size.to_string())
+            .unwrap_or_else(|| "512".into());
+        fields.push(FormField::text("cipher", cipher));
+        fields.push(FormField::text("key size (bits)", key_size));
+        if version != "LUKS1" {
+            let subsystem = seed.and_then(|s| s.subsystem.clone()).unwrap_or_default();
+            fields.push(FormField::text("subsystem", subsystem).with_placeholder("(no subsystem)"));
+        }
+    }
+
+    // Park advanced values that are hidden now, then restore typed values:
+    // the fields visible before this rebuild win over the ones parked earlier.
+    for field in &old {
+        if FORMAT_ADVANCED_LABELS.contains(&field.label.as_str())
+            && !fields.iter().any(|new| new.label == field.label)
+        {
+            match parked.iter_mut().find(|p| p.label == field.label) {
+                Some(existing) => *existing = field.clone(),
+                None => parked.push(field.clone()),
+            }
+        }
+    }
+    preserve_fields(&mut fields, &parked);
     preserve_fields(&mut fields, &old);
+    parked.retain(|p| !fields.iter().any(|f| f.label == p.label));
     for field in &mut old {
         field.zeroize_value();
     }
     form.fields = fields;
-    if form.focus >= form.fields.len() {
-        form.focus = form.fields.len().saturating_sub(1);
+    if let FormPurpose::FormatOptions { parked: slot, .. } = &mut form.purpose {
+        *slot = parked;
     }
-    form.cursor = form
-        .fields
-        .get(form.focus)
-        .map(|f| f.value.chars().count())
-        .unwrap_or(0);
-}
-
-pub fn sync_format_advanced_form(form: &mut Form, version_luks2: bool) {
-    let old = form.fields.clone();
-    let mut fields: Vec<FormField> = Vec::new();
-    if version_luks2 {
-        fields.push(FormField::text("memory (KiB)", "1048576"));
-        fields.push(FormField::text("time cost (ms)", "2000"));
-        fields.push(FormField::text("parallel threads", "4"));
-    } else {
-        fields.push(FormField::text("PBKDF2 iterations", "100000"));
-    }
-    fields.push(FormField::text("cipher", "aes-xts-plain64"));
-    fields.push(FormField::text("key size (bits)", "512"));
-    fields.push(FormField::text("subsystem", "").with_placeholder("(no subsystem)"));
-    preserve_fields(&mut fields, &old);
-    form.fields = fields;
     if form.focus >= form.fields.len() {
         form.focus = form.fields.len().saturating_sub(1);
     }

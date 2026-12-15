@@ -2967,6 +2967,41 @@ fn format_target_screen_esc_returns_to_volumes() {
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
 }
 
+#[test]
+fn inspect_f_does_nothing_and_actions_never_offer_format() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.header = HeaderProbe::Valid(luks_header(2, Some("data"), None));
+    device.format = crate::model::VolumeFormat::Luks2;
+    app.devices = vec![device.clone()];
+    app.selected = 0;
+    app.screen = Screen::Inspect {
+        report: Box::new(crate::model::InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+        }),
+        scroll: 3,
+        fstab_selected: 0,
+    };
+
+    press(&mut app, KeyCode::Char('f'));
+    assert!(
+        matches!(app.screen, Screen::Inspect { scroll: 3, .. }),
+        "f inside inspect changed the screen: {:?}",
+        app.screen
+    );
+    let labels: Vec<&str> = app.action_items().iter().map(|item| item.label()).collect();
+    assert!(
+        !labels.iter().any(|label| label.contains("Format")),
+        "{labels:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Format wizard
 // ---------------------------------------------------------------------------
@@ -2988,6 +3023,32 @@ fn format_mount_source(runner: &MockRunner, source: &str, mount: &str) {
     runner.on("findmnt", move |args, _| {
         if args.iter().any(|arg| arg == &source) {
             crate::backend::CommandOutput::ok(format!("{mount}\n"))
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+}
+
+fn format_identity_lsblk(runner: &MockRunner, path: &str, fstype: &str, label: &str, uuid: &str) {
+    let path = path.to_string();
+    let fstype = fstype.to_string();
+    let label = label.to_string();
+    let uuid = uuid.to_string();
+    runner.on("lsblk", move |args, _| {
+        if args.iter().any(|arg| arg == &path) {
+            let field = args
+                .iter()
+                .find(|arg| matches!(arg.as_str(), "FSTYPE" | "LABEL" | "UUID"));
+            match field.map(String::as_str) {
+                Some("FSTYPE") => crate::backend::CommandOutput::ok(format!("{fstype}\n")),
+                Some("LABEL") if !label.is_empty() => {
+                    crate::backend::CommandOutput::ok(format!("{label}\n"))
+                }
+                Some("UUID") if !uuid.is_empty() => {
+                    crate::backend::CommandOutput::ok(format!("{uuid}\n"))
+                }
+                _ => crate::backend::CommandOutput::ok(""),
+            }
         } else {
             crate::backend::CommandOutput::ok("")
         }
@@ -3122,12 +3183,16 @@ fn format_disk_probe_surfaces_a_mounted_child_guard() {
 fn format_disk_confirm_summarizes_target_children_guards_and_plan() {
     let runner = MockRunner::new();
     format_mount_source(&runner, "/dev/sda1", "/boot");
+    format_identity_lsblk(&runner, "/dev/sda1", "ext4", "", "child-uuid");
     let fs = FakeFs::new();
     let (_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let mut state = format_disk_state();
     app.probe_format_target(&mut state);
     state.targets[0].identity = Some("gpt".into());
+    // The child row was never probed: the confirmation probes it itself.
+    state.targets[1].identity = None;
+    state.targets[1].probed = false;
     app.screen = Screen::Format(state);
 
     press(&mut app, KeyCode::Enter);
@@ -3144,7 +3209,7 @@ fn format_disk_confirm_summarizes_target_children_guards_and_plan() {
         "Target: /dev/sda (disk)",
         "Size: 32G",
         "Identity: gpt",
-        "contains /dev/sda1",
+        "contains /dev/sda1  32G  ext4 uuid=child-uuid",
         "⚠ /dev/sda1: mounted at /boot",
         "This DESTROYS every header and key slot on the target.",
         "cryptsetup luksFormat",
@@ -3537,7 +3602,151 @@ fn format_passphrase_plan_uses_stdin_and_state_holds_no_secret() {
 }
 
 #[test]
-fn format_advanced_form_returns_to_options_and_validates_numbers() {
+fn format_advanced_expands_in_the_options_form_and_preserves_typed_values() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(&mut form, "key file", "/tmp/format.key");
+    fill_field(&mut form, "advanced options", "yes");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert_eq!(form.title, "Format options");
+    for label in [
+        "memory (KiB)",
+        "time cost (ms)",
+        "parallel threads",
+        "cipher",
+        "key size (bits)",
+        "subsystem",
+    ] {
+        assert!(
+            form.fields.iter().any(|field| field.label == label),
+            "missing {label}"
+        );
+    }
+    fill_field(&mut form, "memory (KiB)", "2048");
+
+    fill_field(&mut form, "advanced options", "no");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert!(!form
+        .fields
+        .iter()
+        .any(|field| field.label == "memory (KiB)"));
+    assert_eq!(form.value_by_label("key file"), "/tmp/format.key");
+
+    fill_field(&mut form, "advanced options", "yes");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert_eq!(form.value_by_label("memory (KiB)"), "2048");
+
+    // Switching the key source keeps the advanced edits and never loses the
+    // passphrase just because advanced was expanded or collapsed.
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_PASSPHRASE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "passphrase", "hunter2");
+    fill_field(&mut form, "repeat passphrase", "hunter2");
+    fill_field(&mut form, "advanced options", "no");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert_eq!(form.value_by_label("passphrase"), "hunter2");
+    fill_field(&mut form, "advanced options", "yes");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert_eq!(form.value_by_label("passphrase"), "hunter2");
+    assert_eq!(form.value_by_label("memory (KiB)"), "2048");
+}
+
+#[test]
+fn format_advanced_numeric_errors_stay_on_the_options_form() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(&mut form, "advanced options", "yes");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "key file", "/tmp/format.key");
+    fill_field(&mut form, "memory (KiB)", "nope");
+    let screen = app
+        .submit_format_options(form, Box::new(state.clone()))
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected options form error");
+    };
+    assert_eq!(form.title, "Format options");
+    assert_eq!(
+        form.error.as_deref(),
+        Some("memory (KiB) must be a positive number")
+    );
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(&mut form, "advanced options", "yes");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "key file", "/tmp/format.key");
+    fill_field(&mut form, "parallel threads", "999999999999");
+    let screen = app
+        .submit_format_options(form, Box::new(state))
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected options form error");
+    };
+    assert_eq!(
+        form.error.as_deref(),
+        Some("parallel threads must be a positive number")
+    );
+}
+
+#[test]
+fn format_advanced_values_land_in_the_confirm_plan() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(&mut form, "advanced options", "yes");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "key file", "/tmp/format.key");
+    fill_field(&mut form, "memory (KiB)", "2048");
+    fill_field(&mut form, "time cost (ms)", "1500");
+    fill_field(&mut form, "parallel threads", "2");
+    fill_field(&mut form, "cipher", "aes-cbc-essiv:sha256");
+    fill_field(&mut form, "key size (bits)", "256");
+    fill_field(&mut form, "subsystem", "my-subsystem");
+
+    let (options, _) = format_action(&mut app, &state, form);
+    assert_eq!(
+        options.pbkdf,
+        crate::actions::FormatPbkdf::Argon2id {
+            memory_kib: 2048,
+            iter_time_ms: 1500,
+            threads: 2,
+        }
+    );
+    assert_eq!(options.cipher, "aes-cbc-essiv:sha256");
+    assert_eq!(options.key_size, 256);
+    assert_eq!(options.subsystem.as_deref(), Some("my-subsystem"));
+}
+
+#[test]
+fn format_options_esc_returns_to_the_target_list() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let (_dir, ctx) = test_context(&runner, &fs);
@@ -3545,78 +3754,114 @@ fn format_advanced_form_returns_to_options_and_validates_numbers() {
     app.screen = Screen::Format(format_disk_state());
 
     press(&mut app, KeyCode::Enter);
-    let Screen::Form(form) = &mut app.screen else {
-        panic!("expected options form");
-    };
-    fill_field(form, "advanced options", "yes");
-    fill_field(form, "key file", "/tmp/format.key");
-    press(&mut app, KeyCode::Enter);
-    assert!(
-        matches!(&app.screen, Screen::Form(form) if form.title == "Advanced format options"),
-        "{:?}",
-        app.screen
-    );
+    assert!(matches!(app.screen, Screen::Form(_)), "{:?}", app.screen);
     press(&mut app, KeyCode::Esc);
-    let Screen::Form(form) = &app.screen else {
-        panic!("expected options form");
-    };
-    assert_eq!(
-        form.title, "Format options",
-        "Esc from advanced should return to options"
-    );
-    assert_eq!(form.value_by_label("key file"), "/tmp/format.key");
-    press(&mut app, KeyCode::Enter);
     assert!(
-        matches!(&app.screen, Screen::Form(form) if form.title == "Advanced format options"),
-        "{:?}",
+        matches!(app.screen, Screen::Format(_)),
+        "Esc from options should return to the target list: {:?}",
         app.screen
     );
+}
 
-    let Screen::Form(form) = &mut app.screen else {
-        panic!("expected advanced form");
+const REAL_CRYPTSETUP_BENCHMARK: &str = "\
+# Tests are approximate using memory only (no storage IO).
+PBKDF2-sha1       123456 iterations per second for 256-bit key
+PBKDF2-sha256     654321 iterations per second for 256-bit key
+PBKDF2-sha512     321098 iterations per second for 256-bit key
+PBKDF2-ripemd160  123456 iterations per second for 256-bit key
+PBKDF2-whirlpool  1234 iterations per second for 256-bit key
+argon2i       4 iterations, 1048576 memory, 4 parallel threads (CPUs) for 256-bit key (requested 2000 ms time)
+argon2id      5 iterations, 1048576 memory, 4 parallel threads (CPUs) for 256-bit key (requested 2000 ms time)
+#     Algorithm |       Key |      Encryption |      Decryption
+        aes-cbc        128b      1234.5 MiB/s      1200.5 MiB/s
+     serpent-cbc        128b       900.0 MiB/s       890.0 MiB/s
+";
+
+fn benchmark_cryptsetup(runner: &MockRunner) {
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|arg| arg == "benchmark") {
+            crate::backend::CommandOutput::ok(REAL_CRYPTSETUP_BENCHMARK)
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+}
+
+#[test]
+fn format_recommended_pbkdf_applies_the_benchmark_when_advanced_is_off() {
+    let runner = MockRunner::new();
+    benchmark_cryptsetup(&runner);
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.settings.target_unlock_secs = 6.0;
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
     };
-    fill_field(form, "memory (KiB)", "nope");
-    press(&mut app, KeyCode::Enter);
-    let Screen::Form(form) = &app.screen else {
-        panic!("expected advanced form error");
-    };
-    assert_eq!(
-        form.error.as_deref(),
-        Some("memory (KiB) must be a positive number")
+    fill_field(
+        &mut form,
+        "pbkdf",
+        crate::app::form::FORMAT_PBKDF_RECOMMENDED,
     );
+    fill_field(&mut form, "key file", "/tmp/format.key");
 
-    let Screen::Form(form) = &mut app.screen else {
-        panic!("expected advanced form");
-    };
-    fill_field(form, "memory (KiB)", "");
-    fill_field(form, "parallel threads", "999999999999");
-    press(&mut app, KeyCode::Enter);
-    let Screen::Form(form) = &app.screen else {
-        panic!("expected advanced form error");
-    };
-    assert_eq!(
-        form.error.as_deref(),
-        Some("parallel threads must be a positive number")
-    );
-
-    let Screen::Form(form) = &mut app.screen else {
-        panic!("expected advanced form");
-    };
-    fill_field(form, "parallel threads", "");
-    press(&mut app, KeyCode::Enter);
-    let Screen::Confirm { action, .. } = &app.screen else {
-        panic!("expected confirmation, got {:?}", app.screen);
-    };
-    let ConfirmAction::Format { options, .. } = action else {
-        panic!("expected format action");
-    };
+    let (options, _) = format_action(&mut app, &state, form);
     assert_eq!(
         options.pbkdf,
         crate::actions::FormatPbkdf::Argon2id {
             memory_kib: 1_048_576,
-            iter_time_ms: 2000,
+            iter_time_ms: 6000,
             threads: 4,
         }
+    );
+    assert!(runner
+        .calls_for("cryptsetup")
+        .iter()
+        .any(|call| call.args.iter().any(|arg| arg == "benchmark")));
+}
+
+#[test]
+fn format_recommended_with_advanced_uses_the_visible_fields() {
+    let runner = MockRunner::new();
+    benchmark_cryptsetup(&runner);
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.settings.target_unlock_secs = 6.0;
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(
+        &mut form,
+        "pbkdf",
+        crate::app::form::FORMAT_PBKDF_RECOMMENDED,
+    );
+    fill_field(&mut form, "advanced options", "yes");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "key file", "/tmp/format.key");
+    fill_field(&mut form, "memory (KiB)", "4096");
+    fill_field(&mut form, "time cost (ms)", "1234");
+    fill_field(&mut form, "parallel threads", "2");
+
+    let (options, _) = format_action(&mut app, &state, form);
+    assert_eq!(
+        options.pbkdf,
+        crate::actions::FormatPbkdf::Argon2id {
+            memory_kib: 4096,
+            iter_time_ms: 1234,
+            threads: 2,
+        }
+    );
+    assert!(
+        runner
+            .calls_for("cryptsetup")
+            .iter()
+            .all(|call| !call.args.iter().any(|arg| arg == "benchmark")),
+        "the benchmark ran even though the advanced fields were visible"
     );
 }
 
@@ -3931,9 +4176,9 @@ fn format_secret_debug_output_is_redacted_and_sanitized() {
     assert_eq!(format!("{secret:?}"), "<redacted>");
 
     let state = format_disk_state();
-    let purpose = FormPurpose::FormatAdvanced {
+    let purpose = FormPurpose::FormatOptions {
         state: Box::new(state),
-        passphrase: Some(secret.clone()),
+        parked: Vec::new(),
     };
     assert!(!format!("{purpose:?}").contains("hunter2"));
 
@@ -3949,7 +4194,8 @@ fn format_secret_debug_output_is_redacted_and_sanitized() {
     };
     assert!(!format!("{action:?}").contains("hunter2"));
 
-    let form = Form::new("advanced", purpose, Vec::new());
+    let mut form = Form::new("options", purpose, vec![FormField::secret("passphrase")]);
+    form.fields[0].value = "hunter2".into();
     assert!(!format!("{form:?}").contains("hunter2"));
     let confirm = Screen::Confirm {
         title: "Format device".into(),
@@ -3964,10 +4210,7 @@ fn format_secret_debug_output_is_redacted_and_sanitized() {
     let Screen::Form(form) = &screen else {
         panic!("expected form");
     };
-    let FormPurpose::FormatAdvanced { passphrase, .. } = &form.purpose else {
-        panic!("expected advanced purpose");
-    };
-    assert!(passphrase.is_none());
+    assert!(form.value_by_label("passphrase").is_empty());
 }
 
 #[test]
