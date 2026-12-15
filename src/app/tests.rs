@@ -3711,6 +3711,102 @@ fn format_advanced_numeric_errors_stay_on_the_options_form() {
 }
 
 #[test]
+fn format_passphrase_survives_label_and_advanced_validation_errors() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+
+    // An invalid advanced value must not cost the typed passphrase: the
+    // error returns the live form for a retry.
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_PASSPHRASE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "passphrase", "hunter2");
+    fill_field(&mut form, "repeat passphrase", "hunter2");
+    fill_field(&mut form, "advanced options", "yes");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "memory (KiB)", "nope");
+    let screen = app
+        .submit_format_options(form, Box::new(state.clone()))
+        .unwrap()
+        .unwrap();
+    let Screen::Form(mut form) = screen else {
+        panic!("expected options form error, got {screen:?}");
+    };
+    assert_eq!(form.title, "Format options");
+    assert_eq!(
+        form.error.as_deref(),
+        Some("memory (KiB) must be a positive number")
+    );
+    assert_eq!(form.value_by_label("passphrase"), "hunter2");
+    assert_eq!(form.value_by_label("repeat passphrase"), "hunter2");
+    // The secret lives only in the live form's fields, never in a parked
+    // (hidden-field) slot that could surface on the back stack.
+    if let FormPurpose::FormatOptions { parked, .. } = &form.purpose {
+        assert!(
+            parked
+                .iter()
+                .all(|field| !field.secret && field.value != "hunter2"),
+            "passphrase leaked into parked fields: {parked:?}"
+        );
+    } else {
+        panic!("expected format options purpose");
+    }
+
+    // Fixing the advanced value and resubmitting the returned form reaches
+    // the confirmation with the passphrase intact.
+    fill_field(&mut form, "memory (KiB)", "2048");
+    let (options, passphrase) = format_action(&mut app, &state, form);
+    assert_eq!(
+        options.pbkdf,
+        crate::actions::FormatPbkdf::Argon2id {
+            memory_kib: 2048,
+            iter_time_ms: 2000,
+            threads: 4,
+        }
+    );
+    assert_eq!(
+        passphrase.as_ref().map(|secret| secret.as_slice()),
+        Some(b"hunter2".as_slice())
+    );
+
+    // A label validation error behaves the same way.
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_PASSPHRASE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "passphrase", "hunter2");
+    fill_field(&mut form, "repeat passphrase", "hunter2");
+    fill_field(&mut form, "label", &"x".repeat(49));
+    let screen = app
+        .submit_format_options(form, Box::new(state))
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected options form error, got {screen:?}");
+    };
+    assert_eq!(
+        form.error.as_deref(),
+        Some("label must be at most 48 bytes")
+    );
+    assert_eq!(form.value_by_label("passphrase"), "hunter2");
+    assert_eq!(form.value_by_label("repeat passphrase"), "hunter2");
+}
+
+#[test]
 fn format_advanced_values_land_in_the_confirm_plan() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
@@ -3743,6 +3839,154 @@ fn format_advanced_values_land_in_the_confirm_plan() {
     assert_eq!(options.cipher, "aes-cbc-essiv:sha256");
     assert_eq!(options.key_size, 256);
     assert_eq!(options.subsystem.as_deref(), Some("my-subsystem"));
+}
+
+#[test]
+fn format_luks1_advanced_fields_expand_and_land_in_the_confirm_plan() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(&mut form, "version", "LUKS1");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "advanced options", "yes");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert_eq!(form.title, "Format options");
+    for label in ["PBKDF2 iterations", "cipher", "key size (bits)"] {
+        assert!(
+            form.fields.iter().any(|field| field.label == label),
+            "missing {label}"
+        );
+    }
+    for label in [
+        "memory (KiB)",
+        "time cost (ms)",
+        "parallel threads",
+        "subsystem",
+        "label",
+    ] {
+        assert!(
+            !form.fields.iter().any(|field| field.label == label),
+            "unexpected {label}"
+        );
+    }
+    fill_field(&mut form, "key file", "/tmp/format.key");
+    fill_field(&mut form, "PBKDF2 iterations", "250000");
+    fill_field(&mut form, "cipher", "aes-cbc-essiv:sha256");
+    fill_field(&mut form, "key size (bits)", "256");
+
+    let (options, _) = format_action(&mut app, &state, form);
+    assert_eq!(options.version, crate::actions::LuksVersion::Luks1);
+    assert_eq!(
+        options.pbkdf,
+        crate::actions::FormatPbkdf::Pbkdf2 {
+            iterations: 250_000
+        }
+    );
+    assert_eq!(options.cipher, "aes-cbc-essiv:sha256");
+    assert_eq!(options.key_size, 256);
+    assert_eq!(options.subsystem, None);
+    assert_eq!(options.label, None);
+}
+
+#[test]
+fn format_luks1_advanced_numeric_errors_stay_on_the_options_form() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(&mut form, "version", "LUKS1");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "advanced options", "yes");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "key file", "/tmp/format.key");
+    fill_field(&mut form, "PBKDF2 iterations", "nope");
+    let screen = app
+        .submit_format_options(form, Box::new(state))
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected options form error, got {screen:?}");
+    };
+    assert_eq!(form.title, "Format options");
+    assert_eq!(
+        form.error.as_deref(),
+        Some("PBKDF2 iterations must be a positive number")
+    );
+    assert_eq!(form.value_by_label("PBKDF2 iterations"), "nope");
+}
+
+#[test]
+fn format_version_toggle_with_advanced_expanded_preserves_typed_values() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(&mut form, "key file", "/tmp/format.key");
+    fill_field(&mut form, "advanced options", "yes");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "memory (KiB)", "2048");
+    fill_field(&mut form, "time cost (ms)", "1500");
+    fill_field(&mut form, "parallel threads", "2");
+    fill_field(&mut form, "cipher", "aes-luks2-cipher");
+    fill_field(&mut form, "key size (bits)", "256");
+    fill_field(&mut form, "subsystem", "my-subsystem");
+
+    // LUKS2 -> LUKS1: Argon2/subsystem values park; shared fields survive.
+    fill_field(&mut form, "version", "LUKS1");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert!(!form
+        .fields
+        .iter()
+        .any(|field| field.label == "memory (KiB)"));
+    assert!(!form.fields.iter().any(|field| field.label == "subsystem"));
+    assert_eq!(form.value_by_label("cipher"), "aes-luks2-cipher");
+    assert_eq!(form.value_by_label("key size (bits)"), "256");
+    assert_eq!(form.value_by_label("key file"), "/tmp/format.key");
+    fill_field(&mut form, "PBKDF2 iterations", "250000");
+    fill_field(&mut form, "cipher", "aes-luks1-cipher");
+
+    // LUKS1 -> LUKS2: the typed LUKS2 values are restored.
+    fill_field(&mut form, "version", "LUKS2");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert_eq!(form.value_by_label("memory (KiB)"), "2048");
+    assert_eq!(form.value_by_label("time cost (ms)"), "1500");
+    assert_eq!(form.value_by_label("parallel threads"), "2");
+    assert_eq!(form.value_by_label("subsystem"), "my-subsystem");
+    assert_eq!(form.value_by_label("cipher"), "aes-luks1-cipher");
+    assert_eq!(form.value_by_label("key size (bits)"), "256");
+    assert!(!form
+        .fields
+        .iter()
+        .any(|field| field.label == "PBKDF2 iterations"));
+
+    // LUKS2 -> LUKS1 again: the typed iterations are restored too.
+    fill_field(&mut form, "version", "LUKS1");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert_eq!(form.value_by_label("PBKDF2 iterations"), "250000");
+    assert_eq!(form.value_by_label("cipher"), "aes-luks1-cipher");
+
+    // And the LUKS2 values still survive that second round trip.
+    fill_field(&mut form, "version", "LUKS2");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert_eq!(form.value_by_label("memory (KiB)"), "2048");
+    assert_eq!(form.value_by_label("parallel threads"), "2");
+    assert_eq!(form.value_by_label("subsystem"), "my-subsystem");
 }
 
 #[test]

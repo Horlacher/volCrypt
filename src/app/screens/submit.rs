@@ -785,7 +785,7 @@ impl<'a> App<'a> {
         state.options.version = version;
 
         let key_source = form.value_by_label("key source").to_string();
-        let mut passphrase: Option<SecretBytes> = None;
+        let passphrase: Option<SecretBytes>;
         match key_source.as_str() {
             FORMAT_KEY_SOURCE_CREATE => {
                 let path = form.value_by_label("new keyfile").trim();
@@ -796,25 +796,19 @@ impl<'a> App<'a> {
                 state.options.create_key_file = true;
             }
             FORMAT_KEY_SOURCE_PASSPHRASE => {
-                let outcome = {
-                    let p1 = form.value_by_label("passphrase");
-                    let p2 = form.value_by_label("repeat passphrase");
-                    if p1.is_empty() {
-                        Err("passphrase is required")
-                    } else if p1 != p2 {
-                        Err("passphrases do not match")
-                    } else {
-                        Ok(SecretBytes::new(p1.as_bytes().to_vec()))
-                    }
-                };
-                match outcome {
-                    Ok(secret) => {
-                        passphrase = Some(secret);
-                        state.options.key_file = None;
-                        state.options.create_key_file = false;
-                    }
-                    Err(message) => return Ok(Some(form_error(form, message))),
+                // Validate only: extraction and zeroizing happen after the
+                // label and advanced fields pass, so a validation error
+                // returns the live form with the passphrase intact to retry.
+                let p1 = form.value_by_label("passphrase");
+                let p2 = form.value_by_label("repeat passphrase");
+                if p1.is_empty() {
+                    return Ok(Some(form_error(form, "passphrase is required")));
                 }
+                if p1 != p2 {
+                    return Ok(Some(form_error(form, "passphrases do not match")));
+                }
+                state.options.key_file = None;
+                state.options.create_key_file = false;
             }
             _ => {
                 let path = form.value_by_label("key file").trim();
@@ -825,9 +819,6 @@ impl<'a> App<'a> {
                 state.options.create_key_file = false;
             }
         }
-
-        // Secret field values are no longer needed after extraction.
-        form.zeroize_secrets();
 
         if version == LuksVersion::Luks2 {
             let label = form.value_by_label("label").to_string();
@@ -903,7 +894,11 @@ impl<'a> App<'a> {
                 let subsystem = form.value_by_label("subsystem").trim().to_string();
                 state.options.subsystem = (!subsystem.is_empty()).then_some(subsystem);
             }
+            passphrase = extract_format_passphrase(&mut form, &key_source);
         } else if pbkdf_mode == FORMAT_PBKDF_RECOMMENDED {
+            // Extraction precedes the benchmark: a benchmark failure returns
+            // a zeroized form (accepted; rarer and re-runnable on retry).
+            passphrase = extract_format_passphrase(&mut form, &key_source);
             // run benchmark now if needed
             if state.recommendation.is_none() || state.benchmark.is_none() {
                 let runner = self.ctx.runner;
@@ -936,6 +931,7 @@ impl<'a> App<'a> {
             self.sync_format_options_from_recommendation(&mut state);
         } else {
             // manual defaults already set by defaults()
+            passphrase = extract_format_passphrase(&mut form, &key_source);
         }
 
         self.finish_format_to_confirm(*state, passphrase)
@@ -1334,6 +1330,22 @@ fn human_bytes(bytes: u64) -> String {
     } else {
         format!("{bytes}B")
     }
+}
+
+/// Copy the passphrase out of the form and zeroize its secret fields.
+/// Callers invoke this only after the label and advanced validations have
+/// passed, so the secret survives those errors in the live form but never
+/// enters a parked or back-stack copy.
+fn extract_format_passphrase(form: &mut Form, key_source: &str) -> Option<SecretBytes> {
+    let passphrase = if key_source == FORMAT_KEY_SOURCE_PASSPHRASE {
+        Some(SecretBytes::new(
+            form.value_by_label("passphrase").as_bytes().to_vec(),
+        ))
+    } else {
+        None
+    };
+    form.zeroize_secrets();
+    passphrase
 }
 
 fn form_error(form: Form, message: impl Into<String>) -> Screen {
