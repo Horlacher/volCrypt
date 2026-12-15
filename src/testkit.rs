@@ -91,6 +91,7 @@ pub struct FakeFs {
     pub links: HashMap<String, String>,
     pub dirs: HashMap<String, Vec<String>>,
     pub metadata: HashMap<String, PathMetadata>,
+    pub file_sizes: HashMap<String, u64>,
 }
 
 impl FakeFs {
@@ -112,6 +113,15 @@ impl FakeFs {
 
     pub fn with_regular(mut self, path: impl Into<String>) -> Self {
         let path = path.into();
+        self.regular.insert(path.clone());
+        self.exists.insert(path);
+        self
+    }
+
+    /// Register a regular file of the given byte length.
+    pub fn with_file_size(mut self, path: impl Into<String>, size: u64) -> Self {
+        let path = path.into();
+        self.file_sizes.insert(path.clone(), size);
         self.regular.insert(path.clone());
         self.exists.insert(path);
         self
@@ -147,6 +157,10 @@ impl FsProbe for FakeFs {
 
     fn is_regular_file(&self, path: &str) -> bool {
         self.regular.contains(path)
+    }
+
+    fn file_size(&self, path: &str) -> Option<u64> {
+        self.file_sizes.get(path).copied()
     }
 
     fn path_exists(&self, path: &str) -> bool {
@@ -196,6 +210,11 @@ impl FsProbe for RealFs {
 
     fn is_regular_file(&self, path: &str) -> bool {
         Path::new(path).is_file()
+    }
+
+    fn file_size(&self, path: &str) -> Option<u64> {
+        let meta = std::fs::metadata(path).ok()?;
+        meta.is_file().then_some(meta.len())
     }
 
     fn path_exists(&self, path: &str) -> bool {

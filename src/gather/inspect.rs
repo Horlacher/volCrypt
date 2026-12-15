@@ -164,17 +164,20 @@ fn build_inspect_report(
     };
     let format = device_format(hint, &header);
 
-    let backing_device = match &device {
-        Some(device) if ctx.fs.is_block_device(device) => Some(device.clone()),
-        _ if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping) => {
-            Some(format!("/dev/mapper/{mapping}"))
+    let backing_info = match &device {
+        Some(device) if ctx.fs.is_block_device(device) => {
+            lsblk::backing_info(ctx.runner, ctx.fs, device)
         }
-        _ => None,
+        Some(device) if ctx.fs.is_regular_file(device) => LsblkInfo {
+            size: ctx.fs.file_size(device).map(human_size_string),
+            ..Default::default()
+        },
+        _ if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping) => {
+            lsblk::backing_info(ctx.runner, ctx.fs, &format!("/dev/mapper/{mapping}"))
+        }
+        _ => LsblkInfo::default(),
     };
-    let backing = backing_device
-        .as_deref()
-        .map(|device| lsblk::backing_info(ctx.runner, ctx.fs, device))
-        .filter(|info| !info.is_empty());
+    let backing = (!backing_info.is_empty()).then_some(backing_info);
 
     let fs: Option<FsInfo> = if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping) {
         lsblk::fs_identity(ctx.runner, &format!("/dev/mapper/{mapping}"))

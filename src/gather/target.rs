@@ -198,13 +198,22 @@ where
     } = binding;
     let mut container = None;
     let mut open = OpenState::Closed;
+    // A loop-backed mapping's container is its backing file, which wins
+    // over the transient `/dev/loopN` reported as the backing device.
+    let container_for = |mapping: &str| {
+        index
+            .mapper_to_file
+            .get(mapping)
+            .cloned()
+            .or_else(|| index.mapper_to_dev.get(mapping).cloned())
+    };
 
     if !in_crypttab {
         if let Some(hint) = hint {
             device = Some(hint.to_string());
             if hint.starts_with("/dev/mapper/") {
                 mapping = hint.rsplit('/').next().unwrap_or(hint).to_string();
-                container = index.mapper_to_dev.get(&mapping).cloned();
+                container = container_for(&mapping);
             } else {
                 container = Some(hint.to_string());
                 if let Some(mapper) =
@@ -212,6 +221,10 @@ where
                 {
                     mapping = mapper.clone();
                     open = OpenState::Opened;
+                    if let Some(file) = index.mapper_to_file.get(&mapping) {
+                        container = Some(file.clone());
+                        device = Some(file.clone());
+                    }
                 }
             }
         }
@@ -221,7 +234,15 @@ where
         open = OpenState::Opened;
     }
     if open == OpenState::Opened && container.is_none() {
-        container = index.mapper_to_dev.get(&mapping).cloned();
+        container = container_for(&mapping);
+    }
+    if open == OpenState::Opened {
+        if let Some(file) = index.mapper_to_file.get(&mapping) {
+            container = Some(file.clone());
+            if in_crypttab {
+                device = Some(file.clone());
+            }
+        }
     }
     if in_crypttab && container.is_none() {
         if let Some(device) = &device {

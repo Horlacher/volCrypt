@@ -245,6 +245,35 @@ pub fn backing_info(runner: &dyn CommandRunner, fs: &dyn FsProbe, device: &str) 
     }
 }
 
+/// Loop device -> backing file, from `losetup -n -O NAME,BACK-FILE`.
+///
+/// Fallback for mappers whose `cryptsetup status` omits the `loop:` line.
+/// Lines that do not start with an absolute loop device path (e.g. canned
+/// `losetup -j` output) are ignored.
+pub fn loop_backing_files(runner: &dyn CommandRunner) -> HashMap<String, String> {
+    let out = runner.run("losetup", &["-n", "-O", "NAME,BACK-FILE"]);
+    let mut files = HashMap::new();
+    if !out.success {
+        return files;
+    }
+    for line in out.stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(sep) = line.find(|c: char| c.is_whitespace()) else {
+            continue;
+        };
+        let (device, file) = (&line[..sep], &line[sep..]);
+        let device = device.trim().trim_end_matches(':');
+        let file = file.trim();
+        if device.starts_with("/dev/loop") && file.starts_with('/') {
+            files.insert(device.to_string(), file.to_string());
+        }
+    }
+    files
+}
+
 fn blkid_field(runner: &dyn CommandRunner, path: &str, field: &str) -> Option<String> {
     let out = if path.starts_with('-') {
         runner.run("blkid", &["-o", "value", "-s", field, "--", path])
@@ -414,6 +443,27 @@ mod tests {
         assert!(!is_disk_child("nvme0n1", "/dev/nvme0n11p1", None));
         assert!(!is_disk_child("sda", "/dev/sdaa1", None));
         assert!(!is_disk_child("sda", "/dev/sda", None));
+    }
+
+    #[test]
+    fn parses_loop_backing_files_and_ignores_junk() {
+        let runner = MockRunner::new();
+        runner.on("losetup", |args, _| {
+            assert!(args.iter().any(|arg| arg == "NAME,BACK-FILE"), "{args:?}");
+            CommandOutput::ok(
+                "/dev/loop0 /home/user/container.img\n/dev/loop2 /data/my file.img\njunk line\n/dev/loop0: []: (/tmp/x.img)\n",
+            )
+        });
+        let files = loop_backing_files(&runner);
+        assert_eq!(
+            files.get("/dev/loop0").map(String::as_str),
+            Some("/home/user/container.img")
+        );
+        assert_eq!(
+            files.get("/dev/loop2").map(String::as_str),
+            Some("/data/my file.img")
+        );
+        assert_eq!(files.len(), 2);
     }
 
     #[test]

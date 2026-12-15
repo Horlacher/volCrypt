@@ -8,6 +8,32 @@ use super::*;
 pub struct DeviceIndex {
     pub dev_to_mapper: HashMap<String, String>,
     pub mapper_to_dev: HashMap<String, String>,
+    /// Open mapper -> backing file, for loop-backed (file) containers.
+    pub mapper_to_file: HashMap<String, String>,
+}
+
+/// Human-readable size in the style of `lsblk SIZE` (`512M`, `1G`, ...).
+pub(super) fn human_size_string(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["B", "K", "M", "G", "T", "P"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        return format!("{bytes}B");
+    }
+    if value.fract() == 0.0 {
+        format!("{}{}", value as u64, UNITS[unit])
+    } else {
+        format!("{value:.1}{}", UNITS[unit])
+    }
+}
+
+/// Canonical identity of a path for dedup comparisons.
+pub(super) fn canonical_or_self(fs: &dyn FsProbe, path: &str) -> String {
+    fs.resolve_link(path).unwrap_or_else(|| path.to_string())
 }
 
 /// Partition scan output plus per-partition probe results.
@@ -19,10 +45,22 @@ struct PartitionProbeScan {
 
 pub fn build_device_index(runner: &dyn CommandRunner, open_names: &[String]) -> DeviceIndex {
     let mut index = DeviceIndex::default();
+    let loop_files = lsblk::loop_backing_files(runner);
     for name in open_names {
-        if let Some(device) = cryptsetup::status_device(runner, name) {
+        let status = cryptsetup::status(runner, name);
+        if let Some(device) = &status.device {
             index.mapper_to_dev.insert(name.clone(), device.clone());
-            index.dev_to_mapper.insert(device, name.clone());
+            index.dev_to_mapper.insert(device.clone(), name.clone());
+        }
+        let backing_file = status.loop_backing.clone().or_else(|| {
+            status
+                .device
+                .as_deref()
+                .and_then(|device| loop_files.get(device).cloned())
+        });
+        if let Some(file) = backing_file {
+            index.mapper_to_file.insert(name.clone(), file.clone());
+            index.dev_to_mapper.insert(file, name.clone());
         }
     }
 
@@ -75,7 +113,7 @@ pub(super) fn probe_volume(
     device: &str,
     hint: Option<VolumeFormat>,
 ) -> (HeaderProbe, Option<String>) {
-    if !fs.is_block_device(device) {
+    if !fs.is_block_device(device) && !fs.is_regular_file(device) {
         return (HeaderProbe::Na, None);
     }
     let header = cryptsetup::detect_format(runner, fs, device, hint);
@@ -161,8 +199,7 @@ fn merge_scanned(
             if let Some((_, Some(uuid))) = scanned.get(mapped_device.as_str()) {
                 return Some(uuid.clone());
             }
-            ctx.fs
-                .is_block_device(mapped_device)
+            (ctx.fs.is_block_device(mapped_device) || ctx.fs.is_regular_file(mapped_device))
                 .then(|| cryptsetup::luks_uuid(ctx.runner, mapped_device))
                 .flatten()
         })
@@ -208,9 +245,25 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
     let open_names = dmsetup::open_mappings(ctx.runner);
 
     let mut bdev_to_mapper: HashMap<String, String> = HashMap::new();
+    let mut loop_file_by_mapper: HashMap<String, String> = HashMap::new();
+    let loop_files = lsblk::loop_backing_files(ctx.runner);
     for name in &open_names {
-        if let Some(device) = cryptsetup::status_device(ctx.runner, name) {
-            bdev_to_mapper.insert(device, name.clone());
+        let status = cryptsetup::status(ctx.runner, name);
+        if let Some(device) = &status.device {
+            bdev_to_mapper.insert(device.clone(), name.clone());
+        }
+        let backing_file = status.loop_backing.clone().or_else(|| {
+            status
+                .device
+                .as_deref()
+                .and_then(|device| loop_files.get(device).cloned())
+        });
+        if let Some(file) = backing_file {
+            if let Some(resolved) = ctx.fs.resolve_link(&file) {
+                bdev_to_mapper.insert(resolved, name.clone());
+            }
+            bdev_to_mapper.insert(file.clone(), name.clone());
+            loop_file_by_mapper.insert(name.clone(), file);
         }
     }
 
@@ -239,6 +292,26 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
         &mut crypttab_entries,
         &mut device_paths,
     );
+
+    // Open loop-backed mappers that are neither in crypttab nor found by the
+    // partition scan: list them by their backing file while they are open.
+    for name in &open_names {
+        let Some(file) = loop_file_by_mapper.get(name) else {
+            continue;
+        };
+        if crypttab_entries.contains_key(name) {
+            continue;
+        }
+        let file_key = canonical_or_self(ctx.fs, file);
+        let already_listed = device_paths
+            .values()
+            .any(|path| canonical_or_self(ctx.fs, path) == file_key);
+        if already_listed {
+            continue;
+        }
+        crypttab_entries.insert(name.clone(), "-".to_string());
+        device_paths.insert(name.clone(), file.clone());
+    }
 
     let mut devices = Vec::new();
     for (mapping, device) in crypttab_entries {
@@ -300,6 +373,11 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
         let mut mapper_name = open_names.contains(&mapping).then(|| mapping.clone());
         if mapper_name.is_none() && in_crypttab {
             let mut candidate_keys = vec![device.clone(), device_path.clone(), inspect.clone()];
+            let resolved_keys: Vec<String> = candidate_keys
+                .iter()
+                .filter_map(|key| ctx.fs.resolve_link(key))
+                .collect();
+            candidate_keys.extend(resolved_keys);
             candidate_keys.dedup();
             for key in candidate_keys {
                 if let Some(actual_mapper) = bdev_to_mapper.get(&key).cloned() {
@@ -310,6 +388,15 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
         }
         if mapper_name.is_some() {
             open = OpenState::Opened;
+        }
+        // Loop-backed containers are identified by their backing file, not
+        // by the transient `/dev/loopN` device cryptsetup reports.
+        if let Some(file) = mapper_name
+            .as_deref()
+            .and_then(|mapper| loop_file_by_mapper.get(mapper))
+        {
+            inspect = file.clone();
+            device_path = file.clone();
         }
 
         let entry_hint = entries
@@ -396,6 +483,8 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
                 .get(device)
                 .or_else(|| partition_sizes.get(&resolved))
                 .cloned()
+                .or_else(|| ctx.fs.file_size(device).map(human_size_string))
+                .or_else(|| ctx.fs.file_size(&resolved).map(human_size_string))
                 .or_else(|| lsblk::device_size(ctx.runner, ctx.fs, &resolved))
                 .or_else(|| lsblk::device_size(ctx.runner, ctx.fs, device))
         });

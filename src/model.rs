@@ -34,6 +34,33 @@ pub enum DeviceSource {
     Crypttab(String),
     /// Discovered on disk without a crypttab entry.
     Standalone,
+    /// Added manually for this session only; not persisted anywhere.
+    Session,
+}
+
+impl DeviceSource {
+    /// Ctab column label: `YES` (crypttab), `NO` (scanned/discovered),
+    /// `TMP` (session-only).
+    pub fn ctab_label(&self) -> &'static str {
+        match self {
+            DeviceSource::Crypttab(_) => "YES",
+            DeviceSource::Standalone => "NO",
+            DeviceSource::Session => "TMP",
+        }
+    }
+
+    /// Sort rank for the Ctab column (`NO` < `TMP` < `YES`).
+    pub fn ctab_rank(&self) -> u8 {
+        match self {
+            DeviceSource::Standalone => 0,
+            DeviceSource::Session => 1,
+            DeviceSource::Crypttab(_) => 2,
+        }
+    }
+
+    pub fn is_session(&self) -> bool {
+        matches!(self, DeviceSource::Session)
+    }
 }
 
 /// Lifecycle state of a volume.
@@ -439,6 +466,15 @@ impl Device {
         matches!(self.source, DeviceSource::Crypttab(_))
     }
 
+    pub fn is_session(&self) -> bool {
+        self.source.is_session()
+    }
+
+    /// Ctab column label for this row (`YES`/`NO`/`TMP`).
+    pub fn ctab_label(&self) -> &'static str {
+        self.source.ctab_label()
+    }
+
     pub fn header_label(&self) -> &'static str {
         self.header.label()
     }
@@ -728,6 +764,9 @@ pub struct OpenMode {
     pub key_size: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// Backing file when the mapper sits on a loop device (`loop:` line).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loop_backing: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub r#type: Option<String>,
     #[serde(default)]
@@ -804,6 +843,15 @@ mod tests {
             "data [backup]"
         );
         assert_eq!(device_with(None, None).label_text(), "-");
+    }
+
+    #[test]
+    fn session_source_serializes_as_kind_only() {
+        let value = serde_json::to_value(DeviceSource::Session).unwrap();
+        assert_eq!(value, serde_json::json!({"kind": "session"}));
+        assert_eq!(DeviceSource::Session.ctab_label(), "TMP");
+        assert_eq!(DeviceSource::Crypttab("x".into()).ctab_label(), "YES");
+        assert_eq!(DeviceSource::Standalone.ctab_label(), "NO");
     }
 
     #[test]

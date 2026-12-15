@@ -63,6 +63,27 @@ fn open_with_passphrase_uses_stdin_not_argv() {
 }
 
 #[test]
+fn manual_open_of_file_already_open_via_loop_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    runner.on("dmsetup", |_, _| CommandOutput::ok("existingmap\n"));
+    runner.on("cryptsetup", |args, _| {
+        match args.first().map(String::as_str) {
+            Some("status") => {
+                CommandOutput::ok("  device: /dev/loop0\n  loop: /tmp/container.img\n")
+            }
+            _ => CommandOutput::fail(1, "not a LUKS device"),
+        }
+    });
+    let fs = FakeFs::new().with_file_size("/tmp/container.img", 1024 * 1024 * 1024);
+    let ctx = context(&runner, &fs, &dir, "");
+    let err = plan_manual_open(&ctx, "/tmp/container.img", None, Some(b"pw"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already open as 'existingmap'"), "{err}");
+}
+
+#[test]
 fn plain_mode_open_translates_crypttab_options() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
