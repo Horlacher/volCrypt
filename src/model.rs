@@ -403,6 +403,16 @@ pub struct MountPoint {
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub df: Option<DfUsage>,
+    /// Runtime filesystem identity: "fs:<MAJ:MIN>".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity_key: Option<String>,
+    /// `findmnt` FSROOT (btrfs subvolume path, bind-mount origin).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fsroot: Option<String>,
+    /// Display names from the inspected root down to the mount source
+    /// (root → source order).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack: Vec<String>,
 }
 
 /// LUKS/LVM stacking context (display only).
