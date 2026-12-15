@@ -310,7 +310,7 @@ pub(crate) fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker
     frame.render_widget(block, area);
 
     let mut constraints = vec![Constraint::Length(1), Constraint::Min(3)];
-    if picker.mode == Browse::SaveFile {
+    if picker.mode == Browse::SaveFile || picker.creating_dir {
         constraints.push(Constraint::Length(1));
     }
     constraints.push(Constraint::Length(1)); // filter
@@ -341,7 +341,7 @@ pub(crate) fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker
     frame.render_stateful_widget(list, chunks[1], &mut state);
 
     let mut index = 2;
-    if picker.mode == Browse::SaveFile {
+    if picker.mode == Browse::SaveFile || picker.creating_dir {
         let mut chars: Vec<char> = picker.name.chars().collect();
         if picker.name_focus {
             chars.insert(picker.name_cursor.min(chars.len()), '█');
@@ -351,9 +351,14 @@ pub(crate) fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker
         } else {
             colored(app, Color::DarkGray)
         };
+        let label = if picker.creating_dir {
+            " dir: "
+        } else {
+            " file: "
+        };
         frame.render_widget(
             Paragraph::new(format!(
-                " file: {}",
+                "{label}{}",
                 sanitize_controls(&chars.into_iter().collect::<String>())
             ))
             .style(style),

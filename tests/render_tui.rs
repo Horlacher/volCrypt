@@ -1406,6 +1406,45 @@ fn path_picker_renders_entries_and_save_mode() {
 }
 
 #[test]
+fn path_picker_shows_the_typed_name_while_creating_a_directory() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut picker = Picker::open(
+        &dir.path().to_string_lossy(),
+        Browse::SelectDir,
+        None,
+        &RealFs,
+    );
+    picker.creating_dir = true;
+    picker.name_focus = true;
+    picker.name = "keys".into();
+    picker.name_cursor = picker.name.chars().count();
+    app.screen = Screen::Form(Form {
+        title: "Select directory".into(),
+        fields: Vec::new(),
+        focus: 0,
+        purpose: FormPurpose::HeaderBackup {
+            device: "/dev/sda1".into(),
+        },
+        error: None,
+        note: None,
+        cursor: 0,
+        picker: Some(picker),
+        warning_confirmed: false,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("dir: keys"), "{text}");
+    assert!(text.contains('█'), "name cursor missing:\n{text}");
+}
+
+#[test]
 fn browsable_field_shows_the_picker_hint() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
