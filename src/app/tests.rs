@@ -2966,3 +2966,447 @@ fn format_target_screen_esc_returns_to_volumes() {
     press(&mut app, KeyCode::Esc);
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
 }
+
+// ---------------------------------------------------------------------------
+// Format wizard
+// ---------------------------------------------------------------------------
+
+fn format_targets_lsblk(runner: &MockRunner, rows: &str) {
+    let rows = rows.to_string();
+    runner.on("lsblk", move |args, _| {
+        if args.iter().any(|arg| arg == "NAME,SIZE,TYPE,PKNAME") {
+            crate::backend::CommandOutput::ok(rows.clone())
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+}
+
+fn format_mount_source(runner: &MockRunner, source: &str, mount: &str) {
+    let source = source.to_string();
+    let mount = mount.to_string();
+    runner.on("findmnt", move |args, _| {
+        if args.iter().any(|arg| arg == &source) {
+            crate::backend::CommandOutput::ok(format!("{mount}\n"))
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+}
+
+fn format_disk_state() -> FormatState {
+    FormatState {
+        targets: vec![
+            crate::app::format::TargetRow {
+                target: crate::app::format::FormatTarget::Block {
+                    path: "/dev/sda".into(),
+                    kind: crate::app::format::BlockKind::Disk,
+                },
+                size: Some("32G".into()),
+                identity: Some("gpt".into()),
+                warnings: Vec::new(),
+                probed: false,
+                pkname: None,
+            },
+            crate::app::format::TargetRow {
+                target: crate::app::format::FormatTarget::Block {
+                    path: "/dev/sda1".into(),
+                    kind: crate::app::format::BlockKind::Partition,
+                },
+                size: Some("32G".into()),
+                identity: Some("ext4".into()),
+                warnings: Vec::new(),
+                probed: true,
+                pkname: Some("sda".into()),
+            },
+            crate::app::format::TargetRow::file_picker(),
+        ],
+        selected: 0,
+        version: LuksVersion::Luks2,
+        options: FormatOptions::defaults("/dev/sda", LuksVersion::Luks2),
+        recommendation: None,
+        benchmark: None,
+        error: None,
+        target: Some(crate::app::format::FormatTarget::Block {
+            path: "/dev/sda".into(),
+            kind: crate::app::format::BlockKind::Disk,
+        }),
+    }
+}
+
+fn fill_field(form: &mut Form, label: &str, value: &str) {
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == label)
+        .unwrap_or_else(|| panic!("missing field {label:?}"))
+        .value = value.to_string();
+}
+
+#[test]
+fn format_preselects_closed_volume_container() {
+    let runner = MockRunner::new();
+    format_targets_lsblk(&runner, "sda 32G disk\nsda1 32G part sda\n");
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.container = Some("/dev/sda1".into());
+    device.device_path = None;
+    device.open = crate::model::OpenState::Closed;
+    app.devices = vec![device];
+    app.selected = 0;
+    app.screen = Screen::Main;
+
+    press(&mut app, KeyCode::Char('f'));
+    let Screen::Format(state) = &app.screen else {
+        panic!("expected format, got {:?}", app.screen);
+    };
+    assert_eq!(
+        state.selected_row().unwrap().target.display_path(),
+        "/dev/sda1"
+    );
+}
+
+#[test]
+fn format_does_not_preselect_an_opened_mapper_and_shows_a_note() {
+    let runner = MockRunner::new();
+    format_targets_lsblk(&runner, "sda 32G disk\nsda1 32G part sda\n");
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.open = crate::model::OpenState::Opened;
+    device.mapper = Some("data".into());
+    app.devices = vec![device];
+    app.selected = 0;
+    app.screen = Screen::Main;
+
+    press(&mut app, KeyCode::Char('f'));
+    let Screen::Format(state) = &app.screen else {
+        panic!("expected format, got {:?}", app.screen);
+    };
+    assert_ne!(
+        state.selected_row().unwrap().target.display_path(),
+        "/dev/sda1"
+    );
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|note| note.contains("Opened mapper")),
+        "{:?}",
+        state.error
+    );
+}
+
+#[test]
+fn format_disk_probe_surfaces_a_mounted_child_guard() {
+    let runner = MockRunner::new();
+    format_mount_source(&runner, "/dev/sda1", "/boot");
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut state = format_disk_state();
+
+    app.probe_format_target(&mut state);
+    let warnings = &state.targets[0].warnings;
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("/dev/sda1: mounted at /boot")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn format_disk_confirm_summarizes_target_children_guards_and_plan() {
+    let runner = MockRunner::new();
+    format_mount_source(&runner, "/dev/sda1", "/boot");
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut state = format_disk_state();
+    app.probe_format_target(&mut state);
+    state.targets[0].identity = Some("gpt".into());
+    app.screen = Screen::Format(state);
+
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form, got {:?}", app.screen);
+    };
+    fill_field(form, "key file", "/tmp/format.key");
+    press(&mut app, KeyCode::Enter);
+
+    let Screen::Confirm { text, action, .. } = &app.screen else {
+        panic!("expected confirmation, got {:?}", app.screen);
+    };
+    for expected in [
+        "Target: /dev/sda (disk)",
+        "Size: 32G",
+        "Identity: gpt",
+        "contains /dev/sda1",
+        "⚠ /dev/sda1: mounted at /boot",
+        "This DESTROYS every header and key slot on the target.",
+        "cryptsetup luksFormat",
+        "Type 'sda' to confirm (override guards).",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+    }
+    let ConfirmAction::Format {
+        expected_token,
+        guard_reasons,
+        ..
+    } = action
+    else {
+        panic!("expected format action");
+    };
+    assert_eq!(expected_token, "sda");
+    assert!(!guard_reasons.is_empty());
+}
+
+#[test]
+fn format_guarded_target_rejects_format_token_and_accepts_target_name() {
+    let runner = MockRunner::new();
+    format_targets_lsblk(&runner, "sda 32G disk\nsda1 32G part sda\n");
+    format_mount_source(&runner, "/dev/sda1", "/boot");
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut state = format_disk_state();
+    app.probe_format_target(&mut state);
+    app.screen = Screen::Format(state);
+
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form");
+    };
+    fill_field(form, "key file", "/tmp/format.key");
+    press(&mut app, KeyCode::Enter);
+    let Screen::Confirm { action, .. } = &app.screen else {
+        panic!("expected confirmation, got {:?}", app.screen);
+    };
+    let action = action.clone();
+    if let Screen::Confirm { typed, .. } = &mut app.screen {
+        *typed = "FORMAT".into();
+    }
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(app.screen, Screen::Message { .. }),
+        "{:?}",
+        app.screen
+    );
+    assert!(
+        runner
+            .calls_for("cryptsetup")
+            .iter()
+            .all(|call| !call.args.iter().any(|arg| arg == "luksFormat")),
+        "cryptsetup ran without the guard override"
+    );
+
+    let result = app.run_confirmed(action, "sda").unwrap();
+    assert!(matches!(result, Screen::Form(_)), "{result:?}");
+    assert!(runner
+        .calls_for("cryptsetup")
+        .iter()
+        .any(|call| call.args.iter().any(|arg| arg == "luksFormat")));
+}
+
+#[test]
+fn format_guard_change_between_summary_and_execution_aborts() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let mounted = Arc::new(AtomicBool::new(true));
+    let flag = mounted.clone();
+    let runner = MockRunner::new();
+    runner.on("findmnt", move |args, _| {
+        if flag.load(Ordering::SeqCst) && args.iter().any(|arg| arg == "/dev/sda1") {
+            crate::backend::CommandOutput::ok("/boot\n")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut state = format_disk_state();
+    app.probe_format_target(&mut state);
+    app.screen = Screen::Format(state);
+
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form");
+    };
+    fill_field(form, "key file", "/tmp/format.key");
+    press(&mut app, KeyCode::Enter);
+    let Screen::Confirm { action, .. } = &app.screen else {
+        panic!("expected confirmation");
+    };
+    let action = action.clone();
+
+    mounted.store(false, Ordering::SeqCst);
+    let result = app.run_confirmed(action, "sda").unwrap();
+    assert!(
+        matches!(&result, Screen::Message { title, .. } if title.contains("format blocked")),
+        "{result:?}"
+    );
+    assert!(
+        runner
+            .calls_for("cryptsetup")
+            .iter()
+            .all(|call| !call.args.iter().any(|arg| arg == "luksFormat")),
+        "cryptsetup ran after guards changed"
+    );
+}
+
+#[test]
+fn format_existing_file_target_runs_and_never_changes_the_file_size() {
+    let runner = MockRunner::new();
+    format_targets_lsblk(&runner, "sda 32G disk\nsda1 32G part sda\n");
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    let file = dir.path().join("container.img");
+    std::fs::write(&file, vec![7u8; 4096]).unwrap();
+    let keyfile = dir.path().join("format.key");
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('f'));
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected file picker, got {:?}", app.screen);
+    };
+    form.fields[0].value = file.to_string_lossy().into_owned();
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form, got {:?}", app.screen);
+    };
+    fill_field(form, "key file", &keyfile.to_string_lossy());
+    press(&mut app, KeyCode::Enter);
+    for ch in "FORMAT".chars() {
+        press(&mut app, KeyCode::Char(ch));
+    }
+    press(&mut app, KeyCode::Enter);
+
+    assert!(matches!(app.screen, Screen::Form(_)), "{:?}", app.screen);
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), 4096);
+    let call = runner
+        .calls_for("cryptsetup")
+        .into_iter()
+        .find(|call| call.args.iter().any(|arg| arg == "luksFormat"))
+        .expect("luksFormat was not run");
+    assert!(
+        call.args
+            .iter()
+            .any(|arg| arg == &file.to_string_lossy().to_string()),
+        "{:?}",
+        call.args
+    );
+}
+
+#[test]
+fn format_picker_rejects_a_directory() {
+    let runner = MockRunner::new();
+    format_targets_lsblk(&runner, "sda 32G disk\nsda1 32G part sda\n");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('f'));
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected file picker");
+    };
+    form.fields[0].value = dir.path().to_string_lossy().into_owned();
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected picker error form, got {:?}", app.screen);
+    };
+    assert!(
+        form.error
+            .as_deref()
+            .is_some_and(|e| e.contains("not a regular file")),
+        "{:?}",
+        form.error
+    );
+}
+
+#[test]
+fn format_file_attached_to_a_loop_device_is_guarded_in_probe_and_confirm() {
+    let runner = MockRunner::new();
+    runner.on("losetup", |args, _| {
+        if args.first().map(String::as_str) == Some("-j") {
+            crate::backend::CommandOutput::ok("/dev/loop0: []: (/tmp/container.img)\n")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    let file = dir.path().join("container.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let mut app = App::new(&ctx);
+    let mut state = FormatState {
+        targets: vec![
+            crate::app::format::TargetRow {
+                target: crate::app::format::FormatTarget::File {
+                    path: file.clone(),
+                    exists: true,
+                    size_bytes: Some(4096),
+                },
+                size: Some("4.0K".into()),
+                identity: None,
+                warnings: Vec::new(),
+                probed: false,
+                pkname: None,
+            },
+            crate::app::format::TargetRow::file_picker(),
+        ],
+        selected: 0,
+        version: LuksVersion::Luks2,
+        options: FormatOptions::defaults(file.to_string_lossy(), LuksVersion::Luks2),
+        recommendation: None,
+        benchmark: None,
+        error: None,
+        target: Some(crate::app::format::FormatTarget::File {
+            path: file.clone(),
+            exists: true,
+            size_bytes: Some(4096),
+        }),
+    };
+
+    app.probe_format_target(&mut state);
+    assert!(
+        state.targets[0]
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("attached to loop device /dev/loop0")),
+        "{:?}",
+        state.targets[0].warnings
+    );
+
+    app.screen = Screen::Format(state);
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form");
+    };
+    fill_field(form, "key file", "/tmp/format.key");
+    press(&mut app, KeyCode::Enter);
+    let Screen::Confirm { text, action, .. } = &app.screen else {
+        panic!("expected confirmation, got {:?}", app.screen);
+    };
+    assert!(
+        text.contains("attached to loop device /dev/loop0"),
+        "{text}"
+    );
+    let ConfirmAction::Format { expected_token, .. } = action else {
+        panic!("expected format action");
+    };
+    assert_eq!(expected_token, "container.img");
+}
+
