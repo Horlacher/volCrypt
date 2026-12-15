@@ -73,18 +73,37 @@ pub fn plan_close(
     let mapping = resolve_open_mapping(ctx, target, &open)?;
     let mounts = {
         let inv = findmnt_df::MountInventory::scan(ctx.runner, ctx.fs);
-        if let Some(devno) = findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping) {
-            inv.under(ctx.runner, &[devno], findmnt_df::DfRequest::None)
-                .into_iter()
-                .map(|m| m.target)
-                .collect::<Vec<_>>()
-        } else {
-            // Graph could not resolve the mapper (lsblk unavailable/missing node).
-            // Fall back to a direct source lookup so mounts still block close.
+        let direct = || {
             let mut mounts =
                 findmnt_df::mount_targets_for_source(ctx.runner, &format!("/dev/mapper/{mapping}"));
             mounts.sort();
             mounts.dedup();
+            mounts
+        };
+        if let Some(devno) = findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping) {
+            if inv.mount_scan_ok {
+                inv.under(ctx.runner, &[devno], findmnt_df::DfRequest::None)
+                    .into_iter()
+                    .map(|m| m.target)
+                    .collect::<Vec<_>>()
+            } else {
+                let mounts = direct();
+                if mounts.is_empty() {
+                    bail!(
+                        "'{mapping}' mount state cannot be determined (findmnt failed); refusing to close"
+                    );
+                }
+                mounts
+            }
+        } else {
+            // Graph could not resolve the mapper (lsblk unavailable/missing node).
+            // Fall back to a direct source lookup so mounts still block close.
+            let mounts = direct();
+            if !inv.mount_scan_ok && mounts.is_empty() {
+                bail!(
+                    "'{mapping}' mount state cannot be determined (findmnt unavailable); refusing to close"
+                );
+            }
             mounts
         }
     };
@@ -171,7 +190,7 @@ mod tests {
         });
         // Global scan fails (empty inventory); direct source lookup finds a mount.
         runner.on("findmnt", |args, _| {
-            if args.iter().any(|a| a == "--source") {
+            if args.iter().any(|a| a == "/dev/mapper/cryptroot") {
                 CommandOutput::ok("/mnt/data\n")
             } else {
                 CommandOutput::fail(1, "no findmnt")

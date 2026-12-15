@@ -190,7 +190,9 @@ impl Fixture {
                     let source = format!("/dev/mapper/{name}");
                     if let Some(targets) = mounts.get(&source) {
                         for t in targets {
-                            out.push_str(&format!("{t} {source} ext4 rw / - - {devno}\n"));
+                            out.push_str(&format!(
+                                "TARGET=\"{t}\" SOURCE=\"{source}\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"\" LABEL=\"\" MAJ:MIN=\"{devno}\"\n"
+                            ));
                         }
                     }
                 }
@@ -199,7 +201,7 @@ impl Fixture {
             let source = if let Some(pos) = args.iter().position(|a| a == "--") {
                 args.get(pos + 1).map(String::as_str).unwrap_or("")
             } else {
-                args.get(3).map(String::as_str).unwrap_or("")
+                args.last().map(String::as_str).unwrap_or("")
             };
             match mounts.get(source) {
                 Some(targets) => CommandOutput::ok(format!("{}\n", targets.join("\n"))),

@@ -232,7 +232,9 @@ fn close_refuses_active_mounts_unless_forced_or_lazy() {
         }
     });
     runner.on("findmnt", |_, _| {
-        CommandOutput::ok("/mnt/data /dev/mapper/data ext4 rw / u l 253:0\n")
+        CommandOutput::ok(
+            "TARGET=\"/mnt/data\" SOURCE=\"/dev/mapper/data\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u\" LABEL=\"l\" MAJ:MIN=\"253:0\"\n",
+        )
     });
     let mut fs = FakeFs::new();
     fs.dirs.insert("/dev/mapper".into(), vec!["data".into()]);
