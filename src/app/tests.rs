@@ -3925,3 +3925,126 @@ fn format_post_failed_open_keeps_a_retry_form() {
     assert!(form.error.is_some());
 }
 
+#[test]
+fn format_secret_debug_output_is_redacted_and_sanitized() {
+    let secret = crate::app::form::SecretBytes::new(b"hunter2".to_vec());
+    assert_eq!(format!("{secret:?}"), "<redacted>");
+
+    let state = format_disk_state();
+    let purpose = FormPurpose::FormatAdvanced {
+        state: Box::new(state),
+        passphrase: Some(secret.clone()),
+    };
+    assert!(!format!("{purpose:?}").contains("hunter2"));
+
+    let action = ConfirmAction::Format {
+        options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
+        passphrase: Some(secret),
+        target: crate::app::format::FormatTarget::Block {
+            path: "/dev/sda1".into(),
+            kind: crate::app::format::BlockKind::Partition,
+        },
+        expected_token: "FORMAT".into(),
+        guard_reasons: Vec::new(),
+    };
+    assert!(!format!("{action:?}").contains("hunter2"));
+
+    let form = Form::new("advanced", purpose, Vec::new());
+    assert!(!format!("{form:?}").contains("hunter2"));
+    let confirm = Screen::Confirm {
+        title: "Format device".into(),
+        text: "text".into(),
+        typed: String::new(),
+        action,
+    };
+    assert!(!format!("{confirm:?}").contains("hunter2"));
+
+    let mut screen = Screen::Form(form);
+    screen.sanitize_for_back_stack();
+    let Screen::Form(form) = &screen else {
+        panic!("expected form");
+    };
+    let FormPurpose::FormatAdvanced { passphrase, .. } = &form.purpose else {
+        panic!("expected advanced purpose");
+    };
+    assert!(passphrase.is_none());
+}
+
+#[test]
+fn format_create_keyfile_failure_shows_an_error_and_runs_no_command() {
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    // A regular file where the keyfile's parent directory would be.
+    let blocked = dir.path().join("blocked");
+    std::fs::write(&blocked, b"").unwrap();
+    let keyfile = blocked.join("new.key");
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_CREATE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "new keyfile", &keyfile.to_string_lossy());
+    let Screen::Confirm { action, .. } = app
+        .submit_format_options(form, Box::new(state))
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected confirmation");
+    };
+    let result = app.run_confirmed(action, "FORMAT").unwrap();
+    assert!(
+        matches!(&result, Screen::Message { title, .. } if title.contains("format failed")),
+        "{result:?}"
+    );
+    assert!(
+        runner
+            .calls_for("cryptsetup")
+            .iter()
+            .all(|call| !call.args.iter().any(|arg| arg == "luksFormat")),
+        "cryptsetup ran despite the keyfile failure"
+    );
+    assert!(!keyfile.exists());
+}
+
+#[test]
+fn format_create_keyfile_exists_only_after_confirmation() {
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let keyfile = dir.path().join("new.key");
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_CREATE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "new keyfile", &keyfile.to_string_lossy());
+    let Screen::Confirm { action, .. } = app
+        .submit_format_options(form, Box::new(state))
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected confirmation");
+    };
+    assert!(!keyfile.exists(), "keyfile was created before confirmation");
+    let _ = app.run_confirmed(action, "FORMAT").unwrap();
+    assert!(keyfile.exists(), "keyfile was not created on confirmation");
+}
