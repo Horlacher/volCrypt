@@ -6,6 +6,28 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- The key directory used for generated and browsed key files is configurable
+  in the TUI settings and persisted with the other settings.
+
+### Changed
+
+- The settings screen promotes only the essential keys: `w`/`c`/`d`/`p` were
+  removed (select a row and change it instead), the hint now fits the modal,
+  and the picker is listed in the settings help.
+
+### Fixed
+
+- The path picker starts key-file and key-directory fields at the nearest
+  existing ancestor while still confirming paths below a not-yet-created
+  directory, and shows the typed name while creating a directory.
+- Unsafe key directories (non-private, untrusted, symlinked or not a
+  directory) are reported the same way whether typed or picked, and editing
+  after a warning warns again.
+- The format wizard proposes a generated keyfile path, and every key-file
+  field opens the picker in the configured key directory.
+
 ## [0.4.2] - 2026-12-14
 
 ### Fixed
