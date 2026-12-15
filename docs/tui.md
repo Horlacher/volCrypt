@@ -122,8 +122,10 @@ Confirm: shows target, size, identity, any guard reasons, child
 partitions for disks, the destructive warning and the exact `cryptsetup`
 plan. Type `FORMAT` to confirm. If guard reasons are present, type the
 target short name (e.g. `sda1` or the file name) to explicitly override
-the guards. The CLI `format` enforces the same disk-child guards and
-needs `--force` to override them. Going back (`Esc`) from the confirm
+the guards. Creating a new container file instead just asks for a simple
+Enter confirmation — nothing is overwritten, so there is no destructive
+warning and no typed token. The CLI `format` enforces the same disk-child
+guards and needs `--force` to override them. Going back (`Esc`) from the confirm
 screen discards the typed passphrase for hygiene, so you must retype it
 on the options form. An existing key file path is checked when the
 options form is submitted, before any confirmation.

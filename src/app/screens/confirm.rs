@@ -327,12 +327,14 @@ impl<'a> App<'a> {
         passphrase: Option<crate::app::form::SecretBytes>,
         target: crate::app::format::FormatTarget,
         create_file_size: Option<u64>,
-        expected_token: String,
+        expected_token: Option<String>,
         guard_reasons_at_confirm: Vec<String>,
         typed: &str,
     ) -> Result<Screen> {
-        if typed.trim() != expected_token {
-            return Ok(self.message("not formatted", "confirmation text did not match"));
+        if let Some(expected_token) = &expected_token {
+            if typed.trim() != expected_token {
+                return Ok(self.message("not formatted", "confirmation text did not match"));
+            }
         }
 
         // Re-check guard reasons at execution time.
@@ -358,7 +360,7 @@ impl<'a> App<'a> {
             return Ok(self.message("format blocked", msg));
         }
 
-        // Pending creations are created only now, after the token check
+        // Pending creations are created only now, after confirmation
         // and the guard re-check. `create_container_file` uses
         // `create_new`, so a path that appeared since confirmation fails
         // instead of being truncated.

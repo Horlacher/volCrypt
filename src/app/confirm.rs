@@ -40,9 +40,11 @@ pub enum ConfirmAction {
         /// Size in bytes when a new container file must be created after
         /// confirmation (`File { exists: false }` targets only).
         create_file_size: Option<u64>,
-        /// Confirmation token the user must type. `FORMAT` when unguarded,
-        /// or the target short name when guard reasons are present.
-        expected_token: String,
+        /// Confirmation token the user must type: `Some("FORMAT")` when
+        /// unguarded, the target short name when guard reasons are present,
+        /// or `None` when creating a new container file (nothing is
+        /// overwritten, so a simple Enter confirmation is enough).
+        expected_token: Option<String>,
         /// Guard reasons shown at confirmation time; rechecked before execution.
         guard_reasons: Vec<String>,
     },
@@ -56,9 +58,10 @@ impl ConfirmAction {
     /// Whether confirming this action can destroy data or lock the user out.
     pub fn is_destructive(&self) -> bool {
         match self {
-            ConfirmAction::Wipe { .. }
-            | ConfirmAction::RestoreHeader { .. }
-            | ConfirmAction::Format { .. } => true,
+            ConfirmAction::Wipe { .. } | ConfirmAction::RestoreHeader { .. } => true,
+            // Formatting an existing target destroys it; creating a new
+            // container file (no token) overwrites nothing.
+            ConfirmAction::Format { expected_token, .. } => expected_token.is_some(),
             // Removing a key slot can lock the user out when it is the wrong one.
             ConfirmAction::RunPlan { token, .. } => token.as_deref() == Some("remove"),
             _ => false,

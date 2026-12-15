@@ -1387,24 +1387,34 @@ impl<'a> App<'a> {
         for reason in &guard_reasons {
             text.push_str(&format!("⚠ {reason}\n"));
         }
-        text.push_str("This DESTROYS every header and key slot on the target.\n");
-        text.push_str(&format!("{}\n", plan.shell_line()));
-        let expected_token = if guard_reasons.is_empty() {
-            "FORMAT".to_string()
+        // Creating a new container file overwrites nothing, so it needs
+        // no destructive warning and no typed token: Enter confirms.
+        let creating_new_file = create_file_size.is_some();
+        let expected_token = if creating_new_file {
+            None
+        } else if guard_reasons.is_empty() {
+            Some("FORMAT".to_string())
         } else {
-            crate::app::format::guard_confirmation_token(&target)
+            Some(crate::app::format::guard_confirmation_token(&target))
         };
-        if guard_reasons.is_empty() {
-            text.push_str("Type 'FORMAT' to confirm.");
-        } else {
-            text.push_str(&format!(
-                "Type '{}' to confirm (override guards).",
-                expected_token
-            ));
+        if !creating_new_file {
+            text.push_str("This DESTROYS every header and key slot on the target.\n");
+        }
+        text.push_str(&format!("{}\n", plan.shell_line()));
+        if let Some(token) = &expected_token {
+            if guard_reasons.is_empty() {
+                text.push_str("Type 'FORMAT' to confirm.");
+            } else {
+                text.push_str(&format!("Type '{token}' to confirm (override guards)."));
+            }
         }
 
         Ok(Some(Screen::Confirm {
-            title: "Format device".into(),
+            title: if creating_new_file {
+                "Create new container".into()
+            } else {
+                "Format device".into()
+            },
             text,
             typed: String::new(),
             action: ConfirmAction::Format {
