@@ -132,6 +132,52 @@ pub fn list_format_targets(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Vec<
         .collect()
 }
 
+/// Whether the partition at `child_path` belongs to the disk named
+/// `disk_name`. A present PKNAME is authoritative: only an exact match
+/// counts, so a raw name-prefix test can never claim another disk's
+/// partition (`nvme0n1` must not claim `nvme0n11p1`, `sda` must not claim
+/// `sdaa1`). The name fallback applies only when PKNAME is absent and
+/// requires a partition suffix (`<disk><digits>` or `<disk>p<digits>`).
+pub fn is_disk_child(disk_name: &str, child_path: &str, pkname: Option<&str>) -> bool {
+    if let Some(pk) = pkname.filter(|pk| !pk.is_empty()) {
+        return pk == disk_name;
+    }
+    let child_name = child_path.rsplit('/').next().unwrap_or(child_path);
+    let Some(suffix) = child_name.strip_prefix(disk_name) else {
+        return false;
+    };
+    if suffix.is_empty() {
+        return false;
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(suffix) || suffix.strip_prefix('p').is_some_and(digits)
+}
+
+/// Child partition paths of `disk_path` among `blocks`, sorted and deduplicated.
+pub fn disk_child_paths(disk_path: &str, blocks: &[BlockTarget]) -> Vec<String> {
+    let disk_name = disk_path.rsplit('/').next().unwrap_or(disk_path);
+    let mut children: Vec<String> = blocks
+        .iter()
+        .filter(|block| {
+            matches!(block.kind, BlockTargetKind::Partition)
+                && is_disk_child(disk_name, &block.path, block.pkname.as_deref())
+        })
+        .map(|block| block.path.clone())
+        .collect();
+    children.sort();
+    children.dedup();
+    children
+}
+
+/// `TYPE` of one device (`disk`, `part`, ...), when lsblk can report it.
+pub fn device_block_kind(runner: &dyn CommandRunner, device: &str) -> Option<BlockTargetKind> {
+    match blk_field(runner, device, "TYPE")?.as_str() {
+        "disk" => Some(BlockTargetKind::Disk),
+        "part" => Some(BlockTargetKind::Partition),
+        _ => None,
+    }
+}
+
 /// Best-effort single-device `SIZE` lookup for blocks outside the partition scan.
 pub fn device_size(runner: &dyn CommandRunner, fs: &dyn FsProbe, device: &str) -> Option<String> {
     if !fs.is_block_device(device) {
@@ -349,6 +395,25 @@ mod tests {
         assert_eq!(info.partname.as_deref(), Some("root"));
         assert_eq!(info.serial.as_deref(), Some("S123"));
         assert_eq!(info.wwn.as_deref(), Some("0x5000"));
+    }
+
+    #[test]
+    fn child_derivation_is_pkname_authoritative() {
+        // PKNAME present: exact match only, no cross-disk prefix claims.
+        assert!(!is_disk_child(
+            "nvme0n1",
+            "/dev/nvme0n11p1",
+            Some("nvme0n11")
+        ));
+        assert!(is_disk_child("nvme0n1", "/dev/nvme0n1p1", Some("nvme0n1")));
+        assert!(!is_disk_child("sda", "/dev/sdaa1", Some("sdaa")));
+        assert!(is_disk_child("sda", "/dev/sda1", Some("sda")));
+        // PKNAME absent: partition-suffix fallback still matches real children.
+        assert!(is_disk_child("sda", "/dev/sda1", None));
+        assert!(is_disk_child("nvme0n1", "/dev/nvme0n1p2", None));
+        assert!(!is_disk_child("nvme0n1", "/dev/nvme0n11p1", None));
+        assert!(!is_disk_child("sda", "/dev/sdaa1", None));
+        assert!(!is_disk_child("sda", "/dev/sda", None));
     }
 
     #[test]
