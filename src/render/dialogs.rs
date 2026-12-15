@@ -788,6 +788,7 @@ fn help_sections(
                     ("b", "backup header"),
                     ("L / F2", "edit label"),
                     ("f", "format volume (wizard)"),
+                    ("a", "add file container"),
                 ],
             ),
         ],

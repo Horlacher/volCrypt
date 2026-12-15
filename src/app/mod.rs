@@ -670,7 +670,38 @@ impl<'a> App<'a> {
             gather::gather_devices(&ctx)
         });
         match result {
-            Ok(devices) => {
+            Ok(mut devices) => {
+                // Session-only rows are not gathered; keep them for the
+                // rest of this run unless the gather now lists the file.
+                let session_rows: Vec<Device> = self
+                    .devices
+                    .iter()
+                    .filter(|device| device.is_session())
+                    .cloned()
+                    .collect();
+                let canon = |candidate: &str| {
+                    self.ctx
+                        .fs
+                        .resolve_link(candidate)
+                        .unwrap_or_else(|| candidate.to_string())
+                };
+                for row in session_rows {
+                    let key = row
+                        .container
+                        .as_deref()
+                        .or(row.device_path.as_deref())
+                        .map(canon);
+                    let already_listed = key.is_some()
+                        && devices.iter().any(|device| {
+                            [device.container.as_deref(), device.device_path.as_deref()]
+                                .into_iter()
+                                .flatten()
+                                .any(|candidate| Some(canon(candidate)) == key)
+                        });
+                    if !already_listed {
+                        devices.push(row);
+                    }
+                }
                 self.devices = devices;
                 self.clamp_selection();
             }
@@ -762,6 +793,16 @@ impl<'a> App<'a> {
             }
         });
         indices
+    }
+
+    pub(in crate::app) fn select_device_index(&mut self, index: usize) {
+        if let Some(position) = self
+            .visible_indices()
+            .iter()
+            .position(|visible| *visible == index)
+        {
+            self.selected = position;
+        }
     }
 
     pub fn selected_device(&self) -> Option<&Device> {

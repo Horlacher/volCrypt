@@ -669,6 +669,16 @@ impl<'a> App<'a> {
                     }
                 }
             }
+            KeyCode::Char('a') => {
+                return Ok(Some(Screen::Form(
+                    Form::new(
+                        "Add file container",
+                        FormPurpose::AddFilePick,
+                        vec![FormField::text("file path", "").with_browse(Browse::OpenFile)],
+                    )
+                    .with_note("Select an existing file container to add to the list."),
+                )));
+            }
             KeyCode::Char('f') => return self.format_screen(),
             KeyCode::Char(',') => {
                 return Ok(Some(Screen::Settings {

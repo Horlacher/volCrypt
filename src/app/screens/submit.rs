@@ -21,6 +21,11 @@ impl<'a> App<'a> {
             FormPurpose::FormatPost { options, target } => {
                 self.submit_format_post(form, options, target)
             }
+            FormPurpose::AddFilePick => self.submit_add_file_pick(form),
+            FormPurpose::AddFileChoice { path, header } => {
+                self.submit_add_file_choice(form, path, header)
+            }
+            FormPurpose::AddFileCrypttab => self.submit_add_file_crypttab(form),
         }
     }
 
@@ -772,6 +777,316 @@ impl<'a> App<'a> {
         Ok(Some(Screen::Replace(Box::new(Screen::Format(*state)))))
     }
 
+    pub(in crate::app) fn submit_add_file_pick(&mut self, form: Form) -> Result<Option<Screen>> {
+        let path = form.value_by_label("file path").trim().to_string();
+        if path.is_empty() {
+            return Ok(Some(form_error(form, "file path is required")));
+        }
+        let p = PathBuf::from(&path);
+        match std::fs::metadata(&p) {
+            Ok(meta) => {
+                if !meta.is_file() {
+                    return Ok(Some(form_error(
+                        form,
+                        format!("{} is not a regular file", p.display()),
+                    )));
+                }
+            }
+            Err(err) => {
+                if self.ctx.fs.is_regular_file(&path) {
+                    // Known to the filesystem probe (test doubles).
+                } else if err.kind() == std::io::ErrorKind::NotFound {
+                    return Ok(Some(form_error(form, format!("{path} does not exist"))));
+                } else {
+                    return Ok(Some(form_error(
+                        form,
+                        format!("cannot read {}: {err}", p.display()),
+                    )));
+                }
+            }
+        }
+        let canon = |candidate: &str| {
+            self.ctx
+                .fs
+                .resolve_link(candidate)
+                .unwrap_or_else(|| candidate.to_string())
+        };
+        let wanted = canon(&path);
+        if let Some(existing) = self.devices.iter().find(|device| {
+            [
+                device.container.as_deref(),
+                device.device_path.as_deref(),
+                Some(device.key.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|candidate| canon(candidate) == wanted)
+        }) {
+            let label = existing.display_name();
+            let label = if label == "-" {
+                existing.key.as_str()
+            } else {
+                label
+            };
+            return Ok(Some(self.message(
+                "already listed",
+                format!("{path} is already listed as {label}"),
+            )));
+        }
+        let header = probe_added_file(self.ctx.runner, self.ctx.fs, &path);
+        let recognized = !matches!(
+            header,
+            crate::model::HeaderProbe::Invalid | crate::model::HeaderProbe::Na
+        );
+        let (choices, note) = if recognized {
+            (
+                vec![
+                    "session only".to_string(),
+                    "add to crypttab".to_string(),
+                    "cancel".to_string(),
+                ],
+                format!(
+                    "{path}: {} header recognized. Add it to the list?",
+                    header.label()
+                ),
+            )
+        } else {
+            (
+                vec![
+                    "format file".to_string(),
+                    "session only".to_string(),
+                    "cancel".to_string(),
+                ],
+                format!(
+                    "{path}: no recognizable header found. Format it as a new LUKS container, or add it anyway."
+                ),
+            )
+        };
+        let mut form = Form::new(
+            "Add file container",
+            FormPurpose::AddFileChoice { path: p, header },
+            vec![FormField::choice("action", choices, 0)],
+        );
+        form.note = Some(note);
+        Ok(Some(Screen::Form(form)))
+    }
+
+    pub(in crate::app) fn submit_add_file_choice(
+        &mut self,
+        form: Form,
+        path: PathBuf,
+        header: crate::model::HeaderProbe,
+    ) -> Result<Option<Screen>> {
+        let action = form.value_by_label("action").trim().to_string();
+        match action.as_str() {
+            "cancel" => Ok(Some(Screen::Back)),
+            "session only" => {
+                let device = self.session_device_for_file(&path, header);
+                self.devices.push(device);
+                let index = self.devices.len() - 1;
+                self.select_device_index(index);
+                self.back_stack.clear();
+                self.set_status(
+                    StatusKind::Success,
+                    format!("added {} (temporary, not in crypttab)", path.display()),
+                    None,
+                );
+                Ok(Some(Screen::Main))
+            }
+            "format file" => {
+                let Some(Screen::Format(mut state)) = self.format_screen()? else {
+                    return Ok(Some(
+                        self.message("format", "could not open the format wizard"),
+                    ));
+                };
+                let path_str = path.display().to_string();
+                let size_bytes = self
+                    .ctx
+                    .fs
+                    .file_size(&path_str)
+                    .or_else(|| std::fs::metadata(&path).ok().map(|meta| meta.len()));
+                let row = crate::app::format::TargetRow {
+                    target: crate::app::format::FormatTarget::File {
+                        path: path.clone(),
+                        exists: true,
+                        size_bytes,
+                    },
+                    size: size_bytes.map(actions::format_container_size),
+                    identity: None,
+                    warnings: Vec::new(),
+                    probed: false,
+                    pkname: None,
+                };
+                let insert_at = state.targets.len().saturating_sub(1);
+                state.targets.insert(insert_at, row);
+                state.selected = insert_at;
+                self.sync_format_target(&mut state);
+                self.probe_format_target(&mut state);
+                Ok(Some(Screen::Format(state)))
+            }
+            "add to crypttab" => Ok(Some(self.add_file_crypttab_form(&path, &header))),
+            _ => Ok(Some(form_error(form, format!("unknown action '{action}'")))),
+        }
+    }
+
+    pub(in crate::app) fn submit_add_file_crypttab(
+        &mut self,
+        form: Form,
+    ) -> Result<Option<Screen>> {
+        let name = form.value_by_label("name").trim().to_string();
+        let device = form.value_by_label("device").trim().to_string();
+        let keyfile_raw = form.value_by_label("key file").trim().to_string();
+        let options_raw = form.value_by_label("options").trim().to_string();
+        if let Err(msg) = validate_crypttab_field("name", &name, false) {
+            return Ok(Some(form_error(form, msg)));
+        }
+        if let Err(msg) = validate_crypttab_field("device", &device, false) {
+            return Ok(Some(form_error(form, msg)));
+        }
+        if let Err(msg) = validate_crypttab_field("key file", &keyfile_raw, false) {
+            return Ok(Some(form_error(form, msg)));
+        }
+        let options = match parse_options_strict(&options_raw) {
+            Ok(options) => options,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
+        let mut doc = match self.crypttab_doc_for_edit() {
+            Ok(doc) => doc,
+            Err(err) => {
+                return Ok(Some(form_error(
+                    form,
+                    format!("cannot read {}: {err}", self.ctx.crypttab_path.display()),
+                )));
+            }
+        };
+        if doc.find(&name).is_some() {
+            return Ok(Some(form_error(
+                form,
+                format!("crypttab entry '{name}' already exists; choose a different name"),
+            )));
+        }
+        let entry_name = name.clone();
+        doc.upsert(crate::model::CrypttabEntry {
+            name,
+            device,
+            keyfile: keyfile_raw,
+            options,
+        });
+        if let Err(err) = doc.save_with_backup(&self.ctx.crypttab_path) {
+            return Ok(Some(form_error(
+                form,
+                format!("cannot write {}: {err}", self.ctx.crypttab_path.display()),
+            )));
+        }
+        self.crypttab_tab = None;
+        self.back_stack.clear();
+        self.refresh();
+        if let Some(position) = self
+            .devices
+            .iter()
+            .position(|device| device.name == entry_name || device.key == entry_name)
+        {
+            self.select_device_index(position);
+        }
+        self.set_status(
+            StatusKind::Success,
+            format!("added '{entry_name}' to crypttab"),
+            None,
+        );
+        Ok(Some(Screen::Main))
+    }
+
+    fn session_device_for_file(
+        &self,
+        path: &std::path::Path,
+        header: crate::model::HeaderProbe,
+    ) -> crate::model::Device {
+        use crate::model::{DeviceSource, LsblkInfo, LvmInfo, MountPoint, OpenState};
+        let path_str = path.display().to_string();
+        let runner = self.ctx.runner;
+        let fs = self.ctx.fs;
+        let size_bytes = fs
+            .file_size(&path_str)
+            .or_else(|| std::fs::metadata(path).ok().map(|meta| meta.len()));
+        let canon = |candidate: &str| {
+            fs.resolve_link(candidate)
+                .unwrap_or_else(|| candidate.to_string())
+        };
+        let wanted = canon(&path_str);
+        let loop_files = crate::backend::lsblk::loop_backing_files(runner);
+        let mut mapper = None;
+        for name in crate::backend::dmsetup::open_mappings(runner) {
+            let status = crate::backend::cryptsetup::status(runner, &name);
+            let file = status.loop_backing.clone().or_else(|| {
+                status
+                    .device
+                    .as_deref()
+                    .and_then(|device| loop_files.get(device).cloned())
+            });
+            if let Some(file) = file {
+                if canon(&file) == wanted {
+                    mapper = Some(name);
+                    break;
+                }
+            }
+        }
+        let open = if mapper.is_some() {
+            OpenState::Opened
+        } else {
+            OpenState::Closed
+        };
+        let uid = match &header {
+            crate::model::HeaderProbe::Valid(header) => Some(header.uuid.clone()),
+            crate::model::HeaderProbe::Bitlk(header) => header.guid.clone(),
+            _ => None,
+        }
+        .filter(|uuid| !uuid.is_empty());
+        let format = header.format();
+        let (mounts, fs_info) = match &mapper {
+            Some(mapper) if fs.is_mapper_present(mapper) => {
+                let source = format!("/dev/mapper/{mapper}");
+                (
+                    crate::backend::findmnt_df::mount_targets(runner, &source)
+                        .into_iter()
+                        .map(|target| MountPoint {
+                            target,
+                            source: source.clone(),
+                            fstype: None,
+                            options: None,
+                            label: None,
+                            df: None,
+                        })
+                        .collect(),
+                    crate::backend::lsblk::fs_identity(runner, &source),
+                )
+            }
+            _ => (Vec::new(), None),
+        };
+        let mut device = crate::model::Device {
+            key: mapper.clone().unwrap_or_else(|| path_str.clone()),
+            name: mapper.clone().unwrap_or_else(|| "-".to_string()),
+            source: DeviceSource::Session,
+            container: Some(path_str.clone()),
+            device_path: Some(path_str),
+            crypttab: None,
+            mapper,
+            open,
+            header,
+            format,
+            uid,
+            backing: size_bytes.map(|bytes| LsblkInfo {
+                size: Some(actions::format_container_size(bytes)),
+                ..Default::default()
+            }),
+            fs: fs_info,
+            mounts,
+            lvm: LvmInfo::None,
+            warnings: Vec::new(),
+        };
+        device.warnings = crate::model::compute_warnings_with_keyfile_status(&device, None, None);
+        device
+    }
+
     pub(in crate::app) fn submit_format_options(
         &mut self,
         mut form: Form,
@@ -1382,6 +1697,28 @@ impl<'a> App<'a> {
             Err(err) => Err(err.into()),
         }
     }
+}
+
+/// Probe a picked file for the add flow. Falls back to a direct
+/// `luksDump` when the filesystem probe cannot see the path (the
+/// `detect_format` gate), so test doubles with real files still classify.
+fn probe_added_file(
+    runner: &dyn crate::backend::CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    path: &str,
+) -> crate::model::HeaderProbe {
+    let probe = crate::backend::cryptsetup::detect_format(runner, fs, path, None);
+    if probe != crate::model::HeaderProbe::Na {
+        return probe;
+    }
+    let dump = crate::backend::cryptsetup::luks_dump(runner, path);
+    if dump.success {
+        return match crate::backend::cryptsetup::parse_luks_dump(&dump.stdout) {
+            Some(header) => crate::model::HeaderProbe::Valid(header),
+            None => crate::model::HeaderProbe::Invalid,
+        };
+    }
+    crate::model::HeaderProbe::Invalid
 }
 
 fn human_bytes(bytes: u64) -> String {

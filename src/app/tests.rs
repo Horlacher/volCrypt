@@ -5582,6 +5582,193 @@ fn format_existing_file_never_shows_a_size_field() {
     assert_eq!(form.value_by_label("size"), "");
 }
 
+fn add_file_runner(luks: bool) -> MockRunner {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", move |args, _| match args.first().map(String::as_str) {
+        Some("luksDump") if luks => crate::backend::CommandOutput::ok(
+            "Version: 2\nUUID: added-uuid\nCipher: aes-xts-plain64\nCipher key: 512 bits\nPBKDF: argon2id\nKeyslots:\n 0: luks2\n",
+        ),
+        _ => crate::backend::CommandOutput::fail(1, ""),
+    });
+    runner.on_ok("dmsetup", "");
+    runner.on_ok("losetup", "");
+    runner
+}
+
+#[test]
+fn add_file_session_only_row_is_tmp_and_survives_refresh() {
+    let runner = add_file_runner(true);
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let file = dir.path().join("vault.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    // The file must be visible to the fs probe.
+    let fs = FakeFs::new().with_file_size(file.to_string_lossy().to_string(), 4096);
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+
+    press(&mut app, KeyCode::Char('a'));
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected add-file picker, got {:?}", app.screen);
+    };
+    assert!(matches!(form.purpose, FormPurpose::AddFilePick));
+    form.fields[0].value = file.to_string_lossy().into_owned();
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected add-file choice, got {:?}", app.screen);
+    };
+    assert!(matches!(form.purpose, FormPurpose::AddFileChoice { .. }));
+    assert_eq!(form.value_by_label("action"), "session only");
+    assert!(
+        form.note
+            .as_deref()
+            .is_some_and(|note| note.contains("header recognized")),
+        "{:?}",
+        form.note
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+    let selected = app.selected_device().expect("a selected device");
+    assert!(selected.is_session());
+    assert_eq!(selected.ctab_label(), "TMP");
+    assert_eq!(selected.container.as_deref(), Some(file.to_str().unwrap()));
+    assert!(matches!(selected.header, HeaderProbe::Valid(_)));
+
+    app.refresh();
+    assert!(
+        app.devices.iter().any(|device| device.is_session()
+            && device.container.as_deref() == Some(file.to_str().unwrap())),
+        "session row lost on refresh: {:?}",
+        app.devices
+            .iter()
+            .map(|d| d.ctab_label())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn add_file_to_crypttab_writes_entry_and_row_is_yes() {
+    let runner = add_file_runner(true);
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let file = dir.path().join("vault.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let fs = FakeFs::new().with_file_size(file.to_string_lossy().to_string(), 4096);
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+
+    press(&mut app, KeyCode::Char('a'));
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected add-file picker, got {:?}", app.screen);
+    };
+    form.fields[0].value = file.to_string_lossy().into_owned();
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected add-file choice, got {:?}", app.screen);
+    };
+    fill_field(form, "action", "add to crypttab");
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected crypttab form, got {:?}", app.screen);
+    };
+    assert!(matches!(form.purpose, FormPurpose::AddFileCrypttab));
+    assert_eq!(form.value_by_label("name"), "vault");
+    assert_eq!(form.value_by_label("options"), "luks,noauto");
+    assert_eq!(form.value_by_label("device"), file.to_str().unwrap());
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+
+    let crypttab = std::fs::read_to_string(dir.path().join("crypttab")).unwrap();
+    assert!(crypttab.contains("vault"), "{crypttab}");
+    assert!(crypttab.contains(file.to_str().unwrap()), "{crypttab}");
+    assert!(crypttab.contains("luks,noauto"), "{crypttab}");
+    let selected = app.selected_device().expect("a selected device");
+    assert_eq!(selected.name, "vault");
+    assert!(selected.in_crypttab());
+    assert_eq!(selected.ctab_label(), "YES");
+    assert_eq!(selected.container.as_deref(), Some(file.to_str().unwrap()));
+}
+
+#[test]
+fn add_file_duplicate_pick_is_refused() {
+    let runner = add_file_runner(true);
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let file = dir.path().join("vault.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let fs = FakeFs::new().with_file_size(file.to_string_lossy().to_string(), 4096);
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+
+    press(&mut app, KeyCode::Char('a'));
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected add-file picker, got {:?}", app.screen);
+    };
+    form.fields[0].value = file.to_string_lossy().into_owned();
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter); // session only (default)
+    assert!(app.devices.iter().any(|device| device.is_session()));
+    let count = app.devices.len();
+
+    press(&mut app, KeyCode::Char('a'));
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected add-file picker, got {:?}", app.screen);
+    };
+    form.fields[0].value = file.to_string_lossy().into_owned();
+    press(&mut app, KeyCode::Enter);
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected already-listed message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "already listed");
+    assert!(text.contains("already listed"), "{text}");
+    assert_eq!(app.devices.len(), count);
+}
+
+#[test]
+fn add_file_without_header_offers_format_wizard_preselected() {
+    let runner = add_file_runner(false);
+    format_targets_lsblk(&runner, "sda 32G disk\nsda1 32G part sda\n");
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let file = dir.path().join("blank.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let fs = FakeFs::new().with_file_size(file.to_string_lossy().to_string(), 4096);
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+
+    press(&mut app, KeyCode::Char('a'));
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected add-file picker, got {:?}", app.screen);
+    };
+    form.fields[0].value = file.to_string_lossy().into_owned();
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected add-file choice, got {:?}", app.screen);
+    };
+    assert_eq!(form.value_by_label("action"), "format file");
+    assert!(
+        form.note
+            .as_deref()
+            .is_some_and(|note| note.contains("no recognizable header")),
+        "{:?}",
+        form.note
+    );
+    press(&mut app, KeyCode::Enter);
+    let Screen::Format(state) = &app.screen else {
+        panic!("expected format wizard, got {:?}", app.screen);
+    };
+    let row = &state.targets[state.selected];
+    assert!(
+        matches!(&row.target, crate::app::format::FormatTarget::File { path, exists: true, .. } if path == &file),
+        "wizard did not preselect the picked file: {:?}",
+        row.target.display_path()
+    );
+    assert_eq!(
+        state.target.as_ref().map(|target| target.display_path()),
+        Some(file.display().to_string())
+    );
+}
+
 #[test]
 fn format_post_key_file_field_starts_in_the_key_directory() {
     let runner = MockRunner::new();
