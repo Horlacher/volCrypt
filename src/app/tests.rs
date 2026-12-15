@@ -734,13 +734,59 @@ fn submitting_a_form_back_to_a_list_replaces_its_parent() {
 }
 
 #[test]
+fn format_screen_opens_from_volumes_with_f() {
+    let runner = MockRunner::new();
+    runner.on("lsblk", |args, _| {
+        if args.iter().any(|a| a == "NAME,SIZE,TYPE,PKNAME") {
+            crate::backend::CommandOutput::ok("sda 32G disk\nsda1 32G part sda\n")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+    press(&mut app, KeyCode::Char('f'));
+    assert!(matches!(app.screen, Screen::Format(_)), "f should open format: {:?}", app.screen);
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.screen, Screen::Main), "Esc should return to volumes: {:?}", app.screen);
+}
+
+#[test]
+fn tab_keys_only_cycle_volumes_and_crypttab() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = tab_test_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+    press(&mut app, KeyCode::Tab);
+    assert!(matches!(app.screen, Screen::Crypttab { .. }));
+    press(&mut app, KeyCode::Tab);
+    assert!(matches!(app.screen, Screen::Main), "Tab should cycle only Volumes/Crypttab: {:?}", app.screen);
+    press(&mut app, KeyCode::Char('3'));
+    assert!(matches!(app.screen, Screen::Main), "3 should not open format tab: {:?}", app.screen);
+}
+
+#[test]
 fn switching_format_version_keeps_keyfile_and_ignores_stale_pbkdf() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let app = App::new(&ctx);
     let mut state = FormatState {
-        partitions: vec!["/dev/sda1".into()],
+        targets: vec![crate::app::format::TargetRow {
+            target: crate::app::format::FormatTarget::Block {
+                path: "/dev/sda1".into(),
+                kind: crate::app::format::BlockKind::Partition,
+            },
+            size: Some("1G".into()),
+            identity: None,
+            warnings: vec![],
+            probed: true,
+            pkname: Some("sda".into()),
+        }, crate::app::format::TargetRow::file_picker()],
         selected: 0,
         version: LuksVersion::Luks2,
         options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
@@ -752,8 +798,11 @@ fn switching_format_version_keeps_keyfile_and_ignores_stale_pbkdf() {
             explanation: String::new(),
         }),
         benchmark: None,
-        warning: None,
         error: None,
+        target: Some(crate::app::format::FormatTarget::Block {
+            path: "/dev/sda1".into(),
+            kind: crate::app::format::BlockKind::Partition,
+        }),
     };
     state.options.key_file = Some(PathBuf::from("/keys/data.key"));
     app.sync_format_options(&mut state);
@@ -781,14 +830,27 @@ fn format_keyfile_is_created_only_when_the_format_is_confirmed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("data.key");
     let state = FormatState {
-        partitions: vec!["/dev/sda1".into()],
+        targets: vec![crate::app::format::TargetRow {
+            target: crate::app::format::FormatTarget::Block {
+                path: "/dev/sda1".into(),
+                kind: crate::app::format::BlockKind::Partition,
+            },
+            size: Some("1G".into()),
+            identity: None,
+            warnings: vec![],
+            probed: true,
+            pkname: Some("sda".into()),
+        }, crate::app::format::TargetRow::file_picker()],
         selected: 0,
         version: LuksVersion::Luks2,
         options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
         recommendation: None,
         benchmark: None,
-        warning: None,
         error: None,
+        target: Some(crate::app::format::FormatTarget::Block {
+            path: "/dev/sda1".into(),
+            kind: crate::app::format::BlockKind::Partition,
+        }),
     };
     let form = Form::new(
         "Create keyfile",
@@ -2622,14 +2684,27 @@ fn help_opens_per_view_and_returns_to_the_origin() {
     }
 
     app.screen = Screen::Format(FormatState {
-        partitions: vec!["/dev/sda1".into()],
+        targets: vec![crate::app::format::TargetRow {
+            target: crate::app::format::FormatTarget::Block {
+                path: "/dev/sda1".into(),
+                kind: crate::app::format::BlockKind::Partition,
+            },
+            size: Some("1G".into()),
+            identity: None,
+            warnings: vec![],
+            probed: true,
+            pkname: Some("sda".into()),
+        }, crate::app::format::TargetRow::file_picker()],
         selected: 0,
         version: LuksVersion::Luks2,
         options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
         recommendation: None,
         benchmark: None,
-        warning: None,
         error: None,
+        target: Some(crate::app::format::FormatTarget::Block {
+            path: "/dev/sda1".into(),
+            kind: crate::app::format::BlockKind::Partition,
+        }),
     });
     for code in help_keys {
         press(&mut app, code);
@@ -2901,14 +2976,27 @@ fn format_target_screen_esc_returns_to_volumes() {
     // simulate format screen on top of main
     app.back_stack.push(Screen::Main);
     app.screen = Screen::Format(FormatState {
-        partitions: vec!["/dev/sda1".into()],
+        targets: vec![crate::app::format::TargetRow {
+            target: crate::app::format::FormatTarget::Block {
+                path: "/dev/sda1".into(),
+                kind: crate::app::format::BlockKind::Partition,
+            },
+            size: Some("1G".into()),
+            identity: None,
+            warnings: vec![],
+            probed: true,
+            pkname: Some("sda".into()),
+        }, crate::app::format::TargetRow::file_picker()],
         selected: 0,
         version: LuksVersion::Luks2,
         options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
         recommendation: None,
         benchmark: None,
-        warning: None,
         error: None,
+        target: Some(crate::app::format::FormatTarget::Block {
+            path: "/dev/sda1".into(),
+            kind: crate::app::format::BlockKind::Partition,
+        }),
     });
     press(&mut app, KeyCode::Esc);
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);

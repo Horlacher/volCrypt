@@ -937,14 +937,17 @@ fn format_label_note_is_rendered_below_label_field() {
         volcrypt::actions::LuksVersion::Luks2,
     );
     app.screen = Screen::Format(volcrypt::app::FormatState {
-        partitions: vec!["/dev/sda1".into()],
+        targets: vec![volcrypt::app::format::TargetRow {
+            target: volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition },
+            size: Some("1G".into()), identity: None, warnings: vec![], probed: true, pkname: Some("sda".into()),
+        }, volcrypt::app::format::TargetRow::file_picker()],
         selected: 0,
         version: volcrypt::actions::LuksVersion::Luks2,
         options,
         recommendation: None,
         benchmark: None,
-        warning: None,
         error: None,
+        target: Some(volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition }),
     });
     app.handle_key(crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Char('L'),
@@ -1082,23 +1085,25 @@ fn format_wizard_shows_plan_and_partitions() {
         volcrypt::actions::LuksVersion::Luks2,
     );
     app.screen = Screen::Format(volcrypt::app::FormatState {
-        partitions: vec!["/dev/sda1".into()],
+        targets: vec![volcrypt::app::format::TargetRow {
+            target: volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition },
+            size: Some("1G".into()), identity: None, warnings: vec![], probed: true, pkname: Some("sda".into()),
+        }, volcrypt::app::format::TargetRow::file_picker()],
         selected: 0,
         version: volcrypt::actions::LuksVersion::Luks2,
         options,
         recommendation: None,
         benchmark: None,
-        warning: None,
         error: None,
+        target: Some(volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition }),
     });
     let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
     terminal
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    assert!(text.contains("Format wizard"));
+    assert!(text.contains("Format: choose target"));
     assert!(text.contains("/dev/sda1"));
-    assert!(text.contains("luksFormat"));
 }
 
 #[test]
@@ -1739,9 +1744,12 @@ fn format_wizard_shows_selected_partition_beyond_first_window() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = empty_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
-    let partitions: Vec<String> = (1..=20).map(|n| format!("/dev/disk{n:02}")).collect();
+    let targets: Vec<volcrypt::app::format::TargetRow> = (1..=20).map(|n| volcrypt::app::format::TargetRow {
+        target: volcrypt::app::format::FormatTarget::Block { path: format!("/dev/disk{n:02}"), kind: volcrypt::app::format::BlockKind::Partition },
+        size: Some("1G".into()), identity: None, warnings: vec![], probed: true, pkname: Some("disk".into()),
+    }).chain(std::iter::once(volcrypt::app::format::TargetRow::file_picker())).collect();
     app.screen = Screen::Format(volcrypt::app::FormatState {
-        partitions: partitions.clone(),
+        targets,
         selected: 15,
         version: volcrypt::actions::LuksVersion::Luks2,
         options: volcrypt::actions::FormatOptions::defaults(
@@ -1750,16 +1758,16 @@ fn format_wizard_shows_selected_partition_beyond_first_window() {
         ),
         recommendation: None,
         benchmark: None,
-        warning: None,
         error: None,
+        target: Some(volcrypt::app::format::FormatTarget::Block { path: "/dev/disk16".into(), kind: volcrypt::app::format::BlockKind::Partition }),
     });
-    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
     terminal
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
     assert!(
-        text.contains("▶ /dev/disk16"),
+        text.contains("/dev/disk16"),
         "selected partition should be visible:\n{text}"
     );
     assert!(
@@ -1942,7 +1950,20 @@ fn tab_header_is_shared_by_all_tab_screens() {
 
     let mut format_app = App::new(&ctx);
     format_app.screen = Screen::Format(volcrypt::app::FormatState {
-        partitions: vec!["/dev/sda1".into()],
+        targets: vec![
+            volcrypt::app::format::TargetRow {
+                target: volcrypt::app::format::FormatTarget::Block {
+                    path: "/dev/sda1".into(),
+                    kind: volcrypt::app::format::BlockKind::Partition,
+                },
+                size: Some("1G".into()),
+                identity: None,
+                warnings: vec![],
+                probed: true,
+                pkname: Some("sda".into()),
+            },
+            volcrypt::app::format::TargetRow::file_picker(),
+        ],
         selected: 0,
         version: volcrypt::actions::LuksVersion::Luks2,
         options: volcrypt::actions::FormatOptions::defaults(
@@ -1951,12 +1972,15 @@ fn tab_header_is_shared_by_all_tab_screens() {
         ),
         recommendation: None,
         benchmark: None,
-        warning: None,
         error: None,
+        target: Some(volcrypt::app::format::FormatTarget::Block {
+            path: "/dev/sda1".into(),
+            kind: volcrypt::app::format::BlockKind::Partition,
+        }),
     });
     let format_text = render_app_text(&format_app);
     assert!(
-        format_text.contains("Format wizard"),
+        format_text.contains("Format: choose target"),
         "missing format popup:\n{format_text}"
     );
 }

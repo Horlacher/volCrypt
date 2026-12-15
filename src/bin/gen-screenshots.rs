@@ -850,16 +850,47 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
     };
     shot(&out_dir, &app, "crypttab");
 
-    // 8. Format wizard with a benchmark recommendation.
+    // 8. Format wizard target selection.
     let mut options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
     options.label = Some("data".into());
+    let targets = vec![
+        volcrypt::app::format::TargetRow {
+            target: volcrypt::app::format::FormatTarget::Block { path: "/dev/sda".into(), kind: volcrypt::app::format::BlockKind::Disk },
+            size: Some("500G".into()),
+            identity: None,
+            warnings: vec![],
+            probed: true,
+            pkname: None,
+        },
+        volcrypt::app::format::TargetRow {
+            target: volcrypt::app::format::FormatTarget::Block { path: "/dev/sdb".into(), kind: volcrypt::app::format::BlockKind::Disk },
+            size: Some("7.5G".into()),
+            identity: Some("USB".into()),
+            warnings: vec![],
+            probed: true,
+            pkname: None,
+        },
+        volcrypt::app::format::TargetRow {
+            target: volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition },
+            size: Some("500G".into()),
+            identity: Some("ext4".into()),
+            warnings: vec!["mounted at /home".into()],
+            probed: true,
+            pkname: Some("sda".into()),
+        },
+        volcrypt::app::format::TargetRow {
+            target: volcrypt::app::format::FormatTarget::Block { path: "/dev/nvme0n1p2".into(), kind: volcrypt::app::format::BlockKind::Partition },
+            size: Some("64G".into()),
+            identity: Some("LUKS2 root".into()),
+            warnings: vec![],
+            probed: true,
+            pkname: Some("nvme0n1".into()),
+        },
+        volcrypt::app::format::TargetRow::file_picker(),
+    ];
     app.screen = Screen::Format(FormatState {
-        partitions: vec![
-            "/dev/sda1       500.0G  ext4   data".into(),
-            "/dev/nvme0n1p2   64.0G  LUKS2  root".into(),
-            "/dev/sdb1        2.0T  LUKS2  backup".into(),
-        ],
-        selected: 0,
+        targets,
+        selected: 2,
         version: LuksVersion::Luks2,
         options,
         recommendation: Some(Recommendation::Argon2id {
@@ -870,8 +901,8 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
             explanation: "argon2id: 1 GiB memory, 6 iterations, 4 threads (~2 s)".into(),
         }),
         benchmark: None,
-        warning: None,
         error: None,
+        target: Some(volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition }),
     });
     shot(&out_dir, &app, "format");
 

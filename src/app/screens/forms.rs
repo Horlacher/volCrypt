@@ -323,38 +323,72 @@ impl<'a> App<'a> {
     pub(in crate::app) fn format_screen(&mut self) -> Result<Option<Screen>> {
         let runner = self.ctx.runner;
         let fs = self.ctx.fs;
-        let partitions = self.run_animated("Scanning partitions...", move || {
-            format_partitions(runner, fs)
+        let blocks = self.run_animated("Scanning devices...", move || {
+            crate::cli::format_targets(runner, fs)
         });
-        let selected = 0;
-        let version = LuksVersion::Luks2;
-        let options =
-            FormatOptions::defaults(partitions.first().cloned().unwrap_or_default(), version);
-        let warning = match partitions.first().cloned() {
-            Some(device) => {
-                let identity_device = device.clone();
-                self.run_animated("Inspecting partition...", move || {
-                    crate::backend::lsblk::fs_identity(runner, &identity_device)
-                })
-                .map(|fs| {
-                    format!(
-                        "{device} looks used ({}) - formatting destroys it",
-                        fs.fstype
-                    )
-                })
+        let mut targets: Vec<crate::app::format::TargetRow> = blocks
+            .into_iter()
+            .map(crate::app::format::TargetRow::from_block)
+            .collect();
+        targets.push(crate::app::format::TargetRow::file_picker());
+
+        let mut selected = 0usize;
+        let mut note = None;
+        if let Some(device) = self.selected_device() {
+            if device.open == crate::model::OpenState::Opened {
+                note = Some(
+                    "Opened mapper selected; choose a block device or file to format.".into(),
+                );
+            } else {
+                let candidate = device
+                    .device_path
+                    .clone()
+                    .or_else(|| device.container.clone())
+                    .or_else(|| {
+                        let key = &device.key;
+                        key.starts_with('/').then(|| key.clone())
+                    });
+                if let Some(candidate) = candidate {
+                    if let Some(pos) = targets.iter().position(|row| {
+                        matches!(
+                            &row.target,
+                            crate::app::format::FormatTarget::Block { path, .. } if path == &candidate
+                        )
+                    }) {
+                        selected = pos;
+                    }
+                }
             }
-            None => None,
-        };
-        Ok(Some(Screen::Format(FormatState {
-            partitions,
+        }
+
+        let version = LuksVersion::Luks2;
+        let default_device = targets
+            .get(selected)
+            .and_then(|row| match &row.target {
+                crate::app::format::FormatTarget::Block { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let options = FormatOptions::defaults(default_device, version);
+        let target = targets.get(selected).and_then(|row| {
+            if row.is_file_picker() {
+                None
+            } else {
+                Some(row.target.clone())
+            }
+        });
+        let mut state = FormatState {
+            targets,
             selected,
             version,
             options,
             recommendation: None,
             benchmark: None,
-            warning,
-            error: None,
-        })))
+            error: note,
+            target,
+        };
+        self.probe_format_target(&mut state);
+        Ok(Some(Screen::Format(state)))
     }
 
     pub(in crate::app) fn handle_form_key(
