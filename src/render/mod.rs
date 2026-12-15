@@ -100,6 +100,9 @@ fn draw_screen(frame: &mut Frame, app: &App, screen: &Screen) {
         Screen::Inspect { .. } | Screen::Keys { .. } | Screen::Settings { .. } => {
             inspect::render(frame, app, screen)
         }
+        Screen::Browse { picker, title } => {
+            dialogs::render_picker_with_title(frame, app, picker, Some(title))
+        }
         Screen::Crypttab { .. }
         | Screen::Format(_)
         | Screen::Form(_)

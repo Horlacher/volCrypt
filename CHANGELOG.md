@@ -23,6 +23,9 @@ All notable changes to volCrypt are documented here. The format is based on
   (`Space`/`E`/`C`), a scrollbar, a fixed summary strip and page-wide aligned
   fields with hanging-indent wrapping. The CLI inspect output prints the same
   sections in the same order.
+- Mount rows in Inspect can be browsed read-only with `o`, opening the
+  built-in picker at the mountpoint; browsing never writes a path anywhere
+  and is not offered for unmounted fstab rows.
 - Inspect opens from a per-device cache and refreshes in the background
   (generation-guarded, folds and selection preserved); actions invalidate
   the cache and re-probe automatically, and a failed refresh keeps the last

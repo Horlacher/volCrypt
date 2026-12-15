@@ -261,16 +261,28 @@ fn rendered_field_hint(
 }
 
 pub(crate) fn render_picker(frame: &mut Frame, app: &App, picker: &crate::picker::Picker) {
+    render_picker_with_title(frame, app, picker, None)
+}
+
+pub(crate) fn render_picker_with_title(
+    frame: &mut Frame,
+    app: &App,
+    picker: &crate::picker::Picker,
+    title_override: Option<&str>,
+) {
     let area = centered_area(frame.area(), 80, 80);
     frame.render_widget(Clear, area);
-    let title = match picker.mode {
-        Browse::OpenFile => "Open file",
-        Browse::SaveFile => "Save file",
-        Browse::SelectDir => "Select directory",
-        Browse::ReadOnly => "Browse",
-        Browse::None => "Path",
+    let title = match title_override {
+        Some(title) => title.to_string(),
+        None => match picker.mode {
+            Browse::OpenFile => "Open file".to_string(),
+            Browse::SaveFile => "Save file".to_string(),
+            Browse::SelectDir => "Select directory".to_string(),
+            Browse::ReadOnly => "Browse".to_string(),
+            Browse::None => "Path".to_string(),
+        },
     };
-    let block = popup_block(title);
+    let block = popup_block(&title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 

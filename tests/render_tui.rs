@@ -1016,6 +1016,58 @@ fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
 }
 
 #[test]
+fn browse_popup_renders_over_inspect() {
+    use volcrypt::inspect_view::{RowKey, SectionId};
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("hello.txt"), b"hi").unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device: sample_device(),
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+        }),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Overview),
+        collapsed: Default::default(),
+        loading: false,
+    };
+    let picker = Picker::open(
+        &dir.path().to_string_lossy(),
+        volcrypt::picker::Browse::ReadOnly,
+        None,
+        &RealFs,
+    );
+    // Browse is a modal over inspect: push inspect like navigation would.
+    let inspect = app.screen.clone();
+    app.back_stack = vec![inspect];
+    app.screen = Screen::Browse {
+        picker,
+        title: "Browse /data".into(),
+    };
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(
+        text.contains("Browse /data"),
+        "missing browse title:\n{text}"
+    );
+    assert!(text.contains("hello.txt"), "missing entry:\n{text}");
+    assert!(
+        text.contains("Overview"),
+        "inspect behind popup missing:\n{text}"
+    );
+}
+
+#[test]
 fn inspect_renders_bitlocker_and_plain_sections() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

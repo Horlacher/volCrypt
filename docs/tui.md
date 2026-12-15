@@ -176,6 +176,7 @@ inspected volume's stack; a thin pool at 90% or more also appears in Findings.
 | `E` / `C`        | expand all / collapse all       |
 | `r`              | refresh                         |
 | `Enter`          | primary action of the selected row: unmount a mount, mount an fstab row, open key slots, or fold a section header — never destructive |
+| `o`              | browse a mounted target read-only (mount rows only; `Esc` returns) |
 | `u` / `U`        | unlock / unlock with options    |
 | `l`              | lock                            |
 | `K` / `p` / `b`  | manage keys / change passphrase / backup header |
