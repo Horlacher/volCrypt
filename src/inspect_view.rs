@@ -1,0 +1,1381 @@
+//! Section/row content model for Inspect (view-only, not serialized).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crossterm::event::KeyCode;
+
+use crate::app::ActionItem;
+use crate::model::{
+    DfUsage, HeaderProbe, InspectReport, MountPoint, OpenState, Severity, WarningIndicator,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    Identity,
+    Encryption,
+    Storage,
+    Diagnostics,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SectionId {
+    Overview,
+    Capacity,
+    Findings,
+    VolumeHeader,
+    KeySlots,
+    Tokens,
+    HardwareSources,
+    OpenMode,
+    Lvm,
+    Filesystem,
+    Fstab,
+    BackingDevice,
+}
+
+pub const SECTION_ORDER: [SectionId; 12] = [
+    SectionId::Overview,
+    SectionId::Capacity,
+    SectionId::Findings,
+    SectionId::VolumeHeader,
+    SectionId::KeySlots,
+    SectionId::Tokens,
+    SectionId::HardwareSources,
+    SectionId::OpenMode,
+    SectionId::Lvm,
+    SectionId::Filesystem,
+    SectionId::Fstab,
+    SectionId::BackingDevice,
+];
+
+impl SectionId {
+    pub fn title(self) -> &'static str {
+        match self {
+            SectionId::Overview => "Overview",
+            SectionId::Capacity => "Capacity",
+            SectionId::Findings => "Findings",
+            SectionId::VolumeHeader => "Volume header",
+            SectionId::KeySlots => "Key slots",
+            SectionId::Tokens => "Tokens",
+            SectionId::HardwareSources => "Hardware sources",
+            SectionId::OpenMode => "Open mode",
+            SectionId::Lvm => "LVM",
+            SectionId::Filesystem => "Filesystem",
+            SectionId::Fstab => "fstab",
+            SectionId::BackingDevice => "Backing device",
+        }
+    }
+
+    pub fn group(self) -> Group {
+        match self {
+            SectionId::Overview | SectionId::Capacity | SectionId::Findings => Group::Identity,
+            SectionId::VolumeHeader
+            | SectionId::KeySlots
+            | SectionId::Tokens
+            | SectionId::HardwareSources
+            | SectionId::OpenMode => Group::Encryption,
+            SectionId::Lvm
+            | SectionId::Filesystem
+            | SectionId::Fstab
+            | SectionId::BackingDevice => Group::Storage,
+        }
+    }
+
+    pub fn default_open(self) -> bool {
+        matches!(
+            self,
+            SectionId::Overview | SectionId::Capacity | SectionId::Findings
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Badge {
+    pub text: String,
+    pub severity: Option<Severity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Text(String),
+}
+
+impl Value {
+    pub fn text(&self) -> &str {
+        match self {
+            Value::Text(text) => text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    None,
+    Bullet,
+    Warn,
+    Ok,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InspectAction {
+    Fold(SectionId),
+    Refresh,
+    Volume(ActionItem),
+    Mount { target: String },
+    Unmount { target: String },
+    Browse { target: String },
+    Keys { device: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowAction {
+    pub key: KeyCode,
+    pub label: &'static str,
+    pub action: InspectAction,
+    pub destructive: bool,
+    pub primary: bool,
+}
+
+pub fn row_action(
+    key: KeyCode,
+    label: &'static str,
+    action: InspectAction,
+    destructive: bool,
+    primary: bool,
+) -> RowAction {
+    RowAction {
+        key,
+        label,
+        action,
+        destructive,
+        primary,
+    }
+}
+
+/// Map a volume-level action to its inspect row key and short chip label.
+pub fn volume_row_action(item: ActionItem) -> RowAction {
+    let (key, label) = match item {
+        ActionItem::Inspect => (KeyCode::Char('i'), "inspect"),
+        ActionItem::Unlock => (KeyCode::Char('u'), "unlock"),
+        ActionItem::UnlockDialog => (KeyCode::Char('U'), "unlock options"),
+        ActionItem::Lock => (KeyCode::Char('l'), "lock"),
+        ActionItem::Keys => (KeyCode::Char('K'), "keys"),
+        ActionItem::ChangePassphrase => (KeyCode::Char('p'), "passphrase"),
+        ActionItem::BackupHeader => (KeyCode::Char('b'), "backup"),
+        ActionItem::EditLabel => (KeyCode::Char('L'), "label"),
+        ActionItem::RestoreHeader => (KeyCode::Char('R'), "restore"),
+        ActionItem::Wipe => (KeyCode::Char('w'), "wipe"),
+        ActionItem::EditCrypttab => (KeyCode::Char('c'), "crypttab"),
+    };
+    row_action(
+        key,
+        label,
+        InspectAction::Volume(item),
+        item.is_destructive(),
+        false,
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InspectSection {
+    pub id: SectionId,
+    pub group: Group,
+    pub title: &'static str,
+    pub summary: Option<String>,
+    pub badge: Option<Badge>,
+    pub default_open: bool,
+    pub rows: Vec<InspectRow>,
+    pub actions: Vec<RowAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InspectRow {
+    Field {
+        key: RowKey,
+        label: String,
+        value: Value,
+        actions: Vec<RowAction>,
+    },
+    Item {
+        key: RowKey,
+        glyph: Glyph,
+        text: String,
+        actions: Vec<RowAction>,
+    },
+    Gauge {
+        key: RowKey,
+        percent: Option<u8>,
+        percent_label: Option<String>,
+        used: String,
+        free: String,
+        total: String,
+        actions: Vec<RowAction>,
+    },
+}
+
+impl InspectRow {
+    pub fn key(&self) -> &RowKey {
+        match self {
+            InspectRow::Field { key, .. }
+            | InspectRow::Item { key, .. }
+            | InspectRow::Gauge { key, .. } => key,
+        }
+    }
+
+    pub fn actions(&self) -> &[RowAction] {
+        match self {
+            InspectRow::Field { actions, .. }
+            | InspectRow::Item { actions, .. }
+            | InspectRow::Gauge { actions, .. } => actions,
+        }
+    }
+
+    /// Capacity-group headers are visible but never selectable.
+    pub fn is_selectable(&self) -> bool {
+        !matches!(self.key(), RowKey::CapacityGroup { .. })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RowKey {
+    Section(SectionId),
+    Field(SectionId, &'static str),
+    Mount { target: String },
+    CapacityGroup { key: String },
+    KeySlot(u32),
+    Fstab { target: String },
+    Finding(String),
+    LvmLv { path: String },
+    ThinPool { vg: String, name: String },
+    Token(u32),
+}
+
+impl RowKey {
+    pub fn section_id(&self) -> SectionId {
+        match self {
+            RowKey::Section(id) => *id,
+            RowKey::Field(id, _) => *id,
+            RowKey::Mount { .. } | RowKey::CapacityGroup { .. } => SectionId::Capacity,
+            RowKey::KeySlot(_) => SectionId::KeySlots,
+            RowKey::Fstab { .. } => SectionId::Fstab,
+            RowKey::Finding(_) => SectionId::Findings,
+            RowKey::LvmLv { .. } | RowKey::ThinPool { .. } => SectionId::Lvm,
+            RowKey::Token(_) => SectionId::Tokens,
+        }
+    }
+}
+
+/// One filesystem-instance capacity group (shared by TUI and CLI).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapacityGroup {
+    pub key: String,
+    pub fstype: Option<String>,
+    pub source: String,
+    pub df: Option<DfUsage>,
+    pub mounts: Vec<MountPoint>,
+    pub pool: Option<ThinPoolRef>,
+}
+
+/// View-side reference to a thin pool on one of this group's LVs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThinPoolRef {
+    pub vg: String,
+    pub name: String,
+    pub data_percent: Option<u8>,
+    pub metadata_percent: Option<u8>,
+}
+
+/// Group mounts strictly by `capacity_key`; mounts without one stay singletons.
+pub fn capacity_groups(mounts: &[MountPoint]) -> Vec<CapacityGroup> {
+    let mut by_key: BTreeMap<String, Vec<MountPoint>> = BTreeMap::new();
+    for mount in mounts {
+        let key = mount
+            .capacity_key
+            .clone()
+            .unwrap_or_else(|| format!("single:{}", mount.target));
+        by_key.entry(key).or_default().push(mount.clone());
+    }
+    let mut groups: Vec<CapacityGroup> = by_key
+        .into_iter()
+        .map(|(key, mut group_mounts)| {
+            group_mounts.sort_by(|a, b| a.target.cmp(&b.target));
+            let fstype = group_mounts.first().and_then(|m| m.fstype.clone());
+            let source = group_mounts
+                .first()
+                .map(|m| m.source.clone())
+                .unwrap_or_default();
+            let df = group_mounts.iter().find_map(|m| m.df.clone());
+            CapacityGroup {
+                key,
+                fstype,
+                source,
+                df,
+                mounts: group_mounts,
+                pool: None,
+            }
+        })
+        .collect();
+    groups.sort_by(|a, b| {
+        let a_first = a.mounts.first().map(|m| m.target.as_str()).unwrap_or("");
+        let b_first = b.mounts.first().map(|m| m.target.as_str()).unwrap_or("");
+        a_first.cmp(b_first).then_with(|| a.key.cmp(&b.key))
+    });
+    groups
+}
+
+/// Parse a raw `df` percent (`"42%"`, `"105%"`) clamped to `0..=100`.
+pub fn parse_df_percent(raw: &str) -> Option<u8> {
+    let value: f32 = raw.trim().trim_end_matches('%').trim().parse().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    Some(value.round().clamp(0.0, 100.0) as u8)
+}
+
+fn gauge_data(df: Option<&DfUsage>) -> (Option<u8>, Option<String>, String, String, String) {
+    match df {
+        Some(df) => {
+            let percent = parse_df_percent(&df.percent);
+            let label = percent.is_some().then(|| df.percent.clone());
+            (
+                percent,
+                label,
+                df.used.clone(),
+                df.avail.clone(),
+                df.size.clone(),
+            )
+        }
+        None => (None, None, String::new(), String::new(), String::new()),
+    }
+}
+
+fn field_row(
+    section: SectionId,
+    id: &'static str,
+    label: &str,
+    value: impl Into<String>,
+) -> InspectRow {
+    InspectRow::Field {
+        key: RowKey::Field(section, id),
+        label: label.to_string(),
+        value: Value::Text(value.into()),
+        actions: Vec::new(),
+    }
+}
+
+fn item_row(key: RowKey, glyph: Glyph, text: impl Into<String>) -> InspectRow {
+    InspectRow::Item {
+        key,
+        glyph,
+        text: text.into(),
+        actions: Vec::new(),
+    }
+}
+
+fn mount_actions(target: &str) -> Vec<RowAction> {
+    vec![row_action(
+        KeyCode::Enter,
+        "unmount",
+        InspectAction::Unmount {
+            target: target.to_string(),
+        },
+        false,
+        true,
+    )]
+}
+
+fn subvol_detail(mount: &MountPoint) -> Option<String> {
+    if let Some(fsroot) = &mount.fsroot {
+        if fsroot != "/" && !fsroot.is_empty() {
+            return Some(format!("subvol={fsroot}"));
+        }
+    }
+    let options = mount.options.as_deref()?;
+    options.split(',').find_map(|option| {
+        option
+            .strip_prefix("subvol=")
+            .map(|v| format!("subvol={v}"))
+    })
+}
+
+fn mountpoint_text(report: &InspectReport) -> String {
+    match report.device.mounts.as_slice() {
+        [] => "not mounted".to_string(),
+        [only] => only.target.clone(),
+        [first, rest @ ..] => format!("{} (and {} more)", first.target, rest.len()),
+    }
+}
+
+/// One-line gist shown directly under the inspect title.
+pub fn summary_strip(report: &InspectReport) -> String {
+    let device = &report.device;
+    let mut parts = vec![device.volume_format().label().to_string()];
+    if let Some(fs) = &device.fs {
+        if !fs.fstype.is_empty() {
+            parts.push(fs.fstype.clone());
+        }
+    }
+    match device.mounts.first() {
+        Some(mount) => parts.push(format!("mounted {}", mount.target)),
+        None => parts.push("not mounted".to_string()),
+    }
+    if !device.warnings.is_empty() {
+        parts.push(format!(
+            "{} {}",
+            device.warning_severity().label(),
+            device.warnings.len()
+        ));
+    }
+    parts.join(" · ")
+}
+
+fn section(
+    id: SectionId,
+    summary: Option<String>,
+    badge: Option<Badge>,
+    rows: Vec<InspectRow>,
+    actions: Vec<RowAction>,
+) -> InspectSection {
+    InspectSection {
+        id,
+        group: id.group(),
+        title: id.title(),
+        summary,
+        badge,
+        default_open: id.default_open(),
+        rows,
+        actions,
+    }
+}
+
+fn dim_badge(text: impl Into<String>) -> Option<Badge> {
+    Some(Badge {
+        text: text.into(),
+        severity: None,
+    })
+}
+
+fn volume_actions_filtered(volume_actions: &[ActionItem], wanted: &[ActionItem]) -> Vec<RowAction> {
+    volume_actions
+        .iter()
+        .filter(|item| wanted.contains(item))
+        .map(|item| volume_row_action(*item))
+        .collect()
+}
+
+fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> InspectSection {
+    let device = &report.device;
+    let id = SectionId::Overview;
+    let mut rows = vec![field_row(
+        id,
+        "device",
+        "Device",
+        device.device_path.as_deref().unwrap_or("(none)"),
+    )];
+    let state = match device.open {
+        OpenState::Opened => "OPENED",
+        OpenState::Closed => "CLOSED",
+        OpenState::Offline => "OFFLINE",
+    };
+    rows.push(field_row(id, "state", "State", state));
+    rows.push(field_row(
+        id,
+        "mountpoint",
+        "Mountpoint",
+        mountpoint_text(report),
+    ));
+    if let Some(mapper) = &device.mapper {
+        rows.push(field_row(
+            id,
+            "mapper",
+            "Mapper",
+            format!("/dev/mapper/{mapper}"),
+        ));
+    }
+    rows.push(field_row(
+        id,
+        "in_crypttab",
+        "In crypttab",
+        if device.in_crypttab() { "YES" } else { "NO" },
+    ));
+    if let Some(entry) = &device.crypttab {
+        rows.push(field_row(id, "options", "Options", entry.options.join(",")));
+    }
+    if let Some(keyfile) = &report.keyfile {
+        let value = if keyfile.exists {
+            if keyfile.insecure {
+                format!("{} (group/other bits set; use 0600/0400)", keyfile.path)
+            } else {
+                keyfile.path.clone()
+            }
+        } else {
+            format!("{} (missing)", keyfile.path)
+        };
+        rows.push(field_row(id, "keyfile", "Keyfile", value));
+    }
+    let summary = format!("{state} · {}", mountpoint_text(report));
+    let actions = volume_actions
+        .iter()
+        .map(|i| volume_row_action(*i))
+        .collect();
+    section(
+        id,
+        Some(summary),
+        dim_badge(device.volume_format().label()),
+        rows,
+        actions,
+    )
+}
+
+fn capacity_section(report: &InspectReport) -> InspectSection {
+    let id = SectionId::Capacity;
+    let groups = capacity_groups(&report.device.mounts);
+    if groups.is_empty() {
+        return section(
+            id,
+            Some("not mounted".to_string()),
+            None,
+            vec![item_row(RowKey::Section(id), Glyph::None, "not mounted")],
+            Vec::new(),
+        );
+    }
+    let total: usize = groups.iter().map(|g| g.mounts.len()).sum();
+    let mut rows = Vec::new();
+    for group in &groups {
+        let (percent, percent_label, used, free, total_size) = gauge_data(group.df.as_ref());
+        if group.mounts.len() == 1 {
+            let mount = &group.mounts[0];
+            rows.push(InspectRow::Gauge {
+                key: RowKey::Mount {
+                    target: mount.target.clone(),
+                },
+                percent,
+                percent_label,
+                used,
+                free,
+                total: total_size,
+                actions: mount_actions(&mount.target),
+            });
+        } else {
+            rows.push(InspectRow::Gauge {
+                key: RowKey::CapacityGroup {
+                    key: group.key.clone(),
+                },
+                percent,
+                percent_label,
+                used,
+                free,
+                total: total_size,
+                actions: Vec::new(),
+            });
+            for mount in &group.mounts {
+                let detail = subvol_detail(mount)
+                    .map(|d| format!("  {d}"))
+                    .unwrap_or_default();
+                rows.push(InspectRow::Item {
+                    key: RowKey::Mount {
+                        target: mount.target.clone(),
+                    },
+                    glyph: Glyph::Bullet,
+                    text: format!("{}{detail}", mount.target),
+                    actions: mount_actions(&mount.target),
+                });
+            }
+        }
+    }
+    section(
+        id,
+        Some(format!(
+            "{total} mount{}",
+            if total == 1 { "" } else { "s" }
+        )),
+        dim_badge(total.to_string()),
+        rows,
+        Vec::new(),
+    )
+}
+
+fn findings_section(report: &InspectReport) -> InspectSection {
+    let id = SectionId::Findings;
+    let device = &report.device;
+    if device.warnings.is_empty() {
+        let (glyph, text, summary) = match device.warning_indicator() {
+            WarningIndicator::NotAssessed => (Glyph::None, "not assessed", "not assessed"),
+            WarningIndicator::Assessed(_) => (Glyph::Ok, "no findings", "no findings"),
+        };
+        return section(
+            id,
+            Some(summary.to_string()),
+            None,
+            vec![item_row(RowKey::Section(id), glyph, text)],
+            Vec::new(),
+        );
+    }
+    let worst = device.warning_severity();
+    let rows = device
+        .warnings
+        .iter()
+        .map(|warning| {
+            let glyph = match warning.severity {
+                Severity::Ok => Glyph::Ok,
+                Severity::Warn | Severity::Error => Glyph::Warn,
+            };
+            item_row(
+                RowKey::Finding(warning.code.clone()),
+                glyph,
+                format!("[{}] {}", warning.code, warning.message),
+            )
+        })
+        .collect();
+    section(
+        id,
+        Some(format!(
+            "{} finding{}",
+            device.warnings.len(),
+            if device.warnings.len() == 1 { "" } else { "s" }
+        )),
+        Some(Badge {
+            text: format!("{} {}", worst.label(), device.warnings.len()),
+            severity: Some(worst),
+        }),
+        rows,
+        Vec::new(),
+    )
+}
+
+fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) -> InspectSection {
+    let device = &report.device;
+    let id = SectionId::VolumeHeader;
+    let mut rows: Vec<InspectRow> = Vec::new();
+    let summary: String;
+    match &device.header {
+        HeaderProbe::Valid(header) => {
+            summary = device.volume_format().label().to_string();
+            rows.push(field_row(id, "header", "Header", "VALID"));
+            rows.push(field_row(
+                id,
+                "version",
+                "Version",
+                header.version.to_string(),
+            ));
+            if let Some(cipher) = &header.cipher {
+                rows.push(field_row(id, "cipher", "Cipher", cipher));
+            }
+            if let Some(key_size) = &header.key_size {
+                rows.push(field_row(id, "key_size", "Key size", key_size));
+            }
+            if !header.uuid.is_empty() {
+                let uuid = header.uuid.clone();
+                rows.push(field_row(id, "uuid", "Volume UUID", uuid));
+            }
+            if let Some(pbkdf) = &header.pbkdf {
+                rows.push(field_row(id, "pbkdf", "PBKDF", pbkdf));
+            }
+            if header.version == 2 {
+                rows.push(field_row(
+                    id,
+                    "label",
+                    "Label",
+                    header.label.as_deref().unwrap_or("(none)"),
+                ));
+                rows.push(field_row(
+                    id,
+                    "subsystem",
+                    "Subsystem",
+                    header.subsystem.as_deref().unwrap_or("(none)"),
+                ));
+            }
+        }
+        HeaderProbe::Bitlk(header) => {
+            summary = "BITLK".to_string();
+            rows.push(field_row(id, "header", "Header", "BITLK"));
+            if let Some(version) = &header.version {
+                rows.push(field_row(id, "version", "Version", version));
+            }
+            if let Some(guid) = &header.guid {
+                rows.push(field_row(id, "guid", "GUID", guid));
+            }
+            if let Some(description) = &header.description {
+                rows.push(field_row(id, "description", "Description", description));
+            }
+            if let Some(cipher) = &header.cipher {
+                rows.push(field_row(id, "cipher", "Cipher", cipher));
+            }
+            if let Some(key_size) = &header.key_size {
+                rows.push(field_row(id, "key_size", "Key size", key_size));
+            }
+            if let Some(created) = &header.created {
+                rows.push(field_row(id, "created", "Created", created));
+            }
+            for slot in &header.keyslots {
+                rows.push(item_row(
+                    RowKey::Section(id),
+                    Glyph::Bullet,
+                    format!(
+                        "Key slot {}: {}",
+                        slot.id,
+                        slot.protection.as_deref().unwrap_or("(unknown protection)")
+                    ),
+                ));
+            }
+        }
+        HeaderProbe::Tcrypt(header) => {
+            summary = "TCRYPT".to_string();
+            let declared = header.cipher.is_none()
+                && header.key_size.is_none()
+                && !header.veracrypt
+                && !header.hidden
+                && !header.system;
+            if declared {
+                rows.push(field_row(
+                    id,
+                    "header",
+                    "Header",
+                    "TCRYPT (declared; passphrase required to dump)",
+                ));
+            } else {
+                rows.push(field_row(id, "header", "Header", "TCRYPT"));
+                if let Some(cipher) = &header.cipher {
+                    rows.push(field_row(id, "cipher", "Cipher", cipher));
+                }
+                if let Some(key_size) = &header.key_size {
+                    rows.push(field_row(id, "key_size", "Key size", key_size));
+                }
+            }
+            if header.veracrypt {
+                rows.push(field_row(id, "veracrypt", "VeraCrypt", "yes"));
+            }
+            if header.hidden {
+                rows.push(field_row(id, "hidden", "Hidden header", "yes"));
+            }
+            if header.system {
+                rows.push(field_row(id, "system", "System volume", "yes"));
+            }
+        }
+        HeaderProbe::Plain => {
+            summary = "PLAIN".to_string();
+            rows.push(field_row(
+                id,
+                "header",
+                "Header",
+                "PLAIN (no on-disk header)",
+            ));
+            if let Some(entry) = &device.crypttab {
+                let cipher = entry.options.iter().find_map(|o| o.strip_prefix("cipher="));
+                let size = entry.options.iter().find_map(|o| o.strip_prefix("size="));
+                if let Some(cipher) = cipher {
+                    rows.push(field_row(id, "cipher", "Cipher", cipher));
+                }
+                if let Some(size) = size {
+                    rows.push(field_row(id, "key_size", "Key size", size));
+                }
+            }
+        }
+        HeaderProbe::Invalid => {
+            summary = "INVALID".to_string();
+            rows.push(field_row(id, "header", "Header", "INVALID"));
+        }
+        HeaderProbe::Na => {
+            summary = "N/A".to_string();
+            rows.push(field_row(id, "header", "Header", "N/A"));
+        }
+    }
+    let actions = volume_actions_filtered(
+        volume_actions,
+        &[
+            ActionItem::BackupHeader,
+            ActionItem::EditLabel,
+            ActionItem::RestoreHeader,
+        ],
+    );
+    section(id, Some(summary), None, rows, actions)
+}
+
+fn keyslots_section(
+    report: &InspectReport,
+    volume_actions: &[ActionItem],
+) -> Option<InspectSection> {
+    let header = report.device.header.header()?;
+    let slots = header.enabled_slots();
+    if slots.is_empty() {
+        return None;
+    }
+    let mut rows = Vec::new();
+    for slot in &slots {
+        let mut parts = vec![format!("Slot {}", slot.id), slot.kind.clone()];
+        if let Some(pbkdf) = &slot.pbkdf {
+            parts.push(pbkdf.clone());
+        }
+        if let Some(iterations) = slot.iterations {
+            parts.push(format!("{iterations} iterations"));
+        }
+        if let Some(memory) = slot.memory_kib {
+            parts.push(format!("{memory} KiB"));
+        }
+        if let Some(threads) = slot.threads {
+            parts.push(format!("{threads} threads"));
+        }
+        rows.push(InspectRow::Item {
+            key: RowKey::KeySlot(slot.id),
+            glyph: Glyph::Bullet,
+            text: parts.join(" · "),
+            actions: vec![row_action(
+                KeyCode::Enter,
+                "keys",
+                InspectAction::Keys {
+                    device: report.device.key.clone(),
+                },
+                false,
+                true,
+            )],
+        });
+    }
+    let actions = volume_actions_filtered(
+        volume_actions,
+        &[ActionItem::Keys, ActionItem::BackupHeader],
+    );
+    Some(section(
+        SectionId::KeySlots,
+        Some(format!("{} enabled", slots.len())),
+        dim_badge(slots.len().to_string()),
+        rows,
+        actions,
+    ))
+}
+
+fn open_mode_section(report: &InspectReport) -> Option<InspectSection> {
+    let mode = report.open_mode.as_ref()?;
+    let id = SectionId::OpenMode;
+    let mut rows = Vec::new();
+    if let Some(cipher) = &mode.cipher {
+        rows.push(field_row(id, "cipher", "Cipher", cipher));
+    }
+    if let Some(key_size) = &mode.key_size {
+        rows.push(field_row(id, "key_size", "Key size", key_size));
+    }
+    if let Some(type_) = &mode.r#type {
+        rows.push(field_row(id, "type", "Type", type_));
+    }
+    if let Some(device) = &mode.device {
+        rows.push(field_row(id, "device", "Device", device));
+    }
+    if let Some(loop_backing) = &mode.loop_backing {
+        rows.push(field_row(id, "loop_backing", "Loop backing", loop_backing));
+    }
+    rows.push(field_row(
+        id,
+        "mode",
+        "Mode",
+        if mode.read_only {
+            "read-only"
+        } else {
+            "read/write"
+        },
+    ));
+    Some(section(
+        id,
+        Some(if mode.read_only {
+            "read-only".to_string()
+        } else {
+            "read/write".to_string()
+        }),
+        None,
+        rows,
+        Vec::new(),
+    ))
+}
+
+fn filesystem_section(report: &InspectReport) -> Option<InspectSection> {
+    let fs = report.device.fs.as_ref()?;
+    let id = SectionId::Filesystem;
+    let mut rows = vec![field_row(id, "type", "Type", &fs.fstype)];
+    if let Some(uuid) = &fs.uuid {
+        rows.push(field_row(id, "uuid", "FS UUID", uuid));
+    }
+    if let Some(label) = &fs.label {
+        rows.push(field_row(id, "label", "FS Label", label));
+    }
+    Some(section(
+        id,
+        Some(fs.fstype.clone()),
+        dim_badge(fs.fstype.clone()),
+        rows,
+        Vec::new(),
+    ))
+}
+
+fn fstab_section(report: &InspectReport) -> Option<InspectSection> {
+    if report.fstab.is_empty() {
+        return None;
+    }
+    let id = SectionId::Fstab;
+    let rows = report
+        .fstab
+        .iter()
+        .map(|entry| {
+            let mounted = report
+                .device
+                .mounts
+                .iter()
+                .any(|mount| mount.target == entry.target);
+            let actions = if mounted {
+                Vec::new()
+            } else {
+                vec![row_action(
+                    KeyCode::Enter,
+                    "mount",
+                    InspectAction::Mount {
+                        target: entry.target.clone(),
+                    },
+                    false,
+                    true,
+                )]
+            };
+            InspectRow::Item {
+                key: RowKey::Fstab {
+                    target: entry.target.clone(),
+                },
+                glyph: if mounted { Glyph::Ok } else { Glyph::Bullet },
+                text: format!("{} {} {}", entry.spec, entry.fstype, entry.options),
+                actions,
+            }
+        })
+        .collect();
+    Some(section(
+        id,
+        Some(format!(
+            "{} entr{}",
+            report.fstab.len(),
+            if report.fstab.len() == 1 { "y" } else { "ies" }
+        )),
+        dim_badge(report.fstab.len().to_string()),
+        rows,
+        Vec::new(),
+    ))
+}
+
+fn backing_section(report: &InspectReport) -> Option<InspectSection> {
+    let backing = report.device.backing.as_ref()?;
+    if backing.is_empty() {
+        return None;
+    }
+    let id = SectionId::BackingDevice;
+    let mut rows = Vec::new();
+    if let Some(model) = &backing.model {
+        rows.push(field_row(id, "model", "Model", model));
+    }
+    if let Some(size) = &backing.size {
+        rows.push(field_row(id, "size", "Size", size));
+    }
+    if let Some(sec) = backing.logical_sector {
+        rows.push(field_row(
+            id,
+            "logical_sector",
+            "Logical sector",
+            format!("{sec} B"),
+        ));
+    }
+    if let Some(sec) = backing.physical_sector {
+        rows.push(field_row(
+            id,
+            "physical_sector",
+            "Physical sector",
+            format!("{sec} B"),
+        ));
+    }
+    if backing.read_only {
+        rows.push(field_row(id, "read_only", "Read-only", "yes"));
+    }
+    if let Some(partname) = &backing.partname {
+        rows.push(field_row(id, "partname", "Partition name", partname));
+    }
+    if let Some(parent) = &backing.pkname {
+        rows.push(field_row(id, "pkname", "Parent device", parent));
+    }
+    if let Some(serial) = &backing.serial {
+        rows.push(field_row(id, "serial", "Serial", serial));
+    }
+    if let Some(wwn) = &backing.wwn {
+        rows.push(field_row(id, "wwn", "WWN", wwn));
+    }
+    let summary = backing
+        .model
+        .clone()
+        .or_else(|| backing.size.clone())
+        .unwrap_or_default();
+    Some(section(id, Some(summary), None, rows, Vec::new()))
+}
+
+/// Pure section builder: the only place that decides order, empty-section
+/// omission and default expansion.
+pub fn build_sections(
+    report: &InspectReport,
+    volume_actions: &[ActionItem],
+) -> Vec<InspectSection> {
+    let mut by_id: std::collections::HashMap<SectionId, InspectSection> =
+        std::collections::HashMap::new();
+    let mut put = |section: InspectSection| {
+        by_id.insert(section.id, section);
+    };
+    put(overview_section(report, volume_actions));
+    put(capacity_section(report));
+    put(findings_section(report));
+    put(volume_header_section(report, volume_actions));
+    if let Some(s) = keyslots_section(report, volume_actions) {
+        put(s);
+    }
+    if let Some(s) = open_mode_section(report) {
+        put(s);
+    }
+    if let Some(s) = filesystem_section(report) {
+        put(s);
+    }
+    if let Some(s) = fstab_section(report) {
+        put(s);
+    }
+    if let Some(s) = backing_section(report) {
+        put(s);
+    }
+    SECTION_ORDER
+        .iter()
+        .filter_map(|id| by_id.remove(id))
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisibleRow {
+    pub key: RowKey,
+    pub section: SectionId,
+    pub header: bool,
+}
+
+/// Flattened visible rows: headers always, body rows only when expanded.
+pub fn visible_rows(
+    sections: &[InspectSection],
+    collapsed: &BTreeSet<SectionId>,
+) -> Vec<VisibleRow> {
+    let mut out = Vec::new();
+    for section in sections {
+        out.push(VisibleRow {
+            key: RowKey::Section(section.id),
+            section: section.id,
+            header: true,
+        });
+        if !collapsed.contains(&section.id) {
+            for row in &section.rows {
+                if row.is_selectable() {
+                    out.push(VisibleRow {
+                        key: row.key().clone(),
+                        section: section.id,
+                        header: false,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn selectable_keys(
+    sections: &[InspectSection],
+    collapsed: &BTreeSet<SectionId>,
+) -> Vec<RowKey> {
+    visible_rows(sections, collapsed)
+        .into_iter()
+        .map(|row| row.key)
+        .collect()
+}
+
+/// Keep `selected` if it is still visible, else fall back to the Overview header.
+pub fn normalize_selection(
+    sections: &[InspectSection],
+    collapsed: &BTreeSet<SectionId>,
+    selected: &RowKey,
+) -> RowKey {
+    let keys = selectable_keys(sections, collapsed);
+    if keys.iter().any(|key| key == selected) {
+        return selected.clone();
+    }
+    let overview = RowKey::Section(SectionId::Overview);
+    if keys.contains(&overview) {
+        return overview;
+    }
+    keys.into_iter().next().unwrap_or(overview)
+}
+
+pub fn actions_for_key(sections: &[InspectSection], key: &RowKey) -> Vec<RowAction> {
+    for section in sections {
+        if *key == RowKey::Section(section.id) {
+            return section.actions.clone();
+        }
+        for row in &section.rows {
+            if row.key() == key {
+                return row.actions().to_vec();
+            }
+        }
+    }
+    Vec::new()
+}
+
+pub fn primary_action(actions: &[RowAction]) -> Option<&RowAction> {
+    actions.iter().find(|action| action.primary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        CrypttabEntry, Device, DeviceSource, FsInfo, HeaderProbe, KeySlot, LsblkInfo, LuksHeader,
+        Severity, Warning,
+    };
+
+    fn mount(target: &str, key: Option<&str>, df_percent: Option<(&str, &str)>) -> MountPoint {
+        MountPoint {
+            target: target.into(),
+            source: "/dev/mapper/cryptroot".into(),
+            fstype: Some("btrfs".into()),
+            options: Some("rw,subvol=/@x".into()),
+            label: None,
+            df: df_percent.map(|(used, percent)| DfUsage {
+                size: "100G".into(),
+                used: used.into(),
+                avail: "60G".into(),
+                percent: percent.into(),
+            }),
+            capacity_key: key.map(str::to_string),
+            fsroot: Some("/@x".into()),
+            stack: vec!["sda2".into(), "cryptroot".into()],
+        }
+    }
+
+    fn report() -> InspectReport {
+        InspectReport {
+            device: Device {
+                key: "cryptroot".into(),
+                name: "cryptroot".into(),
+                source: DeviceSource::Crypttab("cryptroot".into()),
+                container: Some("/dev/sda2".into()),
+                device_path: Some("/dev/sda2".into()),
+                crypttab: Some(CrypttabEntry {
+                    name: "cryptroot".into(),
+                    device: "/dev/sda2".into(),
+                    keyfile: "-".into(),
+                    options: vec!["luks".into()],
+                }),
+                mapper: Some("cryptroot".into()),
+                open: OpenState::Opened,
+                header: HeaderProbe::Valid(LuksHeader {
+                    version: 2,
+                    uuid: "uuid-1".into(),
+                    label: None,
+                    subsystem: None,
+                    cipher: Some("aes-xts-plain64".into()),
+                    key_size: Some("512 bits".into()),
+                    pbkdf: Some("argon2id".into()),
+                    keyslots: vec![KeySlot {
+                        id: 0,
+                        kind: "luks2".into(),
+                        enabled: true,
+                        pbkdf: Some("argon2id".into()),
+                        iterations: Some(1000),
+                        memory_kib: None,
+                        threads: None,
+                    }],
+                    tokens: Vec::new(),
+                }),
+                format: crate::model::VolumeFormat::Luks2,
+                uid: Some("uuid-1".into()),
+                backing: Some(LsblkInfo {
+                    model: Some("SSD".into()),
+                    ..Default::default()
+                }),
+                fs: Some(FsInfo {
+                    fstype: "ext4".into(),
+                    uuid: None,
+                    label: None,
+                }),
+                mounts: Vec::new(),
+                lvm: crate::model::LvmInfo::None,
+                warnings: Vec::new(),
+            },
+            keyfile: None,
+            open_mode: None,
+            fstab: vec![crate::model::FstabRef {
+                spec: "UUID=fs-1".into(),
+                target: "/data".into(),
+                fstype: "ext4".into(),
+                options: "defaults".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn empty_optional_sections_omitted_always_present() {
+        let sections = build_sections(&report(), &[]);
+        let ids: Vec<SectionId> = sections.iter().map(|s| s.id).collect();
+        assert_eq!(ids.first().copied(), Some(SectionId::Overview), "{ids:?}");
+        assert!(ids.contains(&SectionId::Capacity));
+        assert!(ids.contains(&SectionId::Findings));
+        assert!(!ids.contains(&SectionId::OpenMode));
+        assert!(!ids.contains(&SectionId::Tokens));
+        assert!(!ids.contains(&SectionId::HardwareSources));
+        assert!(ids.contains(&SectionId::Filesystem));
+        assert!(ids.contains(&SectionId::Fstab));
+        assert!(ids.contains(&SectionId::BackingDevice));
+        // order follows SECTION_ORDER
+        let positions: Vec<usize> = ids
+            .iter()
+            .map(|id| SECTION_ORDER.iter().position(|s| s == id).unwrap())
+            .collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "{positions:?}");
+    }
+
+    #[test]
+    fn default_open_only_overview_capacity_findings() {
+        for section in build_sections(&report(), &[]) {
+            assert_eq!(
+                section.default_open,
+                section.id.default_open(),
+                "{:?}",
+                section.id
+            );
+            assert!(
+                !section.default_open
+                    || matches!(
+                        section.id,
+                        SectionId::Overview | SectionId::Capacity | SectionId::Findings
+                    ),
+                "{:?}",
+                section.id
+            );
+        }
+    }
+
+    #[test]
+    fn collapsed_sections_carry_summary_or_badge() {
+        for section in build_sections(&report(), &[]) {
+            if !section.default_open {
+                assert!(
+                    section.summary.is_some() || section.badge.is_some(),
+                    "{:?} carries neither",
+                    section.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn capacity_grouping_strict_by_key_and_sorted() {
+        let mounts = vec![
+            mount("/var/log", Some("fs:8:2"), Some(("40G", "40%"))),
+            mount("/home", Some("fs:8:2"), Some(("40G", "40%"))),
+            mount("/data", Some("fs:8:3"), Some(("40G", "40%"))),
+        ];
+        let groups = capacity_groups(&mounts);
+        assert_eq!(groups.len(), 2);
+        // sorted by first target: /data group first
+        assert_eq!(groups[0].mounts[0].target, "/data");
+        assert_eq!(groups[1].mounts.len(), 2);
+        assert_eq!(groups[1].mounts[0].target, "/home");
+        assert_eq!(groups[1].mounts[1].target, "/var/log");
+    }
+
+    #[test]
+    fn capacity_rows_gauge_per_group_plus_mount_items() {
+        let mut report = report();
+        report.device.mounts = vec![
+            mount("/home", Some("fs:8:2"), Some(("40G", "105%"))),
+            mount("/var/log", Some("fs:8:2"), Some(("40G", "105%"))),
+        ];
+        let sections = build_sections(&report, &[]);
+        let capacity = sections
+            .iter()
+            .find(|s| s.id == SectionId::Capacity)
+            .unwrap();
+        assert_eq!(capacity.rows.len(), 3);
+        match &capacity.rows[0] {
+            InspectRow::Gauge {
+                key,
+                percent,
+                percent_label,
+                ..
+            } => {
+                assert!(matches!(key, RowKey::CapacityGroup { .. }));
+                assert_eq!(*percent, Some(100));
+                assert_eq!(percent_label.as_deref(), Some("105%"));
+            }
+            other => panic!("expected gauge, got {other:?}"),
+        }
+        let collapsed = BTreeSet::new();
+        let keys = selectable_keys(&sections, &collapsed);
+        // capacity-group gauge is not selectable
+        assert!(!keys
+            .iter()
+            .any(|k| matches!(k, RowKey::CapacityGroup { .. })));
+        assert!(keys.iter().any(|k| matches!(
+            k,
+            RowKey::Mount { target } if target == "/home"
+        )));
+    }
+
+    #[test]
+    fn single_mount_gauge_is_the_mount_row() {
+        let mut report = report();
+        report.device.mounts = vec![mount("/data", Some("fs:8:2"), None)];
+        let sections = build_sections(&report, &[]);
+        let capacity = sections
+            .iter()
+            .find(|s| s.id == SectionId::Capacity)
+            .unwrap();
+        match &capacity.rows[0] {
+            InspectRow::Gauge { key, percent, .. } => {
+                assert_eq!(
+                    key,
+                    &RowKey::Mount {
+                        target: "/data".into()
+                    }
+                );
+                assert_eq!(*percent, None);
+            }
+            other => panic!("expected gauge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn findings_badge_and_summary_strip() {
+        let mut report = report();
+        report.device.warnings = vec![Warning {
+            code: "thin-pool-nearly-full".into(),
+            severity: Severity::Warn,
+            message: "pool nearly full".into(),
+        }];
+        report.device.mounts = vec![mount("/data", Some("fs:8:2"), None)];
+        let sections = build_sections(&report, &[]);
+        let findings = sections
+            .iter()
+            .find(|s| s.id == SectionId::Findings)
+            .unwrap();
+        assert_eq!(
+            findings.badge.as_ref().map(|b| b.text.as_str()),
+            Some("WARN 1")
+        );
+        assert_eq!(
+            findings.badge.as_ref().unwrap().severity,
+            Some(Severity::Warn)
+        );
+        let strip = summary_strip(&report);
+        assert!(strip.contains("LUKS2"), "{strip}");
+        assert!(strip.contains("mounted /data"), "{strip}");
+        assert!(strip.contains("WARN 1"), "{strip}");
+    }
+
+    #[test]
+    fn keyslot_row_primary_opens_keys_and_is_not_destructive() {
+        let sections = build_sections(&report(), &[ActionItem::Keys]);
+        let key = RowKey::KeySlot(0);
+        let actions = actions_for_key(&sections, &key);
+        let primary = primary_action(&actions).expect("primary action");
+        assert!(!primary.destructive);
+        assert!(matches!(primary.action, InspectAction::Keys { .. }));
+    }
+}
