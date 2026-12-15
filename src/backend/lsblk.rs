@@ -321,6 +321,9 @@ pub struct BlockGraph {
     children: BTreeMap<String, Vec<String>>,
     /// Lookup by kernel name (`dm-2`), mapper name (`cryptroot`), or full path.
     name_to_devno: BTreeMap<String, String>,
+    /// Devnos for which `lsblk -s` fallback was already attempted, so
+    /// unparentable nodes (loop, failed lookup) are not queried repeatedly.
+    fallback_attempted: BTreeSet<String>,
 }
 
 impl BlockGraph {
@@ -419,6 +422,9 @@ impl BlockGraph {
     /// relationships are added (never "all ancestors as direct parents").
     pub fn connect_parents_fallback(&mut self, runner: &dyn CommandRunner, child_devno: &str) {
         if self.parents.get(child_devno).is_some_and(|p| !p.is_empty()) {
+            return;
+        }
+        if !self.fallback_attempted.insert(child_devno.to_string()) {
             return;
         }
         let Some(name) = self.nodes.get(child_devno).map(|n| n.kname.clone()) else {
@@ -945,6 +951,36 @@ NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"50G\" MAJ:MI
         graph.connect_unparented_ancestors_fallback(&runner, &root);
         let ancestors = graph.ancestors_inclusive(&root);
         assert!(ancestors.contains(&graph.devno_by_name("sda2").unwrap()));
+    }
+
+    #[test]
+    fn parents_fallback_is_not_retried_for_unparentable_node() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok(
+                    "NAME=\"loop0\" KNAME=\"loop0\" TYPE=\"loop\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"7:0\"\n",
+                )
+            } else if args.iter().any(|a| a == "-s") {
+                CommandOutput::fail(1, "no parents")
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let mut graph = BlockGraph::scan(&runner, &FakeFs::new());
+        let root = graph.devno_by_name("loop0").unwrap();
+        graph.connect_unparented_ancestors_fallback(&runner, &root);
+        graph.connect_unparented_ancestors_fallback(&runner, &root);
+        graph.connect_unparented_ancestors_fallback(&runner, &root);
+        let s_calls = runner
+            .calls_for("lsblk")
+            .into_iter()
+            .filter(|call| call.args.iter().any(|a| a == "-s"))
+            .count();
+        assert_eq!(
+            s_calls, 1,
+            "lsblk -s should be attempted only once per node"
+        );
     }
 
     #[test]

@@ -288,6 +288,16 @@ pub fn format_device_guard_reasons(
     fs: &dyn crate::backend::FsProbe,
     device: &str,
 ) -> Vec<String> {
+    let inv = crate::backend::findmnt_df::MountInventory::scan(runner, fs);
+    format_device_guard_reasons_scanned(runner, fs, device, &inv)
+}
+
+fn format_device_guard_reasons_scanned(
+    runner: &dyn crate::backend::CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    device: &str,
+    inv: &crate::backend::findmnt_df::MountInventory,
+) -> Vec<String> {
     let mut reasons = Vec::new();
     let resolved = fs
         .resolve_link(device)
@@ -305,7 +315,6 @@ pub fn format_device_guard_reasons(
     let resolved_targets = candidates(&resolved);
 
     // Mounted as a source itself (or has mounted descendants).
-    let inv = crate::backend::findmnt_df::MountInventory::scan(runner, fs);
     let mut mount_roots: Vec<String> = Vec::new();
     for target in targets.iter().chain(resolved_targets.iter()) {
         if let Some(devno) = crate::backend::findmnt_df::device_devno(&inv.graph, fs, target) {
@@ -328,7 +337,7 @@ pub fn format_device_guard_reasons(
     }
     // Also check direct source match for non-graph/block-name cases.
     for target in targets.iter().chain(resolved_targets.iter()) {
-        let out = runner.run("findmnt", &["-n", "-o", "TARGET", "--source", target]);
+        let out = runner.run("findmnt", &["-n", "-o", "TARGET", "--", target]);
         if out.success {
             for line in out.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
                 let msg = format!("mounted at {line}");
@@ -451,9 +460,10 @@ pub fn format_disk_guard_reasons(
     device: &str,
     child_paths: &[String],
 ) -> Vec<String> {
-    let mut reasons = format_device_guard_reasons(runner, fs, device);
+    let inv = crate::backend::findmnt_df::MountInventory::scan(runner, fs);
+    let mut reasons = format_device_guard_reasons_scanned(runner, fs, device, &inv);
     for child in child_paths {
-        for reason in format_device_guard_reasons(runner, fs, child) {
+        for reason in format_device_guard_reasons_scanned(runner, fs, child, &inv) {
             reasons.push(format!("{child}: {reason}"));
         }
     }

@@ -262,7 +262,8 @@ fn mount_and_findmnt_terminate_option_like_targets() {
     // Scan uses a fixed argument list (no user-controlled source).
     assert!(calls.iter().any(|c| args_of(c)
         == [
-            "-rn",
+            "-P",
+            "-n",
             "-o",
             "TARGET,SOURCE,FSTYPE,OPTIONS,FSROOT,UUID,LABEL,MAJ:MIN",
         ]));

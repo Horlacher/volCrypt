@@ -212,7 +212,7 @@ impl World {
                                 .cloned()
                                 .unwrap_or_else(|| source.clone());
                             out.push_str(&format!(
-                                "{t} {src} {fstype} {options} {fsroot} {uuid} {label} {devno}\n"
+                                "TARGET=\"{t}\" SOURCE=\"{src}\" FSTYPE=\"{fstype}\" OPTIONS=\"{options}\" FSROOT=\"{fsroot}\" UUID=\"{uuid}\" LABEL=\"{label}\" MAJ:MIN=\"{devno}\"\n"
                             ));
                         }
                     }
@@ -939,8 +939,8 @@ NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"100G\" MAJ:MIN=\"253:1\"\n",
         let is_global = args.iter().any(|a| a.contains("MAJ:MIN"));
         if is_global {
             return CommandOutput::ok(
-                "/data /dev/mapper/vg0-data[/@data] btrfs rw,subvol=/@data /@data u-btrfs l-btrfs 0:33\n\
-/data/logs /dev/mapper/vg0-data[/@logs] btrfs rw,subvol=/@logs /@logs u-btrfs l-btrfs 0:33\n",
+                "TARGET=\"/data\" SOURCE=\"/dev/mapper/vg0-data[/@data]\" FSTYPE=\"btrfs\" OPTIONS=\"rw,subvol=/@data\" FSROOT=\"/@data\" UUID=\"u-btrfs\" LABEL=\"l-btrfs\" MAJ:MIN=\"0:33\"\n\
+TARGET=\"/data/logs\" SOURCE=\"/dev/mapper/vg0-data[/@logs]\" FSTYPE=\"btrfs\" OPTIONS=\"rw,subvol=/@logs\" FSROOT=\"/@logs\" UUID=\"u-btrfs\" LABEL=\"l-btrfs\" MAJ:MIN=\"0:33\"\n",
             );
         }
         CommandOutput::ok("")

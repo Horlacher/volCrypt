@@ -789,18 +789,33 @@ pub fn mapping_mounts(
     mapping: &str,
 ) -> Vec<String> {
     let inv = findmnt_df::MountInventory::scan(runner, fs);
-    if let Some(devno) = findmnt_df::mapper_devno(&inv.graph, fs, mapping) {
-        inv.under(runner, &[devno], findmnt_df::DfRequest::None)
-            .into_iter()
-            .map(|m| m.target)
-            .collect()
-    } else {
-        // Graph could not resolve the mapper (lsblk unavailable/missing node).
-        // Fall back to a direct source lookup so mounts still block lock/close.
+    let direct = || {
         let mut mounts =
             findmnt_df::mount_targets_for_source(runner, &format!("/dev/mapper/{mapping}"));
         mounts.sort();
         mounts.dedup();
+        mounts
+    };
+    if let Some(devno) = findmnt_df::mapper_devno(&inv.graph, fs, mapping) {
+        if inv.mount_scan_ok {
+            inv.under(runner, &[devno], findmnt_df::DfRequest::None)
+                .into_iter()
+                .map(|m| m.target)
+                .collect()
+        } else {
+            let mounts = direct();
+            if mounts.is_empty() {
+                return vec!["<mount state unknown: findmnt failed>".to_string()];
+            }
+            mounts
+        }
+    } else {
+        // Graph could not resolve the mapper (lsblk unavailable/missing node).
+        // Fall back to a direct source lookup so mounts still block lock/close.
+        let mounts = direct();
+        if !inv.mount_scan_ok && mounts.is_empty() {
+            return vec!["<mount state unknown: findmnt unavailable>".to_string()];
+        }
         mounts
     }
 }

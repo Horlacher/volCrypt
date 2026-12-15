@@ -53,6 +53,8 @@ fn ordinary_lock_closes_without_a_confirmation() {
         }
     });
     runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("findmnt", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("lsblk", |_, _| crate::backend::CommandOutput::ok(""));
     let fs = FakeFs::new();
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
@@ -87,7 +89,9 @@ fn active_mount_lock_still_requires_explicit_force_or_lazy_choice() {
         }
     });
     runner.on("findmnt", |_, _| {
-        crate::backend::CommandOutput::ok("/mnt /dev/mapper/cryptroot ext4 rw / u l 253:0\n")
+        crate::backend::CommandOutput::ok(
+            "TARGET=\"/mnt\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u\" LABEL=\"l\" MAJ:MIN=\"253:0\"\n",
+        )
     });
     runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
     let mut fs = FakeFs::new();
@@ -127,9 +131,9 @@ fn lock_volume_formats_active_mounts_and_instruction() {
     });
     runner.on("findmnt", |_, _| {
         crate::backend::CommandOutput::ok(
-            "/ /dev/mapper/cryptroot ext4 rw / u l 253:0\n\
-/nix /dev/mapper/cryptroot ext4 rw / u l 253:0\n\
-/home /dev/mapper/cryptroot ext4 rw / u l 253:0\n",
+            "TARGET=\"/\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u\" LABEL=\"l\" MAJ:MIN=\"253:0\"\n\
+TARGET=\"/nix\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u\" LABEL=\"l\" MAJ:MIN=\"253:0\"\n\
+TARGET=\"/home\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u\" LABEL=\"l\" MAJ:MIN=\"253:0\"\n",
         )
     });
     let mut fs = FakeFs::new();

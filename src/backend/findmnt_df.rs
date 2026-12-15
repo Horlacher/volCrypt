@@ -36,13 +36,16 @@ pub struct RawMount {
 pub struct MountInventory {
     pub graph: BlockGraph,
     pub mounts: Vec<RawMount>,
+    /// Whether the global findmnt scan completed successfully. When false, the
+    /// mount list is incomplete and callers must not treat it as authoritative.
+    pub mount_scan_ok: bool,
 }
 
 impl MountInventory {
     /// Scan the block graph and all block-backed mounts.
     pub fn scan(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Self {
         let mut graph = BlockGraph::scan(runner, fs);
-        let mounts = scan_mounts(runner, &graph, fs);
+        let (mounts, mount_scan_ok) = scan_mounts(runner, &graph, fs);
         // Connect multi-parent devices (md/multipath/thin-pool) whose PKNAME was
         // empty: for mount sources that are not connected to any known parent,
         // resolve parents via `lsblk -s`.
@@ -52,7 +55,11 @@ impl MountInventory {
         for devno in to_connect {
             graph.connect_unparented_ancestors_fallback(runner, &devno);
         }
-        Self { graph, mounts }
+        Self {
+            graph,
+            mounts,
+            mount_scan_ok,
+        }
     }
 
     /// Mounts whose source is `roots` or a descendant of a root.
@@ -168,44 +175,42 @@ pub fn device_devno(graph: &BlockGraph, fs: &dyn FsProbe, device: &str) -> Optio
         })
 }
 
-fn scan_mounts(runner: &dyn CommandRunner, graph: &BlockGraph, fs: &dyn FsProbe) -> Vec<RawMount> {
+fn scan_mounts(
+    runner: &dyn CommandRunner,
+    graph: &BlockGraph,
+    fs: &dyn FsProbe,
+) -> (Vec<RawMount>, bool) {
     let out = runner.run(
         "findmnt",
         &[
-            "-rn",
+            "-P",
+            "-n",
             "-o",
             "TARGET,SOURCE,FSTYPE,OPTIONS,FSROOT,UUID,LABEL,MAJ:MIN",
         ],
     );
     if !out.success {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let mut mounts = Vec::new();
     for line in out.stdout.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        // With -r (raw), spaces are escaped as \x20. Take MAJ:MIN from the last
-        // field so empty/missing middle columns do not shift it.
-        let get = |i: usize| -> String {
-            fields
-                .get(i)
-                .map(|v| unescape_findmnt(v))
-                .unwrap_or_default()
+        // -P gives KEY="VALUE" pairs. Empty columns are KEY="" (not omitted),
+        // so parsing by key is stable even when UUID/LABEL are empty.
+        let get = |key: &str| -> String {
+            unescape_findmnt(&crate::backend::lsblk::lsblk_pair_value(line, key))
         };
-        let target = get(0);
-        let source_raw = get(1);
+        let target = get("TARGET");
+        let source_raw = get("SOURCE");
         if target.is_empty() || source_raw.is_empty() {
             continue;
         }
         let source = source_raw.clone();
         let source_for_resolve = strip_btrfs_subvol_suffix(&source_raw);
-        let fstype = opt(get(2));
-        let options = opt(get(3));
-        let fsroot = opt(get(4));
-        let label = opt(get(6));
-        let devno_raw = fields
-            .last()
-            .map(|v| unescape_findmnt(v))
-            .unwrap_or_default();
+        let fstype = opt(get("FSTYPE"));
+        let options = opt(get("OPTIONS"));
+        let fsroot = opt(get("FSROOT"));
+        let label = opt(get("LABEL"));
+        let devno_raw = get("MAJ:MIN");
         let fs_devno = if devno_raw.is_empty() || devno_raw == "-" || !devno_raw.contains(':') {
             String::new()
         } else {
@@ -241,7 +246,17 @@ fn scan_mounts(runner: &dyn CommandRunner, graph: &BlockGraph, fs: &dyn FsProbe)
             block_devno,
         });
     }
-    mounts
+    let mut seen = std::collections::BTreeSet::new();
+    mounts.retain(|m| {
+        seen.insert((
+            m.target.clone(),
+            m.source.clone(),
+            m.fsroot.clone(),
+            m.block_devno.clone(),
+            m.fs_devno.clone(),
+        ))
+    });
+    (mounts, true)
 }
 
 fn strip_btrfs_subvol_suffix(source: &str) -> String {
@@ -273,7 +288,7 @@ fn resolve_source_block_devno(
 
 /// Direct mount-target lookup by source (fallback when graph resolution fails).
 pub fn mount_targets_for_source(runner: &dyn CommandRunner, source: &str) -> Vec<String> {
-    let out = runner.run("findmnt", &["-n", "-o", "TARGET", "--source", source]);
+    let out = runner.run("findmnt", &["-n", "-o", "TARGET", "--", source]);
     if !out.success {
         return Vec::new();
     }
@@ -286,7 +301,7 @@ pub fn mount_targets_for_source(runner: &dyn CommandRunner, source: &str) -> Vec
 }
 
 fn opt(value: String) -> Option<String> {
-    if value.is_empty() {
+    if value.is_empty() || value == "-" {
         None
     } else {
         Some(value)
@@ -469,8 +484,8 @@ NAME=\"sda2\" KNAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"100G\" MAJ:MIN=
 NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
 NAME=\"vg0-root\" KNAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n\
 NAME=\"vg0-home\" KNAME=\"dm-2\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:2\"\n",
-            "/ /dev/mapper/vg0-root ext4 rw / abc 253:1\n\
-/home /dev/mapper/vg0-home ext4 rw / def 253:2\n",
+            "TARGET=\"/\" SOURCE=\"/dev/mapper/vg0-root\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"abc\" LABEL=\"\" MAJ:MIN=\"253:1\"\n\
+TARGET=\"/home\" SOURCE=\"/dev/mapper/vg0-home\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"def\" LABEL=\"\" MAJ:MIN=\"253:2\"\n",
         );
         let mut fs = FakeFs::new();
         fs.dirs.insert(
@@ -499,8 +514,8 @@ NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
 NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n\
 NAME=\"dm-9\" TYPE=\"crypt\" PKNAME=\"sdb1\" SIZE=\"50G\" MAJ:MIN=\"253:9\"\n\
 NAME=\"dm-3\" TYPE=\"lvm\" PKNAME=\"dm-9\" SIZE=\"50G\" MAJ:MIN=\"253:3\"\n",
-            "/ /dev/mapper/vg0-root ext4 rw / a 253:1\n\
-/other /dev/mapper/vg0-other ext4 rw / b 253:3\n",
+            "TARGET=\"/\" SOURCE=\"/dev/mapper/vg0-root\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"a\" LABEL=\"\" MAJ:MIN=\"253:1\"\n\
+TARGET=\"/other\" SOURCE=\"/dev/mapper/vg0-other\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"b\" LABEL=\"\" MAJ:MIN=\"253:3\"\n",
         );
         let mut fs = FakeFs::new();
         fs.dirs.insert(
@@ -542,8 +557,8 @@ NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
         });
         runner.on("findmnt", |_, _| {
             CommandOutput::ok(
-                "/ /dev/mapper/cryptroot btrfs rw /@root u1 l1 253:0\n\
-/home /dev/mapper/cryptroot btrfs rw /@home u1 l1 253:0\n",
+                "TARGET=\"/\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/@root\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"253:0\"\n\
+TARGET=\"/home\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/@home\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"253:0\"\n",
             )
         });
         let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -573,8 +588,8 @@ NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
             "NAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"100G\" MAJ:MIN=\"8:2\"\n\
 NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
             // Real-world btrfs: anon MAJ:MIN 0:xx and source has [subvol] suffix.
-            "/ /dev/mapper/cryptroot[/@root] btrfs rw,subvol=/@root /@root u1 l1 0:33\n\
-/home /dev/mapper/cryptroot[/@home] btrfs rw,subvol=/@home /@home u1 l1 0:33\n",
+            "TARGET=\"/\" SOURCE=\"/dev/mapper/cryptroot[/@root]\" FSTYPE=\"btrfs\" OPTIONS=\"rw,subvol=/@root\" FSROOT=\"/@root\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"0:33\"\n\
+TARGET=\"/home\" SOURCE=\"/dev/mapper/cryptroot[/@home]\" FSTYPE=\"btrfs\" OPTIONS=\"rw,subvol=/@home\" FSROOT=\"/@home\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"0:33\"\n",
         );
         let mut fs = FakeFs::new();
         fs.dirs
@@ -600,8 +615,8 @@ NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
         let runner = graph_runner(
             "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
             // UUID and LABEL are empty; the devno must still be read from the last field.
-            "/ /dev/mapper/cryptroot[/@root] btrfs rw /@root - - 0:44\n\
-/home /dev/mapper/cryptroot[/@home] btrfs rw /@home - - 0:44\n",
+            "TARGET=\"/\" SOURCE=\"/dev/mapper/cryptroot[/@root]\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/@root\" UUID=\"\" LABEL=\"\" MAJ:MIN=\"0:44\"\n\
+TARGET=\"/home\" SOURCE=\"/dev/mapper/cryptroot[/@home]\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/@home\" UUID=\"\" LABEL=\"\" MAJ:MIN=\"0:44\"\n",
         );
         let mut fs = FakeFs::new();
         fs.dirs
@@ -632,8 +647,8 @@ NAME=\"dm-1\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:1\"\n",
         });
         runner.on("findmnt", |_, _| {
             CommandOutput::ok(
-                "/mnt/a /dev/mapper/a btrfs rw / u1 l1 0:55\n\
-/mnt/b /dev/mapper/b btrfs rw / u1 l1 0:55\n",
+                "TARGET=\"/mnt/a\" SOURCE=\"/dev/mapper/a\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"0:55\"\n\
+TARGET=\"/mnt/b\" SOURCE=\"/dev/mapper/b\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"0:55\"\n",
             )
         });
         let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -660,7 +675,7 @@ NAME=\"dm-1\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:1\"\n",
     fn mount_targets_for_source_fallback_unescapes() {
         let runner = MockRunner::new();
         runner.on("findmnt", |args, _| {
-            assert!(args.iter().any(|a| a == "--source"));
+            assert_eq!(args, ["-n", "-o", "TARGET", "--", "/dev/mapper/x"]);
             CommandOutput::ok("/mnt/my\\x20disk\n/mnt/other\n")
         });
         let targets = mount_targets_for_source(&runner, "/dev/mapper/x");
@@ -681,9 +696,9 @@ NAME=\"dm-1\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:1\"\n",
         });
         runner.on("findmnt", |_, _| {
             CommandOutput::ok(
-                "/ /dev/mapper/cryptroot[/@root] btrfs rw /@root u1 l1 0:33\n\
-/home /dev/mapper/cryptroot[/@home] btrfs rw /@home u1 l1 0:33\n\
-/var/log /dev/mapper/cryptroot[/@log] btrfs rw /@log u1 l1 0:33\n",
+                "TARGET=\"/\" SOURCE=\"/dev/mapper/cryptroot[/@root]\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/@root\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"0:33\"\n\
+TARGET=\"/home\" SOURCE=\"/dev/mapper/cryptroot[/@home]\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/@home\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"0:33\"\n\
+TARGET=\"/var/log\" SOURCE=\"/dev/mapper/cryptroot[/@log]\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/@log\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"0:33\"\n",
             )
         });
         let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -717,8 +732,8 @@ NAME=\"dm-1\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:1\"\n",
             "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
 NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n\
 NAME=\"dm-2\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:2\"\n",
-            "/a /dev/mapper/vg-a ext4 rw / u1 l1 253:1\n\
-/b /dev/mapper/vg-b ext4 rw / u2 l2 253:2\n",
+            "TARGET=\"/a\" SOURCE=\"/dev/mapper/vg-a\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"253:1\"\n\
+TARGET=\"/b\" SOURCE=\"/dev/mapper/vg-b\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u2\" LABEL=\"l2\" MAJ:MIN=\"253:2\"\n",
         );
         let mut fs = FakeFs::new();
         fs.dirs.insert(
@@ -748,7 +763,7 @@ NAME=\"dm-2\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:2\"\n",
         let runner = graph_runner(
             "NAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"1G\" MAJ:MIN=\"8:2\"\n\
 NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
-            "/mnt/my\\x20disk /dev/mapper/cryptroot ext4 rw / u1 l1 253:0\n",
+            "TARGET=\"/mnt/my\\x20disk\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"253:0\"\n",
         );
         let mut fs = FakeFs::new();
         fs.dirs
@@ -766,8 +781,8 @@ NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
     fn bind_mount_is_discovered_and_shares_capacity_key() {
         let runner = graph_runner(
             "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
-            "/mnt/a /dev/mapper/cryptroot ext4 rw / u1 l1 253:0\n\
-/mnt/b /dev/mapper/cryptroot ext4 rw /bind u1 l1 253:0\n",
+            "TARGET=\"/mnt/a\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"253:0\"\n\
+TARGET=\"/mnt/b\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/bind\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"253:0\"\n",
         );
         let mut fs = FakeFs::new();
         fs.dirs
@@ -786,9 +801,9 @@ NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
     fn pseudo_filesystems_are_filtered() {
         let runner = graph_runner(
             "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
-            "/proc proc proc rw / - - 0:5\n\
-/sys sysfs sysfs rw / - - 0:6\n\
-/mnt/data /dev/mapper/cryptroot ext4 rw / u1 l1 253:0\n",
+            "TARGET=\"/proc\" SOURCE=\"proc\" FSTYPE=\"proc\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"\" LABEL=\"\" MAJ:MIN=\"0:5\"\n\
+TARGET=\"/sys\" SOURCE=\"sysfs\" FSTYPE=\"sysfs\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"\" LABEL=\"\" MAJ:MIN=\"0:6\"\n\
+TARGET=\"/mnt/data\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"253:0\"\n",
         );
         let mut fs = FakeFs::new();
         fs.dirs
@@ -800,6 +815,57 @@ NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
         let mounts = inv.under(&runner, &[root], DfRequest::None);
         assert_eq!(mounts.len(), 1);
         assert_eq!(mounts[0].target, "/mnt/data");
+    }
+
+    #[test]
+    fn empty_label_does_not_shift_to_maj_min() {
+        // Regression: with whitespace-split raw output, a missing LABEL shifted
+        // columns so MAJ:MIN was read as the label (rendered as "[253:1]").
+        let runner = graph_runner(
+            "NAME=\"dm-0\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
+            "TARGET=\"/mnt/data\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"abc-123\" LABEL=\"\" MAJ:MIN=\"253:0\"\n",
+        );
+        let mut fs = FakeFs::new();
+        fs.dirs
+            .insert("/dev/mapper".into(), vec!["cryptroot".into()]);
+        fs.links
+            .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("cryptroot").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::None);
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].target, "/mnt/data");
+        assert_eq!(mounts[0].label, None);
+        assert_eq!(mounts[0].fstype.as_deref(), Some("ext4"));
+    }
+
+    #[test]
+    fn inventory_scan_issues_one_findmnt_and_one_graph_lsblk_call() {
+        let runner = graph_runner(
+            "NAME=\"dm-0\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
+            "TARGET=\"/mnt\" SOURCE=\"/dev/mapper/x\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u\" LABEL=\"l\" MAJ:MIN=\"253:0\"\n",
+        );
+        let mut fs = FakeFs::new();
+        fs.dirs.insert("/dev/mapper".into(), vec!["x".into()]);
+        fs.links.insert("/dev/mapper/x".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("x").unwrap();
+        let _ = inv.under(&runner, &[root], DfRequest::None);
+
+        let findmnt_calls = runner.calls_for("findmnt").len();
+        let lsblk_graph_calls = runner
+            .calls_for("lsblk")
+            .into_iter()
+            .filter(|c| c.args.iter().any(|a| a.contains("MAJ:MIN")))
+            .count();
+        assert_eq!(
+            findmnt_calls, 1,
+            "one inventory scan should issue one findmnt call"
+        );
+        assert_eq!(
+            lsblk_graph_calls, 1,
+            "one inventory scan should issue one lsblk graph call"
+        );
     }
 
     #[test]
@@ -818,7 +884,7 @@ NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
             "NAME=\"loop0\" TYPE=\"loop\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"7:0\"\n\
 NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"loop0\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n\
 NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"512M\" MAJ:MIN=\"253:1\"\n",
-            "/mnt/data /dev/mapper/vg0-data ext4 rw / u1 l1 253:1\n",
+            "TARGET=\"/mnt/data\" SOURCE=\"/dev/mapper/vg0-data\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"253:1\"\n",
         );
         let mut fs = FakeFs::new();
         fs.dirs.insert(
@@ -855,8 +921,8 @@ NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"512M\" MAJ:MIN=\"253:1\"\n",
         });
         runner.on("findmnt", |_, _| {
             CommandOutput::ok(
-                "/mnt/a /dev/mapper/cryptroot btrfs rw /@a u1 l1 253:0\n\
-/mnt/b /dev/mapper/cryptroot btrfs rw /@b u1 l1 253:0\n",
+                "TARGET=\"/mnt/a\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/@a\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"253:0\"\n\
+TARGET=\"/mnt/b\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/@b\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"253:0\"\n",
             )
         });
         let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -891,7 +957,7 @@ NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"512M\" MAJ:MIN=\"253:1\"\n",
         let runner = graph_runner(
             "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
             // MAJ:MIN column is missing ("-") so source symlink resolution is used.
-            "/mnt/data /dev/mapper/cryptroot ext4 rw / u1 l1 -\n",
+            "TARGET=\"/mnt/data\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"\"\n",
         );
         let mut fs = FakeFs::new();
         // Graph knows dm-0 but we deliberately do NOT register the mapper name,
@@ -937,7 +1003,7 @@ NAME=\"sdb\" PKNAME=\"\"\n",
             }
         });
         runner.on("findmnt", |_, _| {
-            CommandOutput::ok("/mnt/raid /dev/mapper/raidcrypt ext4 rw / u1 l1 253:0\n")
+            CommandOutput::ok("TARGET=\"/mnt/raid\" SOURCE=\"/dev/mapper/raidcrypt\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"253:0\"\n")
         });
         let mut fs = FakeFs::new();
         fs.dirs
@@ -1008,7 +1074,7 @@ NAME=\"sdb\" PKNAME=\"\"\n",
             }
         });
         runner.on("findmnt", |_, _| {
-            CommandOutput::ok("/mnt/raid /dev/mapper/raidcrypt ext4 rw / u1 l1 253:0\n")
+            CommandOutput::ok("TARGET=\"/mnt/raid\" SOURCE=\"/dev/mapper/raidcrypt\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"253:0\"\n")
         });
         let mut fs = FakeFs::new();
         fs.dirs
