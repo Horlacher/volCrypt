@@ -129,7 +129,7 @@ are the commands that were run.
 ## Regenerating
 
 ```sh
-cargo run --bin gen-screenshots      # writes docs/media/*.svg
+cargo run --bin gen-screenshots      # writes docs/media/*.svg (refresh before a release)
 scripts/gen-preview.sh              # rebuilds all WebP animations
 scripts/gen-preview.sh preview      # only docs/media/preview.webp
 scripts/gen-preview.sh story-keys   # only docs/media/story-keys.webp
