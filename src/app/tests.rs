@@ -3157,6 +3157,7 @@ fn help_opens_per_view_and_returns_to_the_origin() {
             keyfile: None,
             open_mode: None,
             fstab: Vec::new(),
+            lvm: None,
         }),
         device_key: "data".into(),
         selected: crate::inspect_view::RowKey::Section(crate::inspect_view::SectionId::Overview),
@@ -3458,6 +3459,7 @@ fn inspect_f_does_nothing_and_actions_never_offer_format() {
             keyfile: None,
             open_mode: None,
             fstab: Vec::new(),
+            lvm: None,
         }),
         device_key: "data".into(),
         selected: crate::inspect_view::RowKey::Section(crate::inspect_view::SectionId::Overview),
@@ -3505,6 +3507,7 @@ fn inspect_navigation_folds_jumps_and_survives_report_change() {
         keyfile: None,
         open_mode: None,
         fstab: Vec::new(),
+        lvm: None,
     };
     let sections =
         crate::inspect_view::build_sections(&report, &crate::app::action_items_for(&report.device));

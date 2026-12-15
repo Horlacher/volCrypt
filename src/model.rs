@@ -433,6 +433,50 @@ pub enum LvmInfo {
     },
 }
 
+/// One volume group in an inspect LVM report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VgInfo {
+    pub name: String,
+    pub size: String,
+    pub free: String,
+    pub lv_count: usize,
+}
+
+/// One logical volume in an inspect LVM report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LvInfo {
+    /// `/dev/<vg>/<lv>` path.
+    pub path: String,
+    pub vg: String,
+    pub name: String,
+    pub size: String,
+    /// Pool LV name when this LV is thin-provisioned (`pool_lv`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// Raw `lv_attr`.
+    pub attr: String,
+}
+
+/// One thin pool in an inspect LVM report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThinPoolInfo {
+    pub vg: String,
+    pub name: String,
+    pub size: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata_percent: Option<u8>,
+}
+
+/// LVM detail restricted to the inspected volume's stack (additive JSON).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LvmReport {
+    pub vgs: Vec<VgInfo>,
+    pub lvs: Vec<LvInfo>,
+    pub pools: Vec<ThinPoolInfo>,
+}
+
 /// One row of the merged device list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
@@ -802,6 +846,8 @@ pub struct InspectReport {
     pub open_mode: Option<OpenMode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fstab: Vec<FstabRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lvm: Option<LvmReport>,
 }
 
 #[cfg(test)]
@@ -862,6 +908,46 @@ mod tests {
         assert_eq!(DeviceSource::Session.ctab_label(), "TMP");
         assert_eq!(DeviceSource::Crypttab("x".into()).ctab_label(), "YES");
         assert_eq!(DeviceSource::Standalone.ctab_label(), "NO");
+    }
+
+    #[test]
+    fn lvm_report_serializes_additively_and_roundtrips() {
+        let mut report = InspectReport {
+            device: device_with(None, None),
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+        };
+        let text = serde_json::to_string(&report).unwrap();
+        assert!(!text.contains("\"vgs\""), "{text}");
+        report.lvm = Some(LvmReport {
+            vgs: vec![VgInfo {
+                name: "vg0".into(),
+                size: "100g".into(),
+                free: "20g".into(),
+                lv_count: 2,
+            }],
+            lvs: vec![LvInfo {
+                path: "/dev/vg0/root".into(),
+                vg: "vg0".into(),
+                name: "root".into(),
+                size: "50g".into(),
+                pool: None,
+                attr: "-wi-ao----".into(),
+            }],
+            pools: vec![ThinPoolInfo {
+                vg: "vg0".into(),
+                name: "pool".into(),
+                size: "900g".into(),
+                data_percent: Some(92),
+                metadata_percent: None,
+            }],
+        });
+        let text = serde_json::to_string(&report).unwrap();
+        assert!(text.contains("\"vgs\""), "{text}");
+        let parsed: InspectReport = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed, report);
     }
 
     #[test]

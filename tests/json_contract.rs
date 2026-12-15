@@ -212,6 +212,7 @@ fn inspect_report_round_trips_and_has_fstab_field() {
             fstype: "ext4".into(),
             options: "defaults".into(),
         }],
+        lvm: None,
     };
     let text = serde_json::to_string(&report).unwrap();
     let parsed: InspectReport = serde_json::from_str(&text).unwrap();

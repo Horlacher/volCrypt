@@ -1327,6 +1327,7 @@ mod tests {
                 fstype: "ext4".into(),
                 options: "defaults".into(),
             }],
+            lvm: None,
         }
     }
 

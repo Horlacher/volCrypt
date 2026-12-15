@@ -107,6 +107,7 @@ fn bug50_luks2_label_and_subsystem_controls_are_escaped() {
                 keyfile: None,
                 open_mode: None,
                 fstab: Vec::new(),
+                lvm: None,
             }),
             device_key: "data".into(),
             selected: volcrypt::inspect_view::RowKey::Section(
@@ -136,6 +137,7 @@ fn bug50_lsblk_model_controls_are_escaped() {
                 keyfile: None,
                 open_mode: None,
                 fstab: Vec::new(),
+                lvm: None,
             }),
             device_key: "data".into(),
             selected: volcrypt::inspect_view::RowKey::Section(
@@ -170,6 +172,7 @@ fn bug50_mountpoint_controls_are_escaped() {
                 keyfile: None,
                 open_mode: None,
                 fstab: Vec::new(),
+                lvm: None,
             }),
             device_key: "data".into(),
             selected: volcrypt::inspect_view::RowKey::Section(
@@ -258,6 +261,7 @@ fn bug50_cli_inspect_emits_no_terminal_controls() {
                 fstype: payload.clone(),
                 options: payload,
             }],
+            lvm: None,
         };
         volcrypt::cli::print_inspect(&report, false);
         return;

@@ -766,6 +766,7 @@ fn main() {
             fstype: "ext4".into(),
             options: "defaults".into(),
         }],
+        lvm: None,
     };
     app.screen = Screen::Inspect {
         report: Box::new(report),

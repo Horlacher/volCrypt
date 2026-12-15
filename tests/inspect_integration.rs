@@ -561,6 +561,67 @@ fn detects_luks_on_lvm_and_lvm_on_luks() {
 }
 
 #[test]
+fn lvm_report_restricts_to_inspected_vg_and_warns_on_thin_pool() {
+    let world = World {
+        crypttab: "cryptroot\t/dev/sda2\t-\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda2".into(), "ROOT-UUID-7".into())]),
+        dump: Some(LUKS2.into()),
+        open: vec!["cryptroot".into()],
+        block: vec!["/dev/sda2".into()],
+        mappers: vec!["cryptroot".into()],
+        pvs: "/dev/mapper/cryptroot|vg0\n/dev/sdb|vg1\n".into(),
+        lvs: "/dev/vg0/root|vg0|root|50g|-wi-ao----||- |-\n\
+              /dev/vg0/pool|vg0|pool|900g|twiaotz---||92.00|40.00\n\
+              /dev/vg0/thin1|vg0|thin1|10g|Vwi-ao----|pool|92.00|40.00\n\
+              /dev/vg1/other|vg1|other|10g|-wi-ao----||- |-\n"
+            .into(),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "cryptroot").unwrap();
+    let lvm = report.lvm.as_ref().expect("lvm report");
+    assert_eq!(
+        lvm.vgs
+            .iter()
+            .map(|vg| vg.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["vg0"]
+    );
+    assert!(lvs_paths(lvm), "vg1 leaked: {:?}", lvm.lvs);
+    assert_eq!(lvm.pools.len(), 1);
+    assert_eq!(lvm.pools[0].data_percent, Some(92));
+    assert!(
+        report.device.warnings.iter().any(|w| {
+            w.code == "thin-pool-nearly-full" && w.severity == volcrypt::model::Severity::Warn
+        }),
+        "{:?}",
+        report.device.warnings
+    );
+
+    // Container is an LV (closed): its VG is still reported, unrelated excluded.
+    let world = World {
+        crypttab: "data\t/dev/vg0/data\t-\tluks\n".into(),
+        luks: HashMap::from([("/dev/vg0/data".into(), "ROOT-UUID-7".into())]),
+        dump: Some(LUKS2.into()),
+        block: vec!["/dev/vg0/data".into()],
+        lvs: "/dev/vg0/data|vg0|data|10g|-wi-ao----||- |-\n/dev/vg1/other|vg1|other|10g|-wi-ao----||- |-\n".into(),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "data").unwrap();
+    let lvm = report.lvm.as_ref().expect("lvm report for LV container");
+    assert_eq!(lvm.vgs.len(), 1);
+    assert_eq!(lvm.vgs[0].name, "vg0");
+    assert!(lvs_paths(lvm), "{:?}", lvm.lvs);
+}
+
+fn lvs_paths(lvm: &volcrypt::model::LvmReport) -> bool {
+    lvm.lvs.iter().all(|lv| lv.vg == "vg0") && !lvm.lvs.is_empty()
+}
+
+#[test]
 fn inspect_path_target_binds_by_device_not_basename() {
     let world = World {
         crypttab: "sda1\t/dev/sdb1\t-\tluks\ndata\t/dev/sda1\t/keys/data.key\tluks\n".into(),
