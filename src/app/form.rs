@@ -925,6 +925,19 @@ pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
             );
         }
     }
+    // New file containers ask for their size here; existing targets never
+    // show (or resize by) this field.
+    let pending_creation = match &form.purpose {
+        FormPurpose::FormatOptions { state, .. } => matches!(
+            &state.target,
+            Some(crate::app::format::FormatTarget::File { path, exists: false, .. })
+                if !path.as_os_str().is_empty()
+        ),
+        _ => false,
+    };
+    if pending_creation {
+        fields.push(FormField::text("size", "1G").with_placeholder("container size"));
+    }
     fields.push(FormField::choice(
         "pbkdf",
         vec![FORMAT_PBKDF_RECOMMENDED.into(), FORMAT_PBKDF_MANUAL.into()],

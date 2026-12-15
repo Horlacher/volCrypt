@@ -44,12 +44,14 @@ impl<'a> App<'a> {
                 options,
                 passphrase,
                 target,
+                create_file_size,
                 expected_token,
                 guard_reasons,
             } => self.confirm_format(
                 options,
                 passphrase,
                 target,
+                create_file_size,
                 expected_token,
                 guard_reasons,
                 typed,
@@ -318,11 +320,13 @@ impl<'a> App<'a> {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::app) fn confirm_format(
         &mut self,
         options: FormatOptions,
         passphrase: Option<crate::app::form::SecretBytes>,
         target: crate::app::format::FormatTarget,
+        create_file_size: Option<u64>,
         expected_token: String,
         guard_reasons_at_confirm: Vec<String>,
         typed: &str,
@@ -354,21 +358,58 @@ impl<'a> App<'a> {
             return Ok(self.message("format blocked", msg));
         }
 
-        if let crate::app::format::FormatTarget::File { path, .. } = &target {
-            let metadata = match std::fs::metadata(path) {
-                Ok(m) => m,
+        // Pending creations are created only now, after the token check
+        // and the guard re-check. `create_container_file` uses
+        // `create_new`, so a path that appeared since confirmation fails
+        // instead of being truncated.
+        let mut created_container_file: Option<PathBuf> = None;
+        if let Some(bytes) = create_file_size {
+            let crate::app::format::FormatTarget::File { path, .. } = &target else {
+                return Ok(self.message(
+                    "format failed",
+                    "pending file creation has a non-file target".to_string(),
+                ));
+            };
+            let exists_now = std::fs::symlink_metadata(path).is_ok()
+                || fs.path_exists(&path.display().to_string())
+                || fs.is_regular_file(&path.display().to_string());
+            if exists_now {
+                return Ok(self.message(
+                    "format failed",
+                    format!(
+                        "{} was created since confirmation; refusing to format an existing file instead of the pending creation",
+                        path.display()
+                    ),
+                ));
+            }
+            match actions::create_container_file(path, bytes) {
+                Ok(created) => created_container_file = Some(created),
                 Err(err) => {
                     return Ok(self.message(
                         "format failed",
-                        format!("cannot read {}: {err}", path.display()),
+                        format!("creating container file {}: {err}", path.display()),
                     ));
                 }
-            };
-            if !metadata.is_file() {
-                return Ok(self.message(
-                    "format failed",
-                    format!("{} is not a regular file", path.display()),
-                ));
+            }
+        }
+
+        if create_file_size.is_none() {
+            if let crate::app::format::FormatTarget::File { path, .. } = &target {
+                let metadata = match std::fs::metadata(path) {
+                    Ok(m) => m,
+                    Err(err) => {
+                        return Ok(self.message(
+                            "format failed",
+                            format!("cannot read {}: {err}", path.display()),
+                        ));
+                    }
+                };
+                if !metadata.is_file() {
+                    return Ok(self.message(
+                        "format failed",
+                        format!("{} is not a regular file", path.display()),
+                    ));
+                }
             }
         }
 
@@ -376,10 +417,15 @@ impl<'a> App<'a> {
         if options.create_key_file {
             if let Some(path) = &options.key_file {
                 if let Err(err) = actions::create_random_keyfile(path) {
-                    return Ok(self.message(
-                        "format failed",
-                        format!("creating key file {}: {err}", path.display()),
-                    ));
+                    let mut msg = format!("creating key file {}: {err}", path.display());
+                    if let Some(container) = &created_container_file {
+                        msg.push_str(&format!(
+                            "\nThe container file {} was created and left in place; \
+                             remove it yourself before retrying.",
+                            container.display()
+                        ));
+                    }
+                    return Ok(self.message("format failed", msg));
                 }
                 created_keyfile = Some(path.clone());
             }
@@ -399,6 +445,13 @@ impl<'a> App<'a> {
                     "\nA random key file was created at {} and kept: a partial \
                      format may have made it the only key for the target. \
                      Remove it yourself before retrying with the same path.",
+                    path.display()
+                ));
+            }
+            if let Some(path) = &created_container_file {
+                msg.push_str(&format!(
+                    "\nThe container file {} was created and left in place; \
+                     remove it yourself before retrying.",
                     path.display()
                 ));
             }

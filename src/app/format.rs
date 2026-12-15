@@ -180,7 +180,22 @@ pub fn format_target_guard_reasons(
                 Some(_) => true,
                 None => fs.path_exists(&path_str) || fs.is_regular_file(&path_str),
             };
-            if !exists_now {
+            // A picked path with `exists: false` is a pending creation: the
+            // file is created only after confirmation, so its absence is
+            // not a guard reason (and there is no loop attachment to check).
+            let pending_creation = !exists_now && !*exists && !path.as_os_str().is_empty();
+            if pending_creation {
+                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    let parent_str = parent.display().to_string();
+                    let parent_exists = parent.exists() || fs.path_exists(&parent_str);
+                    if !parent_exists {
+                        reasons.push(format!(
+                            "parent directory {} does not exist",
+                            parent.display()
+                        ));
+                    }
+                }
+            } else if !exists_now {
                 if *exists {
                     reasons.push("file does not exist".into());
                 } else {
@@ -195,6 +210,11 @@ pub fn format_target_guard_reasons(
                 reasons.extend(crate::actions::format_device_guard_reasons(
                     runner, fs, &path_str,
                 ));
+            }
+            if pending_creation {
+                reasons.sort();
+                reasons.dedup();
+                return reasons;
             }
             let resolved = fs.resolve_link(&path_str).unwrap_or(path_str.clone());
             let out = runner.run("losetup", &["-j", &resolved]);
