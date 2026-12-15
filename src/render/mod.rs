@@ -128,7 +128,7 @@ pub fn render_tab_header(frame: &mut Frame, app: &App, area: Rect, active: Tab) 
         " volCrypt ",
         Style::default().add_modifier(Modifier::BOLD),
     )];
-    for tab in [Tab::Volumes, Tab::Crypttab, Tab::Format] {
+    for tab in [Tab::Volumes, Tab::Crypttab] {
         let text = if tab == Tab::Crypttab && crypttab_dirty {
             format!(" {} {} ● ", tab.number(), tab.label())
         } else {
@@ -185,18 +185,7 @@ fn tab_header_context(app: &App, active: Tab) -> String {
             text
         }
         Tab::Crypttab => sanitize_controls(&app.ctx.crypttab_path.display().to_string()),
-        Tab::Format => match &app.screen {
-            Screen::Format(state) if !state.options.device.is_empty() => {
-                sanitize_controls(&state.options.device)
-            }
-            Screen::Format(_) => "no partitions".to_string(),
-            _ => match &app.format_tab {
-                Some(state) if !state.options.device.is_empty() => {
-                    sanitize_controls(&state.options.device)
-                }
-                _ => String::new(),
-            },
-        },
+
     }
 }
 

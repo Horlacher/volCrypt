@@ -520,7 +520,6 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
         Constraint::Length(2),
     ])
     .split(area);
-    crate::render::render_tab_header(frame, app, chunks[0], Tab::Format);
     let mut lines = vec![
         Line::from(format!(
             " version: {}   cipher: {}   key size: {}",
@@ -691,7 +690,7 @@ fn help_sections(
                     ("Home / End", "first / last"),
                     ("⏎", "actions"),
                     ("⇥ / ⇧⇥", "switch tab"),
-                    ("1 / 2 / 3", "volumes / crypttab / format tab"),
+                    ("1 / 2", "volumes / crypttab tab"),
                     ("/", "filter"),
                     ("S / R", "sort / reverse"),
                     ("r / F5", "refresh"),
@@ -712,6 +711,7 @@ fn help_sections(
                     ("p", "change passphrase"),
                     ("b", "backup header"),
                     ("L / F2", "edit label"),
+                    ("f", "format volume (wizard)"),
                 ],
             ),
         ],
@@ -721,7 +721,7 @@ fn help_sections(
                 &[
                     ("↑↓ / j k", "move"),
                     ("⇥ / ⇧⇥", "switch tab"),
-                    ("1 / 2 / 3", "volumes / crypttab / format tab"),
+                    ("1 / 2", "volumes / crypttab tab"),
                     ("Esc / q", "volumes tab (dirty asks first)"),
                     ("M / m", "last result details"),
                     ("h / F1 / ?", "this help"),

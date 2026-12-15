@@ -169,6 +169,7 @@ pub fn is_modal(screen: &Screen) -> bool {
             | Screen::Help { .. }
             | Screen::Settings { .. }
             | Screen::Keys { .. }
+            | Screen::Format(_)
     )
 }
 
@@ -259,16 +260,15 @@ pub use format::FormatState;
 
 /// Top-level TUI destinations, shown as tabs in the shared header.
 ///
-/// `Screen::Main`, `Screen::Crypttab` and `Screen::Format` are the tab
-/// screens; every other screen is a descendant (detail view or modal)
-/// opened from the active tab. Switching tabs parks the outgoing tab's
-/// state instead of pushing it onto the back stack, so an in-progress
-/// crypttab edit or format selection survives a round trip.
+/// `Screen::Main` and `Screen::Crypttab` are the tab screens; every other
+/// screen is a descendant (detail view or modal) opened from the active tab.
+/// Switching tabs parks the outgoing tab's state instead of pushing it onto
+/// the back stack, so an in-progress crypttab edit survives a round trip.
+/// Format is a modal flow launched from Volumes, not a tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Volumes,
     Crypttab,
-    Format,
 }
 
 impl Tab {
@@ -277,7 +277,6 @@ impl Tab {
         match self {
             Tab::Volumes => "Volumes",
             Tab::Crypttab => "Crypttab",
-            Tab::Format => "Format",
         }
     }
 
@@ -286,7 +285,6 @@ impl Tab {
         match self {
             Tab::Volumes => 1,
             Tab::Crypttab => 2,
-            Tab::Format => 3,
         }
     }
 
@@ -294,17 +292,15 @@ impl Tab {
     pub fn next(self) -> Self {
         match self {
             Tab::Volumes => Tab::Crypttab,
-            Tab::Crypttab => Tab::Format,
-            Tab::Format => Tab::Volumes,
+            Tab::Crypttab => Tab::Volumes,
         }
     }
 
     /// Previous tab in header order (wraps around).
     pub fn prev(self) -> Self {
         match self {
-            Tab::Volumes => Tab::Format,
+            Tab::Volumes => Tab::Crypttab,
             Tab::Crypttab => Tab::Volumes,
-            Tab::Format => Tab::Crypttab,
         }
     }
 
@@ -313,7 +309,6 @@ impl Tab {
         match screen {
             Screen::Main => Some(Tab::Volumes),
             Screen::Crypttab { .. } => Some(Tab::Crypttab),
-            Screen::Format(_) => Some(Tab::Format),
             _ => None,
         }
     }
@@ -480,8 +475,6 @@ pub struct App<'a> {
     pub back_stack: Vec<Screen>,
     /// Crypttab editor state parked while another tab is active.
     pub crypttab_tab: Option<CrypttabTabState>,
-    /// Format wizard state parked while another tab is active.
-    pub format_tab: Option<FormatState>,
     pub settings: Settings,
     /// Transient result line; cleared by a key press after the grace window.
     pub status: Option<Status>,
@@ -581,7 +574,6 @@ impl<'a> App<'a> {
             screen: Screen::Main,
             back_stack: Vec::new(),
             crypttab_tab: None,
-            format_tab: None,
             settings: Settings {
                 color: std::env::var_os("NO_COLOR").is_none(),
                 ..Settings::default()
@@ -1000,12 +992,11 @@ impl<'a> App<'a> {
     /// The tab a key press switches to, if it is a tab-switch key on a
     /// top-level tab screen.
     ///
-    /// `Tab`/`BackTab` cycle in header order and `1`/`2`/`3` name the tab
-    /// directly, on every tab screen alike. `Esc`/`q` on the Format tab,
-    /// or on a clean Crypttab tab, returns to Volumes; a dirty Crypttab
-    /// tab keeps its discard confirmation instead. While the volume
-    /// filter is being typed every key is filter text, so nothing here
-    /// fires.
+    /// `Tab`/`BackTab` cycle in header order and `1`/`2` name the tab
+    /// directly, on every tab screen alike. `Esc`/`q` on a clean Crypttab
+    /// tab returns to Volumes; a dirty Crypttab tab keeps its discard
+    /// confirmation instead. While the volume filter is being typed every
+    /// key is filter text, so nothing here fires.
     fn tab_target_for_key(&self, key: &KeyEvent) -> Option<Tab> {
         use crossterm::event::KeyCode;
         if self.filter_input.is_some() {
@@ -1020,8 +1011,6 @@ impl<'a> App<'a> {
             KeyCode::BackTab => current.prev(),
             KeyCode::Char('1') if plain => Tab::Volumes,
             KeyCode::Char('2') if plain => Tab::Crypttab,
-            KeyCode::Char('3') if plain => Tab::Format,
-            KeyCode::Esc | KeyCode::Char('q') if current == Tab::Format => Tab::Volumes,
             KeyCode::Esc | KeyCode::Char('q')
                 if current == Tab::Crypttab && !self.crypttab_dirty() =>
             {
@@ -1062,8 +1051,7 @@ impl<'a> App<'a> {
     ///
     /// Tab screens are peers, not parent/child, so switching clears the
     /// back stack rather than pushing onto it. A tab visited for the
-    /// first time is created the same way `2`/`3` on the Volumes tab
-    /// always did (read crypttab, scan partitions).
+    /// first time is created the same way `2` on the Volumes tab always did.
     pub fn switch_tab(&mut self, target: Tab) {
         self.stash_current_tab();
         self.back_stack.clear();
@@ -1079,14 +1067,6 @@ impl<'a> App<'a> {
                     Ok(Some(screen)) => screen,
                     Ok(None) => Screen::Main,
                     Err(err) => self.message("crypttab read failed", err.to_string()),
-                },
-            },
-            Tab::Format => match self.format_tab.take() {
-                Some(state) => Screen::Format(state),
-                None => match self.format_screen() {
-                    Ok(Some(screen)) => screen,
-                    Ok(None) => Screen::Main,
-                    Err(err) => self.message("format scan failed", err.to_string()),
                 },
             },
         };
@@ -1107,7 +1087,6 @@ impl<'a> App<'a> {
                     dirty,
                 });
             }
-            Screen::Format(state) => self.format_tab = Some(state),
             other => self.screen = other,
         }
     }

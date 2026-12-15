@@ -587,6 +587,7 @@ impl<'a> App<'a> {
                     }
                 }
             }
+            KeyCode::Char('f') => return self.format_screen(),
             KeyCode::Char(',') => return Ok(Some(Screen::Settings { selected: 0 })),
             _ => {}
         }
