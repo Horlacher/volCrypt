@@ -37,8 +37,17 @@ pub struct MountInventory {
 impl MountInventory {
     /// Scan the block graph and all block-backed mounts.
     pub fn scan(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Self {
-        let graph = BlockGraph::scan(runner, fs);
-        let mounts = scan_mounts(runner, &graph);
+        let mut graph = BlockGraph::scan(runner, fs);
+        let mounts = scan_mounts(runner, &graph, fs);
+        // Connect multi-parent devices (md/multipath/thin-pool) whose PKNAME was
+        // empty: for mount sources that are not connected to any known parent,
+        // resolve parents via `lsblk -s`.
+        let mut to_connect: Vec<String> = mounts.iter().map(|m| m.devno.clone()).collect();
+        to_connect.sort();
+        to_connect.dedup();
+        for devno in to_connect {
+            graph.connect_unparented_ancestors_fallback(runner, &devno);
+        }
         Self { graph, mounts }
     }
 
@@ -148,7 +157,7 @@ pub fn device_devno(graph: &BlockGraph, fs: &dyn FsProbe, device: &str) -> Optio
         })
 }
 
-fn scan_mounts(runner: &dyn CommandRunner, graph: &BlockGraph) -> Vec<RawMount> {
+fn scan_mounts(runner: &dyn CommandRunner, graph: &BlockGraph, fs: &dyn FsProbe) -> Vec<RawMount> {
     let out = runner.run(
         "findmnt",
         &[
@@ -163,10 +172,6 @@ fn scan_mounts(runner: &dyn CommandRunner, graph: &BlockGraph) -> Vec<RawMount> 
     let mut mounts = Vec::new();
     for line in out.stdout.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 8 {
-            // Be tolerant: try to parse what we can.
-            // findmnt columns are fixed-order; missing trailing fields are rare.
-        }
         // With -r (raw) and fixed columns, split_whitespace is safe because
         // spaces are escaped as \x20.
         let get = |i: usize| -> String {
@@ -177,7 +182,7 @@ fn scan_mounts(runner: &dyn CommandRunner, graph: &BlockGraph) -> Vec<RawMount> 
         };
         let target = get(0);
         let source = get(1);
-        if target.is_empty() {
+        if target.is_empty() || source.is_empty() {
             continue;
         }
         let fstype = opt(get(2));
@@ -186,33 +191,30 @@ fn scan_mounts(runner: &dyn CommandRunner, graph: &BlockGraph) -> Vec<RawMount> 
         let uuid = opt(get(5));
         let label = opt(get(6));
         let devno_raw = get(7);
-        let devno = if !devno_raw.is_empty() {
-            devno_raw
+
+        // Match mounts to graph nodes by findmnt MAJ:MIN devno. Only when a
+        // devno is missing, fall back to resolving the source symlink and then
+        // looking it up by name.
+        let devno_missing = devno_raw.is_empty() || devno_raw == "-" || !devno_raw.contains(':');
+        let devno = if !devno_missing {
+            Some(devno_raw)
         } else {
-            // Fallback: resolve source to a devno via graph.
-            match graph.devno_by_name(&source) {
-                Some(d) => d,
-                None => {
-                    // Not a block device we know.
-                    continue;
-                }
-            }
+            graph.devno_by_name(&source).or_else(|| {
+                let resolved = fs.resolve_link(&source)?;
+                graph.devno_by_name(&resolved).or_else(|| {
+                    let name = resolved.rsplit('/').next().unwrap_or(&resolved);
+                    graph.devno_by_name(name)
+                })
+            })
         };
-        if graph.node_by_devno(&devno).is_none() && graph.devno_by_name(&source).is_none() {
-            // Keep only mounts matching known block nodes (filters pseudo fs).
-            // If devno was given but not in graph, try source fallback.
-            if devno.is_empty() {
-                continue;
-            }
-            // devno may be present but node missing from graph (rare); keep only if source resolves.
-            if graph.node_by_devno(&devno).is_none() {
-                continue;
-            }
-        }
-        // Filter pseudo/non-block mounts: require the devno to exist in graph.
+        let Some(devno) = devno else {
+            continue;
+        };
+        // Keep only mounts whose devno exists in the graph (filters pseudo fs).
         if graph.node_by_devno(&devno).is_none() {
             continue;
         }
+
         mounts.push(RawMount {
             target,
             source,
@@ -507,5 +509,214 @@ NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
     #[test]
     fn unescapes_findmnt_hex() {
         assert_eq!(unescape_findmnt("/mnt/my\\x20disk"), "/mnt/my disk");
+    }
+
+    #[test]
+    fn scan_level_unescapes_target_in_mount_point() {
+        let runner = graph_runner(
+            "NAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"1G\" MAJ:MIN=\"8:2\"\n\
+NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
+            "/mnt/my\\x20disk /dev/mapper/cryptroot ext4 rw / u1 l1 253:0\n",
+        );
+        let mut fs = FakeFs::new();
+        fs.dirs
+            .insert("/dev/mapper".into(), vec!["cryptroot".into()]);
+        fs.links
+            .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("cryptroot").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::None);
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].target, "/mnt/my disk");
+    }
+
+    #[test]
+    fn bind_mount_is_discovered_and_shares_capacity_key() {
+        let runner = graph_runner(
+            "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
+            "/mnt/a /dev/mapper/cryptroot ext4 rw / u1 l1 253:0\n\
+/mnt/b /dev/mapper/cryptroot ext4 rw /bind u1 l1 253:0\n",
+        );
+        let mut fs = FakeFs::new();
+        fs.dirs
+            .insert("/dev/mapper".into(), vec!["cryptroot".into()]);
+        fs.links
+            .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("cryptroot").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::None);
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[0].capacity_key, mounts[1].capacity_key);
+        assert!(mounts.iter().any(|m| m.fsroot.as_deref() == Some("/bind")));
+    }
+
+    #[test]
+    fn pseudo_filesystems_are_filtered() {
+        let runner = graph_runner(
+            "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
+            "/proc proc proc rw / - - 0:5\n\
+/sys sysfs sysfs rw / - - 0:6\n\
+/mnt/data /dev/mapper/cryptroot ext4 rw / u1 l1 253:0\n",
+        );
+        let mut fs = FakeFs::new();
+        fs.dirs
+            .insert("/dev/mapper".into(), vec!["cryptroot".into()]);
+        fs.links
+            .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("cryptroot").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::None);
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].target, "/mnt/data");
+    }
+
+    #[test]
+    fn missing_tools_do_not_panic() {
+        let runner = MockRunner::new();
+        // no handlers registered => not_found responses
+        let fs = FakeFs::new();
+        let inv = MountInventory::scan(&runner, &fs);
+        let mounts = inv.under(&runner, &["253:0".to_string()], DfRequest::Human);
+        assert!(mounts.is_empty());
+    }
+
+    #[test]
+    fn loop_backed_file_container_mount_found_via_mapper_root() {
+        let runner = graph_runner(
+            "NAME=\"loop0\" TYPE=\"loop\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"7:0\"\n\
+NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"loop0\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n\
+NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"512M\" MAJ:MIN=\"253:1\"\n",
+            "/mnt/data /dev/mapper/vg0-data ext4 rw / u1 l1 253:1\n",
+        );
+        let mut fs = FakeFs::new();
+        fs.dirs.insert(
+            "/dev/mapper".into(),
+            vec!["cryptfile".into(), "vg0-data".into()],
+        );
+        fs.links
+            .insert("/dev/mapper/cryptfile".into(), "/dev/dm-0".into());
+        fs.links
+            .insert("/dev/mapper/vg0-data".into(), "/dev/dm-1".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("cryptfile").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::None);
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].target, "/mnt/data");
+        assert_eq!(
+            mounts[0].stack.first().map(String::as_str),
+            Some("cryptfile")
+        );
+        assert_eq!(mounts[0].stack.last().map(String::as_str), Some("vg0-data"));
+    }
+
+    #[test]
+    fn df_fallback_uses_second_target_when_first_fails() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok(
+                    "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
+                )
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |_, _| {
+            CommandOutput::ok(
+                "/mnt/a /dev/mapper/cryptroot btrfs rw /@a u1 l1 253:0\n\
+/mnt/b /dev/mapper/cryptroot btrfs rw /@b u1 l1 253:0\n",
+            )
+        });
+        let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let df_calls2 = df_calls.clone();
+        runner.on("df", move |args, _| {
+            let n = df_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let target = args.last().map(String::as_str).unwrap_or("");
+            if target == "/mnt/a" {
+                CommandOutput::fail(1, "busy")
+            } else {
+                // second target succeeds
+                let _ = n;
+                CommandOutput::ok("Size Used Avail Use%\n10G 1G 9G 10%\n")
+            }
+        });
+        let mut fs = FakeFs::new();
+        fs.dirs
+            .insert("/dev/mapper".into(), vec!["cryptroot".into()]);
+        fs.links
+            .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("cryptroot").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::Human);
+        assert_eq!(mounts.len(), 2);
+        // one group => df attempted for first (fails) then second (succeeds) = 2 calls total
+        assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(mounts.iter().all(|m| m.df.as_ref().unwrap().used == "1G"));
+    }
+
+    #[test]
+    fn missing_devno_resolves_via_source_symlink() {
+        let runner = graph_runner(
+            "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"253:0\"\n",
+            // MAJ:MIN column is missing ("-") so source symlink resolution is used.
+            "/mnt/data /dev/mapper/cryptroot ext4 rw / u1 l1 -\n",
+        );
+        let mut fs = FakeFs::new();
+        // Graph knows dm-0 but we deliberately do NOT register the mapper name,
+        // so graph.devno_by_name("/dev/mapper/cryptroot") fails and the code must
+        // fall back to resolve_link -> /dev/dm-0 -> devno.
+        fs.links
+            .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("dm-0").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::None);
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].target, "/mnt/data");
+        assert_eq!(mounts[0].source, "/dev/mapper/cryptroot");
+    }
+
+    #[test]
+    fn lsblk_s_fallback_connects_multi_parent_md_device() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                // md0 has no PKNAME
+                CommandOutput::ok(
+                    "NAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"50G\" MAJ:MIN=\"8:2\"\n\
+NAME=\"sdb2\" TYPE=\"part\" PKNAME=\"sdb\" SIZE=\"50G\" MAJ:MIN=\"8:18\"\n\
+NAME=\"md0\" TYPE=\"raid1\" PKNAME=\"\" SIZE=\"50G\" MAJ:MIN=\"9:0\"\n\
+NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"md0\" SIZE=\"50G\" MAJ:MIN=\"253:0\"\n",
+                )
+            } else if args.iter().any(|a| a == "-s") {
+                // lsblk -s -n -o NAME /dev/<name>
+                let dev = args.last().map(String::as_str).unwrap_or("");
+                if dev == "/dev/md0" {
+                    CommandOutput::ok("md0\nsda2\nsdb2\n")
+                } else if dev == "/dev/dm-0" {
+                    CommandOutput::ok("dm-0\nmd0\nsda2\nsdb2\n")
+                } else {
+                    CommandOutput::ok("")
+                }
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |_, _| {
+            CommandOutput::ok("/mnt/raid /dev/mapper/raidcrypt ext4 rw / u1 l1 253:0\n")
+        });
+        let mut fs = FakeFs::new();
+        fs.dirs
+            .insert("/dev/mapper".into(), vec!["raidcrypt".into()]);
+        fs.links
+            .insert("/dev/mapper/raidcrypt".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("md0").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::None);
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].target, "/mnt/raid");
+        // also discoverable via the mapper root
+        let mapper_root = inv.graph.devno_by_name("raidcrypt").unwrap();
+        let mounts2 = inv.under(&runner, &[mapper_root], DfRequest::None);
+        assert_eq!(mounts2.len(), 1);
     }
 }

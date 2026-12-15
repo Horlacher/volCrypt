@@ -416,6 +416,42 @@ impl BlockGraph {
         }
     }
 
+    /// For `devno` and any ancestor that has no parents, try `lsblk -s` to
+    /// connect multi-parent layouts (md/multipath/thin-pool) where PKNAME was
+    /// empty. Walks upward until no new parents are connected.
+    pub fn connect_unparented_ancestors_fallback(
+        &mut self,
+        runner: &dyn CommandRunner,
+        devno: &str,
+    ) {
+        let mut stack = vec![devno.to_string()];
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        while let Some(cur) = stack.pop() {
+            if !seen.insert(cur.clone()) {
+                continue;
+            }
+            let Some(node) = self.nodes.get(&cur) else {
+                continue;
+            };
+            let is_disk = node.kind == "disk";
+            let has_parents = self.parents.get(&cur).is_some_and(|p| !p.is_empty());
+            if !is_disk && !has_parents {
+                let before = self.parents.get(&cur).map(|p| p.len()).unwrap_or(0);
+                self.connect_parents_fallback(runner, &cur);
+                let after_parents = self.parents.get(&cur).cloned().unwrap_or_default();
+                if after_parents.len() > before {
+                    for p in after_parents {
+                        stack.push(p);
+                    }
+                }
+            } else if has_parents {
+                for p in self.parents.get(&cur).cloned().unwrap_or_default() {
+                    stack.push(p);
+                }
+            }
+        }
+    }
+
     pub fn devno_by_name(&self, name: &str) -> Option<String> {
         let normalized = normalize_block_name(name);
         self.name_to_devno.get(&normalized).cloned().or_else(|| {
@@ -746,5 +782,73 @@ mod tests {
         assert_eq!(fs.fstype, "ext4");
         assert_eq!(fs.uuid.as_deref(), Some("fs-uuid"));
         assert_eq!(fs.label.as_deref(), Some("data"));
+    }
+
+    #[test]
+    fn block_graph_pkname_chain_yields_ancestors_and_descendants() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok(
+                    "NAME=\"sda\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"8:0\"\n\
+NAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"100G\" MAJ:MIN=\"8:2\"\n\
+NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
+NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n",
+                )
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let mut fs = FakeFs::new();
+        fs.dirs.insert(
+            "/dev/mapper".into(),
+            vec!["cryptroot".into(), "vg0-root".into()],
+        );
+        fs.links
+            .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
+        fs.links
+            .insert("/dev/mapper/vg0-root".into(), "/dev/dm-1".into());
+        let graph = BlockGraph::scan(&runner, &fs);
+
+        let root = graph.devno_by_name("sda2").unwrap();
+        let leaf = graph.devno_by_name("vg0-root").unwrap();
+        let ancestors = graph.ancestors_inclusive(&leaf);
+        assert!(ancestors.contains(&root));
+        assert!(ancestors.contains(&graph.devno_by_name("dm-0").unwrap()));
+        let desc = graph.descendants_inclusive(&root);
+        assert!(desc.contains(&leaf));
+        // display name resolved for dm
+        assert_eq!(graph.node_by_devno(&leaf).unwrap().display, "vg0-root");
+    }
+
+    #[test]
+    fn block_graph_branching_dm_tree_keeps_siblings_separate() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok(
+                    "NAME=\"sda2\" TYPE=\"part\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"8:2\"\n\
+NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
+NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n\
+NAME=\"dm-2\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:2\"\n",
+                )
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let fs = FakeFs::new();
+        let graph = BlockGraph::scan(&runner, &fs);
+        let root = graph.devno_by_name("dm-0").unwrap();
+        let lv1 = graph.devno_by_name("dm-1").unwrap();
+        let lv2 = graph.devno_by_name("dm-2").unwrap();
+        let d1 = graph.descendants_inclusive(&lv1);
+        assert!(d1.contains(&lv1));
+        assert!(!d1.contains(&lv2));
+        let droot = graph.descendants_inclusive(&root);
+        assert!(droot.contains(&lv1) && droot.contains(&lv2));
+        // siblings do not share ancestry downward
+        let a1 = graph.ancestors_inclusive(&lv1);
+        assert!(a1.contains(&root));
+        assert!(!a1.contains(&lv2));
     }
 }
