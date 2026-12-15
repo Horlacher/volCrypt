@@ -94,7 +94,7 @@ impl MountInventory {
         if df != DfRequest::None {
             let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (mount, _) in &selected {
-                let key = capacity_key(&mount.block_devno);
+                let key = capacity_key(&mount.fs_devno);
                 groups.entry(key).or_default().push(mount.target.clone());
             }
             for (key, targets) in groups {
@@ -111,7 +111,7 @@ impl MountInventory {
 
         let mut out = Vec::new();
         for (mount, root) in selected {
-            let key = capacity_key(&mount.block_devno);
+            let key = capacity_key(&mount.fs_devno);
             let df_value = if df == DfRequest::None {
                 None
             } else {
@@ -572,6 +572,7 @@ NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
             .iter()
             .any(|m| m.target == "/home" && m.fsroot.as_deref() == Some("/@home")));
         assert_eq!(mounts[0].capacity_key, mounts[1].capacity_key);
+        assert_eq!(mounts[0].capacity_key.as_deref(), Some("fs:0:33"));
     }
 
     #[test]
@@ -591,6 +592,47 @@ NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
         let root = inv.graph.devno_by_name("cryptroot").unwrap();
         let mounts = inv.under(&runner, &[root], DfRequest::None);
         assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[0].capacity_key, mounts[1].capacity_key);
+    }
+
+    #[test]
+    fn same_filesystem_on_different_block_devnos_shares_capacity() {
+        // One btrfs filesystem exposed through two block devices: same fs
+        // devno, different block devnos => one capacity group and one df.
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok(
+                    "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
+NAME=\"dm-1\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:1\"\n",
+                )
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |_, _| {
+            CommandOutput::ok(
+                "/mnt/a /dev/mapper/a btrfs rw / u1 l1 0:55\n\
+/mnt/b /dev/mapper/b btrfs rw / u1 l1 0:55\n",
+            )
+        });
+        let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let df_calls2 = df_calls.clone();
+        runner.on("df", move |_, _| {
+            df_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            CommandOutput::ok("Size Used Avail Use%\n10G 1G 9G 10%\n")
+        });
+        let mut fs = FakeFs::new();
+        fs.dirs
+            .insert("/dev/mapper".into(), vec!["a".into(), "b".into()]);
+        fs.links.insert("/dev/mapper/a".into(), "/dev/dm-0".into());
+        fs.links.insert("/dev/mapper/b".into(), "/dev/dm-1".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let r0 = inv.graph.devno_by_name("a").unwrap();
+        let r1 = inv.graph.devno_by_name("b").unwrap();
+        let mounts = inv.under(&runner, &[r0, r1], DfRequest::Human);
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(mounts[0].capacity_key, mounts[1].capacity_key);
     }
 
