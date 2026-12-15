@@ -1304,6 +1304,25 @@ impl<'a> App<'a> {
         }
         let options = state.options.clone();
 
+        let runner = self.ctx.runner;
+        let fs = self.ctx.fs;
+        if create_file_size.is_some() {
+            if let crate::app::format::FormatTarget::File { path, .. } = &target {
+                let exists_now = std::fs::symlink_metadata(path).is_ok()
+                    || fs.path_exists(&path.display().to_string())
+                    || fs.is_regular_file(&path.display().to_string());
+                if exists_now {
+                    return Ok(Some(self.message(
+                        "format",
+                        format!(
+                            "{} already exists; refusing to create a new container over it",
+                            path.display()
+                        ),
+                    )));
+                }
+            }
+        }
+
         // Build preview plan
         let plan = if let Some(bytes) = &passphrase {
             actions::format_plan_with_passphrase(&options, bytes.as_slice())
@@ -1311,8 +1330,6 @@ impl<'a> App<'a> {
             actions::format_plan(&options)
         };
 
-        let runner = self.ctx.runner;
-        let fs = self.ctx.fs;
         let child_paths = match &target {
             crate::app::format::FormatTarget::Block {
                 path,
@@ -1388,16 +1405,19 @@ impl<'a> App<'a> {
             text.push_str(&format!("⚠ {reason}\n"));
         }
         // Creating a new container file overwrites nothing, so it needs
-        // no destructive warning and no typed token: Enter confirms.
-        let creating_new_file = create_file_size.is_some();
-        let expected_token = if creating_new_file {
+        // no destructive warning and no typed token: Enter confirms. A pending
+        // creation that picked up guard reasons keeps the typed token so the
+        // confirmation is never presented as a silent clean create.
+        let pending_creation = create_file_size.is_some();
+        let clean_creation = pending_creation && guard_reasons.is_empty();
+        let expected_token = if clean_creation {
             None
         } else if guard_reasons.is_empty() {
             Some("FORMAT".to_string())
         } else {
             Some(crate::app::format::guard_confirmation_token(&target))
         };
-        if !creating_new_file {
+        if !pending_creation {
             text.push_str("This DESTROYS every header and key slot on the target.\n");
         }
         text.push_str(&format!("{}\n", plan.shell_line()));
@@ -1410,7 +1430,7 @@ impl<'a> App<'a> {
         }
 
         Ok(Some(Screen::Confirm {
-            title: if creating_new_file {
+            title: if pending_creation {
                 "Create new container".into()
             } else {
                 "Format device".into()
