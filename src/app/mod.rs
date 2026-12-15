@@ -1105,7 +1105,9 @@ impl<'a> App<'a> {
     /// Resolve a screen transition against the navigation stack.
     fn navigate(&mut self, previous: &Screen, next: Screen) -> Screen {
         if let Screen::Replace(inner) = next {
-            return self.navigate(previous, *inner);
+            // The current screen is discarded: nothing is pushed, so the
+            // screen below it becomes the back target.
+            return *inner;
         }
         if matches!(next, Screen::Back) {
             let mut popped = self.back_stack.pop().unwrap_or(Screen::Main);
@@ -1117,7 +1119,17 @@ impl<'a> App<'a> {
             return Screen::Main;
         }
         // The same screen updated in place (selection, typed text, ...).
-        if std::mem::discriminant(previous) == std::mem::discriminant(&next) {
+        // A different form purpose is a new step, not an update: pushing the
+        // previous form keeps Esc on the step the user came from.
+        let same_kind = std::mem::discriminant(previous) == std::mem::discriminant(&next);
+        let new_form_step = match (previous, &next) {
+            (Screen::Form(prev_form), Screen::Form(next_form)) => {
+                std::mem::discriminant(&prev_form.purpose)
+                    != std::mem::discriminant(&next_form.purpose)
+            }
+            _ => false,
+        };
+        if same_kind && !new_form_step {
             return next;
         }
         // A completed format confirmation must not remain underneath the

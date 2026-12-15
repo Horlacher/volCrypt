@@ -762,6 +762,11 @@ impl<'a> App<'a> {
         state.error = None;
         self.sync_format_target(&mut state);
         self.probe_format_target(&mut state);
+        // The picker was opened from the target list and replaces it: drop
+        // the stale copy below so Esc from the updated list leaves the wizard.
+        if matches!(self.back_stack.last(), Some(Screen::Format(_))) {
+            self.back_stack.pop();
+        }
         Ok(Some(Screen::Replace(Box::new(Screen::Format(*state)))))
     }
 
@@ -876,7 +881,7 @@ impl<'a> App<'a> {
                 Vec::new(),
             );
             sync_format_advanced_form(&mut adv, version == LuksVersion::Luks2);
-            return Ok(Some(Screen::Replace(Box::new(Screen::Form(adv)))));
+            return Ok(Some(Screen::Form(adv)));
         }
 
         self.finish_format_to_confirm(*state, passphrase)
