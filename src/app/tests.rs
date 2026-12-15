@@ -3598,6 +3598,43 @@ fn format_disk_probe_surfaces_a_mounted_child_guard() {
 }
 
 #[test]
+fn format_disk_child_paths_are_pkname_authoritative() {
+    fn row(path: &str, pkname: Option<&str>) -> crate::app::format::TargetRow {
+        crate::app::format::TargetRow {
+            target: crate::app::format::FormatTarget::Block {
+                path: path.into(),
+                kind: crate::app::format::BlockKind::Partition,
+            },
+            size: None,
+            identity: None,
+            warnings: Vec::new(),
+            probed: false,
+            pkname: pkname.map(str::to_string),
+        }
+    }
+    let rows = vec![
+        row("/dev/nvme0n1p1", Some("nvme0n1")),
+        row("/dev/nvme0n11p1", Some("nvme0n11")),
+        row("/dev/sda1", Some("sda")),
+        row("/dev/sdaa1", Some("sdaa")),
+        row("/dev/sdb1", None),
+    ];
+    assert_eq!(
+        crate::app::format::disk_child_paths("/dev/nvme0n1", &rows),
+        ["/dev/nvme0n1p1"]
+    );
+    assert_eq!(
+        crate::app::format::disk_child_paths("/dev/sda", &rows),
+        ["/dev/sda1"]
+    );
+    // PKNAME-less rows still match by partition suffix.
+    assert_eq!(
+        crate::app::format::disk_child_paths("/dev/sdb", &rows),
+        ["/dev/sdb1"]
+    );
+}
+
+#[test]
 fn format_disk_confirm_summarizes_target_children_guards_and_plan() {
     let runner = MockRunner::new();
     format_mount_source(&runner, "/dev/sda1", "/boot");
@@ -3749,11 +3786,13 @@ fn format_existing_file_target_runs_and_never_changes_the_file_size() {
     let runner = MockRunner::new();
     format_targets_lsblk(&runner, "sda 32G disk\nsda1 32G part sda\n");
     runner.on_ok("cryptsetup", "");
+    runner.on_ok("losetup", "");
     let fs = FakeFs::new();
     let (dir, ctx) = test_context(&runner, &fs);
     let file = dir.path().join("container.img");
     std::fs::write(&file, vec![7u8; 4096]).unwrap();
     let keyfile = dir.path().join("format.key");
+    std::fs::write(&keyfile, b"key").unwrap();
     let mut app = App::new(&ctx);
     app.screen = Screen::Main;
 
@@ -3891,6 +3930,45 @@ fn format_file_attached_to_a_loop_device_is_guarded_in_probe_and_confirm() {
         panic!("expected format action");
     };
     assert_eq!(expected_token, "container.img");
+}
+
+#[test]
+fn format_file_guard_flags_a_file_deleted_after_it_was_picked() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = tempfile::tempdir().unwrap();
+
+    // Picked with exists=true, but the file is actually gone and losetup
+    // is unavailable: both must surface before any confirmation token.
+    let missing = dir.path().join("gone.img");
+    let target = crate::app::format::FormatTarget::File {
+        path: missing,
+        exists: true,
+        size_bytes: Some(4096),
+    };
+    let reasons = crate::app::format::format_target_guard_reasons(&runner, &fs, &target, &[]);
+    assert!(
+        reasons.iter().any(|r| r.contains("does not exist")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("cannot check loop attachment")),
+        "{reasons:?}"
+    );
+
+    // An existing file with a working losetup has no guard reasons.
+    let present = dir.path().join("here.img");
+    std::fs::write(&present, b"x").unwrap();
+    runner.on_ok("losetup", "");
+    let target = crate::app::format::FormatTarget::File {
+        path: present,
+        exists: true,
+        size_bytes: Some(1),
+    };
+    let reasons = crate::app::format::format_target_guard_reasons(&runner, &fs, &target, &[]);
+    assert!(reasons.is_empty(), "{reasons:?}");
 }
 
 fn format_action(

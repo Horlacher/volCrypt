@@ -156,24 +156,40 @@ pub fn format_target_guard_reasons(
     let mut reasons = Vec::new();
     match target {
         FormatTarget::Block { path, kind } => {
-            reasons.extend(crate::actions::format_device_guard_reasons(
-                runner, fs, path,
-            ));
             if matches!(kind, BlockKind::Disk) {
-                for child in child_paths {
-                    for reason in crate::actions::format_device_guard_reasons(runner, fs, child) {
-                        reasons.push(format!("{child}: {reason}"));
-                    }
-                }
+                reasons.extend(crate::actions::format_disk_guard_reasons(
+                    runner,
+                    fs,
+                    path,
+                    child_paths,
+                ));
+            } else {
+                reasons.extend(crate::actions::format_device_guard_reasons(
+                    runner, fs, path,
+                ));
             }
         }
         FormatTarget::File { path, exists, .. } => {
-            if !*exists {
-                reasons.push("file does not exist (creation not available yet)".into());
+            // Real metadata wins over the flag captured when the file was
+            // picked, so a file deleted since then is guarded here, before
+            // the confirmation token. The trait probe covers paths the
+            // real filesystem cannot see (test doubles).
+            let path_str = path.display().to_string();
+            let std_meta = std::fs::metadata(path).ok();
+            let exists_now = match &std_meta {
+                Some(_) => true,
+                None => fs.path_exists(&path_str) || fs.is_regular_file(&path_str),
+            };
+            if !exists_now {
+                if *exists {
+                    reasons.push("file does not exist".into());
+                } else {
+                    reasons.push("file does not exist (creation not available yet)".into());
+                }
+            } else if std_meta.as_ref().is_some_and(|meta| !meta.is_file()) {
+                reasons.push(format!("{} is not a regular file", path.display()));
             }
-            let resolved = fs
-                .resolve_link(&path.display().to_string())
-                .unwrap_or_else(|| path.display().to_string());
+            let resolved = fs.resolve_link(&path_str).unwrap_or(path_str.clone());
             let out = runner.run("losetup", &["-j", &resolved]);
             if out.success {
                 for line in out.stdout.lines() {
@@ -189,6 +205,8 @@ pub fn format_target_guard_reasons(
                         }
                     }
                 }
+            } else {
+                reasons.push("cannot check loop attachment (losetup failed)".into());
             }
         }
     }
@@ -199,30 +217,22 @@ pub fn format_target_guard_reasons(
 
 /// Child partition paths for a disk target, using PKNAME when available.
 pub fn disk_child_paths(disk_path: &str, rows: &[TargetRow]) -> Vec<String> {
-    let disk_name = disk_path
-        .rsplit('/')
-        .next()
-        .unwrap_or(disk_path)
-        .to_string();
-    let mut children: Vec<String> = rows
+    let blocks: Vec<lsblk::BlockTarget> = rows
         .iter()
         .filter_map(|row| match &row.target {
             FormatTarget::Block {
-                path: child_path,
+                path,
                 kind: BlockKind::Partition,
-            } => {
-                let child_name = child_path.rsplit('/').next().unwrap_or(child_path);
-                let by_pkname = row.pkname.as_deref().is_some_and(|pk| pk == disk_name);
-                let by_name =
-                    child_name.starts_with(&disk_name) && child_name.len() > disk_name.len();
-                (by_pkname || by_name).then(|| child_path.clone())
-            }
+            } => Some(lsblk::BlockTarget {
+                path: path.clone(),
+                kind: lsblk::BlockTargetKind::Partition,
+                size: row.size.clone(),
+                pkname: row.pkname.clone(),
+            }),
             _ => None,
         })
         .collect();
-    children.sort();
-    children.dedup();
-    children
+    lsblk::disk_child_paths(disk_path, &blocks)
 }
 
 /// Child partition paths for a disk target discovered from a fresh lsblk scan.
@@ -231,35 +241,8 @@ pub fn disk_child_paths_from_scan(
     fs: &dyn crate::backend::FsProbe,
     disk_path: &str,
 ) -> Vec<String> {
-    let disk_name = disk_path
-        .rsplit('/')
-        .next()
-        .unwrap_or(disk_path)
-        .to_string();
-    let mut children: Vec<String> = crate::backend::lsblk::list_format_targets(runner, fs)
-        .into_iter()
-        .filter_map(|block| {
-            let child_name = block
-                .path
-                .rsplit('/')
-                .next()
-                .unwrap_or(&block.path)
-                .to_string();
-            let is_partition = matches!(
-                block.kind,
-                crate::backend::lsblk::BlockTargetKind::Partition
-            );
-            if !is_partition {
-                return None;
-            }
-            let by_pkname = block.pkname.as_deref().is_some_and(|pk| pk == disk_name);
-            let by_name = child_name.starts_with(&disk_name) && child_name.len() > disk_name.len();
-            (by_pkname || by_name).then_some(block.path)
-        })
-        .collect();
-    children.sort();
-    children.dedup();
-    children
+    let blocks = lsblk::list_format_targets(runner, fs);
+    lsblk::disk_child_paths(disk_path, &blocks)
 }
 
 /// Short confirmation token for a guarded target.
