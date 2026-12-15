@@ -2266,3 +2266,223 @@ fn status_line_shows_only_the_summary_and_survives_color_off() {
     assert!(bottom.contains("✔ unlocked 'data' · M details"), "{bottom}");
     assert!(!bottom.contains("very long command output"), "{bottom}");
 }
+
+fn format_lsblk(runner: &MockRunner) {
+    runner.on("lsblk", |args, _| {
+        if args.iter().any(|arg| arg == "NAME,SIZE,TYPE,PKNAME") {
+            CommandOutput::ok("sda 32G disk\nsda1 32G part sda\n")
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+}
+
+fn press(app: &mut App<'_>, code: crossterm::event::KeyCode) {
+    app.handle_key(crossterm::event::KeyEvent::new(
+        code,
+        crossterm::event::KeyModifiers::NONE,
+    ))
+    .unwrap();
+}
+
+#[test]
+fn format_target_list_groups_disks_partitions_and_file_rows() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    runner.on("lsblk", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Format(volcrypt::app::FormatState {
+        targets: vec![
+            volcrypt::app::format::TargetRow {
+                target: volcrypt::app::format::FormatTarget::Block {
+                    path: "/dev/sda".into(),
+                    kind: volcrypt::app::format::BlockKind::Disk,
+                },
+                size: Some("32G".into()),
+                identity: None,
+                warnings: Vec::new(),
+                probed: true,
+                pkname: None,
+            },
+            volcrypt::app::format::TargetRow {
+                target: volcrypt::app::format::FormatTarget::Block {
+                    path: "/dev/sda1".into(),
+                    kind: volcrypt::app::format::BlockKind::Partition,
+                },
+                size: Some("32G".into()),
+                identity: Some("ext4".into()),
+                warnings: Vec::new(),
+                probed: true,
+                pkname: Some("sda".into()),
+            },
+            volcrypt::app::format::TargetRow {
+                target: volcrypt::app::format::FormatTarget::File {
+                    path: "/tmp/container.img".into(),
+                    exists: true,
+                    size_bytes: Some(4096),
+                },
+                size: Some("4.0K".into()),
+                identity: None,
+                warnings: Vec::new(),
+                probed: true,
+                pkname: None,
+            },
+            volcrypt::app::format::TargetRow::file_picker(),
+        ],
+        selected: 0,
+        version: volcrypt::actions::LuksVersion::Luks2,
+        options: volcrypt::actions::FormatOptions::defaults(
+            "/dev/sda",
+            volcrypt::actions::LuksVersion::Luks2,
+        ),
+        recommendation: None,
+        benchmark: None,
+        error: None,
+        target: Some(volcrypt::app::format::FormatTarget::Block {
+            path: "/dev/sda".into(),
+            kind: volcrypt::app::format::BlockKind::Disk,
+        }),
+    });
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    for expected in [
+        "Disks & USB sticks",
+        "Partitions",
+        "File containers",
+        "/dev/sda",
+        "/dev/sda1",
+        "/tmp/container.img",
+        "file container…",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?}:\n{text}");
+    }
+}
+
+#[test]
+fn format_options_form_scrolls_to_the_focused_field_on_a_short_terminal() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let fields = (0..16)
+        .map(|index| FormField::text(format!("field-{index}"), format!("value-{index}")))
+        .collect();
+    let mut form = Form::new(
+        "Format options",
+        FormPurpose::Unlock {
+            target: "data".into(),
+        },
+        fields,
+    );
+    form.note = Some("target note".into());
+    form.focus = 15;
+    app.screen = Screen::Form(form);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("field-15"), "focused field missing:\n{text}");
+    assert!(text.contains("target note"), "note scrolled away:\n{text}");
+    assert!(text.contains("⇥/↑↓ field"), "hint scrolled away:\n{text}");
+    assert!(
+        !text.contains("field-0"),
+        "content did not scroll at all:\n{text}"
+    );
+}
+
+#[test]
+fn format_disk_confirm_renders_children_and_guards() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    format_lsblk(&runner);
+    runner.on("findmnt", |args, _| {
+        if args.iter().any(|arg| arg == "/dev/sda1") {
+            CommandOutput::ok("/boot\n")
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+    press(&mut app, crossterm::event::KeyCode::Char('f'));
+    press(&mut app, crossterm::event::KeyCode::Enter);
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form, got {:?}", app.screen);
+    };
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "key file")
+        .unwrap()
+        .value = "/tmp/format.key".into();
+    press(&mut app, crossterm::event::KeyCode::Enter);
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    for expected in [
+        "Target: /dev/sda (disk)",
+        "contains /dev/sda1",
+        "⚠ /dev/sda1: mounted at /boot",
+        "cryptsetup luksFormat",
+        "Type 'sda' to confirm",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?}:\n{text}");
+    }
+}
+
+#[test]
+fn format_file_confirm_renders_the_file_target() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("container.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let runner = MockRunner::new();
+    format_lsblk(&runner);
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+    press(&mut app, crossterm::event::KeyCode::Char('f'));
+    press(&mut app, crossterm::event::KeyCode::Char('f'));
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected picker form, got {:?}", app.screen);
+    };
+    form.fields[0].value = file.to_string_lossy().into_owned();
+    press(&mut app, crossterm::event::KeyCode::Enter);
+    press(&mut app, crossterm::event::KeyCode::Enter);
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form, got {:?}", app.screen);
+    };
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "key file")
+        .unwrap()
+        .value = "/tmp/format.key".into();
+    press(&mut app, crossterm::event::KeyCode::Enter);
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    for expected in [
+        "Target:",
+        "(file)",
+        "container.img",
+        "4.0K",
+        "cryptsetup luksFormat",
+        "Type 'FORMAT' to confirm",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?}:\n{text}");
+    }
+}
