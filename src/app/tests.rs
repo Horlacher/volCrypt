@@ -3640,6 +3640,36 @@ fn format_key_sources_are_mutually_exclusive() {
 }
 
 #[test]
+fn format_wizard_proposes_a_generated_keyfile_path() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+    let target = state.target.clone().unwrap();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    form.focus = form
+        .fields
+        .iter()
+        .position(|field| field.label == "key source")
+        .unwrap();
+    app.handle_form_key(&mut form, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        form.value_by_label("key source"),
+        crate::app::form::FORMAT_KEY_SOURCE_CREATE
+    );
+    assert_eq!(
+        form.value_by_label("new keyfile"),
+        available_generated_keyfile_path_in(&app.settings.keyfile_dir, &target.keyfile_name())
+            .to_string_lossy()
+    );
+}
+
+#[test]
 fn format_passphrase_plan_uses_stdin_and_state_holds_no_secret() {
     let runner = MockRunner::new();
     format_targets_lsblk(&runner, "sda 32G disk\nsda1 32G part sda\n");

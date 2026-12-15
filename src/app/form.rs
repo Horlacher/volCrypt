@@ -861,6 +861,16 @@ const FORMAT_ADVANCED_LABELS: [&str; 7] = [
 ];
 
 pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
+    sync_format_form_with_default(form, keyfile_dir, None);
+}
+
+/// Rebuild the format options fields, optionally proposing `default_keyfile`
+/// when "create key file" is selected and the new-keyfile field is empty.
+pub fn sync_format_form_with_default(
+    form: &mut Form,
+    keyfile_dir: &std::path::Path,
+    default_keyfile: Option<&std::path::Path>,
+) {
     let mut old = form.fields.clone();
     let (seed, mut parked) = match &mut form.purpose {
         FormPurpose::FormatOptions { state, parked } => {
@@ -1010,6 +1020,17 @@ pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
     form.fields = fields;
     if let FormPurpose::FormatOptions { parked: slot, .. } = &mut form.purpose {
         *slot = parked;
+    }
+    if form.value_by_label("key source") == FORMAT_KEY_SOURCE_CREATE {
+        if let Some(default) = default_keyfile {
+            if let Some(field) = form
+                .fields
+                .iter_mut()
+                .find(|field| field.label == "new keyfile" && field.value.is_empty())
+            {
+                field.value = default.to_string_lossy().into_owned();
+            }
+        }
     }
     if form.focus >= form.fields.len() {
         form.focus = form.fields.len().saturating_sub(1);
