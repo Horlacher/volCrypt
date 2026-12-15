@@ -205,35 +205,18 @@ pub fn format_target_guard_reasons(
                 reasons.push(format!("{} is not a regular file", path.display()));
             }
             if exists_now && !path.as_os_str().is_empty() {
-                // Shared device guards add the LUKS-header and open-mapper
-                // loop reasons for existing files.
+                // Shared device guards cover LUKS-header and loop-attachment
+                // reasons (including open-mapper backing checks).
                 reasons.extend(crate::actions::format_device_guard_reasons(
                     runner, fs, &path_str,
                 ));
             }
-            if pending_creation {
-                reasons.sort();
-                reasons.dedup();
-                return reasons;
-            }
-            let resolved = fs.resolve_link(&path_str).unwrap_or(path_str.clone());
-            let out = runner.run("losetup", &["-j", &resolved]);
-            if out.success {
-                for line in out.stdout.lines() {
-                    if let Some(dev) = line
-                        .split(':')
-                        .next()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        reasons.push(format!("attached to loop device {dev}"));
-                        for reason in crate::actions::format_device_guard_reasons(runner, fs, dev) {
-                            reasons.push(format!("{dev}: {reason}"));
-                        }
-                    }
+            if !pending_creation && !path.as_os_str().is_empty() {
+                let resolved = fs.resolve_link(&path_str).unwrap_or(path_str.clone());
+                let losetup = runner.run("losetup", &["-j", &resolved]);
+                if !losetup.success {
+                    reasons.push("cannot check loop attachment (losetup failed)".into());
                 }
-            } else {
-                reasons.push("cannot check loop attachment (losetup failed)".into());
             }
         }
     }

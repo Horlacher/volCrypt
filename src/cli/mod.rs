@@ -190,8 +190,9 @@ pub enum Command {
         /// After a successful format, add/replace this crypttab entry name.
         #[arg(long)]
         write_crypttab: Option<String>,
-        /// Create a new file container of this size (e.g. 1G) at the device
-        /// path; the file must not exist yet (minimum 32MiB).
+        /// Create a new file container of this size (e.g. 1G, 512M; K/M/G/T
+        /// suffixes are binary) at the device path; the file must not exist
+        /// yet (minimum 32MiB).
         #[arg(long)]
         size: Option<String>,
         /// Allow formatting a mounted/active/root device, including a mounted child partition of a disk target (dangerous).

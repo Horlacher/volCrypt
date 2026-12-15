@@ -2738,7 +2738,7 @@ fn format_file_confirm_renders_the_file_target() {
         "Target:",
         "(file)",
         "container.img",
-        "4.0K",
+        "4K",
         "cryptsetup luksFormat",
         "Type 'FORMAT' to confirm",
     ] {

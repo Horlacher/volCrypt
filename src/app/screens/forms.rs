@@ -401,7 +401,7 @@ impl<'a> App<'a> {
                         selected = pos;
                     }
                 }
-                if block_pos.is_none() {
+                if !opened && block_pos.is_none() {
                     // File containers are targeted by their file path:
                     // preselect it as a file row (guards still apply).
                     let is_file = fs.is_regular_file(&candidate)

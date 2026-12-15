@@ -49,15 +49,11 @@ pub(super) fn run_format(
         || ctx.fs.is_block_device(device)
         || ctx.fs.is_regular_file(device)
         || std::fs::symlink_metadata(device).is_ok();
-    if create_size.is_some() {
-        if device_exists {
-            bail!(
-                "--size creates a new file container, but '{device}' already exists; \
-                 refusing to resize or truncate it (format without --size to reformat in place)"
-            );
-        }
-    } else if !device_exists {
-        bail!("'{device}' does not exist; pass --size to create a file container");
+    if create_size.is_some() && device_exists {
+        bail!(
+            "--size creates a new file container, but '{device}' already exists; \
+             refusing to resize or truncate it (format without --size to reformat in place)"
+        );
     }
     let execute = *yes && !cli.dry_run;
     if iterations.is_some() && (memory_kib.is_some() || iter_time.is_some() || threads.is_some()) {
@@ -160,6 +156,9 @@ pub(super) fn run_format(
     if !*passphrase_stdin && options.key_file.is_none() {
         bail!("format requires a key source: pass --key-file, --create-keyfile, or --passphrase-stdin");
     }
+    if create_size.is_none() && !device_exists {
+        bail!("'{device}' does not exist; pass --size to create a file container");
+    }
     if *run_benchmark {
         let target_seconds = resolve_target_seconds(*target_seconds)?;
         let bench = run_benchmark_raw(ctx.runner)?;
@@ -205,7 +204,9 @@ pub(super) fn run_format(
                 crate::render::table::sanitize_controls(device),
                 create_keyfile
                     .as_ref()
-                    .map(|path| crate::render::table::sanitize_controls(&path.display().to_string()))
+                    .map(|path| crate::render::table::sanitize_controls(
+                        &path.display().to_string()
+                    ))
                     .unwrap_or_else(|| "<keyfile>".into())
             ),
             (true, false) => format!(
@@ -218,7 +219,9 @@ pub(super) fn run_format(
                  remove it yourself before retrying",
                 create_keyfile
                     .as_ref()
-                    .map(|path| crate::render::table::sanitize_controls(&path.display().to_string()))
+                    .map(|path| crate::render::table::sanitize_controls(
+                        &path.display().to_string()
+                    ))
                     .unwrap_or_else(|| "<keyfile>".into())
             ),
             (false, false) => String::new(),
@@ -428,7 +431,7 @@ mod tests {
                 CommandOutput::ok("")
             }
         });
-        let fs = FakeFs::new();
+        let fs = FakeFs::new().with_block("/dev/sda");
         let ctx = Context::new(&runner, &fs);
         let cli = super::super::Cli {
             crypttab: None,
