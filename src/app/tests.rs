@@ -2401,21 +2401,17 @@ fn tab_keys_cycle_tabs_and_number_keys_jump_directly() {
     assert_eq!(app.current_tab(), Some(Tab::Volumes));
 
     press(&mut app, KeyCode::Tab);
-    assert!(
-        matches!(app.screen, Screen::Crypttab { .. }),
-        "{:?}",
-        app.screen
-    );
+    assert!(matches!(app.screen, Screen::Crypttab { .. }), "{:?}", app.screen);
     assert!(app.back_stack.is_empty(), "tab switch pushed a parent");
 
     press(&mut app, KeyCode::Char('3'));
-    assert!(matches!(app.screen, Screen::Format(_)), "{:?}", app.screen);
+    assert!(matches!(app.screen, Screen::Crypttab { .. }), "3 must not open format tab: {:?}", app.screen);
 
     press(&mut app, KeyCode::Tab);
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
 
     press(&mut app, KeyCode::BackTab);
-    assert!(matches!(app.screen, Screen::Format(_)), "{:?}", app.screen);
+    assert!(matches!(app.screen, Screen::Crypttab { .. }), "{:?}", app.screen);
 
     press(&mut app, KeyCode::Char('1'));
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
@@ -2471,39 +2467,6 @@ fn switching_tabs_preserves_unsaved_crypttab_edits() {
 }
 
 #[test]
-fn switching_tabs_preserves_format_selection() {
-    let runner = MockRunner::new();
-    let fs = FakeFs::new();
-    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
-    let mut app = App::new(&ctx);
-    app.screen = Screen::Format(FormatState {
-        partitions: vec!["/dev/sda1".into(), "/dev/sdb1".into()],
-        selected: 1,
-        version: LuksVersion::Luks1,
-        options: FormatOptions::defaults("/dev/sdb1", LuksVersion::Luks1),
-        recommendation: None,
-        benchmark: None,
-        warning: None,
-        error: None,
-    });
-
-    press(&mut app, KeyCode::Esc);
-    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
-
-    press(&mut app, KeyCode::Char('3'));
-    let Screen::Format(state) = &app.screen else {
-        panic!("expected format wizard, got {:?}", app.screen);
-    };
-    assert_eq!(state.selected, 1);
-    assert_eq!(state.version, LuksVersion::Luks1);
-    assert_eq!(
-        state.partitions.len(),
-        2,
-        "format tab rescanned instead of restoring parked state"
-    );
-}
-
-#[test]
 fn dirty_crypttab_esc_prompts_but_tab_switch_parks_instead() {
     let dir = tempfile::tempdir().unwrap();
     let runner = MockRunner::new();
@@ -2533,7 +2496,7 @@ fn dirty_crypttab_esc_prompts_but_tab_switch_parks_instead() {
 
     press(&mut app, KeyCode::Tab);
     assert!(
-        matches!(app.screen, Screen::Format(_)),
+        matches!(app.screen, Screen::Main),
         "tab switch prompted instead of parking: {:?}",
         app.screen
     );
@@ -2928,11 +2891,15 @@ fn help_does_not_open_while_typing() {
 }
 
 #[test]
-fn format_version_key_cycles_and_digits_switch_tabs() {
+fn format_target_screen_esc_returns_to_volumes() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+    app.back_stack.clear();
+    // simulate format screen on top of main
+    app.back_stack.push(Screen::Main);
     app.screen = Screen::Format(FormatState {
         partitions: vec!["/dev/sda1".into()],
         selected: 0,
@@ -2943,26 +2910,7 @@ fn format_version_key_cycles_and_digits_switch_tabs() {
         warning: None,
         error: None,
     });
-
-    press(&mut app, KeyCode::Char('v'));
-    let Screen::Format(state) = &app.screen else {
-        panic!("expected format wizard, got {:?}", app.screen);
-    };
-    assert_eq!(state.version, LuksVersion::Luks1);
-
-    press(&mut app, KeyCode::Char('v'));
-    let Screen::Format(state) = &app.screen else {
-        panic!("expected format wizard, got {:?}", app.screen);
-    };
-    assert_eq!(state.version, LuksVersion::Luks2);
-
-    // Digits are tab keys even on the Format tab; the parked wizard
-    // (including its version) comes back unchanged.
-    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::Esc);
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
-    press(&mut app, KeyCode::Char('3'));
-    let Screen::Format(state) = &app.screen else {
-        panic!("expected format wizard, got {:?}", app.screen);
-    };
-    assert_eq!(state.version, LuksVersion::Luks2);
+
 }

@@ -1918,7 +1918,7 @@ fn tab_header_is_shared_by_all_tab_screens() {
     let mut main_app = App::new(&ctx);
     main_app.devices = vec![sample_device()];
     let main_text = render_app_text(&main_app);
-    for label in ["volCrypt", "Volumes", "Crypttab", "Format"] {
+    for label in ["volCrypt", "Volumes", "Crypttab"] {
         assert!(main_text.contains(label), "missing {label}:\n{main_text}");
     }
     assert!(
@@ -1933,7 +1933,7 @@ fn tab_header_is_shared_by_all_tab_screens() {
         dirty: false,
     };
     let crypttab_text = render_app_text(&crypttab_app);
-    for label in ["volCrypt", "Volumes", "Crypttab", "Format"] {
+    for label in ["volCrypt", "Volumes", "Crypttab"] {
         assert!(
             crypttab_text.contains(label),
             "missing {label}:\n{crypttab_text}"
@@ -1955,12 +1955,10 @@ fn tab_header_is_shared_by_all_tab_screens() {
         error: None,
     });
     let format_text = render_app_text(&format_app);
-    for label in ["volCrypt", "Volumes", "Crypttab", "Format"] {
-        assert!(
-            format_text.contains(label),
-            "missing {label}:\n{format_text}"
-        );
-    }
+    assert!(
+        format_text.contains("Format wizard"),
+        "missing format popup:\n{format_text}"
+    );
 }
 
 #[test]

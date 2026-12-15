@@ -339,9 +339,6 @@ impl<'a> App<'a> {
             .next()
             .unwrap_or("volume")
             .to_string();
-        // The formatted device is gone from the partition list; returning
-        // to the Format tab must rescan instead of restoring this state.
-        self.format_tab = None;
         Ok(Screen::Form(Form::new(
             "Write crypttab entry?",
             FormPurpose::CrypttabEntry { original: None },
