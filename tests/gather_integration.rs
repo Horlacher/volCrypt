@@ -131,6 +131,7 @@ impl Fixture {
 
         let parts = self.parts.clone();
         let fields = self.lsblk_fields.clone();
+        let open_for_lsblk = self.open.clone();
         runner.on("lsblk", move |args, _| {
             if args.iter().any(|arg| arg == "NAME,SIZE,TYPE") {
                 let text: String = parts
@@ -139,12 +140,29 @@ impl Fixture {
                     .collect();
                 return CommandOutput::ok(text);
             }
+            if args.iter().any(|arg| arg == "NAME,TYPE,FSTYPE,UUID,PKNAME") {
+                return CommandOutput::ok("");
+            }
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                // Graph scan: synthesize dm nodes for open mappers.
+                let mut out = String::new();
+                for (i, _name) in open_for_lsblk.iter().enumerate() {
+                    let dm = format!("dm-{i}");
+                    let devno = format!("253:{i}");
+                    out.push_str(&format!(
+                        "NAME=\"{dm}\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"{devno}\"\n"
+                    ));
+                }
+                for p in &parts {
+                    out.push_str(&format!(
+                        "NAME=\"{p}\" TYPE=\"part\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"8:1\"\n"
+                    ));
+                }
+                return CommandOutput::ok(out);
+            }
             if args.iter().any(|arg| arg == "NAME,TYPE") {
                 let text: String = parts.iter().map(|name| format!("{name} part\n")).collect();
                 return CommandOutput::ok(text);
-            }
-            if args.iter().any(|arg| arg == "NAME,TYPE,FSTYPE,UUID,PKNAME") {
-                return CommandOutput::ok("");
             }
             let field = args.get(1).map(String::as_str).unwrap_or("");
             let dev = args.get(3).map(String::as_str).unwrap_or("");
@@ -162,7 +180,22 @@ impl Fixture {
         runner.on("vgs", |_, _| CommandOutput::ok(""));
         runner.on("df", |_, _| CommandOutput::ok(""));
         let mounts = self.mounts.clone();
+        let open_for_findmnt = self.open.clone();
         runner.on("findmnt", move |args, _| {
+            let is_global = args.iter().any(|a| a.contains("MAJ:MIN"));
+            if is_global {
+                let mut out = String::new();
+                for (i, name) in open_for_findmnt.iter().enumerate() {
+                    let devno = format!("253:{i}");
+                    let source = format!("/dev/mapper/{name}");
+                    if let Some(targets) = mounts.get(&source) {
+                        for t in targets {
+                            out.push_str(&format!("{t} {source} ext4 rw / - - {devno}\n"));
+                        }
+                    }
+                }
+                return CommandOutput::ok(out);
+            }
             let source = if let Some(pos) = args.iter().position(|a| a == "--") {
                 args.get(pos + 1).map(String::as_str).unwrap_or("")
             } else {
@@ -189,6 +222,25 @@ impl Fixture {
         }
         for (from, to) in &self.links {
             fs = fs.with_link(from, to);
+        }
+        // Synthesize /dev/mapper symlinks for open mappers so mount discovery
+        // (graph + mapper_devno) works in tests.
+        if !self.open.is_empty() {
+            let mut names = self.open.clone();
+            // Merge with any existing dir entries.
+            let mut existing = fs.dirs.get("/dev/mapper").cloned().unwrap_or_default();
+            for n in &names {
+                if !existing.iter().any(|e| e == n) {
+                    existing.push(n.clone());
+                }
+            }
+            fs.dirs.insert("/dev/mapper".into(), existing);
+            for (i, name) in names.drain(..).enumerate() {
+                let link = format!("/dev/mapper/{name}");
+                if !fs.links.contains_key(&link) {
+                    fs = fs.with_link(link, format!("/dev/dm-{i}"));
+                }
+            }
         }
 
         (dir, crypttab, runner, fs)

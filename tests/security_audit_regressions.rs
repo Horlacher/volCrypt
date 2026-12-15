@@ -207,10 +207,7 @@ fn format_guard_reports_mounted_and_root_devices() {
     // Mounted as a source.
     let runner = MockRunner::new();
     runner.on("findmnt", |args, _| {
-        let last = args.last().map(String::as_str);
-        if args.iter().any(|arg| arg == "SOURCE" || arg == "--source") {
-            CommandOutput::ok("")
-        } else if last == Some("/dev/sda1") {
+        if args.iter().any(|arg| arg == "/dev/sda1") {
             CommandOutput::ok("/mnt/data\n")
         } else {
             CommandOutput::ok("")
@@ -257,9 +254,18 @@ fn mount_and_findmnt_terminate_option_like_targets() {
 
     let runner = MockRunner::new();
     runner.on_ok("findmnt", "");
-    findmnt_df::mount_targets(&runner, "-weird");
+    runner.on_ok("lsblk", "");
+    let fs = volcrypt::testkit::FakeFs::new();
+    let inv = findmnt_df::MountInventory::scan(&runner, &fs);
+    let _ = inv.under(&runner, &["253:0".into()], findmnt_df::DfRequest::None);
     let calls = runner.calls_for("findmnt");
-    assert_eq!(args_of(&calls[0]), ["-rn", "-o", "TARGET", "--", "-weird"]);
+    // Scan uses a fixed argument list (no user-controlled source).
+    assert!(calls.iter().any(|c| args_of(c)
+        == [
+            "-rn",
+            "-o",
+            "TARGET,SOURCE,FSTYPE,OPTIONS,FSROOT,UUID,LABEL,MAJ:MIN",
+        ]));
 }
 
 #[test]

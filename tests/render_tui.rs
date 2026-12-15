@@ -338,6 +338,9 @@ fn main_footer_shows_mountpoint_and_matching_state_action() {
         options: Some("rw".into()),
         label: None,
         df: None,
+        capacity_key: None,
+        fsroot: None,
+        stack: Vec::new(),
     }];
     app.devices = vec![device];
     let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
@@ -376,6 +379,9 @@ fn main_footer_columns_are_fixed_width_and_ellipsize() {
         options: Some("rw".into()),
         label: None,
         df: None,
+        capacity_key: None,
+        fsroot: None,
+        stack: Vec::new(),
     }];
     app.devices = vec![device];
     let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
@@ -483,6 +489,9 @@ fn main_footer_mount_column_fits_first_mount_and_overflow_count() {
         options: Some("rw".into()),
         label: None,
         df: None,
+        capacity_key: None,
+        fsroot: None,
+        stack: Vec::new(),
     };
     let mut device = sample_device();
     device.mounts = vec![
@@ -603,6 +612,9 @@ fn inspect_panel_renders_all_sections() {
                 avail: "60G".into(),
                 percent: "40%".into(),
             }),
+            capacity_key: None,
+            fsroot: None,
+            stack: Vec::new(),
         },
         MountPoint {
             target: "/data/subvol".into(),
@@ -611,6 +623,9 @@ fn inspect_panel_renders_all_sections() {
             options: Some("rw".into()),
             label: None,
             df: None,
+            capacity_key: None,
+            fsroot: None,
+            stack: Vec::new(),
         },
     ];
     app.screen = Screen::Inspect {
