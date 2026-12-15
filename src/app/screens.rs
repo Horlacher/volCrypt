@@ -124,7 +124,6 @@ impl<'a> App<'a> {
         loading: &mut bool,
         key: KeyEvent,
     ) -> Result<Option<Screen>> {
-        let _ = loading;
         use crate::inspect_view::{RowKey, SectionId};
         let volume_actions = crate::app::action_items_for(&report.device);
         let sections = crate::inspect_view::build_sections(report, &volume_actions);
@@ -243,6 +242,11 @@ impl<'a> App<'a> {
                 return Ok(Some(Screen::Back));
             }
             KeyCode::Char('r') => {
+                if self.inspect_probe.is_some() {
+                    *loading = true;
+                    self.queue_inspect_probe(device_key);
+                    return Ok(None);
+                }
                 return Ok(Some(self.reprobe_inspect(
                     device_key.to_string(),
                     selected.clone(),
@@ -320,12 +324,32 @@ impl<'a> App<'a> {
         selected: crate::inspect_view::RowKey,
         collapsed: std::collections::BTreeSet<crate::inspect_view::SectionId>,
     ) -> Screen {
+        if self.inspect_probe.is_some() {
+            if let Some(entry) = self.inspect_cache.get(&device_key).cloned() {
+                self.cache_invalidate(&device_key);
+                let volume_actions = crate::app::action_items_for(&entry.report.device);
+                let sections = crate::inspect_view::build_sections(&entry.report, &volume_actions);
+                let selected =
+                    crate::inspect_view::normalize_selection(&sections, &collapsed, &selected);
+                let screen = Screen::Inspect {
+                    report: Box::new(entry.report),
+                    device_key: device_key.clone(),
+                    selected,
+                    collapsed: collapsed.clone(),
+                    loading: true,
+                };
+                self.queue_inspect_probe(&device_key);
+                return screen;
+            }
+        }
         let ctx = self.ctx.clone();
         let target = device_key.clone();
         match self.run_animated("Inspecting...", move || {
             gather::inspect_target(&ctx, &target)
         }) {
             Ok(report) => {
+                let generation = self.fresh_generation();
+                self.cache_insert(device_key.clone(), report.clone(), generation);
                 let volume_actions = crate::app::action_items_for(&report.device);
                 let sections = crate::inspect_view::build_sections(&report, &volume_actions);
                 let selected =
@@ -408,11 +432,20 @@ impl<'a> App<'a> {
         else {
             return;
         };
+        if self.inspect_probe.is_some() {
+            let key = device_key.clone();
+            self.cache_invalidate(&key);
+            *loading = true;
+            self.queue_inspect_probe(&key);
+            return;
+        }
         let ctx = self.ctx.clone();
         let target = device_key.clone();
         if let Ok(fresh) = self.run_animated("Inspecting...", move || {
             gather::inspect_target(&ctx, &target)
         }) {
+            let generation = self.fresh_generation();
+            self.cache_insert(device_key.clone(), fresh.clone(), generation);
             **report = fresh;
             *loading = false;
             let volume_actions = crate::app::action_items_for(&report.device);
@@ -421,7 +454,7 @@ impl<'a> App<'a> {
         }
     }
 
-    /// Synchronous re-probe preserving folds and selection (pre-lazy-refresh).
+    /// Synchronous re-probe preserving folds and selection (no worker).
     pub(super) fn reprobe_inspect(
         &mut self,
         device_key: String,
@@ -434,6 +467,8 @@ impl<'a> App<'a> {
             gather::inspect_target(&ctx, &target)
         }) {
             Ok(report) => {
+                let generation = self.fresh_generation();
+                self.cache_insert(device_key.clone(), report.clone(), generation);
                 let volume_actions = crate::app::action_items_for(&report.device);
                 let sections = crate::inspect_view::build_sections(&report, &volume_actions);
                 let selected =
@@ -939,10 +974,31 @@ impl<'a> App<'a> {
             return Ok(None);
         };
         let key = device.key.clone();
+        // Cache hit: show immediately and always re-probe in the background.
+        if let Some(entry) = self.inspect_cache.get(&key).cloned() {
+            self.cache_touch(&key);
+            let volume_actions = crate::app::action_items_for(&entry.report.device);
+            let sections = crate::inspect_view::build_sections(&entry.report, &volume_actions);
+            let generation = self.fresh_generation();
+            let screen = Screen::Inspect {
+                collapsed: crate::inspect_view::default_collapsed(&sections),
+                report: Box::new(entry.report),
+                device_key: key.clone(),
+                selected: crate::inspect_view::RowKey::Section(
+                    crate::inspect_view::SectionId::Overview,
+                ),
+                loading: true,
+            };
+            self.queue_inspect_probe_with_generation(&key, generation);
+            return Ok(Some(screen));
+        }
+        // Cache miss: one synchronous animated probe, then cache the result.
         let ctx = self.ctx.clone();
         let device_key = key.clone();
         match self.run_animated("Inspecting...", move || gather::inspect_target(&ctx, &key)) {
             Ok(report) => {
+                let generation = self.fresh_generation();
+                self.cache_insert(device_key.clone(), report.clone(), generation);
                 let volume_actions = crate::app::action_items_for(&report.device);
                 let sections = crate::inspect_view::build_sections(&report, &volume_actions);
                 Ok(Some(Screen::Inspect {
