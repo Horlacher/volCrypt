@@ -88,10 +88,13 @@ The dialog names the device and explains what is lost.
 
 ![Format wizard](media/format.svg)
 
-The Format tab (`3`, or `Tab` to cycle) formats a new volume: choose the partition,
-switch LUKS version, and see the benchmark-derived Argon2id parameters plus the
-resulting command plan. All three tab screens share the same header with the
-active tab highlighted.
+`f` on Volumes opens the modal format wizard (Format is no longer a tab).
+Choose a whole disk/USB stick, a partition or a file container, then set the
+LUKS version, key source (existing key file, a new key file or a passphrase),
+PBKDF mode and optional advanced parameters. The destructive confirmation lists
+the target, size, identity, guard warnings, child partitions for disks and the
+exact `cryptsetup` plan; typing `FORMAT` (or the target name when guards apply)
+confirms it. Afterwards the volume can be opened and added to crypttab.
 
 ## Crypttab editor
 
