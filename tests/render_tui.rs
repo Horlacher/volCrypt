@@ -1119,6 +1119,12 @@ fn settings_dialog_renders_over_the_main_screen() {
     assert!(text.contains("crypttab path"));
     assert!(text.contains("/etc/volume-keys"));
     assert!(
+        text.contains("↑↓ select · ←/→ change · ⏎ edit · F2 pick"),
+        "settings hint missing or clipped:\n{text}"
+    );
+    assert!(!text.contains("Concurrent checks"), "{text}");
+    assert!(!text.contains("w workers"), "{text}");
+    assert!(
         text.contains("volCrypt"),
         "main screen missing behind dialog:\n{text}"
     );
@@ -1131,6 +1137,33 @@ fn settings_dialog_renders_over_the_main_screen() {
             .any(|cell| cell.modifier.contains(Modifier::DIM)),
         "base screen is not dimmed"
     );
+}
+
+#[test]
+fn settings_hint_is_fully_visible_at_80x24() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.back_stack = vec![Screen::Main];
+    app.screen = Screen::Settings {
+        selected: 4,
+        picker: None,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(
+        text.contains("↑↓ select · ←/→ change · ⏎ edit · F2 pick"),
+        "settings hint clipped at 80x24:\n{text}"
+    );
+    for removed in ["w workers", "c color", "d df", "p crypttab", "Ctrl+O pick"] {
+        assert!(!text.contains(removed), "{removed} still rendered:\n{text}");
+    }
+    assert!(!text.contains("Concurrent checks"), "{text}");
 }
 
 fn render_help_text(view: HelpView) -> String {
@@ -1217,12 +1250,18 @@ fn help_overlay_lists_only_the_current_view() {
             HelpView::Settings,
             &[
                 "Commands — Settings",
+                "F2 / Ctrl+O",
+                "pick path",
+                "change value",
+            ],
+            &[
+                "wipe all keys",
+                "filter",
+                "switch tab",
                 "crypttab path",
                 "human sizes",
                 "workers",
-                "change value",
             ],
-            &["wipe all keys", "filter", "switch tab"],
         ),
         (
             HelpView::Actions,

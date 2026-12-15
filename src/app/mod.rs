@@ -238,6 +238,12 @@ impl Default for Settings {
 
 pub const SETTINGS_ROWS: usize = 6;
 
+/// Hint line for the settings screen: only the promoted keys.
+pub const SETTINGS_HINT: &str = " ↑↓ select · ←/→ change · ⏎ edit · F2 pick";
+
+/// The path-picker entry in the settings help: keys and description.
+pub const SETTINGS_PICKER_HELP: (&str, &str) = ("F2 / Ctrl+O", "pick path");
+
 /// Built-in default directory for generated and browsed keyfiles.
 pub const VOLUME_KEYS_DIR: &str = "/etc/volume-keys";
 

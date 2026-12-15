@@ -535,29 +535,6 @@ impl<'a> App<'a> {
                 3 => self.ctx.df_human = !self.ctx.df_human,
                 _ => {}
             },
-            KeyCode::Char('w') => {
-                *selected = 1;
-                self.ctx.workers = next_workers(self.ctx.workers);
-            }
-            KeyCode::Char('c') => {
-                *selected = 2;
-                self.settings.color = !self.settings.color;
-            }
-            KeyCode::Char('d') => {
-                *selected = 3;
-                self.ctx.df_human = !self.ctx.df_human;
-            }
-            KeyCode::Char('p') => {
-                *selected = 5;
-                next = Some(Screen::Form(Form::new(
-                    "crypttab path",
-                    FormPurpose::SettingsCrypttab,
-                    vec![
-                        FormField::text("path", self.ctx.crypttab_path.to_string_lossy())
-                            .with_browse(Browse::OpenFile),
-                    ],
-                )));
-            }
             _ => {}
         }
         Ok(next)
