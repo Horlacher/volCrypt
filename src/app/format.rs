@@ -189,6 +189,13 @@ pub fn format_target_guard_reasons(
             } else if std_meta.as_ref().is_some_and(|meta| !meta.is_file()) {
                 reasons.push(format!("{} is not a regular file", path.display()));
             }
+            if exists_now && !path.as_os_str().is_empty() {
+                // Shared device guards add the LUKS-header and open-mapper
+                // loop reasons for existing files.
+                reasons.extend(crate::actions::format_device_guard_reasons(
+                    runner, fs, &path_str,
+                ));
+            }
             let resolved = fs.resolve_link(&path_str).unwrap_or(path_str.clone());
             let out = runner.run("losetup", &["-j", &resolved]);
             if out.success {
