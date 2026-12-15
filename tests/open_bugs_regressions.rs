@@ -1266,19 +1266,13 @@ fn bug36_cancel_post_format_form_does_not_reopen_completed_format_confirmation()
 }
 
 #[test]
-fn bug37_switching_format_version_preserves_non_version_specific_options() {
+fn bug37_switching_format_version_keeps_keyfile_and_applies_matching_pbkdf() {
+    use volcrypt::actions::{FormatPbkdf, LuksVersion};
+
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let ctx = volcrypt::gather::Context::new(&runner, &fs);
     let mut app = volcrypt::app::App::new(&ctx);
-    let mut options = volcrypt::actions::FormatOptions::defaults(
-        "/dev/sda1",
-        volcrypt::actions::LuksVersion::Luks2,
-    );
-    options.key_file = Some(std::path::PathBuf::from("/tmp/probe-new.key"));
-    options.create_key_file = true;
-    options.label = Some("volume-label".into());
-    options.subsystem = Some("crypt".into());
     app.screen = Screen::Format(volcrypt::app::FormatState {
         targets: vec![
             volcrypt::app::format::TargetRow {
@@ -1295,8 +1289,8 @@ fn bug37_switching_format_version_preserves_non_version_specific_options() {
             volcrypt::app::format::TargetRow::file_picker(),
         ],
         selected: 0,
-        version: volcrypt::actions::LuksVersion::Luks2,
-        options,
+        version: LuksVersion::Luks2,
+        options: volcrypt::actions::FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
         recommendation: None,
         benchmark: None,
         error: None,
@@ -1306,18 +1300,57 @@ fn bug37_switching_format_version_preserves_non_version_specific_options() {
         }),
     });
 
-    let _ = app.handle_key(key(KeyCode::Char('v'))).unwrap();
-    let _ = app.handle_key(key(KeyCode::Char('v'))).unwrap();
-    let Screen::Format(state) = app.screen else {
-        panic!("expected format");
+    let _ = app.handle_key(key(KeyCode::Enter)).unwrap();
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form, got {:?}", app.screen);
     };
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "key file")
+        .unwrap()
+        .value = "/tmp/probe-new.key".into();
+    form.focus = 0;
+    let _ = app.handle_key(key(KeyCode::Right)).unwrap();
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected options form");
+    };
+    assert_eq!(form.value_by_label("key file"), "/tmp/probe-new.key");
+    assert!(!form.fields.iter().any(|field| field.label == "label"));
+    let _ = app.handle_key(key(KeyCode::Enter)).unwrap();
+    let Screen::Confirm {
+        action: ConfirmAction::Format { options, .. },
+        ..
+    } = &app.screen
+    else {
+        panic!("expected format confirmation, got {:?}", app.screen);
+    };
+    assert_eq!(options.version, LuksVersion::Luks1);
     assert_eq!(
-        state.options.key_file.as_deref(),
+        options.key_file.as_deref(),
         Some(std::path::Path::new("/tmp/probe-new.key"))
     );
-    assert!(state.options.create_key_file);
-    assert_eq!(state.options.label.as_deref(), Some("volume-label"));
-    assert_eq!(state.options.subsystem.as_deref(), Some("crypt"));
+    assert!(matches!(options.pbkdf, FormatPbkdf::Pbkdf2 { .. }));
+
+    let _ = app.handle_key(key(KeyCode::Esc)).unwrap();
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form, got {:?}", app.screen);
+    };
+    form.focus = 0;
+    let _ = app.handle_key(key(KeyCode::Right)).unwrap();
+    let _ = app.handle_key(key(KeyCode::Enter)).unwrap();
+    let Screen::Confirm {
+        action: ConfirmAction::Format { options, .. },
+        ..
+    } = &app.screen
+    else {
+        panic!("expected format confirmation, got {:?}", app.screen);
+    };
+    assert_eq!(options.version, LuksVersion::Luks2);
+    assert_eq!(
+        options.key_file.as_deref(),
+        Some(std::path::Path::new("/tmp/probe-new.key"))
+    );
+    assert!(matches!(options.pbkdf, FormatPbkdf::Argon2id { .. }));
 }
 
 #[test]
