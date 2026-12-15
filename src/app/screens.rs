@@ -22,7 +22,7 @@ fn metadata_display(value: &str) -> &str {
 mod confirm;
 mod format;
 mod forms;
-mod submit;
+pub(in crate::app) mod submit;
 
 impl<'a> App<'a> {
     pub(super) fn handle_screen(

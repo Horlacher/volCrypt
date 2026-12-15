@@ -812,15 +812,25 @@ impl<'a> App<'a> {
                 .unwrap_or_else(|| candidate.to_string())
         };
         let wanted = canon(&path);
+        let header = probe_added_file(self.ctx.runner, self.ctx.fs, &path);
+        let picked_uuid = match &header {
+            crate::model::HeaderProbe::Valid(h) if !h.uuid.is_empty() => Some(h.uuid.as_str()),
+            crate::model::HeaderProbe::Bitlk(h) => h.guid.as_deref().filter(|v| !v.is_empty()),
+            _ => None,
+        };
         if let Some(existing) = self.devices.iter().find(|device| {
-            [
+            let path_match = [
                 device.container.as_deref(),
                 device.device_path.as_deref(),
                 Some(device.key.as_str()),
             ]
             .into_iter()
             .flatten()
-            .any(|candidate| canon(candidate) == wanted)
+            .any(|candidate| canon(candidate) == wanted);
+            let uuid_match = picked_uuid.is_some()
+                && device.uid.as_deref().is_some()
+                && device.uid.as_deref() == picked_uuid;
+            path_match || uuid_match
         }) {
             let label = existing.display_name();
             let label = if label == "-" {
@@ -833,7 +843,6 @@ impl<'a> App<'a> {
                 format!("{path} is already listed as {label}"),
             )));
         }
-        let header = probe_added_file(self.ctx.runner, self.ctx.fs, &path);
         let recognized = !matches!(
             header,
             crate::model::HeaderProbe::Invalid | crate::model::HeaderProbe::Na
@@ -996,7 +1005,7 @@ impl<'a> App<'a> {
         Ok(Some(Screen::Main))
     }
 
-    fn session_device_for_file(
+    pub(in crate::app) fn session_device_for_file(
         &self,
         path: &std::path::Path,
         header: crate::model::HeaderProbe,
@@ -1732,7 +1741,7 @@ impl<'a> App<'a> {
 /// Probe a picked file for the add flow. Falls back to a direct
 /// `luksDump` when the filesystem probe cannot see the path (the
 /// `detect_format` gate), so test doubles with real files still classify.
-fn probe_added_file(
+pub(in crate::app) fn probe_added_file(
     runner: &dyn crate::backend::CommandRunner,
     fs: &dyn crate::backend::FsProbe,
     path: &str,
@@ -1752,17 +1761,7 @@ fn probe_added_file(
 }
 
 fn human_bytes(bytes: u64) -> String {
-    const K: f64 = 1024.0;
-    let b = bytes as f64;
-    if b >= K * K * K {
-        format!("{:.1}G", b / (K * K * K))
-    } else if b >= K * K {
-        format!("{:.1}M", b / (K * K))
-    } else if b >= K {
-        format!("{:.1}K", b / K)
-    } else {
-        format!("{bytes}B")
-    }
+    crate::actions::format_container_size(bytes)
 }
 
 /// Copy the passphrase out of the form and zeroize its secret fields.

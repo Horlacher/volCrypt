@@ -673,6 +673,7 @@ impl<'a> App<'a> {
             Ok(mut devices) => {
                 // Session-only rows are not gathered; keep them for the
                 // rest of this run unless the gather now lists the file.
+                // Re-probe them so external header/state changes are reflected.
                 let session_rows: Vec<Device> = self
                     .devices
                     .iter()
@@ -698,7 +699,19 @@ impl<'a> App<'a> {
                                 .flatten()
                                 .any(|candidate| Some(canon(candidate)) == key)
                         });
-                    if !already_listed {
+                    if already_listed {
+                        continue;
+                    }
+                    if let Some(path_str) = row.container.clone().or(row.device_path.clone()) {
+                        let header = screens::submit::probe_added_file(
+                            self.ctx.runner,
+                            self.ctx.fs,
+                            &path_str,
+                        );
+                        devices.push(
+                            self.session_device_for_file(std::path::Path::new(&path_str), header),
+                        );
+                    } else {
                         devices.push(row);
                     }
                 }
