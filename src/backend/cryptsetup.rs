@@ -508,12 +508,6 @@ pub fn status_device(runner: &dyn CommandRunner, mapper: &str) -> Option<String>
     status(runner, mapper).device
 }
 
-/// The backing file reported by `cryptsetup status` (the `loop:` line) when
-/// the mapper sits on a loop device.
-pub fn status_loop_backing(runner: &dyn CommandRunner, mapper: &str) -> Option<String> {
-    status(runner, mapper).loop_backing
-}
-
 /// Container to display for an open mapper: the backing file for loop-backed
 /// mappers, otherwise the backing device.
 pub fn status_container(runner: &dyn CommandRunner, mapper: &str) -> Option<String> {

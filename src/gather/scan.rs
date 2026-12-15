@@ -14,21 +14,7 @@ pub struct DeviceIndex {
 
 /// Human-readable size in the style of `lsblk SIZE` (`512M`, `1G`, ...).
 pub(super) fn human_size_string(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["B", "K", "M", "G", "T", "P"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        return format!("{bytes}B");
-    }
-    if value.fract() == 0.0 {
-        format!("{}{}", value as u64, UNITS[unit])
-    } else {
-        format!("{value:.1}{}", UNITS[unit])
-    }
+    crate::actions::format_container_size(bytes)
 }
 
 /// Canonical identity of a path for dedup comparisons.
