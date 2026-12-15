@@ -772,6 +772,14 @@ pub fn format_partitions(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Vec<St
     lsblk::list_partitions(runner, fs)
 }
 
+/// Block devices for the format wizard (disks + partitions, exposed for the TUI).
+pub fn format_targets(
+    runner: &dyn CommandRunner,
+    fs: &dyn FsProbe,
+) -> Vec<crate::backend::lsblk::BlockTarget> {
+    lsblk::list_format_targets(runner, fs)
+}
+
 /// Open mounts for a mapping (exposed for the TUI lock dialog).
 pub fn mapping_mounts(runner: &dyn CommandRunner, mapping: &str) -> Vec<String> {
     findmnt_df::mount_targets(runner, &format!("/dev/mapper/{mapping}"))
