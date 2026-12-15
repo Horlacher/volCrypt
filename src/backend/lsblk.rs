@@ -1,10 +1,23 @@
 //! `lsblk` helpers: partition scan, backing-device attributes, filesystem
 //! identity.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::backend::{CommandRunner, FsProbe};
 use crate::model::{FsInfo, LsblkInfo};
+
+/// Parse a `KEY="VALUE"` field from `lsblk -P` output.
+pub(crate) fn lsblk_pair_value(line: &str, key: &str) -> String {
+    let needle = format!("{key}=\"");
+    let Some(start) = line.find(&needle) else {
+        return String::new();
+    };
+    let value = &line[start + needle.len()..];
+    let Some(end) = value.find('"') else {
+        return String::new();
+    };
+    value[..end].to_string()
+}
 
 /// List partition block devices (`/dev/...`), mirroring `list_partitions`.
 pub fn list_partitions(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Vec<String> {
@@ -272,6 +285,256 @@ pub fn loop_backing_files(runner: &dyn CommandRunner) -> HashMap<String, String>
         }
     }
     files
+}
+
+/// One block device node in the lsblk graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockNode {
+    /// lsblk NAME (kernel name, e.g. `sda2`, `dm-2`, `loop0`).
+    pub name: String,
+    /// Human display name: mapper name for dm devices when known, else `name`.
+    pub display: String,
+    /// lsblk TYPE (`disk`, `part`, `crypt`, `lvm`, `loop`, ...).
+    pub kind: String,
+    /// Human-readable size from lsblk.
+    pub size: Option<String>,
+    /// "MAJ:MIN" device number — the graph key.
+    pub devno: String,
+}
+
+/// Parent/child block graph keyed by MAJ:MIN devno.
+#[derive(Debug, Clone, Default)]
+pub struct BlockGraph {
+    nodes: BTreeMap<String, BlockNode>,
+    parents: BTreeMap<String, Vec<String>>,
+    children: BTreeMap<String, Vec<String>>,
+    /// Lookup by kernel name (`dm-2`), mapper name (`cryptroot`), or full path.
+    name_to_devno: BTreeMap<String, String>,
+}
+
+impl BlockGraph {
+    /// Scan the system block graph from one `lsblk` call.
+    pub fn scan(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Self {
+        let mut graph = Self::default();
+        let mapper_names = dm_display_names(fs);
+        let out = runner.run(
+            "lsblk",
+            &["-r", "-n", "-P", "-o", "NAME,TYPE,PKNAME,SIZE,MAJ:MIN"],
+        );
+        if !out.success {
+            return graph;
+        }
+        // First pass: nodes.
+        let mut pending_parents: Vec<(String, String)> = Vec::new();
+        for line in out.stdout.lines() {
+            let name = lsblk_pair_value(line, "NAME");
+            let kind = lsblk_pair_value(line, "TYPE");
+            let pkname = lsblk_pair_value(line, "PKNAME");
+            let size = lsblk_pair_value(line, "SIZE");
+            let devno = lsblk_pair_value(line, "MAJ:MIN");
+            if name.is_empty() || devno.is_empty() {
+                continue;
+            }
+            let display = if kind == "crypt" || kind == "lvm" || name.starts_with("dm-") {
+                mapper_names
+                    .get(&name)
+                    .cloned()
+                    .or_else(|| mapper_names.get(&format!("/dev/{name}")).cloned())
+                    .unwrap_or_else(|| name.clone())
+            } else {
+                name.clone()
+            };
+            let node = BlockNode {
+                name: name.clone(),
+                display: display.clone(),
+                kind,
+                size: (!size.is_empty()).then_some(size),
+                devno: devno.clone(),
+            };
+            graph.name_to_devno.insert(name.clone(), devno.clone());
+            graph
+                .name_to_devno
+                .insert(format!("/dev/{name}"), devno.clone());
+            if display != name {
+                graph.name_to_devno.insert(display.clone(), devno.clone());
+                graph
+                    .name_to_devno
+                    .insert(format!("/dev/mapper/{display}"), devno.clone());
+            }
+            graph.nodes.insert(devno.clone(), node);
+            if !pkname.is_empty() && pkname != name {
+                pending_parents.push((devno, pkname));
+            }
+        }
+        // Second pass: edges (resolve pkname to devno).
+        for (child_devno, pkname) in pending_parents {
+            if let Some(parent_devno) = graph.name_to_devno.get(&pkname).cloned() {
+                graph.add_edge(&parent_devno, &child_devno);
+            }
+        }
+        graph
+    }
+
+    fn add_edge(&mut self, parent: &str, child: &str) {
+        if parent == child || parent.is_empty() || child.is_empty() {
+            return;
+        }
+        let p = self.parents.entry(child.to_string()).or_default();
+        if !p.iter().any(|v| v == parent) {
+            p.push(parent.to_string());
+        }
+        let c = self.children.entry(parent.to_string()).or_default();
+        if !c.iter().any(|v| v == child) {
+            c.push(child.to_string());
+        }
+    }
+
+    /// Connect `child_devno` to its parents using `lsblk -s` when PKNAME was
+    /// missing (md/multipath). Best-effort.
+    pub fn connect_parents_fallback(&mut self, runner: &dyn CommandRunner, child_devno: &str) {
+        if self.parents.get(child_devno).is_some_and(|p| !p.is_empty()) {
+            return;
+        }
+        let Some(name) = self.nodes.get(child_devno).map(|n| n.name.clone()) else {
+            return;
+        };
+        let out = runner.run(
+            "lsblk",
+            &["-s", "-n", "-o", "NAME", &format!("/dev/{name}")],
+        );
+        if !out.success {
+            return;
+        }
+        for line in out.stdout.lines() {
+            let parent_name = line.trim();
+            if parent_name.is_empty() || parent_name == name {
+                continue;
+            }
+            if let Some(parent_devno) = self.name_to_devno.get(parent_name).cloned() {
+                self.add_edge(&parent_devno, child_devno);
+            }
+        }
+    }
+
+    pub fn devno_by_name(&self, name: &str) -> Option<String> {
+        let normalized = normalize_block_name(name);
+        self.name_to_devno.get(&normalized).cloned().or_else(|| {
+            let stripped = name
+                .strip_prefix("/dev/mapper/")
+                .or_else(|| name.strip_prefix("/dev/"))
+                .unwrap_or(name);
+            self.name_to_devno.get(stripped).cloned()
+        })
+    }
+
+    pub fn node_by_devno(&self, devno: &str) -> Option<&BlockNode> {
+        self.nodes.get(devno)
+    }
+
+    pub fn ancestors_inclusive(&self, devno: &str) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let mut stack = vec![devno.to_string()];
+        while let Some(cur) = stack.pop() {
+            if !out.insert(cur.clone()) {
+                continue;
+            }
+            if let Some(parents) = self.parents.get(&cur) {
+                for p in parents {
+                    stack.push(p.clone());
+                }
+            }
+        }
+        out
+    }
+
+    pub fn descendants_inclusive(&self, devno: &str) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let mut stack = vec![devno.to_string()];
+        while let Some(cur) = stack.pop() {
+            if !out.insert(cur.clone()) {
+                continue;
+            }
+            if let Some(children) = self.children.get(&cur) {
+                for c in children {
+                    stack.push(c.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Display-name stack from `root_devno` down to `target_devno`.
+    /// Picks the shortest path when multiple exist.
+    pub fn stack_display_names(&self, root_devno: &str, target_devno: &str) -> Vec<String> {
+        if root_devno == target_devno {
+            return self
+                .node_by_devno(target_devno)
+                .map(|n| vec![n.display.clone()])
+                .unwrap_or_default();
+        }
+        use std::collections::VecDeque;
+        let mut q: VecDeque<Vec<String>> = VecDeque::new();
+        q.push_back(vec![root_devno.to_string()]);
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        while let Some(path) = q.pop_front() {
+            let Some(last) = path.last() else { continue };
+            if !seen.insert(last.clone()) && last != target_devno {
+                continue;
+            }
+            if last == target_devno {
+                return path
+                    .iter()
+                    .map(|d| {
+                        self.node_by_devno(d)
+                            .map(|n| n.display.clone())
+                            .unwrap_or_else(|| d.clone())
+                    })
+                    .collect();
+            }
+            if let Some(children) = self.children.get(last) {
+                for c in children {
+                    if path.iter().any(|p| p == c) {
+                        continue;
+                    }
+                    let mut next = path.clone();
+                    next.push(c.clone());
+                    q.push_back(next);
+                }
+            }
+        }
+        self.node_by_devno(target_devno)
+            .map(|n| vec![n.display.clone()])
+            .unwrap_or_default()
+    }
+}
+
+fn normalize_block_name(name: &str) -> String {
+    if let Some(stripped) = name.strip_prefix("/dev/mapper/") {
+        return stripped.to_string();
+    }
+    if let Some(stripped) = name.strip_prefix("/dev/") {
+        return stripped.to_string();
+    }
+    name.to_string()
+}
+
+/// Map dm kernel names (`dm-0`) to mapper display names by resolving
+/// `/dev/mapper/*` symlinks.
+fn dm_display_names(fs: &dyn FsProbe) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for entry in fs.read_dir("/dev/mapper") {
+        if entry == "control" || entry == "." || entry == ".." {
+            continue;
+        }
+        let path = format!("/dev/mapper/{entry}");
+        let resolved = fs.resolve_link(&path).unwrap_or_else(|| path.clone());
+        let kernel = resolved.rsplit('/').next().unwrap_or(&resolved).to_string();
+        if kernel.starts_with("dm-") {
+            out.insert(kernel.clone(), entry.clone());
+            out.insert(resolved, entry);
+        }
+    }
+    out
 }
 
 fn blkid_field(runner: &dyn CommandRunner, path: &str, field: &str) -> Option<String> {
