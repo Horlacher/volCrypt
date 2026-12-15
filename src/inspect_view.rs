@@ -245,6 +245,7 @@ pub enum RowKey {
     KeySlot(u32),
     Fstab { target: String },
     Finding(String),
+    LvmVg { name: String },
     LvmLv { path: String },
     ThinPool { vg: String, name: String },
     Token(u32),
@@ -259,7 +260,7 @@ impl RowKey {
             RowKey::KeySlot(_) => SectionId::KeySlots,
             RowKey::Fstab { .. } => SectionId::Fstab,
             RowKey::Finding(_) => SectionId::Findings,
-            RowKey::LvmLv { .. } | RowKey::ThinPool { .. } => SectionId::Lvm,
+            RowKey::LvmVg { .. } | RowKey::LvmLv { .. } | RowKey::ThinPool { .. } => SectionId::Lvm,
             RowKey::Token(_) => SectionId::Tokens,
         }
     }
@@ -956,6 +957,149 @@ fn keyslots_section(
     ))
 }
 
+fn strip_subvol_suffix(source: &str) -> &str {
+    if source.ends_with(']') {
+        if let Some(bracket) = source.rfind('[') {
+            if bracket > 0 {
+                return &source[..bracket];
+            }
+        }
+    }
+    source
+}
+
+fn lv_matches_source(lv: &crate::model::LvInfo, source: &str) -> bool {
+    let source = strip_subvol_suffix(source);
+    lv.path == source
+        || source == format!("/dev/mapper/{}-{}", lv.vg, lv.name)
+        || source == format!("/dev/{}/{}", lv.vg, lv.name)
+}
+
+/// Attach thin-pool references (from `LvmReport.pools`) to capacity groups.
+pub fn fill_capacity_pools(groups: &mut [CapacityGroup], report: &InspectReport) {
+    let Some(lvm) = &report.lvm else { return };
+    for group in groups.iter_mut() {
+        if group.pool.is_some() {
+            continue;
+        }
+        for mount in &group.mounts {
+            let matched = lvm
+                .lvs
+                .iter()
+                .find(|lv| lv_matches_source(lv, &mount.source));
+            let pool_ref = matched.and_then(|lv| {
+                let pool_name = lv.pool.clone().or_else(|| {
+                    lvm.pools
+                        .iter()
+                        .find(|p| p.vg == lv.vg && p.name == lv.name)
+                        .map(|p| p.name.clone())
+                })?;
+                lvm.pools
+                    .iter()
+                    .find(|p| p.vg == lv.vg && p.name == pool_name)
+                    .map(|p| ThinPoolRef {
+                        vg: p.vg.clone(),
+                        name: p.name.clone(),
+                        data_percent: p.data_percent,
+                        metadata_percent: p.metadata_percent,
+                    })
+            });
+            if pool_ref.is_some() {
+                group.pool = pool_ref;
+                break;
+            }
+        }
+    }
+}
+
+fn lvm_section(report: &InspectReport) -> Option<InspectSection> {
+    let lvm = report.lvm.as_ref()?;
+    if lvm.vgs.is_empty() && lvm.lvs.is_empty() && lvm.pools.is_empty() {
+        return None;
+    }
+    let id = SectionId::Lvm;
+    let mut rows = Vec::new();
+    for vg in &lvm.vgs {
+        rows.push(item_row(
+            RowKey::LvmVg {
+                name: vg.name.clone(),
+            },
+            Glyph::None,
+            format!(
+                "VG {} · {} · {} free · {} LVs",
+                vg.name, vg.size, vg.free, vg.lv_count
+            ),
+        ));
+        for lv in lvm.lvs.iter().filter(|lv| lv.vg == vg.name) {
+            let mut text = format!("{}  {}", lv.name, lv.size);
+            let mounts: Vec<&MountPoint> = report
+                .device
+                .mounts
+                .iter()
+                .filter(|mount| lv_matches_source(lv, &mount.source))
+                .collect();
+            if let Some(first) = mounts.first() {
+                if let Some(fstype) = &first.fstype {
+                    text.push_str(&format!("  {fstype}"));
+                }
+                let targets: Vec<&str> = mounts.iter().map(|m| m.target.as_str()).collect();
+                text.push_str(&format!("  {}", targets.join(" ")));
+            }
+            rows.push(item_row(
+                RowKey::LvmLv {
+                    path: lv.path.clone(),
+                },
+                Glyph::Bullet,
+                text,
+            ));
+        }
+        for pool in lvm.pools.iter().filter(|pool| pool.vg == vg.name) {
+            let worst = [pool.data_percent, pool.metadata_percent]
+                .into_iter()
+                .flatten()
+                .max()
+                .unwrap_or(0);
+            let text = format!(
+                "Thin pool {}/{}  {}  data {} · metadata {}",
+                pool.vg,
+                pool.name,
+                pool.size,
+                pool.data_percent
+                    .map(|p| format!("{p}%"))
+                    .unwrap_or_else(|| "--%".into()),
+                pool.metadata_percent
+                    .map(|p| format!("{p}%"))
+                    .unwrap_or_else(|| "--%".into())
+            );
+            rows.push(item_row(
+                RowKey::ThinPool {
+                    vg: pool.vg.clone(),
+                    name: pool.name.clone(),
+                },
+                if worst >= 90 {
+                    Glyph::Warn
+                } else {
+                    Glyph::Bullet
+                },
+                text,
+            ));
+        }
+    }
+    let summary = lvm
+        .vgs
+        .iter()
+        .map(|vg| vg.name.clone())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(section(
+        id,
+        Some(summary),
+        dim_badge(format!("{} LVs", lvm.lvs.len())),
+        rows,
+        Vec::new(),
+    ))
+}
+
 fn open_mode_section(report: &InspectReport) -> Option<InspectSection> {
     let mode = report.open_mode.as_ref()?;
     let id = SectionId::OpenMode;
@@ -1138,6 +1282,9 @@ pub fn build_sections(
         put(s);
     }
     if let Some(s) = open_mode_section(report) {
+        put(s);
+    }
+    if let Some(s) = lvm_section(report) {
         put(s);
     }
     if let Some(s) = filesystem_section(report) {
@@ -1522,6 +1669,68 @@ mod tests {
         assert_eq!(percent_cell(Some("100%")), "100%");
         assert_eq!(percent_cell(Some("105%")), "105%");
         assert_eq!(percent_cell(None), " --%");
+    }
+
+    #[test]
+    fn lvm_section_lists_vg_lvs_pools_and_pool_fill() {
+        let mut report = report();
+        report.lvm = Some(crate::model::LvmReport {
+            vgs: vec![crate::model::VgInfo {
+                name: "vg0".into(),
+                size: "100g".into(),
+                free: "20g".into(),
+                lv_count: 2,
+            }],
+            lvs: vec![crate::model::LvInfo {
+                path: "/dev/vg0/thin1".into(),
+                vg: "vg0".into(),
+                name: "thin1".into(),
+                size: "10g".into(),
+                pool: Some("pool".into()),
+                attr: "Vwi-ao----".into(),
+            }],
+            pools: vec![crate::model::ThinPoolInfo {
+                vg: "vg0".into(),
+                name: "pool".into(),
+                size: "900g".into(),
+                data_percent: Some(92),
+                metadata_percent: Some(40),
+            }],
+        });
+        report.device.mounts = vec![MountPoint {
+            target: "/data".into(),
+            source: "/dev/vg0/thin1".into(),
+            fstype: Some("ext4".into()),
+            options: None,
+            label: None,
+            df: None,
+            capacity_key: Some("fs:8:9".into()),
+            fsroot: None,
+            stack: Vec::new(),
+        }];
+        let sections = build_sections(&report, &[]);
+        let lvm = sections.iter().find(|s| s.id == SectionId::Lvm).unwrap();
+        assert!(lvm.rows.iter().any(|r| matches!(
+            r.key(),
+            RowKey::LvmVg { name } if name == "vg0"
+        )));
+        assert!(lvm.rows.iter().any(|r| matches!(
+            r.key(),
+            RowKey::LvmLv { path } if path == "/dev/vg0/thin1"
+        )));
+        assert!(lvm.rows.iter().any(|r| matches!(
+            r.key(),
+            RowKey::ThinPool { vg, name } if vg == "vg0" && name == "pool"
+        )));
+        let mut groups = capacity_groups(&report.device.mounts);
+        fill_capacity_pools(&mut groups, &report);
+        assert_eq!(groups[0].pool.as_ref().unwrap().data_percent, Some(92));
+    }
+
+    #[test]
+    fn no_lvm_report_omits_lvm_section() {
+        let sections = build_sections(&report(), &[]);
+        assert!(!sections.iter().any(|s| s.id == SectionId::Lvm));
     }
 
     #[test]
