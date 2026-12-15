@@ -102,6 +102,7 @@ target short name (e.g. `sda1` or the file name) to explicitly override
 the guards.
 
 Post-format: optionally add a crypttab entry and/or open the volume now.
+`noauto` is preselected in the crypttab options for file containers.
 Passphrase-formatted volumes open via the unlock form (the passphrase is
 not retained).
 

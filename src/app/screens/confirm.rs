@@ -398,17 +398,26 @@ impl<'a> App<'a> {
         }
 
         // Post-format form
-        let default_name = match &target {
-            crate::app::format::FormatTarget::Block { path, .. } => {
-                path.rsplit('/').next().unwrap_or("volume").to_string()
-            }
-            crate::app::format::FormatTarget::File { path, .. } => path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("container")
-                .to_string(),
-        };
+        let default_name = options
+            .label
+            .as_deref()
+            .and_then(crate::app::form::crypttab_name_from_label)
+            .unwrap_or_else(|| match &target {
+                crate::app::format::FormatTarget::Block { path, .. } => {
+                    path.rsplit('/').next().unwrap_or("volume").to_string()
+                }
+                crate::app::format::FormatTarget::File { path, .. } => path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("container")
+                    .to_string(),
+            });
         let default_name = crate::app::form::unique_crypttab_name(&default_name, |_| false);
+        let default_options = if matches!(target, crate::app::format::FormatTarget::File { .. }) {
+            "luks,noauto"
+        } else {
+            "luks"
+        };
         let keyfile_value = options
             .key_file
             .as_ref()
@@ -425,7 +434,7 @@ impl<'a> App<'a> {
                 FormField::text("name", default_name),
                 FormField::text("key file", keyfile_value)
                     .with_browse(crate::picker::Browse::OpenFile),
-                FormField::text("options", "luks"),
+                FormField::text("options", default_options),
                 FormField::choice("open now", vec!["no".into(), "yes".into()], 0),
             ],
         );
