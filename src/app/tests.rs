@@ -3410,3 +3410,213 @@ fn format_file_attached_to_a_loop_device_is_guarded_in_probe_and_confirm() {
     assert_eq!(expected_token, "container.img");
 }
 
+fn format_action(
+    app: &mut App<'_>,
+    state: &FormatState,
+    form: Form,
+) -> (FormatOptions, Option<crate::app::form::SecretBytes>) {
+    match app
+        .submit_format_options(form, Box::new(state.clone()))
+        .unwrap()
+        .unwrap()
+    {
+        Screen::Confirm {
+            action:
+                ConfirmAction::Format {
+                    options,
+                    passphrase,
+                    ..
+                },
+            ..
+        } => (options, passphrase),
+        other => panic!("expected format confirmation, got {other:?}"),
+    }
+}
+
+#[test]
+fn format_key_sources_are_mutually_exclusive() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+
+    // Existing key file.
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(&mut form, "key file", "/tmp/existing.key");
+    let (options, passphrase) = format_action(&mut app, &state, form);
+    assert_eq!(
+        options.key_file.as_deref(),
+        Some(std::path::Path::new("/tmp/existing.key"))
+    );
+    assert!(!options.create_key_file);
+    assert!(passphrase.is_none());
+
+    // Create key file.
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_CREATE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "new keyfile", "/tmp/new.key");
+    let (options, passphrase) = format_action(&mut app, &state, form);
+    assert_eq!(
+        options.key_file.as_deref(),
+        Some(std::path::Path::new("/tmp/new.key"))
+    );
+    assert!(options.create_key_file);
+    assert!(passphrase.is_none());
+
+    // Passphrase.
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_PASSPHRASE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "passphrase", "hunter2");
+    fill_field(&mut form, "repeat passphrase", "hunter2");
+    let (options, passphrase) = format_action(&mut app, &state, form);
+    assert!(options.key_file.is_none());
+    assert!(!options.create_key_file);
+    assert_eq!(passphrase.unwrap().as_slice(), b"hunter2");
+}
+
+#[test]
+fn format_passphrase_plan_uses_stdin_and_state_holds_no_secret() {
+    let runner = MockRunner::new();
+    format_targets_lsblk(&runner, "sda 32G disk\nsda1 32G part sda\n");
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+    assert!(!format!("{state:?}").contains("hunter2"));
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_PASSPHRASE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "passphrase", "hunter2");
+    fill_field(&mut form, "repeat passphrase", "hunter2");
+    let Screen::Confirm { action, .. } = app
+        .submit_format_options(form, Box::new(state))
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected confirmation");
+    };
+    let result = app.run_confirmed(action, "FORMAT").unwrap();
+    assert!(matches!(result, Screen::Form(_)), "{result:?}");
+
+    let call = runner
+        .calls_for("cryptsetup")
+        .into_iter()
+        .find(|call| call.args.iter().any(|arg| arg == "luksFormat"))
+        .expect("luksFormat was not run");
+    assert!(
+        call.args.iter().any(|arg| arg == "--key-file=-"),
+        "{:?}",
+        call.args
+    );
+    assert_eq!(call.stdin.as_deref(), Some(b"hunter2".as_slice()));
+}
+
+#[test]
+fn format_advanced_form_returns_to_options_and_validates_numbers() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Format(format_disk_state());
+
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form");
+    };
+    fill_field(form, "advanced options", "yes");
+    fill_field(form, "key file", "/tmp/format.key");
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(&app.screen, Screen::Form(form) if form.title == "Advanced format options"),
+        "{:?}",
+        app.screen
+    );
+    press(&mut app, KeyCode::Esc);
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected options form");
+    };
+    assert_eq!(
+        form.title, "Format options",
+        "Esc from advanced should return to options"
+    );
+    assert_eq!(form.value_by_label("key file"), "/tmp/format.key");
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(&app.screen, Screen::Form(form) if form.title == "Advanced format options"),
+        "{:?}",
+        app.screen
+    );
+
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected advanced form");
+    };
+    fill_field(form, "memory (KiB)", "nope");
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected advanced form error");
+    };
+    assert_eq!(
+        form.error.as_deref(),
+        Some("memory (KiB) must be a positive number")
+    );
+
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected advanced form");
+    };
+    fill_field(form, "memory (KiB)", "");
+    fill_field(form, "parallel threads", "999999999999");
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected advanced form error");
+    };
+    assert_eq!(
+        form.error.as_deref(),
+        Some("parallel threads must be a positive number")
+    );
+
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected advanced form");
+    };
+    fill_field(form, "parallel threads", "");
+    press(&mut app, KeyCode::Enter);
+    let Screen::Confirm { action, .. } = &app.screen else {
+        panic!("expected confirmation, got {:?}", app.screen);
+    };
+    let ConfirmAction::Format { options, .. } = action else {
+        panic!("expected format action");
+    };
+    assert_eq!(
+        options.pbkdf,
+        crate::actions::FormatPbkdf::Argon2id {
+            memory_kib: 1_048_576,
+            iter_time_ms: 2000,
+            threads: 4,
+        }
+    );
+}
+
