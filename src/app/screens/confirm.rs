@@ -372,6 +372,7 @@ impl<'a> App<'a> {
             }
         }
 
+        let mut created_keyfile: Option<PathBuf> = None;
         if options.create_key_file {
             if let Some(path) = &options.key_file {
                 if let Err(err) = actions::create_random_keyfile(path) {
@@ -380,6 +381,7 @@ impl<'a> App<'a> {
                         format!("creating key file {}: {err}", path.display()),
                     ));
                 }
+                created_keyfile = Some(path.clone());
             }
         }
 
@@ -391,10 +393,16 @@ impl<'a> App<'a> {
         let output = self.run_plan("Formatting...", &plan);
         self.refresh();
         if !output.success {
-            return Ok(self.message(
-                "format failed",
-                command_message_text(&plan.shell_line(), &output),
-            ));
+            let mut msg = command_message_text(&plan.shell_line(), &output);
+            if let Some(path) = &created_keyfile {
+                msg.push_str(&format!(
+                    "\nA random key file was created at {} and kept: a partial \
+                     format may have made it the only key for the target. \
+                     Remove it yourself before retrying with the same path.",
+                    path.display()
+                ));
+            }
+            return Ok(self.message("format failed", msg));
         }
 
         // Post-format form

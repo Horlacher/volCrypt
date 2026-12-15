@@ -95,7 +95,12 @@ pub struct FakeFs {
 
 impl FakeFs {
     pub fn new() -> Self {
+        // Fixture keyfile paths the format-wizard tests type into the
+        // options form; pre-registered so the early existing-keyfile
+        // check passes without touching the real filesystem.
         Self::default()
+            .with_regular("/tmp/format.key")
+            .with_regular("/tmp/existing.key")
     }
 
     pub fn with_block(mut self, path: impl Into<String>) -> Self {

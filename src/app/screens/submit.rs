@@ -780,11 +780,25 @@ impl<'a> App<'a> {
                 state.options.create_key_file = false;
             }
             _ => {
-                let path = form.value_by_label("key file").trim();
+                let path = form.value_by_label("key file").trim().to_string();
                 if path.is_empty() {
                     return Ok(Some(form_error(form, "key file path is required")));
                 }
-                state.options.key_file = Some(PathBuf::from(path));
+                let key_path = PathBuf::from(&path);
+                // Fail here, before the destructive token, when the typed
+                // key file cannot be there at all. Real metadata wins; the
+                // trait probe covers test doubles.
+                let keyfile_ok = match std::fs::metadata(&key_path) {
+                    Ok(meta) => meta.is_file(),
+                    Err(_) => self.ctx.fs.is_regular_file(&path) || self.ctx.fs.path_exists(&path),
+                };
+                if !keyfile_ok {
+                    return Ok(Some(form_error(
+                        form,
+                        format!("key file {path} does not exist or is not a regular file"),
+                    )));
+                }
+                state.options.key_file = Some(key_path);
                 state.options.create_key_file = false;
             }
         }
@@ -861,14 +875,16 @@ impl<'a> App<'a> {
             state.options.key_size = key_size;
             if version == LuksVersion::Luks2 {
                 let subsystem = form.value_by_label("subsystem").trim().to_string();
+                if let Err(err) = actions::validate_label_value("subsystem", &subsystem) {
+                    return Ok(Some(form_error(form, err)));
+                }
                 state.options.subsystem = (!subsystem.is_empty()).then_some(subsystem);
             }
             passphrase = extract_format_passphrase(&mut form, &key_source);
         } else if pbkdf_mode == FORMAT_PBKDF_RECOMMENDED {
-            // Extraction precedes the benchmark: a benchmark failure returns
-            // a zeroized form (accepted; rarer and re-runnable on retry).
-            passphrase = extract_format_passphrase(&mut form, &key_source);
-            // run benchmark now if needed
+            // The benchmark needs no secret, so it runs before extraction:
+            // a benchmark failure returns the live form with the typed
+            // passphrase intact for a retry.
             if state.recommendation.is_none() || state.benchmark.is_none() {
                 let runner = self.ctx.runner;
                 let out = self.run_animated("Benchmarking...", move || {
@@ -898,6 +914,7 @@ impl<'a> App<'a> {
                 }
             }
             self.sync_format_options_from_recommendation(&mut state);
+            passphrase = extract_format_passphrase(&mut form, &key_source);
         } else {
             // manual defaults already set by defaults()
             passphrase = extract_format_passphrase(&mut form, &key_source);
