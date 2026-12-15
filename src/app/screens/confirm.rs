@@ -313,7 +313,7 @@ impl<'a> App<'a> {
         &mut self,
         options: FormatOptions,
         passphrase: Option<Vec<u8>>,
-        _target: crate::app::format::FormatTarget,
+        target: crate::app::format::FormatTarget,
         typed: &str,
     ) -> Result<Screen> {
         if typed.trim() != "FORMAT" {
@@ -325,6 +325,52 @@ impl<'a> App<'a> {
                 "a key source is required (key file or passphrase)",
             ));
         }
+
+        // Guards (block devices).
+        let runner = self.ctx.runner;
+        let fs = self.ctx.fs;
+        let mut guard_reasons = Vec::new();
+        match &target {
+            crate::app::format::FormatTarget::Block { path, kind } => {
+                guard_reasons.extend(actions::format_device_guard_reasons(runner, fs, path));
+                if matches!(kind, crate::app::format::BlockKind::Disk) {
+                    let disk_name = path.rsplit('/').next().unwrap_or(path).to_string();
+                    // best-effort: check common child names via lsblk scan
+                    let blocks = crate::backend::lsblk::list_format_targets(runner, fs);
+                    for b in blocks {
+                        if matches!(b.kind, crate::backend::lsblk::BlockTargetKind::Partition)
+                            && b.pkname.as_deref() == Some(disk_name.as_str())
+                        {
+                            for reason in actions::format_device_guard_reasons(runner, fs, &b.path) {
+                                guard_reasons.push(format!("{}: {reason}", b.path));
+                            }
+                        }
+                    }
+                }
+            }
+            crate::app::format::FormatTarget::File { path, exists, .. } => {
+                if !*exists {
+                    return Ok(self.message("format failed", "file does not exist; creation not available yet"));
+                }
+                let path_str = path.display().to_string();
+                let out = runner.run("losetup", &["-j", &path_str]);
+                if out.success {
+                    for line in out.stdout.lines() {
+                        if let Some(dev) = line.split(':').next().map(str::trim).filter(|s| !s.is_empty()) {
+                            guard_reasons.push(format!("attached to loop device {dev}"));
+                        }
+                    }
+                }
+            }
+        }
+        guard_reasons.sort();
+        guard_reasons.dedup();
+        if !guard_reasons.is_empty() {
+            let mut msg = String::from("Refusing to format:\n");
+            for r in &guard_reasons { msg.push_str(&format!("- {r}\n")); }
+            return Ok(self.message("format blocked", msg));
+        }
+
         if options.create_key_file {
             if let Some(path) = &options.key_file {
                 actions::create_random_keyfile(path)?;
@@ -343,29 +389,41 @@ impl<'a> App<'a> {
                 command_message_text(&plan.shell_line(), &output),
             ));
         }
-        let name = options
-            .device
-            .rsplit('/')
-            .next()
-            .unwrap_or("volume")
-            .to_string();
-        Ok(Screen::Form(Form::new(
-            "Write crypttab entry?",
-            FormPurpose::CrypttabEntry { original: None },
-            vec![
-                FormField::text("name", name),
-                FormField::text("device", options.device.clone()),
-                FormField::text(
-                    "key file",
-                    options
-                        .key_file
-                        .as_ref()
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "-".into()),
-                )
-                .with_browse(Browse::OpenFile),
-                FormField::text("options", "luks"),
-            ],
-        )))
+
+        let default_name = match &target {
+            crate::app::format::FormatTarget::Block { path, .. } => {
+                path.rsplit('/').next().unwrap_or("volume").to_string()
+            }
+            crate::app::format::FormatTarget::File { path, .. } => path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("container")
+                .to_string(),
+        };
+        let default_name = crate::app::crypttab_name_from_label(&default_name).unwrap_or(default_name);
+        let keyfile_val = options
+            .key_file
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let opts_default = if matches!(target, crate::app::format::FormatTarget::File { .. }) {
+            "luks,noauto"
+        } else {
+            "luks"
+        };
+        Ok(Screen::Form(
+            Form::new(
+                "Format complete",
+                FormPurpose::FormatPost { options, target },
+                vec![
+                    FormField::choice("open now", vec!["no".into(), "yes".into()], 0),
+                    FormField::text("name", default_name),
+                    FormField::choice("add to crypttab", vec!["yes".into(), "no".into()], 0),
+                    FormField::text("key file", keyfile_val).with_browse(Browse::OpenFile),
+                    FormField::text("options", opts_default),
+                ],
+            )
+            .with_note("Volume formatted. You can open it now and/or add a crypttab entry."),
+        ))
     }
 }

@@ -2432,6 +2432,8 @@ fn switching_tabs_preserves_unsaved_crypttab_edits() {
     assert_eq!(*selected, 0);
 }
 
+
+
 #[test]
 fn dirty_crypttab_esc_prompts_but_tab_switch_parks_instead() {
     let dir = tempfile::tempdir().unwrap();

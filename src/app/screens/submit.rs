@@ -14,9 +14,10 @@ impl<'a> App<'a> {
             FormPurpose::EditLabel { device } => self.submit_edit_label(form, device),
             FormPurpose::CrypttabEntry { original } => self.submit_crypttab_entry(form, original),
             FormPurpose::SettingsCrypttab => self.submit_settings_crypttab(form),
-            FormPurpose::FormatOptions { state } => self.submit_format_options(form, state),
             FormPurpose::FormatPickFile { state } => self.submit_format_pick_file(form, state),
+            FormPurpose::FormatOptions { state } => self.submit_format_options(form, state),
             FormPurpose::FormatAdvanced { state, passphrase } => self.submit_format_advanced(form, state, passphrase),
+            FormPurpose::FormatPost { options, target } => self.submit_format_post(form, options, target),
         }
     }
 
@@ -918,6 +919,72 @@ impl<'a> App<'a> {
         }
     }
 
+    pub(in crate::app) fn submit_format_post(
+        &mut self,
+        form: Form,
+        _options: FormatOptions,
+        target: crate::app::format::FormatTarget,
+    ) -> Result<Option<Screen>> {
+        let open_now = form.value_by_label("open now") == "yes";
+        let add_crypttab = form.value_by_label("add to crypttab") == "yes";
+        let name = form.value_by_label("name").trim().to_string();
+        let key_file = form.value_by_label("key file").trim().to_string();
+        let options_str = form.value_by_label("options").trim().to_string();
+
+        if add_crypttab {
+            let mut doc = self.crypttab_doc_for_edit()?;
+            let keyfile_val = if key_file.is_empty() { "-".into() } else { key_file.clone() };
+            let opts = if options_str.is_empty() { vec!["luks".into()] } else { parse_options_strict(&options_str).map_err(|e| anyhow::anyhow!(e))? };
+            let device = match &target {
+                crate::app::format::FormatTarget::Block { path, .. } => path.clone(),
+                crate::app::format::FormatTarget::File { path, .. } => path.display().to_string(),
+            };
+            let entry_name = if name.is_empty() { "volume".into() } else { name.clone() };
+            doc.upsert(crate::model::CrypttabEntry { name: entry_name.clone(), device, keyfile: keyfile_val, options: opts });
+            // save? better just open editor dirty
+            // But spec says "add to crypttab" - we can save directly? safer to show in editor as dirty.
+            let selected = doc.entries().iter().position(|e| e.name == entry_name).unwrap_or(0);
+            // store for return; but we may also open.
+            if !open_now {
+                self.back_stack.clear();
+                return Ok(Some(Screen::Crypttab { doc, selected, dirty: true }));
+            }
+            // if open_now too, save? keep dirty and proceed to open.
+            // For simplicity open then show crypttab.
+            self.crypttab_tab = Some(CrypttabTabState { doc, selected, dirty: true });
+        }
+
+        if open_now {
+            if name.is_empty() {
+                return Ok(Some(self.message("format", "name is required to open")));
+            }
+            // Use key file if present
+            let open_res = if !key_file.is_empty() {
+                let k = PathBuf::from(&key_file);
+                actions::plan_manual_open(&self.ctx, &name, Some(&k), None)
+            } else {
+                // passphrase was used for format - we don't have it anymore.
+                return Ok(Some(self.message("format", "Volume formatted. Open it from Volumes (passphrase was not retained).")));
+            };
+            match open_res {
+                Ok(plan) => {
+                    let out = self.run_plan("Opening...", &plan);
+                    self.refresh();
+                    if !out.success {
+                        return Ok(Some(self.message("open failed", command_message_text(&plan.shell_line(), &out))));
+                    }
+                    self.back_stack.clear();
+                    self.set_status(StatusKind::Success, format!("formatted and opened '{name}'"), Some(command_message_text(&plan.shell_line(), &out)));
+                    return Ok(Some(Screen::Main));
+                }
+                Err(err) => return Ok(Some(self.message("open failed", err.to_string()))),
+            }
+        }
+
+        self.back_stack.clear();
+        Ok(Some(Screen::Main))
+    }
+
     pub(in crate::app) fn after_command(
         &mut self,
         title: &str,
@@ -979,7 +1046,6 @@ fn human_bytes(bytes: u64) -> String {
     else if b >= K { format!("{:.1}K", b/K) }
     else { format!("{bytes}B") }
 }
-
 
 fn form_error(form: Form, message: impl Into<String>) -> Screen {
     Screen::Form(Form {
