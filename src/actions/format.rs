@@ -365,7 +365,9 @@ pub fn format_device_guard_reasons(
             reasons.push("already contains a LUKS header".into());
         }
         let out = runner.run("losetup", &["-j", &resolved]);
-        if out.success {
+        if !out.success {
+            reasons.push("cannot check loop attachment (losetup failed)".into());
+        } else {
             for line in out.stdout.lines() {
                 if let Some(dev) = line
                     .split(':')
@@ -675,6 +677,37 @@ mod tests {
         let block_reasons = format_device_guard_reasons(&runner, &block_fs, "/dev/sda1");
         assert!(
             !block_reasons.iter().any(|r| r.contains("LUKS header")),
+            "{block_reasons:?}"
+        );
+    }
+
+    #[test]
+    fn guard_fails_closed_when_losetup_j_fails_for_regular_file() {
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", |_, _| CommandOutput::fail(1, ""));
+        runner.on("dmsetup", |_, _| CommandOutput::ok(""));
+        runner.on("losetup", |_, _| {
+            CommandOutput::fail(1, "losetup unavailable")
+        });
+        runner.on("findmnt", |_, _| CommandOutput::fail(1, ""));
+        runner.on("lsblk", |_, _| CommandOutput::ok(""));
+        let fs = FakeFs::new().with_file_size("/tmp/plain.img", 1024 * 1024);
+        let reasons = format_device_guard_reasons(&runner, &fs, "/tmp/plain.img");
+        assert_eq!(
+            reasons
+                .iter()
+                .filter(|r| *r == "cannot check loop attachment (losetup failed)")
+                .count(),
+            1,
+            "{reasons:?}"
+        );
+        // Block devices are unaffected by the losetup check.
+        let block_fs = FakeFs::new().with_block("/dev/sda1");
+        let block_reasons = format_device_guard_reasons(&runner, &block_fs, "/dev/sda1");
+        assert!(
+            !block_reasons
+                .iter()
+                .any(|r| r.contains("cannot check loop attachment")),
             "{block_reasons:?}"
         );
     }
