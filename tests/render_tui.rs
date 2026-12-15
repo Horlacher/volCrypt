@@ -915,6 +915,107 @@ fn capacity_groups_bars_align_and_thin_pool_shows_once() {
 }
 
 #[test]
+fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
+    use volcrypt::inspect_view::{RowKey, SectionId};
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.settings.color = true;
+    let mut device = sample_device();
+    device.mounts = vec![MountPoint {
+        target: "/data".into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: None,
+        label: None,
+        df: Some(DfUsage {
+            size: "100G".into(),
+            used: "42G".into(),
+            avail: "58G".into(),
+            percent: "42%".into(),
+        }),
+        capacity_key: Some("fs:8:1".into()),
+        fsroot: None,
+        stack: Vec::new(),
+    }];
+    let make_screen = |device: Device, selected: RowKey| Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+        }),
+        device_key: "data".into(),
+        selected,
+        collapsed: Default::default(),
+        loading: false,
+    };
+    // Wide: the full chip fits on the selected mount row.
+    app.screen = make_screen(
+        device.clone(),
+        RowKey::Mount {
+            target: "/data".into(),
+        },
+    );
+    let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let row = text
+        .lines()
+        .find(|line| line.contains("/data") && line.contains("ext4"))
+        .unwrap_or_else(|| panic!("no mount row:\n{text}"));
+    assert!(row.contains("unmount"), "chip not inline:\n{row}");
+    // Narrow with a long source: the label moves to the footer.
+    let mut long_device = device.clone();
+    long_device.mounts[0].source = "/dev/mapper/a-very-long-source-name-for-overflow".into();
+    app.screen = make_screen(
+        long_device,
+        RowKey::Mount {
+            target: "/data".into(),
+        },
+    );
+    let mut terminal = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let mount_lines: Vec<&str> = text.lines().filter(|line| line.contains("/data")).collect();
+    assert!(
+        mount_lines.iter().all(|line| !line.contains("unmount")),
+        "label must move to footer at 60 cols:\n{}",
+        mount_lines.join("\n")
+    );
+    assert!(text.contains("unmount"), "footer missing label:\n{text}");
+    // Overview header (selected) overflows into the footer; the destructive
+    // wipe key there is red.
+    app.screen = make_screen(device, RowKey::Section(SectionId::Overview));
+    let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("wipe"), "footer missing wipe:\n{text}");
+    let buffer = terminal.backend().buffer();
+    let (row_idx, line) = text
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("wipe"))
+        .unwrap();
+    let wipe_byte = line.find("wipe").unwrap();
+    let column = line[..wipe_byte - 2].chars().count();
+    assert_eq!(
+        buffer.cell((column as u16, row_idx as u16)).unwrap().fg,
+        Color::Red,
+        "destructive footer key is not red:\n{line}"
+    );
+}
+
+#[test]
 fn inspect_renders_bitlocker_and_plain_sections() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

@@ -378,6 +378,7 @@ fn render_capacity(
     selected: &RowKey,
     items: &mut Vec<ListItem<'static>>,
     keys: &mut Vec<Option<RowKey>>,
+    footer_actions: &mut Option<Vec<crate::inspect_view::RowAction>>,
 ) {
     let mut groups = capacity_groups(&report.device.mounts);
     fill_capacity_pools(&mut groups, report);
@@ -464,6 +465,15 @@ fn render_capacity(
             }
             if is_sel {
                 bolden(&mut lines);
+                let row_actions: Vec<crate::inspect_view::RowAction> = section
+                    .rows
+                    .iter()
+                    .find(|r| r.key() == &key)
+                    .map(|r| r.actions().to_vec())
+                    .unwrap_or_default();
+                if !append_chips(app, &mut lines, &row_actions, width) {
+                    *footer_actions = Some(row_actions);
+                }
             }
             keys.push(Some(key));
             items.push(ListItem::new(lines));
@@ -537,6 +547,15 @@ fn render_capacity(
                 let mut lines = item_lines(width, Glyph::Bullet, &text, is_sel);
                 if is_sel {
                     bolden(&mut lines);
+                    let row_actions: Vec<crate::inspect_view::RowAction> = section
+                        .rows
+                        .iter()
+                        .find(|r| r.key() == &key)
+                        .map(|r| r.actions().to_vec())
+                        .unwrap_or_default();
+                    if !append_chips(app, &mut lines, &row_actions, width) {
+                        *footer_actions = Some(row_actions);
+                    }
                 }
                 keys.push(Some(key));
                 items.push(ListItem::new(lines));
@@ -561,6 +580,7 @@ fn render_capacity(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_lvm_rows(
     app: &App,
     report: &crate::model::InspectReport,
@@ -569,6 +589,7 @@ fn render_lvm_rows(
     selected: &RowKey,
     items: &mut Vec<ListItem<'static>>,
     keys: &mut Vec<Option<RowKey>>,
+    footer_actions: &mut Option<Vec<crate::inspect_view::RowAction>>,
 ) {
     let Some(lvm) = &report.lvm else { return };
     for row in &section.rows {
@@ -628,6 +649,9 @@ fn render_lvm_rows(
                 };
                 if is_sel {
                     bolden(&mut lines);
+                    if !append_chips(app, &mut lines, row.actions(), width) {
+                        *footer_actions = Some(row.actions().to_vec());
+                    }
                 }
                 keys.push(Some(row.key().clone()));
                 items.push(ListItem::new(lines));
@@ -668,6 +692,167 @@ fn row_lines(
     }
 }
 
+fn key_label(code: crossterm::event::KeyCode) -> String {
+    use crossterm::event::KeyCode;
+    match code {
+        KeyCode::Enter => "⏎".to_string(),
+        KeyCode::Tab => "⇥".to_string(),
+        KeyCode::BackTab => "⇧⇥".to_string(),
+        KeyCode::Esc => "Esc".to_string(),
+        KeyCode::Backspace => "⌫".to_string(),
+        KeyCode::Down => "↓".to_string(),
+        KeyCode::Up => "↑".to_string(),
+        KeyCode::Char(c) => c.to_string(),
+        KeyCode::F(n) => format!("F{n}"),
+        _ => "?".to_string(),
+    }
+}
+
+fn chip_spans(
+    app: &App,
+    actions: &[crate::inspect_view::RowAction],
+    keys_only: bool,
+) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for (index, action) in actions.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(" · ", colored(app, Color::DarkGray)));
+        }
+        let key_color = if action.destructive {
+            Color::Red
+        } else {
+            Color::Cyan
+        };
+        spans.push(Span::styled(
+            key_label(action.key),
+            colored(app, key_color).add_modifier(Modifier::BOLD),
+        ));
+        if !keys_only {
+            let label_color = if action.destructive {
+                Color::Red
+            } else {
+                Color::DarkGray
+            };
+            spans.push(Span::styled(
+                format!(" {}", action.label),
+                colored(app, label_color),
+            ));
+        }
+    }
+    spans
+}
+
+fn chips_width(actions: &[crate::inspect_view::RowAction], keys_only: bool) -> usize {
+    actions
+        .iter()
+        .map(|action| {
+            let key_w = UnicodeWidthStr::width(key_label(action.key).as_str());
+            if keys_only {
+                key_w
+            } else {
+                key_w + 1 + UnicodeWidthStr::width(action.label)
+            }
+        })
+        .sum::<usize>()
+        + actions.len().saturating_sub(1) * 3
+}
+
+/// Append action chips to the first line; returns false when full labels did
+/// not fit (keys-only may still be shown inline, labels go to the footer).
+fn append_chips(
+    app: &App,
+    lines: &mut [Line<'static>],
+    actions: &[crate::inspect_view::RowAction],
+    width: usize,
+) -> bool {
+    if actions.is_empty() || lines.is_empty() {
+        return true;
+    }
+    let current = lines[0].width();
+    let full_w = chips_width(actions, false);
+    if current + 2 + full_w <= width {
+        let pad = width - current - full_w;
+        lines[0].spans.push(Span::raw(" ".repeat(pad)));
+        lines[0].spans.extend(chip_spans(app, actions, false));
+        return true;
+    }
+    let keys_w = chips_width(actions, true);
+    if current + 2 + keys_w <= width {
+        let pad = width - current - keys_w;
+        lines[0].spans.push(Span::raw(" ".repeat(pad)));
+        lines[0].spans.extend(chip_spans(app, actions, true));
+    }
+    false
+}
+
+fn footer_lines(
+    app: &App,
+    width: usize,
+    actions: Option<&[crate::inspect_view::RowAction]>,
+) -> Vec<Line<'static>> {
+    let mut segments: Vec<(String, String, bool)> = vec![
+        ("Esc".into(), "back".into(), false),
+        ("j/k".into(), "move".into(), false),
+        ("Tab".into(), "section".into(), false),
+        ("Space".into(), "fold".into(), false),
+        ("h".into(), "help".into(), false),
+    ];
+    if let Some(actions) = actions {
+        for action in actions {
+            segments.push((
+                key_label(action.key),
+                action.label.to_string(),
+                action.destructive,
+            ));
+        }
+    }
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
+    let mut cur_w = 1usize;
+    let mut first_in_line = true;
+    for (key, label, destructive) in segments {
+        let seg_w =
+            UnicodeWidthStr::width(key.as_str()) + 1 + UnicodeWidthStr::width(label.as_str());
+        let need = seg_w + if first_in_line { 0 } else { 3 };
+        if !first_in_line && cur_w + need > width {
+            lines.push(Line::from(std::mem::take(&mut spans)));
+            spans = vec![Span::raw(" ")];
+            cur_w = 1;
+            first_in_line = true;
+        }
+        if !first_in_line {
+            spans.push(Span::styled(" · ", colored(app, Color::DarkGray)));
+            cur_w += 3;
+        }
+        let key_color = if destructive {
+            Color::Red
+        } else {
+            Color::White
+        };
+        spans.push(Span::styled(
+            key.clone(),
+            if destructive {
+                colored(app, Color::Red).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().add_modifier(Modifier::BOLD)
+            },
+        ));
+        let _ = key_color;
+        spans.push(Span::styled(
+            format!(" {label}"),
+            if destructive {
+                colored(app, Color::Red)
+            } else {
+                colored(app, Color::DarkGray)
+            },
+        ));
+        cur_w += seg_w;
+        first_in_line = false;
+    }
+    lines.push(Line::from(spans));
+    lines
+}
+
 fn render_inspect(
     frame: &mut Frame,
     app: &App,
@@ -683,27 +868,13 @@ fn render_inspect(
     let block = Block::default().title(" Inspect ").borders(Borders::ALL);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let chunks = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(1),
-    ])
-    .split(inner);
-
     let mut summary = summary_strip(report);
     if loading {
         summary.push_str(" · ⟳ refreshing");
     }
-    let summary = truncate_end(&summary, chunks[0].width as usize);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            summary,
-            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
-        ))),
-        chunks[0],
-    );
-
-    let list_width = chunks[1].width as usize;
+    let summary = truncate_end(&summary, inner.width as usize);
+    let list_width = inner.width.saturating_sub(1) as usize;
+    let mut footer_actions: Option<Vec<crate::inspect_view::RowAction>> = None;
     let mut items: Vec<ListItem<'static>> = Vec::new();
     let mut keys: Vec<Option<RowKey>> = Vec::new();
     let mut previous_group: Option<Group> = None;
@@ -753,20 +924,38 @@ fn render_inspect(
             }
         }
         keys.push(Some(header_key));
-        items.push(ListItem::new(Line::from(header_spans)));
+        let mut header_lines = vec![Line::from(header_spans)];
+        if is_sel && !append_chips(app, &mut header_lines, &section.actions, list_width) {
+            footer_actions = Some(section.actions.clone());
+        }
+        items.push(ListItem::new(header_lines));
 
         if !expanded {
             continue;
         }
         if section.id == SectionId::Capacity {
             render_capacity(
-                app, report, section, list_width, selected, &mut items, &mut keys,
+                app,
+                report,
+                section,
+                list_width,
+                selected,
+                &mut items,
+                &mut keys,
+                &mut footer_actions,
             );
             continue;
         }
         if section.id == SectionId::Lvm {
             render_lvm_rows(
-                app, report, section, list_width, selected, &mut items, &mut keys,
+                app,
+                report,
+                section,
+                list_width,
+                selected,
+                &mut items,
+                &mut keys,
+                &mut footer_actions,
             );
             continue;
         }
@@ -784,6 +973,9 @@ fn render_inspect(
             let mut lines = lines;
             if row_selected {
                 bolden(&mut lines);
+                if !append_chips(app, &mut lines, row.actions(), list_width) {
+                    footer_actions = Some(row.actions().to_vec());
+                }
             }
             let key = if row.is_selectable() {
                 Some(row.key().clone())
@@ -795,6 +987,20 @@ fn render_inspect(
         }
     }
 
+    let footers = footer_lines(app, inner.width as usize, footer_actions.as_deref());
+    let chunks = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(footers.len().max(1) as u16 + 1),
+    ])
+    .split(inner);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            summary,
+            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+        ))),
+        chunks[0],
+    );
     let selected_index = keys
         .iter()
         .position(|key| key.as_ref() == Some(selected))
@@ -809,11 +1015,7 @@ fn render_inspect(
     frame.render_stateful_widget(scrollbar, list_chunks[1], &mut scrollbar_state);
 
     frame.render_widget(
-        Paragraph::new(hint_line(
-            app,
-            " Esc back · j/k move · Tab section · Space fold · E/C expand/collapse all · r refresh · h help",
-        ))
-        .block(Block::default().borders(Borders::TOP)),
+        Paragraph::new(footers).block(Block::default().borders(Borders::TOP)),
         chunks[2],
     );
 }
