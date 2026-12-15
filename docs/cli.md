@@ -41,9 +41,12 @@ sudo volcrypt format /srv/vault.img --size 1G --create-keyfile /etc/volume-keys/
 `format --size` only applies while creating a new file: an existing device
 or file is refused rather than resized or truncated, and the file is
 created (mode `0600`, sparse) only when the format actually runs, never on
-`--dry-run`. Without `--size`, an existing file is formatted in place at
-its current size. Reformatting a file that already contains a LUKS header
-or is attached to a loop device reports a guard reason and needs `--force`.
+`--dry-run`. Size units are binary: `K`/`M`/`G`/`T`/`P` and
+`KiB`/`MiB`/`GiB`/`TiB`/`PiB` (so `1G` = 1 GiB); ambiguous decimal-style
+`KB`/`MB`/`GB`/`TB`/`PB` are rejected. Without `--size`, an existing file is
+formatted in place at its current size. Reformatting a file that already
+contains a LUKS header or is attached to a loop device reports a guard reason
+and needs `--force`.
 
 `--crypttab <path>` (or `$CRYPTTAB`) points every command at an alternate file
 for chroots and tests.

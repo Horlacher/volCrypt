@@ -33,11 +33,16 @@ pub fn parse_container_size(input: &str) -> std::result::Result<u64, String> {
     let suffix = suffix.trim().to_ascii_lowercase();
     let multiplier: f64 = match suffix.as_str() {
         "" | "b" => 1.0,
-        "k" | "kb" | "kib" => 1024.0,
-        "m" | "mb" | "mib" => 1024.0_f64.powi(2),
-        "g" | "gb" | "gib" => 1024.0_f64.powi(3),
-        "t" | "tb" | "tib" => 1024.0_f64.powi(4),
-        "p" | "pb" | "pib" => 1024.0_f64.powi(5),
+        "k" | "kib" => 1024.0,
+        "m" | "mib" => 1024.0_f64.powi(2),
+        "g" | "gib" => 1024.0_f64.powi(3),
+        "t" | "tib" => 1024.0_f64.powi(4),
+        "p" | "pib" => 1024.0_f64.powi(5),
+        "kb" | "mb" | "gb" | "tb" | "pb" => {
+            return Err(format!(
+                "invalid size '{input}': ambiguous unit '{suffix}'; use K/M/G/T/P or KiB/MiB/GiB/TiB/PiB (binary)"
+            ))
+        }
         _ => return Err(format!("invalid size '{input}': unknown unit '{suffix}'")),
     };
     let bytes = number * multiplier;
@@ -368,7 +373,13 @@ pub fn format_device_guard_reasons(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    reasons.push(format!("attached to loop device {dev}"));
+                    let dominated = reasons.iter().any(|r| {
+                        r.starts_with(&format!("attached to loop device {dev}"))
+                            && r.contains("open mapper")
+                    });
+                    if !dominated {
+                        reasons.push(format!("attached to loop device {dev}"));
+                    }
                 }
             }
         }
@@ -565,6 +576,16 @@ mod tests {
             1024 * 1024 * 1024
         );
         assert_eq!(parse_container_size("1.5G").unwrap(), 1610612736);
+        assert_eq!(parse_container_size("32768K").unwrap(), 32 * 1024 * 1024);
+    }
+
+    #[test]
+    fn parse_container_size_rejects_ambiguous_decimal_units() {
+        for input in ["1KB", "1MB", "1GB", "1TB", "1PB", "512mb"] {
+            let err = parse_container_size(input).unwrap_err();
+            assert!(err.contains("ambiguous"), "{input}: {err}");
+            assert!(err.contains("binary"), "{input}: {err}");
+        }
     }
 
     #[test]
@@ -636,8 +657,17 @@ mod tests {
             reasons.iter().any(|r| r.contains("LUKS header")),
             "{reasons:?}"
         );
+        let loop_reasons: Vec<_> = reasons
+            .iter()
+            .filter(|r| r.contains("loop device"))
+            .collect();
+        assert_eq!(
+            loop_reasons.len(),
+            1,
+            "expected one loop attachment reason, got: {reasons:?}"
+        );
         assert!(
-            reasons.iter().any(|r| r.contains("loop device")),
+            loop_reasons[0].contains("open mapper 'vaultmap'"),
             "{reasons:?}"
         );
         // A plain block device keeps its existing guard behavior.

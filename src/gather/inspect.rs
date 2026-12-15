@@ -168,10 +168,19 @@ fn build_inspect_report(
         Some(device) if ctx.fs.is_block_device(device) => {
             lsblk::backing_info(ctx.runner, ctx.fs, device)
         }
-        Some(device) if ctx.fs.is_regular_file(device) => LsblkInfo {
-            size: ctx.fs.file_size(device).map(human_size_string),
-            ..Default::default()
-        },
+        Some(device) if ctx.fs.is_regular_file(device) => {
+            let size = ctx.fs.file_size(device).map(human_size_string);
+            if size.is_some() {
+                LsblkInfo {
+                    size,
+                    ..Default::default()
+                }
+            } else if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping) {
+                lsblk::backing_info(ctx.runner, ctx.fs, &format!("/dev/mapper/{mapping}"))
+            } else {
+                LsblkInfo::default()
+            }
+        }
         _ if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping) => {
             lsblk::backing_info(ctx.runner, ctx.fs, &format!("/dev/mapper/{mapping}"))
         }
