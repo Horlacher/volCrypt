@@ -623,7 +623,12 @@ fn findings_section(report: &InspectReport) -> InspectSection {
             item_row(
                 RowKey::Finding(warning.code.clone()),
                 glyph,
-                format!("[{}] {}", warning.code, warning.message),
+                format!(
+                    "{} [{}] {}",
+                    warning.severity.label(),
+                    warning.code,
+                    warning.message
+                ),
             )
         })
         .collect();
@@ -1039,6 +1044,14 @@ pub fn build_sections(
     SECTION_ORDER
         .iter()
         .filter_map(|id| by_id.remove(id))
+        .collect()
+}
+
+pub fn default_collapsed(sections: &[InspectSection]) -> BTreeSet<SectionId> {
+    sections
+        .iter()
+        .filter(|section| !section.default_open)
+        .map(|section| section.id)
         .collect()
 }
 

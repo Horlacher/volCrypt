@@ -108,8 +108,12 @@ fn bug50_luks2_label_and_subsystem_controls_are_escaped() {
                 open_mode: None,
                 fstab: Vec::new(),
             }),
-            scroll: 0,
-            fstab_selected: 0,
+            device_key: "data".into(),
+            selected: volcrypt::inspect_view::RowKey::Section(
+                volcrypt::inspect_view::SectionId::Overview,
+            ),
+            collapsed: Default::default(),
+            loading: false,
         },
     );
     let rendered = render_app(&app);
@@ -133,8 +137,12 @@ fn bug50_lsblk_model_controls_are_escaped() {
                 open_mode: None,
                 fstab: Vec::new(),
             }),
-            scroll: 0,
-            fstab_selected: 0,
+            device_key: "data".into(),
+            selected: volcrypt::inspect_view::RowKey::Section(
+                volcrypt::inspect_view::SectionId::Overview,
+            ),
+            collapsed: Default::default(),
+            loading: false,
         },
     );
     render_app(&app);
@@ -163,8 +171,12 @@ fn bug50_mountpoint_controls_are_escaped() {
                 open_mode: None,
                 fstab: Vec::new(),
             }),
-            scroll: 0,
-            fstab_selected: 0,
+            device_key: "data".into(),
+            selected: volcrypt::inspect_view::RowKey::Section(
+                volcrypt::inspect_view::SectionId::Overview,
+            ),
+            collapsed: Default::default(),
+            loading: false,
         },
     );
     render_app(&app);

@@ -769,8 +769,12 @@ fn main() {
     };
     app.screen = Screen::Inspect {
         report: Box::new(report),
-        scroll: 0,
-        fstab_selected: 0,
+        device_key: "data".into(),
+        selected: volcrypt::inspect_view::RowKey::Section(
+            volcrypt::inspect_view::SectionId::Overview,
+        ),
+        collapsed: Default::default(),
+        loading: false,
     };
     shot(&out_dir, &app, "inspect");
 

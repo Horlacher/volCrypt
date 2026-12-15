@@ -1,41 +1,35 @@
 //! Inspect panel, key-slot view and settings.
 
+use std::collections::BTreeSet;
+
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row, Table, TableState, Wrap};
+use ratatui::widgets::{
+    Block, Borders, Clear, List, ListItem, ListState, Paragraph, Row, Scrollbar,
+    ScrollbarOrientation, ScrollbarState, Table, TableState, Wrap,
+};
 use ratatui::Frame;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, Screen};
-use crate::model::{HeaderProbe, OpenState, Severity, WarningIndicator};
-use crate::render::table::sanitize_controls;
+use crate::inspect_view::{
+    build_sections, capacity_groups, summary_strip, Glyph, Group, InspectRow, InspectSection,
+    RowKey, SectionId,
+};
+use crate::model::Severity;
+use crate::render::table::{sanitize_controls, truncate_end};
 use crate::render::{centered_area, colored, hint_line};
-
-fn field(app: &App, label: &str, value: &str, color: Option<Color>) -> Line<'static> {
-    let value_style = color.map(|c| colored(app, c)).unwrap_or_default();
-    Line::from(vec![
-        Span::styled(
-            format!("    {:<20} : ", label),
-            colored(app, Color::DarkGray),
-        ),
-        Span::styled(sanitize_controls(value), value_style),
-    ])
-}
-
-fn section(app: &App, title: &str) -> Line<'static> {
-    Line::from(Span::styled(
-        format!("  {title}"),
-        colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
-    ))
-}
 
 pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
     match screen {
         Screen::Inspect {
             report,
-            scroll,
-            fstab_selected,
-        } => render_inspect(frame, app, report.as_ref(), *scroll, *fstab_selected),
+            selected,
+            collapsed,
+            loading,
+            ..
+        } => render_inspect(frame, app, report, selected, collapsed, *loading),
         Screen::Keys {
             device,
             header,
@@ -59,508 +53,495 @@ pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
     }
 }
 
-// NOTE: Inspect rendering is intentionally duplicated between the CLI text
-// output and the TUI renderer. Both consume InspectReport but target different
-// output media (plain/ANSI lines vs ratatui widgets). Keep fields in sync.
+const ROW_INDENT: usize = 4;
+const MARKER_W: usize = 2;
+
+#[derive(Debug, Clone, Copy)]
+struct Grid {
+    label: usize,
+}
+
+impl Grid {
+    fn compute(sections: &[InspectSection]) -> Self {
+        let mut label = 0usize;
+        for section in sections {
+            for row in &section.rows {
+                if let InspectRow::Field { label: text, .. } = row {
+                    label = label.max(UnicodeWidthStr::width(text.as_str()));
+                }
+            }
+        }
+        Grid {
+            label: label.clamp(8, 22),
+        }
+    }
+}
+
+fn char_w(ch: char) -> usize {
+    UnicodeWidthChar::width(ch).unwrap_or(0)
+}
+
+fn split_cells(word: &str, cells: usize) -> Vec<String> {
+    let cells = cells.max(1);
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut width = 0usize;
+    for ch in word.chars() {
+        let w = char_w(ch);
+        if width + w > cells && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+            width = 0;
+        }
+        cur.push(ch);
+        width += w;
+    }
+    if !cur.is_empty() || out.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Greedy word wrap; a word longer than a line is hard-split by cells.
+fn wrap_text(text: &str, first_width: usize, rest_width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut limit = first_width.max(1);
+    let place = |word: &str, cur: &mut String, limit: &mut usize, lines: &mut Vec<String>| {
+        let word_w = UnicodeWidthStr::width(word);
+        if word_w <= *limit {
+            *cur = word.to_string();
+            return;
+        }
+        let chunks = split_cells(word, *limit);
+        let (last, heads) = chunks.split_last().unwrap();
+        for chunk in heads {
+            lines.push(chunk.clone());
+            *limit = rest_width.max(1);
+        }
+        *cur = last.clone();
+    };
+    for word in text.split(' ') {
+        if word.is_empty() {
+            continue;
+        }
+        if cur.is_empty() {
+            place(word, &mut cur, &mut limit, &mut lines);
+        } else if UnicodeWidthStr::width(cur.as_str()) + 1 + UnicodeWidthStr::width(word) <= limit {
+            cur.push(' ');
+            cur.push_str(word);
+        } else {
+            lines.push(std::mem::take(&mut cur));
+            limit = rest_width.max(1);
+            place(word, &mut cur, &mut limit, &mut lines);
+        }
+    }
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+fn pad(text: &str, width: usize) -> String {
+    let text = sanitize_controls(text);
+    let len = UnicodeWidthStr::width(text.as_str());
+    if len < width {
+        format!("{text}{}", " ".repeat(width - len))
+    } else {
+        text
+    }
+}
+
+fn sel_span(selected: bool) -> Span<'static> {
+    Span::styled(
+        if selected { "▶ " } else { "  " }.to_string(),
+        Style::default().add_modifier(Modifier::BOLD),
+    )
+}
+
+fn bolden(lines: &mut [Line<'static>]) {
+    for line in lines.iter_mut() {
+        for span in &mut line.spans {
+            span.style = span
+                .style
+                .patch(Style::default().add_modifier(Modifier::BOLD));
+        }
+    }
+}
+
+fn severity_color(severity: Severity) -> Color {
+    match severity {
+        Severity::Ok => Color::Green,
+        Severity::Warn => Color::Yellow,
+        Severity::Error => Color::Red,
+    }
+}
+
+pub fn usage_color_value(percent: u8) -> Color {
+    if percent >= 90 {
+        Color::Red
+    } else if percent >= 80 {
+        Color::Yellow
+    } else {
+        Color::Green
+    }
+}
+
+fn glyph_char(glyph: Glyph) -> &'static str {
+    match glyph {
+        Glyph::None => " ",
+        Glyph::Bullet => "•",
+        Glyph::Warn => "⚠",
+        Glyph::Ok => "✔",
+    }
+}
+
+fn field_lines(
+    app: &App,
+    grid: Grid,
+    width: usize,
+    label: &str,
+    value: &str,
+    selected: bool,
+) -> Vec<Line<'static>> {
+    let value_col = ROW_INDENT + MARKER_W + grid.label + 3;
+    let avail = width.saturating_sub(value_col).max(1);
+    let wrapped = wrap_text(&sanitize_controls(value), avail, avail);
+    let mut lines = Vec::new();
+    for (index, chunk) in wrapped.iter().enumerate() {
+        if index == 0 {
+            lines.push(Line::from(vec![
+                Span::raw(" ".repeat(ROW_INDENT)),
+                sel_span(selected),
+                Span::styled(
+                    format!("{} : ", pad(label, grid.label)),
+                    colored(app, Color::DarkGray),
+                ),
+                Span::raw(chunk.clone()),
+            ]));
+        } else {
+            lines.push(Line::from(vec![
+                Span::raw(" ".repeat(value_col)),
+                Span::raw(chunk.clone()),
+            ]));
+        }
+    }
+    lines
+}
+
+fn item_lines(width: usize, glyph: Glyph, text: &str, selected: bool) -> Vec<Line<'static>> {
+    let text_col = ROW_INDENT + MARKER_W;
+    let avail = width.saturating_sub(text_col).max(1);
+    let wrapped = wrap_text(&sanitize_controls(text), avail, avail);
+    let mut lines = Vec::new();
+    for (index, chunk) in wrapped.iter().enumerate() {
+        if index == 0 {
+            let marker = if selected { "▶" } else { glyph_char(glyph) };
+            lines.push(Line::from(vec![
+                Span::raw(" ".repeat(ROW_INDENT)),
+                Span::styled(
+                    format!("{marker} "),
+                    Style::default().add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(chunk.clone()),
+            ]));
+        } else {
+            lines.push(Line::from(vec![
+                Span::raw(" ".repeat(text_col)),
+                Span::raw(chunk.clone()),
+            ]));
+        }
+    }
+    lines
+}
+
+fn gauge_text(group: &crate::inspect_view::CapacityGroup) -> String {
+    match &group.df {
+        Some(df) => format!(
+            "{} used ({}) of {}, {} free",
+            df.used, df.percent, df.size, df.avail
+        ),
+        None => "usage unavailable".to_string(),
+    }
+}
+
+fn render_capacity(
+    app: &App,
+    report: &crate::model::InspectReport,
+    section: &InspectSection,
+    width: usize,
+    selected: &RowKey,
+    items: &mut Vec<ListItem<'static>>,
+    keys: &mut Vec<Option<RowKey>>,
+) {
+    let groups = capacity_groups(&report.device.mounts);
+    if groups.is_empty() {
+        for row in &section.rows {
+            let is_sel = row.key() == selected;
+            let mut lines = row_lines(app, Grid { label: 22 }, row, width, is_sel);
+            if is_sel {
+                bolden(&mut lines);
+            }
+            keys.push(Some(row.key().clone()));
+            items.push(ListItem::new(lines));
+        }
+        return;
+    }
+    for group in &groups {
+        if group.mounts.len() == 1 {
+            let mount = &group.mounts[0];
+            let key = RowKey::Mount {
+                target: mount.target.clone(),
+            };
+            let is_sel = &key == selected;
+            let usage = gauge_text(group);
+            let mut lines = vec![Line::from(vec![
+                Span::raw(" ".repeat(ROW_INDENT)),
+                sel_span(is_sel),
+                Span::raw(sanitize_controls(&mount.target)),
+                Span::raw("  "),
+                Span::styled(
+                    sanitize_controls(mount.fstype.as_deref().unwrap_or("?")),
+                    colored(app, Color::DarkGray),
+                ),
+                Span::raw("  "),
+                Span::raw(sanitize_controls(&usage)),
+            ])];
+            if is_sel {
+                bolden(&mut lines);
+            }
+            keys.push(Some(key));
+            items.push(ListItem::new(lines));
+        } else {
+            let fstype = group.fstype.as_deref().unwrap_or("?");
+            let mut header_lines = vec![Line::from(vec![
+                Span::raw(" ".repeat(ROW_INDENT)),
+                Span::styled(
+                    format!("{fstype} · {}", sanitize_controls(&group.source)),
+                    colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("  shared by {} mounts", group.mounts.len()),
+                    colored(app, Color::DarkGray),
+                ),
+            ])];
+            if let Some(first) = group.mounts.first() {
+                if !first.stack.is_empty() {
+                    let _ = width;
+                    header_lines.push(Line::from(Span::styled(
+                        format!(
+                            "{}{}",
+                            " ".repeat(ROW_INDENT),
+                            sanitize_controls(&first.stack.join(" → "))
+                        ),
+                        colored(app, Color::DarkGray),
+                    )));
+                }
+            }
+            header_lines.push(Line::from(vec![
+                Span::raw(" ".repeat(ROW_INDENT + MARKER_W)),
+                Span::raw(sanitize_controls(&gauge_text(group))),
+            ]));
+            keys.push(None);
+            items.push(ListItem::new(header_lines));
+            for mount in &group.mounts {
+                let key = RowKey::Mount {
+                    target: mount.target.clone(),
+                };
+                let text = section
+                    .rows
+                    .iter()
+                    .filter_map(|row| match row {
+                        InspectRow::Item { key: k, text, .. } if k == &key => Some(text.clone()),
+                        _ => None,
+                    })
+                    .next()
+                    .unwrap_or_else(|| mount.target.clone());
+                let is_sel = &key == selected;
+                let mut lines = item_lines(width, Glyph::Bullet, &text, is_sel);
+                if is_sel {
+                    bolden(&mut lines);
+                }
+                keys.push(Some(key));
+                items.push(ListItem::new(lines));
+            }
+        }
+    }
+}
+
+fn row_lines(
+    app: &App,
+    grid: Grid,
+    row: &InspectRow,
+    width: usize,
+    selected: bool,
+) -> Vec<Line<'static>> {
+    match row {
+        InspectRow::Field { label, value, .. } => {
+            field_lines(app, grid, width, label, value.text(), selected)
+        }
+        InspectRow::Item { glyph, text, .. } => item_lines(width, *glyph, text, selected),
+        InspectRow::Gauge {
+            percent_label,
+            used,
+            free,
+            total,
+            key,
+            ..
+        } => {
+            let text = match (percent_label, used.is_empty()) {
+                (Some(pct), false) => {
+                    format!("{used} used ({pct}) of {total}, {free} free")
+                }
+                _ => "usage unavailable".to_string(),
+            };
+            let _ = key;
+            item_lines(width, Glyph::Bullet, &text, selected)
+        }
+    }
+}
+
 fn render_inspect(
     frame: &mut Frame,
     app: &App,
     report: &crate::model::InspectReport,
-    scroll: u16,
-    fstab_selected: usize,
+    selected: &RowKey,
+    collapsed: &BTreeSet<SectionId>,
+    loading: bool,
 ) {
-    let device = &report.device;
-    let mut lines = render_inspect_preamble(app, report);
+    let volume_actions = crate::app::action_items_for(&report.device);
+    let sections = build_sections(report, &volume_actions);
+    let grid = Grid::compute(&sections);
+    let area = frame.area();
+    let block = Block::default().title(" Inspect ").borders(Borders::ALL);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let chunks = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(1),
+    ])
+    .split(inner);
 
-    if let Some(backing) = &device.backing {
-        lines.extend(render_backing(app, backing));
+    let mut summary = summary_strip(report);
+    if loading {
+        summary.push_str(" · ⟳ refreshing");
+    }
+    let summary = truncate_end(&summary, chunks[0].width as usize);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            summary,
+            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+        ))),
+        chunks[0],
+    );
+
+    let list_width = chunks[1].width as usize;
+    let mut items: Vec<ListItem<'static>> = Vec::new();
+    let mut keys: Vec<Option<RowKey>> = Vec::new();
+    let mut previous_group: Option<Group> = None;
+    for section in &sections {
+        if previous_group.is_some() && previous_group != Some(section.group) {
+            let label = match section.group {
+                Group::Identity => "Identity",
+                Group::Encryption => "Encryption",
+                Group::Storage => "Storage",
+                Group::Diagnostics => "Diagnostics",
+            };
+            keys.push(None);
+            items.push(ListItem::new(Line::from(Span::styled(
+                format!(" {label}"),
+                colored(app, Color::DarkGray),
+            ))));
+        }
+        previous_group = Some(section.group);
+        let expanded = !collapsed.contains(&section.id);
+        let header_key = RowKey::Section(section.id);
+        let is_sel = &header_key == selected;
+        let mut header_spans: Vec<Span<'static>> = vec![
+            Span::raw(" "),
+            if is_sel {
+                Span::styled("▶ ", Style::default().add_modifier(Modifier::BOLD))
+            } else {
+                Span::raw("  ".to_string())
+            },
+            Span::styled(
+                format!("{} {}", if expanded { "▾" } else { "▸" }, section.title),
+                colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if let Some(badge) = &section.badge {
+            let style = match badge.severity {
+                Some(sev) => colored(app, severity_color(sev)).add_modifier(Modifier::BOLD),
+                None => colored(app, Color::DarkGray),
+            };
+            header_spans.push(Span::styled(format!("  ({})", badge.text), style));
+        }
+        if !expanded {
+            if let Some(summary) = &section.summary {
+                header_spans.push(Span::styled(
+                    format!("   {}", sanitize_controls(summary)),
+                    colored(app, Color::DarkGray),
+                ));
+            }
+        }
+        keys.push(Some(header_key));
+        items.push(ListItem::new(Line::from(header_spans)));
+
+        if !expanded {
+            continue;
+        }
+        if section.id == SectionId::Capacity {
+            render_capacity(
+                app, report, section, list_width, selected, &mut items, &mut keys,
+            );
+            continue;
+        }
+        for row in &section.rows {
+            let row_selected = row.key() == selected;
+            let lines = match row {
+                InspectRow::Field { label, value, .. } => {
+                    field_lines(app, grid, list_width, label, value.text(), row_selected)
+                }
+                InspectRow::Item { glyph, text, .. } => {
+                    item_lines(list_width, *glyph, text, row_selected)
+                }
+                InspectRow::Gauge { .. } => row_lines(app, grid, row, list_width, row_selected),
+            };
+            let mut lines = lines;
+            if row_selected {
+                bolden(&mut lines);
+            }
+            let key = if row.is_selectable() {
+                Some(row.key().clone())
+            } else {
+                None
+            };
+            keys.push(key);
+            items.push(ListItem::new(lines));
+        }
     }
 
-    lines.extend(render_volume_header(app, device));
-    lines.extend(render_findings(app, device));
-
-    if let Some(mode) = &report.open_mode {
-        lines.extend(render_open_mode(app, mode));
-    }
-
-    lines.extend(render_filesystem(app, device));
-
-    if !device.mounts.is_empty() {
-        lines.extend(render_mounts(app, device));
-    }
-
-    if !report.fstab.is_empty() {
-        lines.extend(render_fstab(app, device, report, fstab_selected));
-    }
-
-    let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).split(frame.area());
-    let paragraph = Paragraph::new(lines)
-        .block(Block::default().title(" Inspect ").borders(Borders::ALL))
-        .wrap(Wrap { trim: false })
-        .scroll((scroll, 0));
-    frame.render_widget(paragraph, chunks[0]);
+    let selected_index = keys
+        .iter()
+        .position(|key| key.as_ref() == Some(selected))
+        .unwrap_or(0);
+    let list_chunks =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(1)]).split(chunks[1]);
+    let list = List::new(items.clone());
+    let mut state = ListState::default().with_selected(Some(selected_index));
+    frame.render_stateful_widget(list, list_chunks[0], &mut state);
+    let mut scrollbar_state = ScrollbarState::new(items.len()).position(selected_index);
+    let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
+    frame.render_stateful_widget(scrollbar, list_chunks[1], &mut scrollbar_state);
 
     frame.render_widget(
-        Paragraph::new(render_inspect_footer(app, device, report))
-            .block(Block::default().borders(Borders::TOP)),
-        chunks[1],
+        Paragraph::new(hint_line(
+            app,
+            " Esc back · j/k move · Tab section · Space fold · E/C expand/collapse all · r refresh · h help",
+        ))
+        .block(Block::default().borders(Borders::TOP)),
+        chunks[2],
     );
-}
-
-fn render_inspect_preamble(app: &App, report: &crate::model::InspectReport) -> Vec<Line<'static>> {
-    let device = &report.device;
-    let mut lines = vec![
-        Line::from(Span::styled(
-            format!(
-                " {} {}",
-                if device.mapper.is_some() {
-                    "Mapping:"
-                } else {
-                    "Device:"
-                },
-                sanitize_controls(&device.name)
-            ),
-            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
-        )),
-        Line::from("─".repeat(60)),
-        field(
-            app,
-            "Device",
-            device.device_path.as_deref().unwrap_or("(none)"),
-            None,
-        ),
-    ];
-    let (state, color) = match device.open {
-        OpenState::Opened => ("OPENED", Color::Green),
-        OpenState::Closed => ("CLOSED", Color::DarkGray),
-        OpenState::Offline => ("OFFLINE", Color::Red),
-    };
-    lines.push(field(app, "State", state, Some(color)));
-    let mount_text = match device.mounts.as_slice() {
-        [] => "not mounted".to_string(),
-        [only] => only.target.clone(),
-        [first, rest @ ..] => format!("{} (and {} more)", first.target, rest.len()),
-    };
-    lines.push(field(
-        app,
-        "Mountpoint",
-        &mount_text,
-        Some(if device.mounts.is_empty() {
-            Color::DarkGray
-        } else {
-            Color::Green
-        }),
-    ));
-    if let Some(mapper) = &device.mapper {
-        lines.push(field(
-            app,
-            "Mapper",
-            &format!("/dev/mapper/{mapper}"),
-            Some(Color::Green),
-        ));
-    }
-    lines.push(field(
-        app,
-        "In crypttab",
-        if device.in_crypttab() { "YES" } else { "NO" },
-        Some(if device.in_crypttab() {
-            Color::Green
-        } else {
-            Color::DarkGray
-        }),
-    ));
-    if let Some(entry) = &device.crypttab {
-        lines.push(field(app, "Options", &entry.options.join(","), None));
-    }
-    if let Some(keyfile) = &report.keyfile {
-        if keyfile.exists {
-            lines.push(field(
-                app,
-                "Keyfile",
-                &format!(
-                    "{}{}",
-                    keyfile.path,
-                    if keyfile.insecure {
-                        " (group/other bits set; use 0600/0400)"
-                    } else {
-                        ""
-                    }
-                ),
-                Some(if keyfile.insecure {
-                    Color::Yellow
-                } else {
-                    Color::Green
-                }),
-            ));
-        } else {
-            lines.push(field(
-                app,
-                "Keyfile",
-                &format!("{} (missing)", keyfile.path),
-                Some(Color::Red),
-            ));
-        }
-    }
-    lines
-}
-
-fn render_inspect_footer(
-    app: &App,
-    device: &crate::model::Device,
-    report: &crate::model::InspectReport,
-) -> Line<'static> {
-    let state_hint = match device.open {
-        OpenState::Opened => "l lock",
-        _ => "u unlock · U options",
-    };
-    let mount_hint = if report.fstab.is_empty() {
-        ""
-    } else if report.fstab.len() > 1 {
-        " · ⇥ fstab · m mount"
-    } else {
-        " · m mount"
-    };
-    hint_line(
-        app,
-        &format!(" Esc back · j/k scroll · PgUp/PgDn · {state_hint}{mount_hint}"),
-    )
-}
-
-fn render_backing(app: &App, backing: &crate::model::LsblkInfo) -> Vec<Line<'static>> {
-    let mut lines = vec![section(app, "Backing device")];
-    if let Some(model) = &backing.model {
-        lines.push(field(app, "Model", model, None));
-    }
-    if let Some(size) = &backing.size {
-        lines.push(field(app, "Size", size, None));
-    }
-    if let Some(sec) = backing.logical_sector {
-        lines.push(field(app, "Logical sector", &format!("{sec} B"), None));
-    }
-    if let Some(sec) = backing.physical_sector {
-        lines.push(field(app, "Physical sector", &format!("{sec} B"), None));
-    }
-    if backing.read_only {
-        lines.push(field(app, "Read-only", "yes", Some(Color::Yellow)));
-    }
-    if let Some(partname) = &backing.partname {
-        lines.push(field(app, "Partition name", partname, None));
-    }
-    if let Some(parent) = &backing.pkname {
-        lines.push(field(app, "Parent device", parent, None));
-    }
-    if let Some(serial) = &backing.serial {
-        lines.push(field(app, "Serial", serial, None));
-    }
-    if let Some(wwn) = &backing.wwn {
-        lines.push(field(app, "WWN", wwn, None));
-    }
-    lines
-}
-
-fn render_volume_header(app: &App, device: &crate::model::Device) -> Vec<Line<'static>> {
-    let mut lines = vec![section(app, "Volume header")];
-    match &device.header {
-        HeaderProbe::Valid(header) => lines.extend(render_valid_header(app, header)),
-        HeaderProbe::Bitlk(header) => lines.extend(render_bitlk_header(app, header)),
-        HeaderProbe::Tcrypt(header) => lines.extend(render_tcrypt_header(app, header)),
-        HeaderProbe::Plain => lines.extend(render_plain_header(app, device)),
-        HeaderProbe::Invalid => lines.push(field(app, "Header", "✖ INVALID", Some(Color::Red))),
-        HeaderProbe::Na => lines.push(field(app, "Header", "⚠ N/A", Some(Color::Yellow))),
-    }
-    lines
-}
-
-fn render_valid_header(app: &App, header: &crate::model::LuksHeader) -> Vec<Line<'static>> {
-    let mut lines = vec![field(app, "Header", "✔ VALID", Some(Color::Green))];
-    lines.push(field(app, "Version", &header.version.to_string(), None));
-    if let Some(cipher) = &header.cipher {
-        lines.push(field(app, "Cipher", cipher, None));
-    }
-    if let Some(key_size) = &header.key_size {
-        lines.push(field(app, "Key size", key_size, None));
-    }
-    if !header.uuid.is_empty() {
-        lines.push(field(app, "Volume UUID", &header.uuid, None));
-    }
-    if let Some(pbkdf) = &header.pbkdf {
-        lines.push(field(app, "PBKDF", pbkdf, None));
-    }
-    lines.extend(render_keyslots(app, header));
-    if header.version == 2 {
-        lines.push(field(
-            app,
-            "Label",
-            header.label.as_deref().unwrap_or("(none)"),
-            None,
-        ));
-        lines.push(field(
-            app,
-            "Subsystem",
-            header.subsystem.as_deref().unwrap_or("(none)"),
-            None,
-        ));
-    }
-    lines
-}
-
-fn render_keyslots(app: &App, header: &crate::model::LuksHeader) -> Vec<Line<'static>> {
-    let slots = header.enabled_slots();
-    let ids: Vec<String> = slots.iter().map(|slot| slot.id.to_string()).collect();
-    vec![field(
-        app,
-        "Key slots in use",
-        &format!(
-            "{}{}",
-            slots.len(),
-            if ids.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", ids.join(","))
-            }
-        ),
-        None,
-    )]
-}
-
-fn render_bitlk_header(app: &App, header: &crate::model::BitlkHeader) -> Vec<Line<'static>> {
-    let mut lines = vec![field(app, "Header", "✔ BITLK", Some(Color::Green))];
-    if let Some(version) = &header.version {
-        lines.push(field(app, "Version", version, None));
-    }
-    if let Some(guid) = &header.guid {
-        lines.push(field(app, "GUID", guid, None));
-    }
-    if let Some(description) = &header.description {
-        lines.push(field(app, "Description", description, None));
-    }
-    if let Some(cipher) = &header.cipher {
-        lines.push(field(app, "Cipher", cipher, None));
-    }
-    if let Some(key_size) = &header.key_size {
-        lines.push(field(app, "Key size", key_size, None));
-    }
-    if let Some(created) = &header.created {
-        lines.push(field(app, "Created", created, None));
-    }
-    for slot in &header.keyslots {
-        lines.push(field(
-            app,
-            &format!("Key slot {}", slot.id),
-            slot.protection.as_deref().unwrap_or("(unknown protection)"),
-            None,
-        ));
-    }
-    lines
-}
-
-fn render_tcrypt_header(app: &App, header: &crate::model::TcryptHeader) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    let declared = header.cipher.is_none()
-        && header.key_size.is_none()
-        && !header.veracrypt
-        && !header.hidden
-        && !header.system;
-    if declared {
-        lines.push(field(
-            app,
-            "Header",
-            "TCRYPT (declared; passphrase required to dump)",
-            Some(Color::Yellow),
-        ));
-    } else {
-        lines.push(field(app, "Header", "✔ TCRYPT", Some(Color::Green)));
-        if let Some(cipher) = &header.cipher {
-            lines.push(field(app, "Cipher", cipher, None));
-        }
-        if let Some(key_size) = &header.key_size {
-            lines.push(field(app, "Key size", key_size, None));
-        }
-    }
-    if header.veracrypt {
-        lines.push(field(app, "VeraCrypt", "yes", None));
-    }
-    if header.hidden {
-        lines.push(field(app, "Hidden header", "yes", None));
-    }
-    if header.system {
-        lines.push(field(app, "System volume", "yes", None));
-    }
-    lines
-}
-
-fn render_plain_header(app: &App, device: &crate::model::Device) -> Vec<Line<'static>> {
-    let mut lines = vec![field(
-        app,
-        "Header",
-        "PLAIN (no on-disk header)",
-        Some(Color::Green),
-    )];
-    if let Some(entry) = &device.crypttab {
-        for option in &entry.options {
-            if let Some(cipher) = option.strip_prefix("cipher=") {
-                lines.push(field(app, "Cipher", cipher, None));
-            }
-            if let Some(size) = option.strip_prefix("size=") {
-                lines.push(field(app, "Key size", size, None));
-            }
-        }
-    }
-    lines
-}
-
-fn render_findings(app: &App, device: &crate::model::Device) -> Vec<Line<'static>> {
-    let mut lines = vec![section(app, "Findings")];
-    if device.warnings.is_empty() {
-        match device.warning_indicator() {
-            WarningIndicator::NotAssessed => lines.push(field(app, "N/A", "not assessed", None)),
-            WarningIndicator::Assessed(_) => {
-                lines.push(field(app, "OK", "no findings", Some(Color::Green)));
-            }
-        }
-    } else {
-        for warning in &device.warnings {
-            let severity_color = match warning.severity {
-                Severity::Ok => Color::Green,
-                Severity::Warn => Color::Yellow,
-                Severity::Error => Color::Red,
-            };
-            lines.push(field(
-                app,
-                warning.severity.label(),
-                &format!("[{}] {}", warning.code, warning.message),
-                Some(severity_color),
-            ));
-        }
-    }
-    lines
-}
-
-fn render_open_mode(app: &App, mode: &crate::model::OpenMode) -> Vec<Line<'static>> {
-    let mut lines = vec![section(app, "Open mode")];
-    if let Some(cipher) = &mode.cipher {
-        lines.push(field(app, "Cipher", cipher, None));
-    }
-    if let Some(key_size) = &mode.key_size {
-        lines.push(field(app, "Key size", key_size, None));
-    }
-    if let Some(type_) = &mode.r#type {
-        lines.push(field(app, "Type", type_, None));
-    }
-    lines.push(field(
-        app,
-        "Mode",
-        if mode.read_only {
-            "read-only"
-        } else {
-            "read/write"
-        },
-        None,
-    ));
-    lines
-}
-
-fn render_filesystem(app: &App, device: &crate::model::Device) -> Vec<Line<'static>> {
-    let mut lines = vec![section(app, "Filesystem")];
-    match &device.fs {
-        Some(fs) => {
-            lines.push(field(app, "Type", &fs.fstype, None));
-            if let Some(uuid) = &fs.uuid {
-                lines.push(field(app, "FS UUID", uuid, None));
-            }
-            if let Some(label) = &fs.label {
-                lines.push(field(app, "FS Label", label, None));
-            }
-        }
-        None => lines.push(field(app, "Type", "N/A", None)),
-    }
-    lines
-}
-
-fn render_mounts(app: &App, device: &crate::model::Device) -> Vec<Line<'static>> {
-    let mut lines = vec![section(app, "Mounts")];
-    for mount in &device.mounts {
-        let (usage, style) = match &mount.df {
-            Some(df) => (
-                format!(
-                    "{} used ({}) of {}, {} free",
-                    df.used, df.percent, df.size, df.avail
-                ),
-                usage_color(app, &df.percent),
-            ),
-            None => (String::new(), Style::default()),
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                sanitize_controls(&format!("    {:<20} : ", mount.target)),
-                colored(app, Color::DarkGray),
-            ),
-            Span::styled(
-                sanitize_controls(&format!(
-                    "{:<8} {}{}",
-                    mount.fstype.as_deref().unwrap_or("?"),
-                    mount
-                        .label
-                        .as_deref()
-                        .map(|label| format!("[{label}] "))
-                        .unwrap_or_default(),
-                    usage
-                )),
-                style,
-            ),
-        ]));
-    }
-    lines
-}
-
-fn render_fstab(
-    app: &App,
-    device: &crate::model::Device,
-    report: &crate::model::InspectReport,
-    fstab_selected: usize,
-) -> Vec<Line<'static>> {
-    let mut lines = vec![section(app, "fstab")];
-    for (index, entry) in report.fstab.iter().enumerate() {
-        let mounted = device
-            .mounts
-            .iter()
-            .any(|mount| mount.target == entry.target);
-        let selected = index == fstab_selected;
-        let marker = if selected { "▶" } else { " " };
-        let color = if selected {
-            Color::Cyan
-        } else if mounted {
-            Color::Green
-        } else {
-            Color::DarkGray
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                sanitize_controls(&format!("  {marker} {:<18} : ", entry.target)),
-                colored(app, Color::DarkGray),
-            ),
-            Span::styled(
-                sanitize_controls(&format!(
-                    "{} {} {}",
-                    entry.spec, entry.fstype, entry.options
-                )),
-                colored(app, color),
-            ),
-        ]));
-    }
-    lines
-}
-
-fn usage_color(app: &App, percent: &str) -> Style {
-    let value: u8 = percent.trim_end_matches('%').parse().unwrap_or(0);
-    let color = if value >= 90 {
-        Color::Red
-    } else if value >= 80 {
-        Color::Yellow
-    } else {
-        Color::Green
-    };
-    colored(app, color)
 }
 
 fn render_keys(

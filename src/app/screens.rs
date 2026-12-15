@@ -41,11 +41,13 @@ impl<'a> App<'a> {
             }
             Screen::Inspect {
                 report,
-                scroll,
-                fstab_selected,
+                device_key,
+                selected,
+                collapsed,
+                loading,
             } => {
                 if let Some(new_screen) =
-                    self.handle_inspect(report, scroll, fstab_selected, key)?
+                    self.handle_inspect(report, device_key, selected, collapsed, loading, key)?
                 {
                     screen = new_screen;
                 }
@@ -121,19 +123,98 @@ impl<'a> App<'a> {
     pub(super) fn handle_inspect(
         &mut self,
         report: &mut Box<crate::model::InspectReport>,
-        scroll: &mut u16,
-        fstab_selected: &mut usize,
+        device_key: &str,
+        selected: &mut crate::inspect_view::RowKey,
+        collapsed: &mut std::collections::BTreeSet<crate::inspect_view::SectionId>,
+        loading: &mut bool,
         key: KeyEvent,
     ) -> Result<Option<Screen>> {
-        let report = report.as_ref();
+        let _ = loading;
+        use crate::inspect_view::{RowKey, SectionId};
+        let volume_actions = crate::app::action_items_for(&report.device);
+        let sections = crate::inspect_view::build_sections(report, &volume_actions);
+        *selected = crate::inspect_view::normalize_selection(&sections, collapsed, selected);
+        let visible = crate::inspect_view::visible_rows(&sections, collapsed);
+        let pos = visible
+            .iter()
+            .position(|row| &row.key == selected)
+            .unwrap_or(0);
         let mut next = None;
+        let toggle = |collapsed: &mut std::collections::BTreeSet<SectionId>, id: SectionId| {
+            if !collapsed.remove(&id) {
+                collapsed.insert(id);
+            }
+        };
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => next = Some(Screen::Back),
+            KeyCode::Down | KeyCode::Char('j') if !visible.is_empty() => {
+                *selected = visible[(pos + 1).min(visible.len() - 1)].key.clone();
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                *selected = visible[pos.saturating_sub(1)].key.clone();
+            }
+            KeyCode::Home => {
+                if let Some(first) = visible.first() {
+                    *selected = first.key.clone();
+                }
+            }
+            KeyCode::End => {
+                if let Some(last) = visible.last() {
+                    *selected = last.key.clone();
+                }
+            }
+            KeyCode::PageDown if !visible.is_empty() => {
+                *selected = visible[(pos + 10).min(visible.len() - 1)].key.clone();
+            }
+            KeyCode::PageUp => {
+                *selected = visible[pos.saturating_sub(10)].key.clone();
+            }
+            KeyCode::Tab | KeyCode::BackTab => {
+                let headers: Vec<RowKey> = sections.iter().map(|s| RowKey::Section(s.id)).collect();
+                if !headers.is_empty() {
+                    let current = selected.section_id();
+                    let index = headers
+                        .iter()
+                        .position(|h| *h == RowKey::Section(current))
+                        .unwrap_or(0);
+                    let next_index = if key.code == KeyCode::Tab {
+                        (index + 1) % headers.len()
+                    } else {
+                        (index + headers.len() - 1) % headers.len()
+                    };
+                    *selected = headers[next_index].clone();
+                }
+            }
+            KeyCode::Char(' ') => {
+                if let RowKey::Section(id) = *selected {
+                    toggle(collapsed, id);
+                }
+            }
+            KeyCode::Enter => {
+                if let RowKey::Section(id) = *selected {
+                    toggle(collapsed, id);
+                }
+            }
+            KeyCode::Char('E') => collapsed.clear(),
+            KeyCode::Char('C') => {
+                *collapsed = sections.iter().map(|s| s.id).collect();
+            }
+            KeyCode::Char('r') => {
+                return Ok(Some(self.reprobe_inspect(
+                    device_key.to_string(),
+                    selected.clone(),
+                    collapsed.clone(),
+                )));
+            }
+            // Legacy inspect shortcuts, replaced by row actions in the
+            // actions-hub task; kept working while that lands.
             KeyCode::Char('m') => {
-                let entry = report
-                    .fstab
-                    .get(*fstab_selected)
-                    .or_else(|| report.fstab.first());
+                let entry = match &*selected {
+                    RowKey::Fstab { target } => {
+                        report.fstab.iter().find(|entry| &entry.target == target)
+                    }
+                    _ => report.fstab.first(),
+                };
                 if let Some(entry) = entry {
                     next = Some(self.confirm_mount(entry.target.clone())?);
                 } else {
@@ -143,34 +224,62 @@ impl<'a> App<'a> {
                     });
                 }
             }
-            KeyCode::Tab if !report.fstab.is_empty() => {
-                *fstab_selected = (*fstab_selected + 1) % report.fstab.len();
-            }
-            KeyCode::BackTab if !report.fstab.is_empty() => {
-                *fstab_selected = (*fstab_selected + report.fstab.len() - 1) % report.fstab.len();
-            }
             KeyCode::Char('o') | KeyCode::Char('u') if report.device.open != OpenState::Opened => {
-                let key = report.device.key.clone();
-                if let Some(new_screen) = self.unlock_default(key)? {
+                let target_key = device_key.to_string();
+                if let Some(new_screen) = self.unlock_default(target_key)? {
                     next = Some(new_screen);
                 }
             }
             KeyCode::Char('O') | KeyCode::Char('U') if report.device.open != OpenState::Opened => {
-                let key = report.device.key.clone();
-                next = Some(self.unlock_form(key));
+                let target_key = device_key.to_string();
+                next = Some(self.unlock_form(target_key));
             }
             KeyCode::Char('l') if report.device.open == OpenState::Opened => {
-                let key = report.device.key.clone();
-                let mapping = report.device.mapper.clone().unwrap_or(key);
+                let target_key = device_key.to_string();
+                let mapping = report
+                    .device
+                    .mapper
+                    .clone()
+                    .unwrap_or_else(|| target_key.clone());
                 next = Some(self.lock_volume(mapping)?);
             }
-            KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
-            KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
-            KeyCode::PageDown => *scroll = scroll.saturating_add(15),
-            KeyCode::PageUp => *scroll = scroll.saturating_sub(15),
             _ => {}
         }
+        *selected = crate::inspect_view::normalize_selection(
+            &crate::inspect_view::build_sections(report, &volume_actions),
+            collapsed,
+            selected,
+        );
         Ok(next)
+    }
+
+    /// Synchronous re-probe preserving folds and selection (pre-lazy-refresh).
+    pub(super) fn reprobe_inspect(
+        &mut self,
+        device_key: String,
+        selected: crate::inspect_view::RowKey,
+        collapsed: std::collections::BTreeSet<crate::inspect_view::SectionId>,
+    ) -> Screen {
+        let ctx = self.ctx.clone();
+        let target = device_key.clone();
+        match self.run_animated("Inspecting...", move || {
+            gather::inspect_target(&ctx, &target)
+        }) {
+            Ok(report) => {
+                let volume_actions = crate::app::action_items_for(&report.device);
+                let sections = crate::inspect_view::build_sections(&report, &volume_actions);
+                let selected =
+                    crate::inspect_view::normalize_selection(&sections, &collapsed, &selected);
+                Screen::Inspect {
+                    report: Box::new(report),
+                    device_key,
+                    selected,
+                    collapsed,
+                    loading: false,
+                }
+            }
+            Err(err) => self.message("inspect failed", err.to_string()),
+        }
     }
 
     pub(super) fn handle_actions(
@@ -697,12 +806,21 @@ impl<'a> App<'a> {
         };
         let key = device.key.clone();
         let ctx = self.ctx.clone();
+        let device_key = key.clone();
         match self.run_animated("Inspecting...", move || gather::inspect_target(&ctx, &key)) {
-            Ok(report) => Ok(Some(Screen::Inspect {
-                report: Box::new(report),
-                scroll: 0,
-                fstab_selected: 0,
-            })),
+            Ok(report) => {
+                let volume_actions = crate::app::action_items_for(&report.device);
+                let sections = crate::inspect_view::build_sections(&report, &volume_actions);
+                Ok(Some(Screen::Inspect {
+                    collapsed: crate::inspect_view::default_collapsed(&sections),
+                    report: Box::new(report),
+                    device_key,
+                    selected: crate::inspect_view::RowKey::Section(
+                        crate::inspect_view::SectionId::Overview,
+                    ),
+                    loading: false,
+                }))
+            }
             Err(err) => Ok(Some(self.message("inspect failed", err.to_string()))),
         }
     }
