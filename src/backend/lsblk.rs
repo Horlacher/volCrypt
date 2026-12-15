@@ -9,7 +9,14 @@ use crate::model::{FsInfo, LsblkInfo};
 /// Parse a `KEY="VALUE"` field from `lsblk -P` output.
 pub(crate) fn lsblk_pair_value(line: &str, key: &str) -> String {
     let needle = format!("{key}=\"");
-    let Some(start) = line.find(&needle) else {
+    // Fields are space-separated. Require the key to start a field so that
+    // e.g. `KNAME` cannot match inside `PKNAME`.
+    let start = if line.starts_with(&needle) {
+        Some(0)
+    } else {
+        line.find(&format!(" {needle}")).map(|index| index + 1)
+    };
+    let Some(start) = start else {
         return String::new();
     };
     let value = &line[start + needle.len()..];
@@ -290,8 +297,12 @@ pub fn loop_backing_files(runner: &dyn CommandRunner) -> HashMap<String, String>
 /// One block device node in the lsblk graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockNode {
-    /// lsblk NAME (kernel name, e.g. `sda2`, `dm-2`, `loop0`).
+    /// lsblk NAME: kernel name (`sda2`, `loop0`) or mapper name for dm
+    /// devices (`cryptroot`, `vg0-root`).
     pub name: String,
+    /// Internal kernel name (`dm-2`, `sda2`); used for `/dev` paths and to
+    /// resolve `PKNAME`, which is always a kernel name.
+    pub kname: String,
     /// Human display name: mapper name for dm devices when known, else `name`.
     pub display: String,
     /// lsblk TYPE (`disk`, `part`, `crypt`, `lvm`, `loop`, ...).
@@ -314,12 +325,17 @@ pub struct BlockGraph {
 
 impl BlockGraph {
     /// Scan the system block graph from one `lsblk` call.
+    ///
+    /// Pairs output (`-P`) already prints one line per device; it cannot be
+    /// combined with `-r`. `NAME` is the mapper name for dm devices while
+    /// `PKNAME` is always the parent kernel name, so both `NAME` and `KNAME`
+    /// are indexed for lookups.
     pub fn scan(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Self {
         let mut graph = Self::default();
         let mapper_names = dm_display_names(fs);
         let out = runner.run(
             "lsblk",
-            &["-r", "-n", "-P", "-o", "NAME,TYPE,PKNAME,SIZE,MAJ:MIN"],
+            &["-n", "-P", "-o", "NAME,KNAME,TYPE,PKNAME,SIZE,MAJ:MIN"],
         );
         if !out.success {
             return graph;
@@ -328,41 +344,48 @@ impl BlockGraph {
         let mut pending_parents: Vec<(String, String)> = Vec::new();
         for line in out.stdout.lines() {
             let name = lsblk_pair_value(line, "NAME");
+            let kname = lsblk_pair_value(line, "KNAME");
             let kind = lsblk_pair_value(line, "TYPE");
             let pkname = lsblk_pair_value(line, "PKNAME");
             let size = lsblk_pair_value(line, "SIZE");
             let devno = lsblk_pair_value(line, "MAJ:MIN");
-            if name.is_empty() || devno.is_empty() {
+            if devno.is_empty() || (name.is_empty() && kname.is_empty()) {
                 continue;
             }
-            let display = if kind == "crypt" || kind == "lvm" || name.starts_with("dm-") {
-                mapper_names
-                    .get(&name)
-                    .cloned()
-                    .or_else(|| mapper_names.get(&format!("/dev/{name}")).cloned())
-                    .unwrap_or_else(|| name.clone())
-            } else {
+            // Older lsblk output (and some test doubles) omit KNAME; NAME is
+            // the kernel name in that case.
+            let kname = if kname.is_empty() {
                 name.clone()
+            } else {
+                kname
             };
+            let display = mapper_names
+                .get(&kname)
+                .cloned()
+                .unwrap_or_else(|| name.clone());
             let node = BlockNode {
                 name: name.clone(),
+                kname: kname.clone(),
                 display: display.clone(),
                 kind,
                 size: (!size.is_empty()).then_some(size),
                 devno: devno.clone(),
             };
-            graph.name_to_devno.insert(name.clone(), devno.clone());
+            graph.name_to_devno.insert(kname.clone(), devno.clone());
             graph
                 .name_to_devno
-                .insert(format!("/dev/{name}"), devno.clone());
-            if display != name {
+                .insert(format!("/dev/{kname}"), devno.clone());
+            if name != kname {
+                graph.name_to_devno.insert(name, devno.clone());
+            }
+            if display != kname {
                 graph.name_to_devno.insert(display.clone(), devno.clone());
                 graph
                     .name_to_devno
                     .insert(format!("/dev/mapper/{display}"), devno.clone());
             }
             graph.nodes.insert(devno.clone(), node);
-            if !pkname.is_empty() && pkname != name {
+            if !pkname.is_empty() && pkname != kname {
                 pending_parents.push((devno, pkname));
             }
         }
@@ -398,7 +421,7 @@ impl BlockGraph {
         if self.parents.get(child_devno).is_some_and(|p| !p.is_empty()) {
             return;
         }
-        let Some(name) = self.nodes.get(child_devno).map(|n| n.name.clone()) else {
+        let Some(name) = self.nodes.get(child_devno).map(|n| n.kname.clone()) else {
             return;
         };
         let out = runner.run(
@@ -814,11 +837,13 @@ mod tests {
         let runner = MockRunner::new();
         runner.on("lsblk", |args, _| {
             if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                // Real lsblk: NAME is the mapper name for dm devices, KNAME is
+                // the kernel name, and PKNAME is the parent kernel name.
                 CommandOutput::ok(
-                    "NAME=\"sda\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"8:0\"\n\
-NAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"100G\" MAJ:MIN=\"8:2\"\n\
-NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
-NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n",
+                    "NAME=\"sda\" KNAME=\"sda\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"8:0\"\n\
+NAME=\"sda2\" KNAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"100G\" MAJ:MIN=\"8:2\"\n\
+NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
+NAME=\"vg0-root\" KNAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n",
                 )
             } else {
                 CommandOutput::ok("")
@@ -852,10 +877,10 @@ NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n",
         runner.on("lsblk", |args, _| {
             if args.iter().any(|a| a.contains("MAJ:MIN")) {
                 CommandOutput::ok(
-                    "NAME=\"sda2\" TYPE=\"part\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"8:2\"\n\
-NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
-NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n\
-NAME=\"dm-2\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:2\"\n",
+                    "NAME=\"sda2\" KNAME=\"sda2\" TYPE=\"part\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"8:2\"\n\
+NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
+NAME=\"vg0-a\" KNAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n\
+NAME=\"vg0-b\" KNAME=\"dm-2\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:2\"\n",
                 )
             } else {
                 CommandOutput::ok("")
@@ -875,5 +900,59 @@ NAME=\"dm-2\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:2\"\n",
         let a1 = graph.ancestors_inclusive(&lv1);
         assert!(a1.contains(&root));
         assert!(!a1.contains(&lv2));
+    }
+
+    #[test]
+    fn block_graph_uses_valid_lsblk_pairs_argv() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |_, _| CommandOutput::ok(""));
+        let graph = BlockGraph::scan(&runner, &FakeFs::new());
+        assert!(graph.nodes.is_empty());
+        let calls = runner.calls_for("lsblk");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].args,
+            ["-n", "-P", "-o", "NAME,KNAME,TYPE,PKNAME,SIZE,MAJ:MIN"]
+        );
+        // `-r` and `-P` are mutually exclusive in util-linux.
+        assert!(!calls[0].args.iter().any(|arg| arg == "-r"));
+    }
+
+    #[test]
+    fn parents_fallback_queries_kernel_name_and_connects_dm_parents() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok(
+                    "NAME=\"sda\" KNAME=\"sda\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"50G\" MAJ:MIN=\"8:0\"\n\
+NAME=\"sda2\" KNAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"50G\" MAJ:MIN=\"8:2\"\n\
+NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"50G\" MAJ:MIN=\"253:0\"\n",
+                )
+            } else if args.iter().any(|a| a == "-s") {
+                // The fallback must query the kernel device node, not
+                // /dev/cryptroot (which does not exist).
+                assert_eq!(args.last().map(String::as_str), Some("/dev/dm-0"));
+                CommandOutput::ok(
+                    "NAME=\"cryptroot\" PKNAME=\"sda2\"\nNAME=\"sda2\" PKNAME=\"sda\"\n",
+                )
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let fs = FakeFs::new();
+        let mut graph = BlockGraph::scan(&runner, &fs);
+        let root = graph.devno_by_name("cryptroot").unwrap();
+        graph.connect_unparented_ancestors_fallback(&runner, &root);
+        let ancestors = graph.ancestors_inclusive(&root);
+        assert!(ancestors.contains(&graph.devno_by_name("sda2").unwrap()));
+    }
+
+    #[test]
+    fn pair_value_does_not_match_a_longer_key() {
+        let line =
+            "NAME=\"cryptroot\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"1G\" MAJ:MIN=\"253:0\"";
+        assert_eq!(lsblk_pair_value(line, "NAME"), "cryptroot");
+        assert_eq!(lsblk_pair_value(line, "KNAME"), "");
+        assert_eq!(lsblk_pair_value(line, "PKNAME"), "sda2");
     }
 }
