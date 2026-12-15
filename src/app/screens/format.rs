@@ -102,31 +102,47 @@ impl<'a> App<'a> {
             .as_ref()
             .map(|t| format!("Target: {} ({})", t.display_path(), t.kind_label()));
         sync_format_form(&mut form, &self.settings.keyfile_dir);
-        if let Some(field) = form
+        let target_name = target.as_ref().map(FormatTarget::keyfile_name);
+        self.fill_format_keyfile_default(&mut form, target_name.as_deref());
+        Screen::Form(form)
+    }
+
+    /// Rebuild the format options fields after a choice changed, keeping the
+    /// generated keyfile proposal in sync with the key source.
+    pub(in crate::app) fn sync_format_choices(&self, form: &mut Form) {
+        sync_format_form(form, &self.settings.keyfile_dir);
+        let target_name = match &form.purpose {
+            FormPurpose::FormatOptions { state, .. } => {
+                state.target.as_ref().map(FormatTarget::keyfile_name)
+            }
+            _ => None,
+        };
+        self.fill_format_keyfile_default(form, target_name.as_deref());
+    }
+
+    fn fill_format_keyfile_default(&self, form: &mut Form, target_name: Option<&str>) {
+        if form.value_by_label("key source") != FORMAT_KEY_SOURCE_CREATE {
+            return;
+        }
+        let Some(name) = target_name else {
+            return;
+        };
+        let Some(field) = form
             .fields
             .iter_mut()
-            .find(|field| field.label == "new keyfile" && field.value.is_empty())
-        {
-            let name = target
-                .as_ref()
-                .map(|t| match t {
-                    crate::app::format::FormatTarget::Block { path, .. } => {
-                        path.rsplit('/').next().unwrap_or("volume").to_string()
-                    }
-                    crate::app::format::FormatTarget::File { path, .. } => path
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "volume".to_string()),
-                })
-                .unwrap_or_else(|| "volume".to_string());
+            .find(|field| field.label == "new keyfile")
+        else {
+            return;
+        };
+        if field.value.is_empty() {
             field.value = crate::app::form::available_generated_keyfile_path_in(
                 &self.settings.keyfile_dir,
-                &name,
+                name,
             )
             .to_string_lossy()
             .into_owned();
+            form.cursor = field.value.chars().count();
         }
-        Screen::Form(form)
     }
 
     pub(in crate::app) fn sync_format_target(&mut self, state: &mut FormatState) {

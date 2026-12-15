@@ -48,6 +48,19 @@ impl FormatTarget {
     pub fn is_block(&self) -> bool {
         matches!(self, FormatTarget::Block { .. })
     }
+
+    /// Base name for a generated keyfile of this target.
+    pub fn keyfile_name(&self) -> String {
+        match self {
+            FormatTarget::Block { path, .. } => {
+                path.rsplit('/').next().unwrap_or("volume").to_string()
+            }
+            FormatTarget::File { path, .. } => path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "volume".to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

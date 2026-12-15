@@ -425,19 +425,19 @@ impl<'a> App<'a> {
             KeyCode::Left if focused_is_choice => {
                 cycle_form_choice(form, false, &self.settings.keyfile_dir);
                 if matches!(form.purpose, FormPurpose::FormatOptions { .. }) {
-                    crate::app::form::sync_format_form(form, &self.settings.keyfile_dir);
+                    self.sync_format_choices(form);
                 }
             }
             KeyCode::Right if focused_is_choice => {
                 cycle_form_choice(form, true, &self.settings.keyfile_dir);
                 if matches!(form.purpose, FormPurpose::FormatOptions { .. }) {
-                    crate::app::form::sync_format_form(form, &self.settings.keyfile_dir);
+                    self.sync_format_choices(form);
                 }
             }
             KeyCode::Char(' ') if focused_is_choice => {
                 cycle_form_choice(form, true, &self.settings.keyfile_dir);
                 if matches!(form.purpose, FormPurpose::FormatOptions { .. }) {
-                    crate::app::form::sync_format_form(form, &self.settings.keyfile_dir);
+                    self.sync_format_choices(form);
                 }
             }
             KeyCode::Backspace if !focused_is_choice => edit_field(form, |chars, cursor| {
