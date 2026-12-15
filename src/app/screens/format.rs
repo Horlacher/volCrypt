@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::format::{BlockKind, FormatTarget};
+use crate::app::format::{BlockKind, FormatTarget, TargetRow};
 
 impl<'a> App<'a> {
     pub(in crate::app) fn handle_format_screen(
@@ -30,7 +30,46 @@ impl<'a> App<'a> {
                 self.probe_format_target(state);
             }
             KeyCode::Char('r') => {
-                return self.format_screen();
+                // Rescan rebuilds the target list from lsblk alone; carry
+                // picked file rows over so they do not vanish.
+                let preserved: Vec<TargetRow> = state
+                    .targets
+                    .iter()
+                    .filter(|row| {
+                        matches!(&row.target, FormatTarget::File { path, .. }
+                            if !path.as_os_str().is_empty())
+                    })
+                    .cloned()
+                    .collect();
+                return match self.format_screen()? {
+                    Some(Screen::Format(mut new_state)) => {
+                        let mut first_preserved = None;
+                        for mut row in preserved {
+                            let already = new_state
+                                .targets
+                                .iter()
+                                .any(|r| r.target.display_path() == row.target.display_path());
+                            if already {
+                                continue;
+                            }
+                            row.identity = None;
+                            row.warnings.clear();
+                            row.probed = false;
+                            let insert_at = new_state.targets.len().saturating_sub(1);
+                            new_state.targets.insert(insert_at, row);
+                            if first_preserved.is_none() {
+                                first_preserved = Some(insert_at);
+                            }
+                        }
+                        if let Some(index) = first_preserved {
+                            new_state.selected = index;
+                            self.sync_format_target(&mut new_state);
+                            self.probe_format_target(&mut new_state);
+                        }
+                        Ok(Some(Screen::Format(new_state)))
+                    }
+                    other => Ok(other),
+                };
             }
             KeyCode::Char('f') => {
                 return Ok(Some(self.format_file_picker(state)));

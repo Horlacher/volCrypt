@@ -828,7 +828,6 @@ fn help_sections(
                     ("⏎", "choose target / open options"),
                     ("f", "pick file container"),
                     ("r", "rescan targets"),
-                    ("⏎", "confirm format (destructive)"),
                 ],
             ),
         ],
