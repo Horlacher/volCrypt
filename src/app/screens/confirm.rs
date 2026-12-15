@@ -412,7 +412,15 @@ impl<'a> App<'a> {
                     .unwrap_or("container")
                     .to_string(),
             });
-        let default_name = crate::app::form::unique_crypttab_name(&default_name, |_| false);
+        let mut used_names: Vec<String> = self
+            .ctx
+            .entries()
+            .map(|entries| entries.into_iter().map(|entry| entry.name).collect())
+            .unwrap_or_default();
+        used_names.extend(crate::backend::dmsetup::open_mappings(runner));
+        let default_name = crate::app::form::unique_crypttab_name(&default_name, |candidate| {
+            used_names.iter().any(|used| used == candidate)
+        });
         let default_options = if matches!(target, crate::app::format::FormatTarget::File { .. }) {
             "luks,noauto"
         } else {
