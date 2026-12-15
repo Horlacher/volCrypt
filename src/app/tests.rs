@@ -3620,3 +3620,308 @@ fn format_advanced_form_returns_to_options_and_validates_numbers() {
     );
 }
 
+fn format_post_form(
+    options: FormatOptions,
+    target: crate::app::format::FormatTarget,
+    open_now: bool,
+    add_crypttab: bool,
+    name: &str,
+    key_file: &str,
+    crypttab_options: &str,
+) -> Form {
+    Form::new(
+        "Format complete — next steps",
+        FormPurpose::FormatPost { options, target },
+        vec![
+            FormField::choice(
+                "add to crypttab",
+                vec!["no".into(), "yes".into()],
+                usize::from(add_crypttab),
+            ),
+            FormField::text("name", name),
+            FormField::text("key file", key_file).with_browse(crate::picker::Browse::OpenFile),
+            FormField::text("options", crypttab_options),
+            FormField::choice(
+                "open now",
+                vec!["no".into(), "yes".into()],
+                usize::from(open_now),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn format_post_open_plan_names_the_target_device() {
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_exists("/tmp/container.img");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+    let target = crate::app::format::FormatTarget::Block {
+        path: "/dev/sda1".into(),
+        kind: crate::app::format::BlockKind::Partition,
+    };
+    let form = format_post_form(
+        options.clone(),
+        target.clone(),
+        true,
+        false,
+        "data",
+        "/tmp/key",
+        "luks",
+    );
+    let screen = app
+        .submit_format_post(form, options.clone(), target)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(screen, Screen::Main), "{screen:?}");
+    assert!(app.back_stack.is_empty());
+    let open = runner
+        .calls_for("cryptsetup")
+        .into_iter()
+        .find(|call| {
+            matches!(
+                call.args.first().map(String::as_str),
+                Some("open" | "luksOpen")
+            )
+        })
+        .expect("open was not run");
+    assert!(
+        open.args.iter().any(|arg| arg == "/dev/sda1"),
+        "{:?}",
+        open.args
+    );
+    assert!(
+        !open.args.iter().any(|arg| arg == "data"),
+        "{:?}",
+        open.args
+    );
+
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new().with_exists("/tmp/container.img");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let options = FormatOptions::defaults("/tmp/container.img", LuksVersion::Luks2);
+    let target = crate::app::format::FormatTarget::File {
+        path: "/tmp/container.img".into(),
+        exists: true,
+        size_bytes: Some(4096),
+    };
+    let form = format_post_form(
+        options.clone(),
+        target.clone(),
+        true,
+        false,
+        "container",
+        "/tmp/key",
+        "luks,noauto",
+    );
+    let screen = app
+        .submit_format_post(form, options, target)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(screen, Screen::Main), "{screen:?}");
+    let open = runner
+        .calls_for("cryptsetup")
+        .into_iter()
+        .find(|call| {
+            matches!(
+                call.args.first().map(String::as_str),
+                Some("open" | "luksOpen")
+            )
+        })
+        .expect("open was not run");
+    assert!(
+        open.args.iter().any(|arg| arg == "/tmp/container.img"),
+        "{:?}",
+        open.args
+    );
+}
+
+#[test]
+fn format_post_passphrase_open_falls_back_to_the_unlock_form() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+    let target = crate::app::format::FormatTarget::Block {
+        path: "/dev/sda1".into(),
+        kind: crate::app::format::BlockKind::Partition,
+    };
+    let form = format_post_form(
+        options.clone(),
+        target.clone(),
+        true,
+        false,
+        "data",
+        "",
+        "luks",
+    );
+    let screen = app
+        .submit_format_post(form, options, target)
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected unlock form, got {screen:?}");
+    };
+    assert!(
+        matches!(&form.purpose, FormPurpose::Unlock { target } if target == "/dev/sda1"),
+        "{:?}",
+        form.purpose
+    );
+    assert!(runner.calls_for("cryptsetup").is_empty());
+}
+
+#[test]
+fn format_post_invalid_options_keep_the_form_and_run_nothing() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+    let target = crate::app::format::FormatTarget::Block {
+        path: "/dev/sda1".into(),
+        kind: crate::app::format::BlockKind::Partition,
+    };
+    let form = format_post_form(
+        options.clone(),
+        target.clone(),
+        false,
+        true,
+        "data",
+        "",
+        "bad option",
+    );
+    let screen = app
+        .submit_format_post(form, options, target)
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error, got {screen:?}");
+    };
+    assert!(form.error.is_some(), "{:?}", form.error);
+    assert!(runner.calls_for("cryptsetup").is_empty());
+}
+
+#[test]
+fn format_post_crypttab_read_failure_is_a_form_error_not_an_abort() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (dir, mut ctx) = test_context(&runner, &fs);
+    ctx.crypttab_path = dir.path().to_path_buf();
+    let mut app = App::new(&ctx);
+    let options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+    let target = crate::app::format::FormatTarget::Block {
+        path: "/dev/sda1".into(),
+        kind: crate::app::format::BlockKind::Partition,
+    };
+    let form = format_post_form(
+        options.clone(),
+        target.clone(),
+        false,
+        true,
+        "data",
+        "",
+        "luks",
+    );
+    let screen = app
+        .submit_format_post(form, options, target)
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error, got {screen:?}");
+    };
+    assert!(
+        form.error
+            .as_deref()
+            .is_some_and(|error| error.contains("cannot read crypttab")),
+        "{:?}",
+        form.error
+    );
+    assert!(runner.calls_for("cryptsetup").is_empty());
+}
+
+#[test]
+fn format_post_add_to_crypttab_opens_a_visible_dirty_editor() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+    let target = crate::app::format::FormatTarget::Block {
+        path: "/dev/sda1".into(),
+        kind: crate::app::format::BlockKind::Partition,
+    };
+    let form = format_post_form(
+        options.clone(),
+        target.clone(),
+        false,
+        true,
+        "data",
+        "",
+        "luks",
+    );
+    let screen = app
+        .submit_format_post(form, options, target)
+        .unwrap()
+        .unwrap();
+    let Screen::Crypttab {
+        doc,
+        selected,
+        dirty,
+    } = screen
+    else {
+        panic!("expected crypttab editor, got {screen:?}");
+    };
+    assert!(dirty);
+    assert_eq!(doc.entries()[selected].name, "data");
+}
+
+#[test]
+fn format_post_failed_open_keeps_a_retry_form() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if matches!(args.first().map(String::as_str), Some("open" | "luksOpen")) {
+            crate::backend::CommandOutput::fail(1, "open failed")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+    let target = crate::app::format::FormatTarget::Block {
+        path: "/dev/sda1".into(),
+        kind: crate::app::format::BlockKind::Partition,
+    };
+    let form = format_post_form(
+        options.clone(),
+        target.clone(),
+        true,
+        false,
+        "data",
+        "/tmp/key",
+        "luks",
+    );
+    let screen = app
+        .submit_format_post(form, options, target)
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected retry form, got {screen:?}");
+    };
+    assert!(
+        matches!(form.purpose, FormPurpose::FormatPost { .. }),
+        "{:?}",
+        form.purpose
+    );
+    assert!(form.error.is_some());
+}
+
