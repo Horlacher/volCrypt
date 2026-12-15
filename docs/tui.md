@@ -151,6 +151,12 @@ Inspect is an accordion under a fixed summary strip (format, filesystem,
 mount state and the worst finding). Overview, Capacity and Findings start
 expanded; the other sections start collapsed with a one-line summary.
 
+Inspect opens instantly from the cached report when one is available and
+refreshes in the background (the summary strip shows `⟳ refreshing`); the
+first open of a volume still probes once. Actions invalidate the cached
+report and re-probe automatically, preserving folds and selection. `r`
+forces a background refresh.
+
 Capacity groups mounts by filesystem instance: btrfs subvolumes and bind
 mounts share one bar (with the storage stack above it), separate partitions
 each get their own aligned bar, and a missing `df` result shows a placeholder

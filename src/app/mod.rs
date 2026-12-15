@@ -56,19 +56,88 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
     }));
     app.refresh();
     maybe_show_unprivileged_empty_warning(&mut app, current_user_is_root());
-    loop {
-        guard
-            .terminal
-            .borrow_mut()
-            .draw(|frame| crate::render::render(frame, &app))?;
-        if let event::Event::Key(key) = event::read()? {
-            if app.handle_key(key)? == Flow::Quit {
-                break;
+    let run_result = std::thread::scope(|scope| -> Result<()> {
+        let (request_tx, request_rx) = std::sync::mpsc::channel::<InspectRequest>();
+        let (result_tx, result_rx) = std::sync::mpsc::channel::<InspectResult>();
+        scope.spawn(move || {
+            for request in request_rx {
+                let result = gather::inspect_target(ctx, &request.device_key);
+                let message = (request.device_key, request.generation, result);
+                if result_tx.send(message).is_err() {
+                    break;
+                }
             }
-        }
-    }
+        });
+        app.inspect_probe = Some(InspectProbe {
+            pending: None,
+            request_tx,
+            result_rx,
+        });
+        let loop_result = (|| -> Result<()> {
+            guard
+                .terminal
+                .borrow_mut()
+                .draw(|frame| crate::render::render(frame, &app))?;
+            loop {
+                let timeout = if app
+                    .inspect_probe
+                    .as_ref()
+                    .is_some_and(|probe| probe.pending.is_some())
+                {
+                    std::time::Duration::from_millis(100)
+                } else {
+                    // No probe in flight: block until the next event
+                    // (`poll` returns as soon as a key arrives).
+                    std::time::Duration::from_secs(3600)
+                };
+                let mut dirty = false;
+                let mut quit = false;
+                if event::poll(timeout)? {
+                    match event::read()? {
+                        event::Event::Key(key) => {
+                            dirty = true;
+                            if app.handle_key(key)? == Flow::Quit {
+                                quit = true;
+                            }
+                        }
+                        event::Event::Resize(..) => dirty = true,
+                        _ => {}
+                    }
+                }
+                let mut applied = false;
+                loop {
+                    let message = app
+                        .inspect_probe
+                        .as_ref()
+                        .and_then(|probe| probe.result_rx.try_recv().ok());
+                    match message {
+                        Some((device_key, generation, result)) => {
+                            if app.apply_inspect_result(&device_key, generation, result) {
+                                applied = true;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                if quit {
+                    break;
+                }
+                if dirty || applied {
+                    guard
+                        .terminal
+                        .borrow_mut()
+                        .draw(|frame| crate::render::render(frame, &app))?;
+                }
+            }
+            Ok(())
+        })();
+        // Dropping the probe closes the request channel; the scoped worker
+        // finishes its current probe, fails to send, and the scope joins it.
+        app.inspect_probe = None;
+        loop_result
+    });
     settings::save_persisted_settings(&app);
-    Ok(())
+    run_result
 }
 
 /// Whether the current effective user is root.
@@ -506,6 +575,28 @@ impl ActionItem {
     }
 }
 
+/// Cached inspect report for one device key (the `inspect_target` target).
+#[derive(Debug, Clone)]
+pub struct InspectCacheEntry {
+    pub report: InspectReport,
+    pub generation: u64,
+}
+
+/// Background inspect probe request (device identity + generation guard).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InspectRequest {
+    pub device_key: String,
+    pub generation: u64,
+}
+
+pub type InspectResult = (String, u64, Result<InspectReport>);
+
+pub struct InspectProbe {
+    pub pending: Option<InspectRequest>,
+    pub request_tx: std::sync::mpsc::Sender<InspectRequest>,
+    pub result_rx: std::sync::mpsc::Receiver<InspectResult>,
+}
+
 type ProgressHook = Box<dyn FnMut(&str, usize)>;
 
 pub struct App<'a> {
@@ -525,6 +616,10 @@ pub struct App<'a> {
     pub settings: Settings,
     /// Transient result line; cleared by a key press after the grace window.
     pub status: Option<Status>,
+    pub inspect_cache: std::collections::HashMap<String, InspectCacheEntry>,
+    pub inspect_cache_order: std::collections::VecDeque<String>,
+    pub inspect_probe: Option<InspectProbe>,
+    pub next_generation: u64,
     progress: Option<ProgressHook>,
 }
 
@@ -664,6 +759,10 @@ impl<'a> App<'a> {
                 ..Settings::default()
             },
             status: None,
+            inspect_cache: std::collections::HashMap::new(),
+            inspect_cache_order: std::collections::VecDeque::new(),
+            inspect_probe: None,
+            next_generation: 0,
             progress: None,
         }
     }
@@ -726,6 +825,133 @@ impl<'a> App<'a> {
     ) -> crate::backend::CommandOutput {
         let runner = self.ctx.runner;
         self.run_animated(label, move || plan.run(runner))
+    }
+
+    fn fresh_generation(&mut self) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1);
+        if self.next_generation == 0 {
+            self.next_generation = 1;
+        }
+        self.next_generation
+    }
+
+    fn cache_touch(&mut self, key: &str) {
+        self.inspect_cache_order.retain(|k| k != key);
+        self.inspect_cache_order.push_back(key.to_string());
+    }
+
+    fn cache_insert(&mut self, key: String, report: InspectReport, generation: u64) {
+        self.cache_touch(&key);
+        self.inspect_cache
+            .insert(key, InspectCacheEntry { report, generation });
+        while self.inspect_cache.len() > 16 {
+            let Some(oldest) = self.inspect_cache_order.pop_front() else {
+                break;
+            };
+            self.inspect_cache.remove(&oldest);
+        }
+    }
+
+    fn cache_invalidate(&mut self, device_key: &str) {
+        self.inspect_cache.remove(device_key);
+        self.inspect_cache_order.retain(|k| k != device_key);
+        if let Some(probe) = &mut self.inspect_probe {
+            probe.pending = None;
+        }
+    }
+
+    /// Queue a background probe; coalesced while the same device is pending.
+    fn queue_inspect_probe(&mut self, device_key: &str) -> bool {
+        let generation = self.fresh_generation();
+        self.queue_inspect_probe_with_generation(device_key, generation)
+    }
+
+    fn queue_inspect_probe_with_generation(&mut self, device_key: &str, generation: u64) -> bool {
+        let Some(probe) = &mut self.inspect_probe else {
+            return false;
+        };
+        if probe
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.device_key == device_key)
+        {
+            return true;
+        }
+        let request = InspectRequest {
+            device_key: device_key.to_string(),
+            generation,
+        };
+        probe.pending = Some(request.clone());
+        let _ = probe.request_tx.send(request);
+        true
+    }
+
+    /// Apply a background probe result; stale results are dropped without
+    /// clearing a newer pending request. Unit-test seam (no threads needed).
+    pub fn apply_inspect_result(
+        &mut self,
+        device_key: &str,
+        generation: u64,
+        result: Result<InspectReport>,
+    ) -> bool {
+        let matched = {
+            let Some(probe) = self.inspect_probe.as_mut() else {
+                return false;
+            };
+            let matched = probe.pending.as_ref().is_some_and(|pending| {
+                pending.device_key == device_key && pending.generation == generation
+            });
+            if matched {
+                probe.pending = None;
+            }
+            matched
+        };
+        if !matched {
+            return false;
+        }
+        match result {
+            Ok(report) => {
+                self.cache_insert(device_key.to_string(), report.clone(), generation);
+                if let Screen::Inspect {
+                    report: current,
+                    device_key: current_key,
+                    selected,
+                    collapsed,
+                    loading,
+                } = &mut self.screen
+                {
+                    if current_key == device_key {
+                        **current = report;
+                        *loading = false;
+                        let volume_actions = action_items_for(&current.device);
+                        let sections =
+                            crate::inspect_view::build_sections(current, &volume_actions);
+                        *selected = crate::inspect_view::normalize_selection(
+                            &sections, collapsed, selected,
+                        );
+                    }
+                }
+                true
+            }
+            Err(err) => {
+                if let Screen::Inspect {
+                    device_key: current_key,
+                    loading,
+                    ..
+                } = &mut self.screen
+                {
+                    if current_key == device_key {
+                        *loading = false;
+                    }
+                }
+                self.set_status(
+                    StatusKind::Info,
+                    format!("inspect refresh failed: {err}"),
+                    None,
+                );
+                true
+            }
+        }
     }
 
     pub fn refresh(&mut self) {
