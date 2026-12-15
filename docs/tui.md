@@ -10,22 +10,22 @@ token — where `h`/`?` are ordinary input.
 
 ## Tabs
 
-Volumes, Crypttab and Format are peer tabs under one shared header that
+Volumes and Crypttab are peer tabs under one shared header that
 highlights the active tab (`●` on Crypttab marks unsaved edits). The
-tab keys work the same on all three tab screens; dialogs opened from a
-tab (inspect, keys, forms) keep their own keys and return to the tab
-below them.
+tab keys work the same on both tab screens; dialogs opened from a tab
+(inspect, keys, forms) keep their own keys and return to the tab below
+them.
 
 | Key              | Action                      |
 | ---------------- | --------------------------- |
 | `Tab` / `⇧Tab`   | switch tab (cycle)          |
-| `1` / `2` / `3`  | volumes / crypttab / format tab |
-| `Esc` / `q`      | volumes tab (from crypttab/format) |
+| `1` / `2`        | volumes / crypttab tab      |
+| `Esc` / `q`      | volumes tab (from crypttab) |
 
-Switching tabs keeps your place: unsaved crypttab edits and a format
-selection in progress are parked and restored, not discarded. Leaving
-a dirty crypttab with `Esc`/`q` asks before discarding, and so does
-quitting while unsaved crypttab edits are parked.
+Switching tabs keeps your place: unsaved crypttab edits are parked and
+restored, not discarded. Leaving a dirty crypttab with `Esc`/`q` asks
+before discarding, and so does quitting while unsaved crypttab edits
+are parked.
 
 ## Main screen (Volumes)
 
@@ -41,6 +41,7 @@ quitting while unsaved crypttab edits are parked.
 | `p`              | change passphrase           |
 | `b`              | header backup               |
 | `L` / `F2`       | edit LUKS2 label            |
+| `f`              | format volume (wizard)      |
 | `/`              | filter                      |
 | `S` / `R`        | cycle sort column / reverse |
 | `r` / `F5`       | re-probe                    |
@@ -62,25 +63,27 @@ Unlocking a closed volume, end to end:
 | `e` / `Enter`    | edit entry                              |
 | `d` / `Del`      | delete entry                            |
 | `s`              | save with backup                        |
-| `Tab` / `⇧Tab`, `1`/`2`/`3` | switch tab                 |
+| `Tab` / `⇧Tab`, `1`/`2` | switch tab                 |
 | `Esc` / `q`      | volumes tab (a dirty editor asks first) |
 | `M` / `m`        | last result details                     |
 | `h` / `F1` / `?` | help for this screen                    |
 
 ## Format wizard
 
+Opened with `f` from Volumes. Format is a modal flow (not a tab).
+
 | Key              | Action                          |
 | ---------------- | ------------------------------- |
-| `↑`/`↓`, `j`/`k` | select partition                |
-| `v`              | toggle LUKS1 / LUKS2            |
-| `K`              | create keyfile                  |
-| `L`              | label (LUKS2 only)              |
-| `m` / `t` / `i`  | cycle memory / time cost (argon2id) / iterations (PBKDF2) |
-| `b`              | benchmark                       |
-| `Enter`          | confirm format (destructive)    |
-| `Tab` / `⇧Tab`, `1`/`2`/`3` | switch tab         |
-| `Esc` / `q`      | volumes tab                     |
+| `↑`/`↓`, `j`/`k` | select target                   |
+| `Enter`          | choose target / open options    |
+| `f`              | pick a file container           |
+| `r`              | rescan targets                  |
+| `Esc` / `q`      | back to Volumes                 |
 | `h` / `F1` / `?` | help for this screen            |
+
+The options step is a normal form (Tab/Shift-Tab moves between fields).
+Choose a key source (key file, create key file, or passphrase), then
+confirm with the typed `FORMAT` token.
 
 ## Inspect (`i`)
 
