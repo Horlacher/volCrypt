@@ -378,66 +378,6 @@ pub fn related_fstab<'a>(
         .collect()
 }
 
-/// Legacy per-source mount-target lookup (kept temporarily for migration).
-pub fn mount_targets(runner: &dyn CommandRunner, source: &str) -> Vec<String> {
-    let out = runner.run("findmnt", &["-rn", "-o", "TARGET", "--", source]);
-    if !out.success {
-        return Vec::new();
-    }
-    out.stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-fn findmnt_field_compat(runner: &dyn CommandRunner, target: &str, field: &str) -> Option<String> {
-    let out = runner.run("findmnt", &["-rn", "-o", field, "--", target]);
-    if !out.success { return None; }
-    let value = out.stdout.trim();
-    if value.is_empty() { None } else { Some(value.to_string()) }
-}
-
-fn blkid_label_compat(runner: &dyn CommandRunner, source: &str) -> Option<String> {
-    let out = runner.run("blkid", &["-o", "value", "-s", "LABEL", "--", source]);
-    if !out.success { return None; }
-    let value = out.stdout.trim();
-    if value.is_empty() { None } else { Some(value.to_string()) }
-}
-
-/// Legacy per-source mount listing (kept temporarily for migration).
-pub fn mounts_for(runner: &dyn CommandRunner, source: &str, human: bool) -> Vec<MountPoint> {
-    let targets = mount_targets(runner, source);
-    let btrfs = targets
-        .first()
-        .and_then(|target| findmnt_field_compat(runner, target, "FSTYPE"))
-        .as_deref()
-        == Some("btrfs");
-    let shared_df = if btrfs {
-        targets.first().and_then(|target| df_usage(runner, target, human))
-    } else {
-        None
-    };
-    let mut mounts = Vec::new();
-    for target in targets {
-        let src = findmnt_field_compat(runner, &target, "SOURCE").unwrap_or_default();
-        let df = if btrfs { shared_df.clone() } else { df_usage(runner, &target, human) };
-        mounts.push(MountPoint {
-            target: target.clone(),
-            source: src.clone(),
-            fstype: findmnt_field_compat(runner, &target, "FSTYPE"),
-            options: findmnt_field_compat(runner, &target, "OPTIONS"),
-            label: blkid_label_compat(runner, &src),
-            df,
-            capacity_key: None,
-            fsroot: None,
-            stack: Vec::new(),
-        });
-    }
-    mounts
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

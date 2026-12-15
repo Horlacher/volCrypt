@@ -783,8 +783,20 @@ pub fn format_targets(
 }
 
 /// Open mounts for a mapping (exposed for the TUI lock dialog).
-pub fn mapping_mounts(runner: &dyn CommandRunner, mapping: &str) -> Vec<String> {
-    findmnt_df::mount_targets(runner, &format!("/dev/mapper/{mapping}"))
+pub fn mapping_mounts(
+    runner: &dyn CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    mapping: &str,
+) -> Vec<String> {
+    let inv = findmnt_df::MountInventory::scan(runner, fs);
+    if let Some(devno) = findmnt_df::mapper_devno(&inv.graph, fs, mapping) {
+        inv.under(runner, &[devno], findmnt_df::DfRequest::None)
+            .into_iter()
+            .map(|m| m.target)
+            .collect()
+    } else {
+        Vec::new()
+    }
 }
 
 /// Read the LUKS UUID of a device (exposed for the TUI).

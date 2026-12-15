@@ -1011,7 +1011,7 @@ impl<'a> App<'a> {
         path: &std::path::Path,
         header: crate::model::HeaderProbe,
     ) -> crate::model::Device {
-        use crate::model::{DeviceSource, LsblkInfo, LvmInfo, MountPoint, OpenState};
+        use crate::model::{DeviceSource, LsblkInfo, LvmInfo, OpenState};
         let path_str = path.display().to_string();
         let runner = self.ctx.runner;
         let fs = self.ctx.fs;
@@ -1055,20 +1055,19 @@ impl<'a> App<'a> {
         let (mounts, fs_info) = match &mapper {
             Some(mapper) if fs.is_mapper_present(mapper) => {
                 let source = format!("/dev/mapper/{mapper}");
-                (
-                    crate::backend::findmnt_df::mount_targets(runner, &source)
-                        .into_iter()
-                        .map(|target| MountPoint {
-                            target,
-                            source: source.clone(),
-                            fstype: None,
-                            options: None,
-                            label: None,
-                            df: None,
-                        })
-                        .collect(),
-                    crate::backend::lsblk::fs_identity(runner, &source),
-                )
+                let inv = crate::backend::findmnt_df::MountInventory::scan(runner, fs);
+                let mounts = if let Some(devno) =
+                    crate::backend::findmnt_df::mapper_devno(&inv.graph, fs, mapper)
+                {
+                    inv.under(
+                        runner,
+                        &[devno],
+                        crate::backend::findmnt_df::DfRequest::None,
+                    )
+                } else {
+                    Vec::new()
+                };
+                (mounts, crate::backend::lsblk::fs_identity(runner, &source))
             }
             _ => (Vec::new(), None),
         };

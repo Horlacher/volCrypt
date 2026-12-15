@@ -71,7 +71,17 @@ pub fn plan_close(
 ) -> Result<(Vec<PlanStep>, Vec<String>)> {
     let open = crate::backend::dmsetup::open_mappings(ctx.runner);
     let mapping = resolve_open_mapping(ctx, target, &open)?;
-    let mounts = findmnt_df::mount_targets(ctx.runner, &format!("/dev/mapper/{mapping}"));
+    let mounts = {
+        let inv = findmnt_df::MountInventory::scan(ctx.runner, ctx.fs);
+        if let Some(devno) = findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping) {
+            inv.under(ctx.runner, &[devno], findmnt_df::DfRequest::None)
+                .into_iter()
+                .map(|m| m.target)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        }
+    };
     if !mounts.is_empty() && !force && !lazy_unmount {
         bail!(
             "'{mapping}' still has active mounts: {}\nUse --lazy-unmount or --force.",
