@@ -129,7 +129,9 @@ impl World {
                 let mut out = String::new();
                 let mut names: Vec<String> = open_for_lsblk.clone();
                 for m in &mappers_for_lsblk {
-                    if !names.iter().any(|n| n == m) { names.push(m.clone()); }
+                    if !names.iter().any(|n| n == m) {
+                        names.push(m.clone());
+                    }
                 }
                 for (i, _name) in names.iter().enumerate() {
                     let dm = format!("dm-{i}");
@@ -175,7 +177,9 @@ impl World {
             if is_global {
                 let mut names: Vec<String> = open_for_findmnt.clone();
                 for m in &mappers_for_findmnt {
-                    if !names.iter().any(|n| n == m) { names.push(m.clone()); }
+                    if !names.iter().any(|n| n == m) {
+                        names.push(m.clone());
+                    }
                 }
                 let mut out = String::new();
                 for (i, name) in names.iter().enumerate() {
@@ -183,13 +187,33 @@ impl World {
                     let source = format!("/dev/mapper/{name}");
                     if let Some(targets) = mounts.get(&source) {
                         for t in targets {
-                            let fstype = mount_fields.get(&(t.clone(), "FSTYPE".to_string())).cloned().unwrap_or_default();
-                            let options = mount_fields.get(&(t.clone(), "OPTIONS".to_string())).cloned().unwrap_or_default();
-                            let fsroot = mount_fields.get(&(t.clone(), "FSROOT".to_string())).cloned().unwrap_or_else(|| "/".into());
-                            let uuid = mount_fields.get(&(t.clone(), "UUID".to_string())).cloned().unwrap_or_default();
-                            let label = mount_fields.get(&(t.clone(), "LABEL".to_string())).cloned().unwrap_or_default();
-                            let src = mount_fields.get(&(t.clone(), "SOURCE".to_string())).cloned().unwrap_or_else(|| source.clone());
-                            out.push_str(&format!("{t} {src} {fstype} {options} {fsroot} {uuid} {label} {devno}\n"));
+                            let fstype = mount_fields
+                                .get(&(t.clone(), "FSTYPE".to_string()))
+                                .cloned()
+                                .unwrap_or_default();
+                            let options = mount_fields
+                                .get(&(t.clone(), "OPTIONS".to_string()))
+                                .cloned()
+                                .unwrap_or_default();
+                            let fsroot = mount_fields
+                                .get(&(t.clone(), "FSROOT".to_string()))
+                                .cloned()
+                                .unwrap_or_else(|| "/".into());
+                            let uuid = mount_fields
+                                .get(&(t.clone(), "UUID".to_string()))
+                                .cloned()
+                                .unwrap_or_default();
+                            let label = mount_fields
+                                .get(&(t.clone(), "LABEL".to_string()))
+                                .cloned()
+                                .unwrap_or_default();
+                            let src = mount_fields
+                                .get(&(t.clone(), "SOURCE".to_string()))
+                                .cloned()
+                                .unwrap_or_else(|| source.clone());
+                            out.push_str(&format!(
+                                "{t} {src} {fstype} {options} {fsroot} {uuid} {label} {devno}\n"
+                            ));
                         }
                     }
                 }
@@ -244,12 +268,16 @@ impl World {
         // Synthesize /dev/mapper symlinks for mount discovery.
         let mut mapper_names: Vec<String> = self.open.clone();
         for m in &self.mappers {
-            if !mapper_names.iter().any(|n| n == m) { mapper_names.push(m.clone()); }
+            if !mapper_names.iter().any(|n| n == m) {
+                mapper_names.push(m.clone());
+            }
         }
         if !mapper_names.is_empty() {
             let mut existing = fs.dirs.get("/dev/mapper").cloned().unwrap_or_default();
             for n in &mapper_names {
-                if !existing.iter().any(|e| e == n) { existing.push(n.clone()); }
+                if !existing.iter().any(|e| e == n) {
+                    existing.push(n.clone());
+                }
             }
             fs.dirs.insert("/dev/mapper".into(), existing);
             for (i, name) in mapper_names.iter().enumerate() {
@@ -875,4 +903,70 @@ fn open_file_container_reports_mapper_size_when_file_size_unavailable() {
     let report = inspect_target(&ctx, "vault").unwrap();
     let backing = report.device.backing.expect("backing info");
     assert_eq!(backing.size.as_deref(), Some("1G"));
+}
+
+#[test]
+fn btrfs_subvolumes_on_luks_lvm_discovered_with_real_findmnt_fields() {
+    // LUKS -> LVM -> btrfs, with real-world findmnt fields: anonymous fs devno
+    // (0:33) and a btrfs subvolume suffix in SOURCE.
+    let world = World {
+        crypttab: "cryptroot\t/dev/sda2\t-\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda2".into(), "ROOT-UUID".into())]),
+        dump: Some(LUKS2.into()),
+        open: vec!["cryptroot".into()],
+        block: vec!["/dev/sda2".into()],
+        mappers: vec!["cryptroot".into(), "vg0-data".into()],
+        ..World::default()
+    };
+    let built = world.build();
+
+    // Override lsblk to describe the LUKS -> LVM chain.
+    built.runner.on("lsblk", |args, _| {
+        if args.iter().any(|a| a.contains("MAJ:MIN")) {
+            return CommandOutput::ok(
+                "NAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"100G\" MAJ:MIN=\"8:2\"\n\
+NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
+NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"100G\" MAJ:MIN=\"253:1\"\n",
+            );
+        }
+        if args.iter().any(|a| a == "NAME,TYPE") {
+            return CommandOutput::ok("");
+        }
+        CommandOutput::ok("")
+    });
+    // Override findmnt global scan with real-world btrfs fields.
+    built.runner.on("findmnt", |args, _| {
+        let is_global = args.iter().any(|a| a.contains("MAJ:MIN"));
+        if is_global {
+            return CommandOutput::ok(
+                "/data /dev/mapper/vg0-data[/@data] btrfs rw,subvol=/@data /@data u-btrfs l-btrfs 0:33\n\
+/data/logs /dev/mapper/vg0-data[/@logs] btrfs rw,subvol=/@logs /@logs u-btrfs l-btrfs 0:33\n",
+            );
+        }
+        CommandOutput::ok("")
+    });
+
+    let mut fs = built.fs;
+    fs = fs
+        .with_link("/dev/mapper/cryptroot", "/dev/dm-0")
+        .with_link("/dev/mapper/vg0-data", "/dev/dm-1");
+    fs.dirs.insert(
+        "/dev/mapper".into(),
+        vec!["cryptroot".into(), "vg0-data".into()],
+    );
+
+    let ctx = Context::new(&built.runner, &fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "cryptroot").unwrap();
+    assert_eq!(report.device.mounts.len(), 2, "{:#?}", report.device.mounts);
+    assert!(report.device.mounts.iter().any(|m| m.target == "/data"));
+    assert!(report
+        .device
+        .mounts
+        .iter()
+        .any(|m| m.target == "/data/logs"));
+    // Same btrfs filesystem => shared capacity key.
+    assert_eq!(
+        report.device.mounts[0].capacity_key,
+        report.device.mounts[1].capacity_key
+    );
 }

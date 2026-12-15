@@ -24,7 +24,11 @@ pub struct RawMount {
     pub fsroot: Option<String>,
     pub uuid: Option<String>,
     pub label: Option<String>,
-    pub devno: String,
+    /// Filesystem devno reported by findmnt (MAJ:MIN of `st_dev`); may be an
+    /// anonymous btrfs devno (e.g. `0:33`) that is not a block-graph node.
+    pub fs_devno: String,
+    /// Block-graph devno of the mount source device; used for ancestry/stack.
+    pub block_devno: String,
 }
 
 /// Block graph + all block-backed mounts, built once per gather pass.
@@ -42,7 +46,7 @@ impl MountInventory {
         // Connect multi-parent devices (md/multipath/thin-pool) whose PKNAME was
         // empty: for mount sources that are not connected to any known parent,
         // resolve parents via `lsblk -s`.
-        let mut to_connect: Vec<String> = mounts.iter().map(|m| m.devno.clone()).collect();
+        let mut to_connect: Vec<String> = mounts.iter().map(|m| m.block_devno.clone()).collect();
         to_connect.sort();
         to_connect.dedup();
         for devno in to_connect {
@@ -70,13 +74,17 @@ impl MountInventory {
         }
         let mut selected: Vec<(RawMount, String)> = Vec::new(); // (mount, root_devno)
         for mount in &self.mounts {
-            if !root_set.contains(&mount.devno) {
+            if !root_set.contains(&mount.block_devno) {
                 continue;
             }
             // Pick the root that actually contains this mount.
             let root = roots
                 .iter()
-                .find(|r| self.graph.descendants_inclusive(r).contains(&mount.devno))
+                .find(|r| {
+                    self.graph
+                        .descendants_inclusive(r)
+                        .contains(&mount.block_devno)
+                })
                 .cloned()
                 .unwrap_or_else(|| roots[0].clone());
             selected.push((mount.clone(), root));
@@ -86,7 +94,7 @@ impl MountInventory {
         if df != DfRequest::None {
             let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (mount, _) in &selected {
-                let key = capacity_key(&mount.devno);
+                let key = capacity_key(&mount.block_devno);
                 groups.entry(key).or_default().push(mount.target.clone());
             }
             for (key, targets) in groups {
@@ -103,13 +111,13 @@ impl MountInventory {
 
         let mut out = Vec::new();
         for (mount, root) in selected {
-            let key = capacity_key(&mount.devno);
+            let key = capacity_key(&mount.block_devno);
             let df_value = if df == DfRequest::None {
                 None
             } else {
                 df_by_key.get(&key).cloned().unwrap_or(None)
             };
-            let stack = self.graph.stack_display_names(&root, &mount.devno);
+            let stack = self.graph.stack_display_names(&root, &mount.block_devno);
             out.push(MountPoint {
                 target: mount.target,
                 source: mount.source,
@@ -172,8 +180,8 @@ fn scan_mounts(runner: &dyn CommandRunner, graph: &BlockGraph, fs: &dyn FsProbe)
     let mut mounts = Vec::new();
     for line in out.stdout.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        // With -r (raw) and fixed columns, split_whitespace is safe because
-        // spaces are escaped as \x20.
+        // With -r (raw), spaces are escaped as \x20. Take MAJ:MIN from the last
+        // field so empty/missing middle columns do not shift it.
         let get = |i: usize| -> String {
             fields
                 .get(i)
@@ -181,39 +189,40 @@ fn scan_mounts(runner: &dyn CommandRunner, graph: &BlockGraph, fs: &dyn FsProbe)
                 .unwrap_or_default()
         };
         let target = get(0);
-        let source = get(1);
-        if target.is_empty() || source.is_empty() {
+        let source_raw = get(1);
+        if target.is_empty() || source_raw.is_empty() {
             continue;
         }
+        let source = source_raw.clone();
+        let source_for_resolve = strip_btrfs_subvol_suffix(&source_raw);
         let fstype = opt(get(2));
         let options = opt(get(3));
         let fsroot = opt(get(4));
         let uuid = opt(get(5));
         let label = opt(get(6));
-        let devno_raw = get(7);
-
-        // Match mounts to graph nodes by findmnt MAJ:MIN devno. Only when a
-        // devno is missing, fall back to resolving the source symlink and then
-        // looking it up by name.
-        let devno_missing = devno_raw.is_empty() || devno_raw == "-" || !devno_raw.contains(':');
-        let devno = if !devno_missing {
-            Some(devno_raw)
+        let devno_raw = fields
+            .last()
+            .map(|v| unescape_findmnt(v))
+            .unwrap_or_default();
+        let fs_devno = if devno_raw.is_empty() || devno_raw == "-" || !devno_raw.contains(':') {
+            String::new()
         } else {
-            graph.devno_by_name(&source).or_else(|| {
-                let resolved = fs.resolve_link(&source)?;
-                graph.devno_by_name(&resolved).or_else(|| {
-                    let name = resolved.rsplit('/').next().unwrap_or(&resolved);
-                    graph.devno_by_name(name)
-                })
-            })
+            devno_raw
         };
-        let Some(devno) = devno else {
+
+        // Resolve the block-graph node. Prefer a findmnt devno that names a real
+        // graph node; otherwise (anonymous btrfs devno, missing, or not a block
+        // node) resolve the source device (with any btrfs [subvol] suffix stripped).
+        let block_devno = if !fs_devno.is_empty() && graph.node_by_devno(&fs_devno).is_some() {
+            Some(fs_devno.clone())
+        } else {
+            resolve_source_block_devno(graph, fs, &source_for_resolve)
+        };
+        let Some(block_devno) = block_devno else {
+            // Keep only mounts attributable to a known block node; this filters
+            // pseudo filesystems and unrelated sources.
             continue;
         };
-        // Keep only mounts whose devno exists in the graph (filters pseudo fs).
-        if graph.node_by_devno(&devno).is_none() {
-            continue;
-        }
 
         mounts.push(RawMount {
             target,
@@ -223,10 +232,42 @@ fn scan_mounts(runner: &dyn CommandRunner, graph: &BlockGraph, fs: &dyn FsProbe)
             fsroot,
             uuid,
             label,
-            devno,
+            fs_devno: if fs_devno.is_empty() {
+                block_devno.clone()
+            } else {
+                fs_devno
+            },
+            block_devno,
         });
     }
     mounts
+}
+
+fn strip_btrfs_subvol_suffix(source: &str) -> String {
+    // btrfs reports SOURCE as `/dev/mapper/name[/@subvol]`; strip the suffix so
+    // the device path can be resolved. Only strip a final `[...]` group.
+    if source.ends_with(']') {
+        if let Some(bracket) = source.rfind('[') {
+            if bracket > 0 {
+                return source[..bracket].to_string();
+            }
+        }
+    }
+    source.to_string()
+}
+
+fn resolve_source_block_devno(
+    graph: &BlockGraph,
+    fs: &dyn FsProbe,
+    source: &str,
+) -> Option<String> {
+    graph.devno_by_name(source).or_else(|| {
+        let resolved = fs.resolve_link(source)?;
+        graph.devno_by_name(&resolved).or_else(|| {
+            let name = resolved.rsplit('/').next().unwrap_or(&resolved);
+            graph.devno_by_name(name)
+        })
+    })
 }
 
 fn opt(value: String) -> Option<String> {
@@ -504,6 +545,53 @@ NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
         assert_eq!(mounts[0].capacity_key, mounts[1].capacity_key);
         assert_eq!(mounts[0].df.as_ref().unwrap().used, "40G");
         assert_eq!(mounts[0].fsroot.as_deref(), Some("/@root"));
+    }
+
+    #[test]
+    fn btrfs_subvol_anon_devno_is_discovered_via_source() {
+        let runner = graph_runner(
+            "NAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"100G\" MAJ:MIN=\"8:2\"\n\
+NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
+            // Real-world btrfs: anon MAJ:MIN 0:xx and source has [subvol] suffix.
+            "/ /dev/mapper/cryptroot[/@root] btrfs rw,subvol=/@root /@root u1 l1 0:33\n\
+/home /dev/mapper/cryptroot[/@home] btrfs rw,subvol=/@home /@home u1 l1 0:33\n",
+        );
+        let mut fs = FakeFs::new();
+        fs.dirs
+            .insert("/dev/mapper".into(), vec!["cryptroot".into()]);
+        fs.links
+            .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("cryptroot").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::None);
+        assert_eq!(mounts.len(), 2);
+        assert!(mounts
+            .iter()
+            .any(|m| m.target == "/" && m.fsroot.as_deref() == Some("/@root")));
+        assert!(mounts
+            .iter()
+            .any(|m| m.target == "/home" && m.fsroot.as_deref() == Some("/@home")));
+        assert_eq!(mounts[0].capacity_key, mounts[1].capacity_key);
+    }
+
+    #[test]
+    fn btrfs_subvol_anon_devno_with_empty_uuid_label_uses_last_field() {
+        let runner = graph_runner(
+            "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
+            // UUID and LABEL are empty; the devno must still be read from the last field.
+            "/ /dev/mapper/cryptroot[/@root] btrfs rw /@root - - 0:44\n\
+/home /dev/mapper/cryptroot[/@home] btrfs rw /@home - - 0:44\n",
+        );
+        let mut fs = FakeFs::new();
+        fs.dirs
+            .insert("/dev/mapper".into(), vec!["cryptroot".into()]);
+        fs.links
+            .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("cryptroot").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::None);
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[0].capacity_key, mounts[1].capacity_key);
     }
 
     #[test]
