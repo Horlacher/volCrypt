@@ -475,7 +475,6 @@ pub enum Screen {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionItem {
-    Inspect,
     Unlock,
     UnlockDialog,
     Lock,
@@ -491,7 +490,6 @@ pub enum ActionItem {
 impl ActionItem {
     pub fn label(self) -> &'static str {
         match self {
-            ActionItem::Inspect => "Inspect",
             ActionItem::Unlock => "Unlock",
             ActionItem::UnlockDialog => "Unlock with options",
             ActionItem::Lock => "Lock",
@@ -906,17 +904,11 @@ impl<'a> App<'a> {
             .map(|index| &self.devices[*index])
     }
 
-    fn selected_key(&self) -> Option<String> {
-        self.selected_device().map(|device| device.key.clone())
-    }
-
     pub fn action_items(&self) -> Vec<ActionItem> {
         let Some(device) = self.selected_device() else {
             return vec![ActionItem::EditCrypttab];
         };
-        let mut items = vec![ActionItem::Inspect];
-        items.extend(action_items_for(device));
-        items
+        action_items_for(device)
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Result<Flow> {

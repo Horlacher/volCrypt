@@ -162,11 +162,9 @@ fn destructive_classification_covers_data_loss_actions_only() {
         "Restore header (destructive)"
     );
     assert_eq!(ActionItem::Wipe.label(), "Wipe keys (destructive)");
-    assert_eq!(ActionItem::Inspect.label(), "Inspect");
     assert!(ActionItem::Wipe.is_destructive());
     assert!(ActionItem::RestoreHeader.is_destructive());
     for item in [
-        ActionItem::Inspect,
         ActionItem::Unlock,
         ActionItem::UnlockDialog,
         ActionItem::Lock,
@@ -1389,7 +1387,6 @@ fn quick_unlock_then_upper_u_opens_the_dialog() {
     assert_eq!(
         app.action_items(),
         vec![
-            ActionItem::Inspect,
             ActionItem::Unlock,
             ActionItem::UnlockDialog,
             ActionItem::EditCrypttab,
@@ -1480,7 +1477,7 @@ fn luks_only_actions_are_gated_by_volume_format() {
         );
     }
     assert!(items.contains(&ActionItem::UnlockDialog));
-    assert!(items.contains(&ActionItem::Inspect));
+    assert!(items.contains(&ActionItem::EditCrypttab));
 
     // A damaged LUKS header keeps the recovery actions reachable.
     let entry = CrypttabEntry {
