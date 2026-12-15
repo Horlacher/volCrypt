@@ -152,6 +152,14 @@ Inspect is an accordion under a fixed summary strip (format, filesystem,
 mount state and the worst finding). Overview, Capacity and Findings start
 expanded; the other sections start collapsed with a one-line summary.
 
+Capacity groups mounts by filesystem instance: btrfs subvolumes and bind
+mounts share one bar (with the storage stack above it), separate partitions
+each get their own aligned bar, and a missing `df` result shows a placeholder
+bar without shifting the other rows. When a mounted LV is thin-provisioned,
+the pool's data/metadata usage is shown once per pool. The LVM section lists
+the volume groups, logical volumes and thin pools that intersect the
+inspected volume's stack; a thin pool at 90% or more also appears in Findings.
+
 | Key              | Action                          |
 | ---------------- | ------------------------------- |
 | `Esc` / `q` / `⌫` | back                           |

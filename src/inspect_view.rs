@@ -490,7 +490,7 @@ fn mount_actions(target: &str) -> Vec<RowAction> {
     )]
 }
 
-fn subvol_detail(mount: &MountPoint) -> Option<String> {
+pub(crate) fn subvol_detail(mount: &MountPoint) -> Option<String> {
     if let Some(fsroot) = &mount.fsroot {
         if fsroot != "/" && !fsroot.is_empty() {
             return Some(format!("subvol={fsroot}"));
@@ -968,7 +968,7 @@ fn strip_subvol_suffix(source: &str) -> &str {
     source
 }
 
-fn lv_matches_source(lv: &crate::model::LvInfo, source: &str) -> bool {
+pub(crate) fn lv_matches_source(lv: &crate::model::LvInfo, source: &str) -> bool {
     let source = strip_subvol_suffix(source);
     lv.path == source
         || source == format!("/dev/mapper/{}-{}", lv.vg, lv.name)

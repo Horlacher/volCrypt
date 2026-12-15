@@ -250,6 +250,93 @@ fn cli_inspect_prints_sections_in_model_order() {
 }
 
 #[test]
+fn cli_inspect_groups_btrfs_mounts_under_one_bar() {
+    if std::env::var_os("VOLCRYPT_CLI_BTRFS_CHILD").is_some() {
+        let mount = |target: &str, fsroot: &str| volcrypt::model::MountPoint {
+            target: target.into(),
+            source: "/dev/mapper/vg0-home".into(),
+            fstype: Some("btrfs".into()),
+            options: None,
+            label: None,
+            df: Some(volcrypt::model::DfUsage {
+                size: "100G".into(),
+                used: "42G".into(),
+                avail: "58G".into(),
+                percent: "42%".into(),
+            }),
+            capacity_key: Some("fs:0:33".into()),
+            fsroot: Some(fsroot.into()),
+            stack: vec!["sda2".into(), "cryptroot".into(), "vg0-home".into()],
+        };
+        let report = volcrypt::model::InspectReport {
+            device: volcrypt::model::Device {
+                key: "data".into(),
+                name: "data".into(),
+                source: volcrypt::model::DeviceSource::Crypttab("data".into()),
+                container: Some("/dev/sda2".into()),
+                device_path: Some("/dev/sda2".into()),
+                crypttab: None,
+                mapper: Some("data".into()),
+                open: volcrypt::model::OpenState::Opened,
+                header: volcrypt::model::HeaderProbe::Valid(volcrypt::model::LuksHeader {
+                    version: 2,
+                    uuid: "uuid-1".into(),
+                    label: None,
+                    subsystem: None,
+                    cipher: None,
+                    key_size: None,
+                    pbkdf: None,
+                    keyslots: Vec::new(),
+                    tokens: Vec::new(),
+                }),
+                format: volcrypt::model::VolumeFormat::Luks2,
+                uid: None,
+                backing: None,
+                fs: None,
+                mounts: vec![mount("/home", "/@home"), mount("/var/log", "/@log")],
+                lvm: volcrypt::model::LvmInfo::None,
+                warnings: Vec::new(),
+            },
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: Some(volcrypt::model::LvmReport {
+                vgs: vec![volcrypt::model::VgInfo {
+                    name: "vg0".into(),
+                    size: "100g".into(),
+                    free: "20g".into(),
+                    lv_count: 1,
+                }],
+                lvs: Vec::new(),
+                pools: Vec::new(),
+            }),
+        };
+        volcrypt::cli::print_inspect(&report, false);
+        return;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "cli_inspect_groups_btrfs_mounts_under_one_bar",
+            "--exact",
+            "--nocapture",
+        ])
+        .env("VOLCRYPT_CLI_BTRFS_CHILD", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("shared by 2 mounts"), "{stdout}");
+    assert!(stdout.contains("/home"), "{stdout}");
+    assert!(stdout.contains("/var/log"), "{stdout}");
+    assert_eq!(stdout.matches("42%").count(), 1, "{stdout}");
+    assert!(stdout.contains("VG vg0"), "{stdout}");
+}
+
+#[test]
 fn bug16_wipe_form_points_to_real_backup_key_and_confirmation() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();

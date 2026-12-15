@@ -241,6 +241,10 @@ pub fn print_inspect(report: &InspectReport, color: bool) {
             print_capacity(color, report);
             continue;
         }
+        if sec.id == SectionId::Lvm {
+            print_lvm(report);
+            continue;
+        }
         for row in &sec.rows {
             match row {
                 InspectRow::Field { label, value, .. } => {
@@ -274,12 +278,65 @@ pub fn print_inspect(report: &InspectReport, color: bool) {
     }
 }
 
+fn print_pool_lines(
+    indent: &str,
+    header: &str,
+    data: Option<u8>,
+    metadata: Option<u8>,
+    bar_width: usize,
+) {
+    use crate::inspect_view::{bar_string, percent_cell};
+    println!("{}{}", indent, sanitize_controls(header));
+    for (label, percent) in [("data", data), ("metadata", metadata)] {
+        let bar = bar_string(percent, bar_width);
+        let pct = percent_cell(percent.map(|p| format!("{p}%")).as_deref());
+        let warn = if percent.is_some_and(|p| p >= 90) {
+            " ⚠"
+        } else {
+            ""
+        };
+        println!(
+            "{indent}  {:<8} {} {}{}",
+            label,
+            sanitize_controls(&bar),
+            pct,
+            warn
+        );
+    }
+}
+
 fn print_capacity(color: bool, report: &InspectReport) {
-    let groups = crate::inspect_view::capacity_groups(&report.device.mounts);
+    use crate::inspect_view::{
+        bar_string, capacity_groups, fill_capacity_pools, parse_df_percent, percent_cell,
+        CapacityColumns,
+    };
+    let cols = CapacityColumns::for_width(100);
+    let mut groups = capacity_groups(&report.device.mounts);
+    fill_capacity_pools(&mut groups, report);
+    let detail = |group: &crate::inspect_view::CapacityGroup| match &group.df {
+        Some(df) => format!("{} used · {} free · {}", df.used, df.avail, df.size),
+        None => "usage unavailable".to_string(),
+    };
     for group in &groups {
+        let percent = group
+            .df
+            .as_ref()
+            .and_then(|df| parse_df_percent(&df.percent));
+        let bar = bar_string(percent, cols.bar as usize);
+        let pct = percent_cell(group.df.as_ref().map(|df| df.percent.as_str()));
+        let usage = format!("{bar} {pct}  {}", detail(group));
         if group.mounts.len() == 1 {
             let mount = &group.mounts[0];
-            println!("{}", field(color, &mount.target, &mount_usage_text(mount)));
+            let fstype = mount.fstype.as_deref().unwrap_or("?");
+            let label = mount
+                .label
+                .as_deref()
+                .map(|label| format!("[{label}] "))
+                .unwrap_or_default();
+            println!(
+                "{}",
+                field(color, &mount.target, &format!("({fstype}) {label}{usage}"))
+            );
         } else {
             let fstype = group.fstype.as_deref().unwrap_or("?");
             println!(
@@ -295,35 +352,79 @@ fn print_capacity(color: bool, report: &InspectReport) {
                     println!("    {}", sanitize_controls(&first.stack.join(" → ")));
                 }
             }
+            println!("    {}", sanitize_controls(&usage));
             for mount in &group.mounts {
-                println!("{}", field(color, &mount.target, &mount_usage_text(mount)));
+                let fstype = mount.fstype.as_deref().unwrap_or("?");
+                let label = mount
+                    .label
+                    .as_deref()
+                    .map(|label| format!("[{label}]"))
+                    .unwrap_or_default();
+                let subvol = crate::inspect_view::subvol_detail(mount).unwrap_or_default();
+                let text = format!("({fstype}) {label} {subvol}");
+                println!("{}", field(color, &mount.target, text.trim_end()));
             }
         }
     }
     if groups.is_empty() {
         println!("    not mounted");
     }
+    let mut seen = std::collections::BTreeSet::new();
+    for group in &groups {
+        let Some(pool) = &group.pool else { continue };
+        if seen.insert((pool.vg.clone(), pool.name.clone())) {
+            print_pool_lines(
+                "    ",
+                &format!("thin pool {}/{}", pool.vg, pool.name),
+                pool.data_percent,
+                pool.metadata_percent,
+                cols.bar as usize,
+            );
+        }
+    }
 }
 
-fn mount_usage_text(mount: &crate::model::MountPoint) -> String {
-    let usage = mount
-        .df
-        .as_ref()
-        .map(|df| {
-            format!(
-                " - {} used ({}) of {}, {} free",
-                df.used, df.percent, df.size, df.avail
-            )
-        })
-        .unwrap_or_default();
-    format!(
-        "({}) {}{}",
-        mount.fstype.as_deref().unwrap_or("?"),
-        mount
-            .label
-            .as_deref()
-            .map(|label| format!("[{label}]"))
-            .unwrap_or_default(),
-        usage
-    )
+fn print_lvm(report: &InspectReport) {
+    let Some(lvm) = &report.lvm else { return };
+    for vg in &lvm.vgs {
+        let mut parts: Vec<String> = Vec::new();
+        if !vg.size.is_empty() {
+            parts.push(vg.size.clone());
+        }
+        if !vg.free.is_empty() {
+            parts.push(format!("{} free", vg.free));
+        }
+        parts.push(format!("{} LVs", vg.lv_count));
+        println!(
+            "    VG {}  {}",
+            sanitize_controls(&vg.name),
+            sanitize_controls(&parts.join(" · "))
+        );
+        for lv in lvm.lvs.iter().filter(|lv| lv.vg == vg.name) {
+            let mut text = format!("{}  {}", lv.name, lv.size);
+            let mounts: Vec<&crate::model::MountPoint> = report
+                .device
+                .mounts
+                .iter()
+                .filter(|mount| crate::inspect_view::lv_matches_source(lv, &mount.source))
+                .collect();
+            if let Some(first) = mounts.first() {
+                if let Some(fstype) = &first.fstype {
+                    text.push_str(&format!("  {fstype}"));
+                }
+                let targets: Vec<&str> = mounts.iter().map(|m| m.target.as_str()).collect();
+                text.push_str(&format!("  {}", targets.join(" ")));
+            }
+            println!("      {}", sanitize_controls(&text));
+        }
+        for pool in lvm.pools.iter().filter(|pool| pool.vg == vg.name) {
+            print_pool_lines(
+                "    ",
+                &format!("Thin pool {}/{}  {}", pool.vg, pool.name, pool.size),
+                pool.data_percent,
+                pool.metadata_percent,
+                18,
+            );
+        }
+    }
 }
