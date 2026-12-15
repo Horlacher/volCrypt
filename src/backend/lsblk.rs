@@ -46,7 +46,9 @@ pub fn list_partitions_with_sizes(runner: &dyn CommandRunner, fs: &dyn FsProbe) 
         let mut scan = PartitionScan::default();
         for line in out.stdout.lines() {
             let mut fields = line.split_whitespace();
-            let Some(name) = fields.next() else { continue };
+            let Some(name) = fields.next() else {
+                continue;
+            };
             let size = fields.next().unwrap_or("").to_string();
             let kind = fields.next().unwrap_or("");
             if kind != "part" {
@@ -68,6 +70,66 @@ pub fn list_partitions_with_sizes(runner: &dyn CommandRunner, fs: &dyn FsProbe) 
         }
     }
     scan
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockTargetKind {
+    Disk,
+    Partition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockTarget {
+    pub path: String,
+    pub kind: BlockTargetKind,
+    pub size: Option<String>,
+    pub pkname: Option<String>,
+}
+
+/// List disks and partitions suitable as format targets.
+///
+/// Excludes loop/crypt/rom and every other type: a file container is targeted
+/// by its file, never by its loop device or mapper.
+pub fn list_format_targets(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Vec<BlockTarget> {
+    let out = runner.run("lsblk", &["-rno", "NAME,SIZE,TYPE,PKNAME"]);
+    if out.available() && out.success {
+        let mut disks = Vec::new();
+        let mut parts = Vec::new();
+        for line in out.stdout.lines() {
+            let mut fields = line.split_whitespace();
+            let Some(name) = fields.next() else {
+                continue;
+            };
+            let size = fields.next().unwrap_or("").to_string();
+            let kind = fields.next().unwrap_or("");
+            let pkname = fields.next().unwrap_or("").to_string();
+            let (kind, bucket) = match kind {
+                "disk" => (BlockTargetKind::Disk, &mut disks),
+                "part" => (BlockTargetKind::Partition, &mut parts),
+                _ => continue,
+            };
+            bucket.push(BlockTarget {
+                path: format!("/dev/{name}"),
+                kind,
+                size: (!size.is_empty()).then_some(size),
+                pkname: (!pkname.is_empty()).then_some(pkname),
+            });
+        }
+        disks.extend(parts);
+        return disks;
+    }
+
+    // Best-effort fallback: only partitions, no reliable disk/parent metadata.
+    fs.read_dir("/dev")
+        .into_iter()
+        .filter(|name| is_partition_name(name) && fs.is_block_device(&format!("/dev/{name}")))
+        .map(|name| BlockTarget {
+            path: format!("/dev/{name}"),
+            kind: BlockTargetKind::Partition,
+            size: None,
+            pkname: None,
+        })
+        .collect()
 }
 
 /// Best-effort single-device `SIZE` lookup for blocks outside the partition scan.
