@@ -264,6 +264,58 @@ fn close_resolves_device_and_mapper_paths_to_mapping_name() {
 }
 
 #[test]
+fn close_resolves_file_container_path_and_crypttab_name_to_mapping_name() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    runner.on("dmsetup", |_, _| CommandOutput::ok("vaultmap\n"));
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("status") {
+            CommandOutput::ok(
+                "  type:    LUKS2\n  device:  /dev/loop0\n  loop:    /srv/vault.img\n",
+            )
+        } else {
+            CommandOutput::fail(1, "")
+        }
+    });
+    runner.on("losetup", |_, _| CommandOutput::ok(""));
+    runner.on("findmnt", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let ctx = context(
+        &runner,
+        &fs,
+        &dir,
+        "vault\t/srv/vault.img\t-\tluks\n",
+    );
+
+    // Close by backing file path (the real bug).
+    let (steps, _) = plan_close(&ctx, "/srv/vault.img", false, false).unwrap();
+    assert_eq!(steps[0].plan.args, ["luksClose", "vaultmap"]);
+
+    // Close by crypttab name when the mapper was opened under a different name.
+    let (steps, _) = plan_close(&ctx, "vault", false, false).unwrap();
+    assert_eq!(steps[0].plan.args, ["luksClose", "vaultmap"]);
+}
+
+#[test]
+fn resolve_target_device_returns_backing_file_for_loop_backed_mapper() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("status") {
+            CommandOutput::ok(
+                "  type:    LUKS2\n  device:  /dev/loop0\n  loop:    /srv/vault.img\n",
+            )
+        } else {
+            CommandOutput::fail(1, "")
+        }
+    });
+    let fs = FakeFs::new().with_mapper("vaultmap");
+    let ctx = context(&runner, &fs, &dir, "");
+    let device = resolve_target_device(&ctx, "vaultmap").unwrap();
+    assert_eq!(device, "/srv/vault.img");
+}
+
+#[test]
 fn close_rejects_unknown_mapping() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
