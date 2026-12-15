@@ -22,10 +22,10 @@ pub struct RawMount {
     pub fstype: Option<String>,
     pub options: Option<String>,
     pub fsroot: Option<String>,
-    pub uuid: Option<String>,
     pub label: Option<String>,
-    /// Filesystem devno reported by findmnt (MAJ:MIN of `st_dev`); may be an
-    /// anonymous btrfs devno (e.g. `0:33`) that is not a block-graph node.
+    /// Filesystem devno reported by findmnt (MAJ:MIN of `st_dev`); used as the
+    /// runtime filesystem identity for capacity/df grouping. May be an anonymous
+    /// btrfs devno (e.g. `0:33`) that is not a block-graph node.
     pub fs_devno: String,
     /// Block-graph devno of the mount source device; used for ancestry/stack.
     pub block_devno: String,
@@ -57,6 +57,9 @@ impl MountInventory {
 
     /// Mounts whose source is `roots` or a descendant of a root.
     /// `roots` are graph devnos. `df` is run once per capacity key.
+    ///
+    /// Note: takes `runner` for on-demand `df` calls (the spec's pinned
+    /// signature omits it; we keep it to avoid storing a runner in the inventory).
     pub fn under(
         &self,
         runner: &dyn CommandRunner,
@@ -89,7 +92,7 @@ impl MountInventory {
                 .unwrap_or_else(|| roots[0].clone());
             selected.push((mount.clone(), root));
         }
-        // Group by capacity key for df.
+        // Group by capacity key (filesystem identity) for df.
         let mut df_by_key: BTreeMap<String, Option<DfUsage>> = BTreeMap::new();
         if df != DfRequest::None {
             let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -198,7 +201,6 @@ fn scan_mounts(runner: &dyn CommandRunner, graph: &BlockGraph, fs: &dyn FsProbe)
         let fstype = opt(get(2));
         let options = opt(get(3));
         let fsroot = opt(get(4));
-        let uuid = opt(get(5));
         let label = opt(get(6));
         let devno_raw = fields
             .last()
@@ -230,7 +232,6 @@ fn scan_mounts(runner: &dyn CommandRunner, graph: &BlockGraph, fs: &dyn FsProbe)
             fstype,
             options,
             fsroot,
-            uuid,
             label,
             fs_devno: if fs_devno.is_empty() {
                 block_devno.clone()
@@ -336,7 +337,13 @@ fn parse_df_line(line: &str, columns: &[&str]) -> Option<DfUsage> {
 
 fn df_usage(runner: &dyn CommandRunner, target: &str, human: bool) -> Option<DfUsage> {
     let size_flag = if human { "-h" } else { "-B1" };
-    let args = vec![size_flag, "--output=size,used,avail,pcent", "--", target];
+    let args = vec![
+        "-P",
+        size_flag,
+        "--output=size,used,avail,pcent",
+        "--",
+        target,
+    ];
     let columns = vec!["size", "used", "avail", "pcent"];
     let out = runner.run("df", &args);
     if !out.success {
@@ -345,7 +352,7 @@ fn df_usage(runner: &dyn CommandRunner, target: &str, human: bool) -> Option<DfU
     out.stdout
         .lines()
         .skip(1)
-        .last()
+        .find(|line| !line.trim().is_empty())
         .and_then(|line| parse_df_line(line, &columns))
 }
 
@@ -659,6 +666,75 @@ NAME=\"dm-1\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:1\"\n",
         });
         let targets = mount_targets_for_source(&runner, "/dev/mapper/x");
         assert_eq!(targets, vec!["/mnt/my disk", "/mnt/other"]);
+    }
+
+    #[test]
+    fn three_btrfs_subvolumes_one_df_and_one_capacity_key() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok(
+                    "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
+                )
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |_, _| {
+            CommandOutput::ok(
+                "/ /dev/mapper/cryptroot[/@root] btrfs rw /@root u1 l1 0:33\n\
+/home /dev/mapper/cryptroot[/@home] btrfs rw /@home u1 l1 0:33\n\
+/var/log /dev/mapper/cryptroot[/@log] btrfs rw /@log u1 l1 0:33\n",
+            )
+        });
+        let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let df_calls2 = df_calls.clone();
+        runner.on("df", move |args, _| {
+            df_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(args.iter().any(|a| a == "-P"));
+            CommandOutput::ok("Size Used Avail Use%\n100 40 60 40%\n")
+        });
+        let mut fs = FakeFs::new();
+        fs.dirs
+            .insert("/dev/mapper".into(), vec!["cryptroot".into()]);
+        fs.links
+            .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("cryptroot").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::Bytes);
+        assert_eq!(mounts.len(), 3);
+        assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(mounts
+            .iter()
+            .all(|m| m.capacity_key == mounts[0].capacity_key));
+        assert!(mounts.iter().all(|m| m.df.as_ref().unwrap().used == "40"));
+    }
+
+    #[test]
+    fn two_partitions_different_capacity_keys() {
+        let runner = graph_runner(
+            "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
+NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n\
+NAME=\"dm-2\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:2\"\n",
+            "/a /dev/mapper/vg-a ext4 rw / u1 l1 253:1\n\
+/b /dev/mapper/vg-b ext4 rw / u2 l2 253:2\n",
+        );
+        let mut fs = FakeFs::new();
+        fs.dirs.insert(
+            "/dev/mapper".into(),
+            vec!["cryptroot".into(), "vg-a".into(), "vg-b".into()],
+        );
+        fs.links
+            .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
+        fs.links
+            .insert("/dev/mapper/vg-a".into(), "/dev/dm-1".into());
+        fs.links
+            .insert("/dev/mapper/vg-b".into(), "/dev/dm-2".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("cryptroot").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::None);
+        assert_eq!(mounts.len(), 2);
+        assert_ne!(mounts[0].capacity_key, mounts[1].capacity_key);
     }
 
     #[test]
