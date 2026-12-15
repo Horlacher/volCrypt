@@ -93,16 +93,16 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
         (height * 100 / frame.area().height.max(1)).max(30),
     );
     frame.render_widget(Clear, area);
-    let mut lines = Vec::new();
+    let mut note_lines = Vec::new();
     if let Some(note) = &form.note {
         let note = sanitize_text_block(note);
         for line in note.lines() {
-            lines.push(Line::from(Span::styled(
+            note_lines.push(Line::from(Span::styled(
                 format!(" {line}"),
                 colored(app, Color::Yellow),
             )));
         }
-        lines.push(Line::from(""));
+        note_lines.push(Line::from(""));
     }
     let label_width = form
         .fields
@@ -110,11 +110,15 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
         .map(|field| field.label.chars().count())
         .max()
         .unwrap_or(0);
-    for (index, field) in form.fields.iter().enumerate() {
-        lines.extend(render_form_field(app, form, index, field, label_width));
-    }
+    let field_lines: Vec<Vec<Line>> = form
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| render_form_field(app, form, index, field, label_width))
+        .collect();
+    let mut error_lines = Vec::new();
     if let Some(error) = &form.error {
-        lines.push(Line::from(Span::styled(
+        error_lines.push(Line::from(Span::styled(
             format!("✖ {error}"),
             colored(app, Color::Red),
         )));
@@ -134,6 +138,32 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
     } else {
         " ⏎ submit · Esc cancel"
     };
+
+    // Focus-driven window over the field lines. The note, error and bottom
+    // hint stay pinned; only fields scroll.
+    let inner_height = area.height.saturating_sub(2) as usize;
+    let reserved = note_lines.len() + error_lines.len() + 1;
+    let visible = inner_height.saturating_sub(reserved).max(1);
+    let total: usize = field_lines.iter().map(Vec::len).sum();
+    let focus_start: usize = field_lines
+        .iter()
+        .take(form.focus.min(field_lines.len()))
+        .map(Vec::len)
+        .sum();
+    let focus_end = focus_start + field_lines.get(form.focus).map_or(0, Vec::len);
+    let mut scroll = 0usize;
+    if total > visible {
+        if focus_end > visible {
+            scroll = focus_end - visible;
+        }
+        if focus_start < scroll {
+            scroll = focus_start;
+        }
+        scroll = scroll.min(total - visible);
+    }
+    let mut lines = note_lines;
+    lines.extend(field_lines.into_iter().flatten().skip(scroll).take(visible));
+    lines.extend(error_lines);
     lines.push(hint_line(app, hint));
     frame.render_widget(
         Paragraph::new(lines)
