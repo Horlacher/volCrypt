@@ -710,18 +710,9 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
                 },
             ),
         ]));
-        if *label == "probe workers" {
-            lines.push(Line::from(Span::styled(
-                "   Concurrent checks; output order is preserved.",
-                colored(app, Color::DarkGray),
-            )));
-        }
     }
     lines.push(Line::from(""));
-    lines.push(hint_line(
-        app,
-        " ↑↓ select · ←/→ change · ⏎ edit · F2/Ctrl+O pick · w workers · c color · d df · p crypttab · Esc back",
-    ));
+    lines.push(hint_line(app, crate::app::SETTINGS_HINT));
     frame.render_widget(
         Paragraph::new(lines).block(Block::default().title(" Settings ").borders(Borders::ALL)),
         area,

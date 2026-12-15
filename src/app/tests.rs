@@ -2016,19 +2016,42 @@ fn settings_toggles_update_context_workers_and_df_units() {
     assert_eq!(app.ctx.workers, 4);
 
     app.screen = Screen::Settings {
-        selected: 0,
+        selected: 3,
         picker: None,
     };
-    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE))
-        .unwrap();
+    press(&mut app, KeyCode::Right);
     assert!(!app.ctx.df_human);
+    app.screen = Screen::Settings {
+        selected: 1,
+        picker: None,
+    };
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.ctx.workers, 8);
+
+    // The old jump-and-mutate letters are gone from the settings screen.
+    let color = app.settings.color;
+    let human = app.ctx.df_human;
+    let workers = app.ctx.workers;
     app.screen = Screen::Settings {
         selected: 0,
         picker: None,
     };
-    app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(app.ctx.workers, 8);
+    for code in [
+        KeyCode::Char('w'),
+        KeyCode::Char('c'),
+        KeyCode::Char('d'),
+        KeyCode::Char('p'),
+    ] {
+        press(&mut app, code);
+        assert!(
+            matches!(app.screen, Screen::Settings { selected: 0, .. }),
+            "{code:?} moved the settings selection: {:?}",
+            app.screen
+        );
+    }
+    assert_eq!(app.settings.color, color);
+    assert_eq!(app.ctx.df_human, human);
+    assert_eq!(app.ctx.workers, workers);
 }
 
 #[test]
@@ -2179,6 +2202,37 @@ fn key_dir_check_rejects_root_untrusted_paths() {
             .any(|warning| warning.contains("would not be trusted")),
         "{warnings:?}"
     );
+}
+
+#[test]
+fn ctrl_o_opens_the_picker_on_both_settings_path_rows() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    for row in [4usize, 5] {
+        app.screen = Screen::Settings {
+            selected: row,
+            picker: None,
+        };
+        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL))
+            .unwrap();
+        match &app.screen {
+            Screen::Settings {
+                picker: Some(picker),
+                ..
+            } => {
+                let expected = if row == 4 {
+                    crate::picker::Browse::SelectDir
+                } else {
+                    crate::picker::Browse::OpenFile
+                };
+                assert_eq!(picker.mode, expected, "row {row}");
+            }
+            other => panic!("row {row}: expected picker, got {other:?}"),
+        }
+    }
 }
 
 fn luks_header(version: u8, label: Option<&str>, subsystem: Option<&str>) -> LuksHeader {
