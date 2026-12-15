@@ -190,7 +190,7 @@ pub enum Command {
         /// After a successful format, add/replace this crypttab entry name.
         #[arg(long)]
         write_crypttab: Option<String>,
-        /// Allow formatting a mounted/active/root device (dangerous).
+        /// Allow formatting a mounted/active/root device, including a mounted child partition of a disk target (dangerous).
         #[arg(long)]
         force: bool,
         #[arg(long)]
