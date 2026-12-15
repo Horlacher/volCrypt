@@ -5793,6 +5793,110 @@ fn refresh_does_not_duplicate_session_row_when_gathered_by_uuid_alias() {
     );
 }
 
+fn cloned_uuid_header() -> crate::model::HeaderProbe {
+    crate::model::HeaderProbe::Valid(crate::model::LuksHeader {
+        version: 2,
+        uuid: "added-uuid".into(),
+        label: None,
+        subsystem: None,
+        cipher: None,
+        key_size: None,
+        pbkdf: None,
+        keyslots: vec![],
+        tokens: vec![],
+    })
+}
+
+#[test]
+fn add_file_clone_with_same_uuid_is_not_already_listed() {
+    let runner = add_file_runner(true);
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let first = dir.path().join("first.img");
+    let second = dir.path().join("clone.img");
+    std::fs::write(&first, vec![0u8; 4096]).unwrap();
+    std::fs::write(&second, vec![0u8; 4096]).unwrap();
+    let fs = FakeFs::new()
+        .with_file_size(first.to_string_lossy().to_string(), 4096)
+        .with_file_size(second.to_string_lossy().to_string(), 4096);
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    app.devices
+        .push(app.session_device_for_file(&first, cloned_uuid_header()));
+    app.screen = Screen::Main;
+
+    press(&mut app, KeyCode::Char('a'));
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected add-file picker, got {:?}", app.screen);
+    };
+    form.fields[0].value = second.to_string_lossy().into_owned();
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &app.screen else {
+        panic!(
+            "clone was refused as already listed instead of the choice form: {:?}",
+            app.screen
+        );
+    };
+    assert!(matches!(form.purpose, FormPurpose::AddFileChoice { .. }));
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+
+    let containers: Vec<_> = app
+        .devices
+        .iter()
+        .filter(|device| device.uid.as_deref() == Some("added-uuid"))
+        .filter_map(|device| device.container.clone())
+        .collect();
+    assert_eq!(containers.len(), 2, "{:?}", app.devices);
+    assert!(containers.contains(&first.to_string_lossy().into_owned()));
+    assert!(containers.contains(&second.to_string_lossy().into_owned()));
+}
+
+#[test]
+fn refresh_keeps_session_clone_with_same_uuid_as_distinct_file() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| match args.first().map(String::as_str) {
+        Some("luksDump") => crate::backend::CommandOutput::ok(
+            "Version: 2\nUUID: added-uuid\nCipher: aes-xts-plain64\nCipher key: 512 bits\nPBKDF: argon2id\nKeyslots:\n 0: luks2\n",
+        ),
+        Some("status") => crate::backend::CommandOutput::fail(1, ""),
+        _ => crate::backend::CommandOutput::fail(1, ""),
+    });
+    runner.on_ok("dmsetup", "");
+    runner.on_ok("losetup", "");
+    runner.on_ok("lsblk", "");
+    runner.on_ok("blkid", "");
+    runner.on_ok("findmnt", "");
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let first = dir.path().join("first.img");
+    let second = dir.path().join("clone.img");
+    std::fs::write(&first, vec![0u8; 4096]).unwrap();
+    std::fs::write(&second, vec![0u8; 4096]).unwrap();
+    // Gather reports the clone under its own regular-file path in crypttab.
+    std::fs::write(
+        dir.path().join("crypttab"),
+        format!("clone {} - luks,noauto\n", second.display()),
+    )
+    .unwrap();
+    let fs = FakeFs::new()
+        .with_file_size(first.to_string_lossy().to_string(), 4096)
+        .with_file_size(second.to_string_lossy().to_string(), 4096);
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    app.devices
+        .push(app.session_device_for_file(&first, cloned_uuid_header()));
+
+    app.refresh();
+
+    let matching: Vec<_> = app
+        .devices
+        .iter()
+        .filter(|device| device.uid.as_deref() == Some("added-uuid"))
+        .collect();
+    assert_eq!(matching.len(), 2, "{:?}", app.devices);
+    assert!(matching.iter().any(|device| device.is_session()));
+    assert!(matching.iter().any(|device| device.in_crypttab()));
+}
+
 #[test]
 fn add_file_to_crypttab_writes_entry_and_row_is_yes() {
     let runner = add_file_runner(true);

@@ -829,7 +829,8 @@ impl<'a> App<'a> {
             .any(|candidate| canon(candidate) == wanted);
             let uuid_match = picked_uuid.is_some()
                 && device.uid.as_deref().is_some()
-                && device.uid.as_deref() == picked_uuid;
+                && device.uid.as_deref() == picked_uuid
+                && !crate::app::is_distinct_regular_file(self.ctx.fs, device, &wanted);
             path_match || uuid_match
         }) {
             let label = existing.display_name();

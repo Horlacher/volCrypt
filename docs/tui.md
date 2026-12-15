@@ -52,7 +52,10 @@ are parked.
 | `q`              | quit                        |
 
 Adding a file container (`a`): pick an existing regular file. It is probed
-and deduplicated against the list, then you choose:
+and deduplicated against the list by canonical file path, then you choose:
+two different files whose headers share a cloned LUKS UUID are listed as
+separate rows (the UUID is only used to recognise the same volume listed
+under a by-UUID alias that does not resolve to the file path).
 
 - **session only** — the row shows `TMP` in the Ctab column, survives
   refreshes, and disappears when volCrypt exits (marked `temporary` in
