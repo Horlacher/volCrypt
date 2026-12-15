@@ -1266,3 +1266,84 @@ fn label_edit_flow_targets_the_container_and_runs_cryptsetup_config() {
         Some("updated label")
     );
 }
+
+fn format_lsblk(runner: &MockRunner) {
+    runner.on("lsblk", |args, _| {
+        if args.iter().any(|arg| arg == "NAME,SIZE,TYPE,PKNAME") {
+            CommandOutput::ok("sda 32G disk\nsda1 32G part sda\n")
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+}
+
+#[test]
+fn format_flow_reaches_confirm_and_the_post_format_form() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    format_lsblk(&runner);
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+
+    press(&mut app, KeyCode::Char('f'));
+    assert!(matches!(app.screen, Screen::Format(_)), "{:?}", app.screen);
+    enter(&mut app);
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form, got {:?}", app.screen);
+    };
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "key file")
+        .unwrap()
+        .value = "/tmp/format.key".into();
+    enter(&mut app);
+    let Screen::Confirm { text, .. } = &app.screen else {
+        panic!("expected confirmation, got {:?}", app.screen);
+    };
+    assert!(text.contains("cryptsetup luksFormat"), "{text}");
+    type_text(&mut app, "FORMAT");
+    enter(&mut app);
+
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected post-format form, got {:?}", app.screen);
+    };
+    assert_eq!(form.title, "Format complete — next steps");
+    assert!(form.fields.iter().any(|field| field.label == "open now"));
+    assert!(form
+        .fields
+        .iter()
+        .any(|field| field.label == "add to crypttab"));
+    assert!(form.fields.iter().any(|field| field.label == "name"));
+    assert_eq!(form.value_by_label("options"), "luks");
+}
+
+#[test]
+fn format_picker_submit_then_esc_returns_to_volumes_without_a_stale_picker() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("container.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let runner = MockRunner::new();
+    format_lsblk(&runner);
+    let fs = FakeFs::new();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('f'));
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected picker form, got {:?}", app.screen);
+    };
+    form.fields[0].value = file.to_string_lossy().into_owned();
+    enter(&mut app);
+    assert!(matches!(app.screen, Screen::Format(_)), "{:?}", app.screen);
+    press(&mut app, KeyCode::Esc);
+    assert!(
+        matches!(app.screen, Screen::Main),
+        "Esc after picking a file should return to Volumes, got {:?}",
+        app.screen
+    );
+}
