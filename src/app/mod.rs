@@ -13,6 +13,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
 use crate::actions::FormatOptions;
+use crate::backend::FsProbe;
 use crate::cli::mapping_mounts;
 use crate::crypttab::CrypttabDocument;
 use crate::gather::{self, Context};
@@ -74,6 +75,36 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
 fn current_user_is_root() -> bool {
     // SAFETY: `geteuid` has no preconditions and does not mutate process state.
     unsafe { libc::geteuid() == 0 }
+}
+
+/// Whether `device` is backed by a regular file at a different canonical
+/// path than `wanted`. UUID-based dedup applies only when this is false, so
+/// a cloned container file (same header UUID, different file) is a separate
+/// volume while a by-UUID alias that does not resolve to a regular file
+/// still dedups against the session row.
+pub(in crate::app) fn is_distinct_regular_file(
+    fs: &dyn FsProbe,
+    device: &Device,
+    wanted: &str,
+) -> bool {
+    let canon = |candidate: &str| {
+        fs.resolve_link(candidate)
+            .unwrap_or_else(|| candidate.to_string())
+    };
+    [
+        device.container.as_deref(),
+        device.device_path.as_deref(),
+        Some(device.key.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|candidate| {
+        canon(candidate) != wanted
+            && (fs.is_regular_file(candidate)
+                || std::fs::metadata(candidate)
+                    .map(|meta| meta.is_file())
+                    .unwrap_or(false))
+    })
 }
 
 /// Show startup guidance when an unprivileged session has no visible data.
@@ -704,7 +735,10 @@ impl<'a> App<'a> {
                             .flatten()
                             .any(|candidate| Some(canon(candidate)) == wanted_path);
                         let uuid_match = wanted_uuid.is_some()
-                            && device.uid.as_deref().filter(|uuid| !uuid.is_empty()) == wanted_uuid;
+                            && device.uid.as_deref().filter(|uuid| !uuid.is_empty()) == wanted_uuid
+                            && wanted_path.as_deref().map_or(true, |wanted| {
+                                !is_distinct_regular_file(self.ctx.fs, device, wanted)
+                            });
                         path_match || uuid_match
                     });
                     if already_listed {
