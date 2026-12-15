@@ -376,6 +376,40 @@ fn format_with_size_creates_0600_sparse_file_when_executing() {
 }
 
 #[test]
+fn format_json_failure_after_size_creation_reports_created() {
+    if unsafe { libc::geteuid() } != 0 {
+        return; // executing a format requires root
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("created.img");
+    let keyfile = dir.path().join("existing.key");
+    std::fs::write(&keyfile, b"key-material").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--json",
+            "format",
+            device.to_str().unwrap(),
+            "--size",
+            "64M",
+            "--key-file",
+            keyfile.to_str().unwrap(),
+            // An invalid cipher makes luksFormat fail after creation.
+            "--cipher",
+            "bogus-cipher-xyz",
+            "--yes",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "bogus cipher must fail");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"create_file\"") && stdout.contains("\"created\": true"),
+        "failure JSON must still report container creation: {stdout}"
+    );
+    assert!(device.exists(), "created container should be left in place");
+}
+
+#[test]
 fn help_marks_format_destructive() {
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
         .arg("--help")

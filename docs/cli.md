@@ -66,3 +66,7 @@ installs all manual pages.
   are emitted as a JSON object: `{"error":"..."}`.
 - Exit code `0` means success; non-zero means the command failed (including
   confirmation/validation failures).
+- For `format --size`/`--create-keyfile` execution failures, the plan JSON
+  (including `create_file.created` / `create_keyfile.created`) is still
+  printed to stdout before the error object, so scripts can see what was
+  created and left in place.

@@ -331,6 +331,10 @@ pub(super) fn run_format(
                 value = serde_json::json!({ "plan": value, "create_keyfile": create_keyfile_json });
             }
         }
+        // Print before the failure check so a failed format still reports
+        // any container/keyfile creation (`created: true`) on stdout; the
+        // error object follows and the exit code stays non-zero.
+        println!("{}", serde_json::to_string_pretty(&value)?);
         if let Some(output) = &output {
             if !output.success {
                 bail!(
@@ -340,7 +344,6 @@ pub(super) fn run_format(
                 );
             }
         }
-        println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         if let Err(err) = execute_or_preview(ctx.runner, &plan, !execute, false) {
             bail!("{err}{}", orphan_note(created_container, created_keyfile));
