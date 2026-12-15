@@ -926,64 +926,6 @@ fn field_specific_notes_are_rendered_below_their_fields() {
 }
 
 #[test]
-fn format_label_note_is_rendered_below_label_field() {
-    let dir = TempDir::new().unwrap();
-    let runner = MockRunner::new();
-    let fs = FakeFs::new();
-    let ctx = empty_context(&runner, &fs, &dir);
-    let mut app = App::new(&ctx);
-    let options = volcrypt::actions::FormatOptions::defaults(
-        "/dev/sda1",
-        volcrypt::actions::LuksVersion::Luks2,
-    );
-    app.screen = Screen::Format(volcrypt::app::FormatState {
-        targets: vec![volcrypt::app::format::TargetRow {
-            target: volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition },
-            size: Some("1G".into()), identity: None, warnings: vec![], probed: true, pkname: Some("sda".into()),
-        }, volcrypt::app::format::TargetRow::file_picker()],
-        selected: 0,
-        version: volcrypt::actions::LuksVersion::Luks2,
-        options,
-        recommendation: None,
-        benchmark: None,
-        error: None,
-        target: Some(volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition }),
-    });
-    app.handle_key(crossterm::event::KeyEvent::new(
-        crossterm::event::KeyCode::Char('L'),
-        crossterm::event::KeyModifiers::NONE,
-    ))
-    .unwrap();
-    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
-    terminal
-        .draw(|frame| volcrypt::render::render(frame, &app))
-        .unwrap();
-    let text = render_to_text(&terminal);
-    let lines: Vec<&str> = text.lines().collect();
-    let label_position = lines
-        .iter()
-        .position(|line| {
-            let trimmed = line.trim_start_matches(['│', '▶', ' ']);
-            trimmed.starts_with("label") && !trimmed.starts_with("label:")
-        })
-        .unwrap_or_else(|| panic!("missing label field:\n{text}"));
-    let hint = lines[label_position + 1..].join(" ");
-    let normalized_hint = hint.replace('│', " ");
-    let normalized_hint = normalized_hint
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(
-        normalized_hint.contains("optional and limited to 48 bytes"),
-        "{text}"
-    );
-    assert!(
-        normalized_hint.contains("empty field leaves the header label unset"),
-        "{text}"
-    );
-}
-
-#[test]
 fn crypttab_options_note_is_rendered_below_options_field() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
@@ -1189,12 +1131,11 @@ fn help_overlay_lists_only_the_current_view() {
             HelpView::Format,
             &[
                 "Commands — Format",
-                "toggle LUKS1 / LUKS2",
-                "create keyfile",
-                "benchmark",
-                "confirm format (destructive)",
+                "select target",
+                "pick file container",
+                "rescan targets",
             ],
-            &["wipe all keys", "manage keys", "test key slot"],
+            &["wipe all keys", "manage keys", "test key slot", "toggle LUKS1 / LUKS2"],
         ),
         (
             HelpView::Inspect,
@@ -2188,13 +2129,13 @@ fn help_keys_are_bold_but_keep_their_colors() {
     // Destructive entries stay red, key and description alike.
     app.screen = Screen::Help {
         scroll: 0,
-        view: HelpView::Format,
+        view: HelpView::Keys,
     };
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
-    let key = find_cell(&terminal, "⏎").expect("destructive help Enter glyph");
+    let key = find_cell(&terminal, "w").expect("destructive help key glyph");
     assert_eq!(key.fg, Color::Red);
     assert!(key.modifier.contains(Modifier::BOLD));
 

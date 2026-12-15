@@ -34,6 +34,8 @@ pub enum ConfirmAction {
     },
     Format {
         options: FormatOptions,
+        passphrase: Option<Vec<u8>>,
+        target: crate::app::format::FormatTarget,
     },
     EditLabel {
         plan: crate::actions::CommandPlan,
