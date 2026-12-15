@@ -856,35 +856,34 @@ impl<'a> App<'a> {
     }
 
     pub(super) fn activate(&mut self, item: ActionItem) -> Result<Option<Screen>> {
+        let Some(device) = self.selected_device().cloned() else {
+            return Ok(None);
+        };
+        self.activate_volume(item, &device)
+    }
+
+    /// Activate a volume action for an explicit device (inspect row dispatch).
+    pub(super) fn activate_volume(
+        &mut self,
+        item: ActionItem,
+        device: &Device,
+    ) -> Result<Option<Screen>> {
         Ok(match item {
             ActionItem::EditCrypttab => match self.edit_crypttab() {
                 Ok(screen) => screen,
                 Err(err) => Some(self.message("crypttab read failed", err.to_string())),
             },
-            _ => {
-                let Some(key) = self.selected_key() else {
-                    return Ok(None);
-                };
-                match item {
-                    ActionItem::Inspect => self.open_inspect()?,
-                    ActionItem::Unlock => self.unlock_default(key)?,
-                    ActionItem::UnlockDialog => Some(self.unlock_form(key)),
-                    ActionItem::Lock => Some(
-                        self.lock_volume(
-                            self.selected_device()
-                                .and_then(|device| device.mapper.clone())
-                                .unwrap_or(key),
-                        )?,
-                    ),
-                    ActionItem::Keys => Some(self.keys_screen(key)),
-                    ActionItem::ChangePassphrase => Some(self.change_key_form(key)),
-                    ActionItem::BackupHeader => Some(self.header_backup_form(key)),
-                    ActionItem::EditLabel => Some(self.edit_label_form(key)),
-                    ActionItem::RestoreHeader => Some(self.header_restore_form(key)),
-                    ActionItem::Wipe => Some(self.wipe_form(key)),
-                    _ => None,
-                }
+            ActionItem::Unlock => self.unlock_default(device.key.clone())?,
+            ActionItem::UnlockDialog => Some(self.unlock_form(device.key.clone())),
+            ActionItem::Lock => {
+                Some(self.lock_volume(device.mapper.clone().unwrap_or_else(|| device.key.clone()))?)
             }
+            ActionItem::Keys => Some(self.keys_screen(device.key.clone())),
+            ActionItem::ChangePassphrase => Some(self.change_key_form(device.key.clone())),
+            ActionItem::BackupHeader => Some(self.header_backup_form(device.key.clone())),
+            ActionItem::EditLabel => Some(self.edit_label_form(device.key.clone())),
+            ActionItem::RestoreHeader => Some(self.header_restore_form(device.key.clone())),
+            ActionItem::Wipe => Some(self.wipe_form(device.key.clone())),
         })
     }
 

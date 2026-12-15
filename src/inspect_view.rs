@@ -155,7 +155,6 @@ pub fn row_action(
 /// Map a volume-level action to its inspect row key and short chip label.
 pub fn volume_row_action(item: ActionItem) -> RowAction {
     let (key, label) = match item {
-        ActionItem::Inspect => (KeyCode::Char('i'), "inspect"),
         ActionItem::Unlock => (KeyCode::Char('u'), "unlock"),
         ActionItem::UnlockDialog => (KeyCode::Char('U'), "unlock options"),
         ActionItem::Lock => (KeyCode::Char('l'), "lock"),

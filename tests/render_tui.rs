@@ -1145,7 +1145,7 @@ fn actions_menu_is_context_sensitive() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    assert!(text.contains("Inspect"));
+    assert!(!text.contains("Inspect"), "inspect is the new Enter screen");
     assert!(text.contains("Lock"));
     assert!(!text.contains("Unlock"), "unlock must be hidden when open");
     assert!(
@@ -1171,7 +1171,6 @@ fn actions_menu_order_keeps_related_volume_actions_together() {
     assert_eq!(
         app.action_items(),
         vec![
-            ActionItem::Inspect,
             ActionItem::Lock,
             ActionItem::EditLabel,
             ActionItem::Keys,
