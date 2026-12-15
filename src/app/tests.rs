@@ -5674,6 +5674,84 @@ fn add_file_session_only_row_is_tmp_and_survives_refresh() {
 }
 
 #[test]
+fn refresh_does_not_duplicate_session_row_when_gathered_by_uuid_alias() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| match args.first().map(String::as_str) {
+        Some("luksDump") => crate::backend::CommandOutput::ok(
+            "Version: 2\nUUID: added-uuid\nCipher: aes-xts-plain64\nCipher key: 512 bits\nPBKDF: argon2id\nKeyslots:\n 0: luks2\n",
+        ),
+        Some("status") => crate::backend::CommandOutput::fail(1, ""),
+        _ => crate::backend::CommandOutput::fail(1, ""),
+    });
+    runner.on_ok("dmsetup", "");
+    runner.on_ok("losetup", "");
+    runner.on_ok("lsblk", "");
+    runner.on_ok("blkid", "");
+    runner.on_ok("findmnt", "");
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let file = dir.path().join("vault.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    // A crypttab entry points at the same volume via a by-uuid alias that does
+    // not canonicalize to the session row's file path.
+    let alias = "/dev/disk/by-uuid/added-uuid";
+    std::fs::write(
+        dir.path().join("crypttab"),
+        format!("vault {alias} - luks,noauto\n"),
+    )
+    .unwrap();
+    let fs = FakeFs::new()
+        .with_file_size(file.to_string_lossy().to_string(), 4096)
+        .with_block(alias);
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    // Add the file as a session-only row (same UUID, different path identity).
+    app.devices.push(app.session_device_for_file(
+        &file,
+        crate::model::HeaderProbe::Valid(crate::model::LuksHeader {
+            version: 2,
+            uuid: "added-uuid".into(),
+            label: None,
+            subsystem: None,
+            cipher: None,
+            key_size: None,
+            pbkdf: None,
+            keyslots: vec![],
+            tokens: vec![],
+        }),
+    ));
+
+    app.refresh();
+
+    let matching: Vec<_> = app
+        .devices
+        .iter()
+        .filter(|device| device.uid.as_deref() == Some("added-uuid"))
+        .collect();
+    assert_eq!(
+        matching.len(),
+        1,
+        "session row duplicated on refresh: {:?}",
+        app.devices
+            .iter()
+            .map(|d| {
+                (
+                    d.name.clone(),
+                    d.container.clone(),
+                    d.device_path.clone(),
+                    d.uid.clone(),
+                    d.ctab_label().to_string(),
+                )
+            })
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        matching[0].in_crypttab(),
+        "expected gathered crypttab row to remain, got: {:?}",
+        matching[0].source
+    );
+}
+
+#[test]
 fn add_file_to_crypttab_writes_entry_and_row_is_yes() {
     let runner = add_file_runner(true);
     let (dir, _ctx) = test_context(&runner, &FakeFs::new());

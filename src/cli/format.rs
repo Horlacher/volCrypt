@@ -132,6 +132,9 @@ pub(super) fn run_format(
     if execute && unsafe { libc::geteuid() } != 0 {
         bail!("format requires root privileges");
     }
+    if create_size.is_none() && !device_exists {
+        bail!("'{device}' does not exist; pass --size to create a file container");
+    }
     let guard_reasons = actions::format_guard_reasons(ctx.runner, ctx.fs, device);
     if !guard_reasons.is_empty() {
         let msg = format!(
@@ -155,9 +158,6 @@ pub(super) fn run_format(
     }
     if !*passphrase_stdin && options.key_file.is_none() {
         bail!("format requires a key source: pass --key-file, --create-keyfile, or --passphrase-stdin");
-    }
-    if create_size.is_none() && !device_exists {
-        bail!("'{device}' does not exist; pass --size to create a file container");
     }
     if *run_benchmark {
         let target_seconds = resolve_target_seconds(*target_seconds)?;

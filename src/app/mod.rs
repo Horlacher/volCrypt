@@ -687,18 +687,26 @@ impl<'a> App<'a> {
                         .unwrap_or_else(|| candidate.to_string())
                 };
                 for row in session_rows {
-                    let key = row
+                    let wanted_path = row
                         .container
                         .as_deref()
                         .or(row.device_path.as_deref())
                         .map(canon);
-                    let already_listed = key.is_some()
-                        && devices.iter().any(|device| {
-                            [device.container.as_deref(), device.device_path.as_deref()]
-                                .into_iter()
-                                .flatten()
-                                .any(|candidate| Some(canon(candidate)) == key)
-                        });
+                    let wanted_uuid = row.uid.as_deref().filter(|uuid| !uuid.is_empty());
+                    let already_listed = devices.iter().any(|device| {
+                        let path_match = wanted_path.is_some()
+                            && [
+                                device.container.as_deref(),
+                                device.device_path.as_deref(),
+                                Some(device.key.as_str()),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .any(|candidate| Some(canon(candidate)) == wanted_path);
+                        let uuid_match = wanted_uuid.is_some()
+                            && device.uid.as_deref().filter(|uuid| !uuid.is_empty()) == wanted_uuid;
+                        path_match || uuid_match
+                    });
                     if already_listed {
                         continue;
                     }

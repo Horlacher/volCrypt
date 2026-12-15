@@ -669,3 +669,28 @@ fn inspect_fstab_matches_inner_filesystem_uuid_in_addition_to_luks_uuid() {
         "{report:#?}"
     );
 }
+
+#[test]
+fn open_file_container_reports_mapper_size_when_file_size_unavailable() {
+    let world = World {
+        crypttab: "vault\t/tmp/vault.img\t-\tluks\n".into(),
+        luks: HashMap::from([("/tmp/vault.img".into(), "FILE-UUID".into())]),
+        dump: Some(LUKS2.into()),
+        status: HashMap::from([("vault".into(), "/dev/loop7".into())]),
+        loop_backing: HashMap::from([("vault".into(), "/tmp/vault.img".into())]),
+        open: vec!["vault".into()],
+        regular: vec!["/tmp/vault.img".into()],
+        mappers: vec!["vault".into()],
+        block: vec!["/dev/loop7".into(), "/dev/mapper/vault".into()],
+        fields: HashMap::from([(
+            ("/dev/mapper/vault".to_string(), "SIZE".to_string()),
+            "1G".to_string(),
+        )]),
+        ..Default::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(&built.crypttab);
+    let report = inspect_target(&ctx, "vault").unwrap();
+    let backing = report.device.backing.expect("backing info");
+    assert_eq!(backing.size.as_deref(), Some("1G"));
+}
