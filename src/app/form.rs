@@ -377,6 +377,7 @@ pub fn edit_field(form: &mut Form, edit: impl FnOnce(&mut Vec<char>, &mut usize)
         field.value = new_value;
     }
     form.cursor = cursor;
+    form.warning_confirmed = false;
 }
 
 pub fn crypttab_create_keyfile_field() -> FormField {

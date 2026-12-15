@@ -413,7 +413,36 @@ impl<'a> App<'a> {
                     match *selected {
                         4 => match crate::app::settings::normalize_keyfile_dir(&value) {
                             Ok(normalized) => {
-                                self.settings.keyfile_dir = normalized;
+                                match crate::app::settings::keyfile_dir_check(
+                                    &normalized,
+                                    self.ctx.fs,
+                                ) {
+                                    Ok(warnings) if warnings.is_empty() => {
+                                        self.settings.keyfile_dir = normalized;
+                                    }
+                                    Ok(warnings) => {
+                                        let mut form = Form::new(
+                                            "key directory",
+                                            FormPurpose::SettingsKeyDir,
+                                            vec![FormField::text(
+                                                "path",
+                                                normalized.to_string_lossy(),
+                                            )
+                                            .with_browse(Browse::SelectDir)],
+                                        );
+                                        form.warning_confirmed = true;
+                                        form.error = Some(format!(
+                                            "warning: {}. Press Enter again to accept.",
+                                            warnings.join("; ")
+                                        ));
+                                        return Ok(Some(Screen::Form(form)));
+                                    }
+                                    Err(err) => {
+                                        return Ok(Some(
+                                            self.message("invalid key directory", err),
+                                        ));
+                                    }
+                                }
                             }
                             Err(err) => {
                                 return Ok(Some(self.message("invalid key directory", err)));

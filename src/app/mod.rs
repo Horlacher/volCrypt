@@ -1221,6 +1221,7 @@ fn cycle_form_choice(form: &mut Form, forward: bool, keyfile_dir: &std::path::Pa
         }
     }
     form.cursor = field_len(form);
+    form.warning_confirmed = false;
 }
 
 #[cfg(test)]
