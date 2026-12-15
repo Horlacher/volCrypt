@@ -799,17 +799,25 @@ impl<'a> App<'a> {
                 state.options.create_key_file = true;
             }
             FORMAT_KEY_SOURCE_PASSPHRASE => {
-                let p1 = form.value_by_label("passphrase").to_string();
-                let p2 = form.value_by_label("repeat passphrase").to_string();
-                if p1.is_empty() {
-                    return Ok(Some(form_error(form, "passphrase is required")));
+                let outcome = {
+                    let p1 = form.value_by_label("passphrase");
+                    let p2 = form.value_by_label("repeat passphrase");
+                    if p1.is_empty() {
+                        Err("passphrase is required")
+                    } else if p1 != p2 {
+                        Err("passphrases do not match")
+                    } else {
+                        Ok(SecretBytes::new(p1.as_bytes().to_vec()))
+                    }
+                };
+                match outcome {
+                    Ok(secret) => {
+                        passphrase = Some(secret);
+                        state.options.key_file = None;
+                        state.options.create_key_file = false;
+                    }
+                    Err(message) => return Ok(Some(form_error(form, message))),
                 }
-                if p1 != p2 {
-                    return Ok(Some(form_error(form, "passphrases do not match")));
-                }
-                passphrase = Some(SecretBytes::new(p1.as_bytes().to_vec()));
-                state.options.key_file = None;
-                state.options.create_key_file = false;
             }
             _ => {
                 let path = form.value_by_label("key file").trim();
