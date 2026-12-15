@@ -30,6 +30,11 @@ them.
 - **Duplicate mapping names**: the first entry wins.
 - **Device specifiers**: `UUID=`, `LABEL=`, `PARTUUID=` and `PARTLABEL=` are
   resolved (the same set systemd handles). Other specifiers are passed through.
+- **File containers**: the device field may be a regular file path, as
+  `crypttab(5)` allows; `cryptsetup` attaches a loop device for it. They are
+  probed, sized and opened like block devices. (volCrypt does not scan
+  directories for container files; add them with the TUI `a` key or list them
+  here, typically with `noauto`.)
 
 When volCrypt writes crypttab, it backslash-escapes whitespace, backslashes and a
 leading `#`, so entries round-trip through the parser above.

@@ -42,6 +42,7 @@ are parked.
 | `b`              | header backup               |
 | `L` / `F2`       | edit LUKS2 label            |
 | `f`              | format volume (wizard)      |
+| `a`              | add a file container        |
 | `/`              | filter                      |
 | `S` / `R`        | cycle sort column / reverse |
 | `r` / `F5`       | re-probe                    |
@@ -49,6 +50,21 @@ are parked.
 | `M` / `m`        | last result details         |
 | `h` / `F1` / `?` | help for this screen        |
 | `q`              | quit                        |
+
+Adding a file container (`a`): pick an existing regular file. It is probed
+and deduplicated against the list, then you choose:
+
+- **session only** — the row shows `TMP` in the Ctab column, survives
+  refreshes, and disappears when volCrypt exits (marked `temporary` in
+  the footer);
+- **add to crypttab** — a form with the mapping name (default from the
+  file name), key file and `luks,noauto` options; saving writes the entry
+  with the usual backup and the row shows `YES`;
+- **format file** — files without a recognizable header go straight to
+  the format wizard with the file preselected.
+
+Open file containers that are not in crypttab also appear in the list
+while open (Ctab `NO`), shown by their backing file.
 
 Unlocking a closed volume, end to end:
 
@@ -83,7 +99,12 @@ Steps: target -> options -> confirm -> post-format.
 | `Esc` / `q`      | back one step                   |
 | `h` / `F1` / `?` | help for this screen            |
 
-Target: pick a block device/partition or an existing file container.
+Target: pick a block device/partition, an existing file container, or type
+a not-yet-existing path to create a new file container. A new file shows a
+`size` field in the options (default `1G`, minimum 32MiB); the file is
+created sparse with mode `0600` only after confirmation, and creation
+fails without touching anything if the path appeared in the meantime.
+Existing files are formatted in place and never resized.
 
 Options (form): choose LUKS version, key source, PBKDF mode and (LUKS2)
 label. Key source is one of:

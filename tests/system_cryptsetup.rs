@@ -472,6 +472,130 @@ fn format_create_keyfile_and_write_crypttab_produce_a_usable_entry() {
 }
 
 #[test]
+#[ignore = "system test: needs a real cryptsetup, root for executing format"]
+fn format_size_creates_and_formats_a_file_container() {
+    if !require_cryptsetup() {
+        return;
+    }
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("skipping: executing a format needs root");
+        return;
+    }
+    let fixture = Fixture::new("created.img");
+    let image = fixture.image().to_path_buf();
+    std::fs::remove_file(&image).expect("remove the placeholder image");
+    let keyfile = fixture.path("created.key");
+    let crypttab = fixture.path("crypttab");
+
+    let output = volcrypt(&[
+        "--crypttab",
+        crypttab.to_str().expect("UTF-8 crypttab path"),
+        "format",
+        image.to_str().expect("UTF-8 image path"),
+        "--size",
+        "64M",
+        "--create-keyfile",
+        keyfile.to_str().expect("UTF-8 keyfile path"),
+        "--write-crypttab",
+        "data",
+        "--yes",
+        "--memory-kib",
+        "65536",
+        "--iter-time",
+        "100",
+        "--threads",
+        "1",
+    ]);
+    assert_ok(&output, "volcrypt format --size --create-keyfile");
+    let meta = std::fs::metadata(&image).expect("created image metadata");
+    assert_eq!(meta.len(), 64 * 1024 * 1024);
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert!(key_opens(&image, &keyfile));
+
+    let report = inspect_json(image.to_str().expect("UTF-8 image path"));
+    assert_eq!(report["device"]["header"]["state"], "valid");
+    assert_eq!(report["device"]["format"], "luks2");
+    assert_eq!(
+        report["device"]["backing"]["size"].as_str(),
+        Some("64M"),
+        "{report}"
+    );
+
+    let listed = volcrypt(&[
+        "--crypttab",
+        crypttab.to_str().expect("UTF-8 crypttab path"),
+        "--json",
+        "list",
+    ]);
+    assert_ok(&listed, "volcrypt --json list with crypttab file container");
+    let listed: Value = serde_json::from_slice(&listed.stdout).expect("list JSON");
+    let row = listed
+        .as_array()
+        .and_then(|devices| {
+            devices
+                .iter()
+                .find(|device| device["name"] == "data")
+                .cloned()
+        })
+        .expect("crypttab file container listed");
+    assert_eq!(row["container"], image.to_str().expect("UTF-8 image path"));
+    assert_eq!(row["source"]["kind"], "crypttab");
+
+    // With device-mapper available, opening the file container attaches a
+    // loop device: `cryptsetup status` reports the loop backing file, and
+    // volCrypt's list keeps showing the file while open.
+    if device_mapper_ready() {
+        let name = "data";
+        let guard = MappingGuard::new(name.to_string());
+        let output = volcrypt(&[
+            "--crypttab",
+            crypttab.to_str().expect("UTF-8 crypttab path"),
+            "open",
+            name,
+        ]);
+        assert_ok(&output, "volcrypt open file container");
+        let status = cryptsetup(&["status", name]);
+        assert_ok(&status, "cryptsetup status for file container");
+        let status_text = String::from_utf8_lossy(&status.stdout);
+        assert!(
+            status_text.contains("loop:") && status_text.contains(image.to_str().unwrap()),
+            "status does not report the loop backing file:\n{status_text}"
+        );
+        let listed = volcrypt(&[
+            "--crypttab",
+            crypttab.to_str().expect("UTF-8 crypttab path"),
+            "--json",
+            "list",
+        ]);
+        assert_ok(&listed, "volcrypt --json list while open");
+        let listed: Value = serde_json::from_slice(&listed.stdout).expect("list JSON");
+        let row = listed
+            .as_array()
+            .and_then(|devices| {
+                devices
+                    .iter()
+                    .find(|device| device["name"] == "data")
+                    .cloned()
+            })
+            .expect("open file container listed");
+        assert_eq!(row["open"], "opened");
+        assert_eq!(row["container"], image.to_str().expect("UTF-8 image path"));
+        let output = volcrypt(&[
+            "--crypttab",
+            crypttab.to_str().expect("UTF-8 crypttab path"),
+            "close",
+            name,
+        ]);
+        assert_ok(&output, "volcrypt close file container");
+        guard.disarm();
+        assert!(
+            !command_works("cryptsetup", &["status", name]),
+            "mapping {name} survived close"
+        );
+    }
+}
+
+#[test]
 #[ignore = "system test: needs a real cryptsetup"]
 fn add_key_and_remove_key_change_real_slots_and_the_last_slot_guard_holds() {
     if !require_cryptsetup() {

@@ -34,6 +34,9 @@ way `mount /data` reads `/etc/fstab`.
   `--crypttab`.
 - **Find volumes any way**: name, path, `UUID=`, `LABEL=`, UUID prefix,
   `/dev/disk/by-*`, custom mappers; crypttab + standalone + offline.
+- **File containers**: regular files work like block devices (list, inspect,
+  open, keys, format). Create new ones with `format --size` or in the wizard;
+  add existing ones in the TUI with `a`, session-only (`TMP`) or into crypttab.
 - **Crypttab keyfile generation**: `create keyfile = yes` adds random `0600`
   keyfile in the configured key directory (default `/etc/volume-keys`) + verified
   LUKS key slot authorized by an existing key, links it; save crypttab.
