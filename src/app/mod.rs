@@ -265,6 +265,7 @@ pub fn is_modal(screen: &Screen) -> bool {
             | Screen::Message { .. }
             | Screen::Help { .. }
             | Screen::Settings { .. }
+            | Screen::Browse { .. }
             | Screen::Keys { .. }
             | Screen::Format(_)
     )
@@ -455,6 +456,7 @@ impl HelpView {
             Screen::Keys { .. } => Some(HelpView::Keys),
             Screen::Settings { .. } => Some(HelpView::Settings),
             Screen::Back
+            | Screen::Browse { .. }
             | Screen::Replace(_)
             | Screen::Form(_)
             | Screen::Confirm { .. }
@@ -524,6 +526,11 @@ pub enum Screen {
     Settings {
         selected: usize,
         picker: Option<crate::picker::Picker>,
+    },
+    /// Read-only mount browser (picker as a standalone screen).
+    Browse {
+        picker: crate::picker::Picker,
+        title: String,
     },
     Help {
         scroll: u16,

@@ -478,15 +478,26 @@ fn item_row(key: RowKey, glyph: Glyph, text: impl Into<String>) -> InspectRow {
 }
 
 fn mount_actions(target: &str) -> Vec<RowAction> {
-    vec![row_action(
-        KeyCode::Enter,
-        "unmount",
-        InspectAction::Unmount {
-            target: target.to_string(),
-        },
-        false,
-        true,
-    )]
+    vec![
+        row_action(
+            KeyCode::Enter,
+            "unmount",
+            InspectAction::Unmount {
+                target: target.to_string(),
+            },
+            false,
+            true,
+        ),
+        row_action(
+            KeyCode::Char('o'),
+            "browse",
+            InspectAction::Browse {
+                target: target.to_string(),
+            },
+            false,
+            false,
+        ),
+    ]
 }
 
 pub(crate) fn subvol_detail(mount: &MountPoint) -> Option<String> {

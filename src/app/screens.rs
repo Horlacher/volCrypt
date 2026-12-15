@@ -96,6 +96,10 @@ impl<'a> App<'a> {
                     screen = new_screen;
                 }
             }
+            Screen::Browse { picker, .. } => match picker.handle_key(key, self.ctx.fs) {
+                PickerOutcome::Cancel => screen = Screen::Back,
+                PickerOutcome::Selected(_) | PickerOutcome::None => {}
+            },
             Screen::Help { scroll, .. } => {
                 if let Some(new_screen) = self.handle_help(scroll, key) {
                     screen = new_screen;
@@ -300,7 +304,10 @@ impl<'a> App<'a> {
             InspectAction::Unmount { target } => {
                 self.run_unmount(&target, device_key, selected, collapsed)?
             }
-            InspectAction::Browse { .. } => return Ok(None),
+            InspectAction::Browse { target } => Screen::Browse {
+                picker: Picker::open(&target, Browse::ReadOnly, None, self.ctx.fs),
+                title: format!("Browse {target}"),
+            },
             InspectAction::Keys { device } => {
                 let index = match selected {
                     crate::inspect_view::RowKey::KeySlot(id) => report

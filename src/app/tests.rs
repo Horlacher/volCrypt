@@ -3945,6 +3945,120 @@ fn inspect_cache_is_bounded_lru() {
 }
 
 #[test]
+fn browse_mount_opens_picker_navigates_and_returns() {
+    use crate::inspect_view::RowKey;
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("status") {
+            crate::backend::CommandOutput::ok("  type: LUKS2\n  device: /dev/sda1\n")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    let mut fs = FakeFs::new().with_mapper("data").with_block("/dev/sda1");
+    fs.dirs.insert(
+        "/data".into(),
+        vec!["sub".into(), "file.txt".into(), ".hidden".into()],
+    );
+    fs.dirs.insert("/data/sub".into(), vec!["inner.txt".into()]);
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.mapper = Some("data".into());
+    device.open = OpenState::Opened;
+    device.mounts = vec![crate::model::MountPoint {
+        target: "/data".into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: None,
+        label: None,
+        df: None,
+        capacity_key: Some("fs:8:1".into()),
+        fsroot: None,
+        stack: Vec::new(),
+    }];
+    app.devices = vec![device.clone()];
+    app.selected = 0;
+    app.screen = Screen::Inspect {
+        report: Box::new(crate::model::InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: vec![crate::model::FstabRef {
+                spec: "UUID=fs-1".into(),
+                target: "/mnt/other".into(),
+                fstype: "ext4".into(),
+                options: "defaults".into(),
+            }],
+            lvm: None,
+        }),
+        device_key: "data".into(),
+        selected: RowKey::Mount {
+            target: "/data".into(),
+        },
+        collapsed: Default::default(),
+        loading: false,
+    };
+    // `o` is not offered on an fstab row that is not mounted.
+    if let Screen::Inspect { selected, .. } = &mut app.screen {
+        *selected = RowKey::Fstab {
+            target: "/mnt/other".into(),
+        };
+    }
+    press(&mut app, KeyCode::Char('o'));
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "o on fstab: {:?}",
+        app.screen
+    );
+    if let Screen::Inspect { selected, .. } = &mut app.screen {
+        *selected = RowKey::Mount {
+            target: "/data".into(),
+        };
+    }
+    press(&mut app, KeyCode::Char('o'));
+    let browse_cwd = |app: &App| match &app.screen {
+        Screen::Browse { picker, .. } => picker.cwd.clone(),
+        other => panic!("expected browse, got {other:?}"),
+    };
+    assert!(
+        matches!(&app.screen, Screen::Browse { title, .. } if title == "Browse /data"),
+        "{:?}",
+        app.screen
+    );
+    assert_eq!(browse_cwd(&app), std::path::PathBuf::from("/data"));
+    // Down to `sub`, Enter into it; `h` goes back up (not help).
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(browse_cwd(&app), std::path::PathBuf::from("/data/sub"));
+    press(&mut app, KeyCode::Char('h'));
+    assert!(
+        matches!(app.screen, Screen::Browse { .. }),
+        "h: {:?}",
+        app.screen
+    );
+    assert_eq!(browse_cwd(&app), std::path::PathBuf::from("/data"));
+    // Hidden toggle and live filter work in browse.
+    press(&mut app, KeyCode::Char('.'));
+    assert!(matches!(&app.screen, Screen::Browse { picker, .. } if picker.show_hidden));
+    press(&mut app, KeyCode::Char('/'));
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('i'));
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(&app.screen, Screen::Browse { picker, .. } if picker.filter == "fi"),
+        "{:?}",
+        app.screen
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "Esc: {:?}",
+        app.screen
+    );
+}
+
+#[test]
 fn inspect_destructive_row_keys_open_typed_flows() {
     use crate::inspect_view::{RowKey, SectionId};
     let runner = MockRunner::new();
