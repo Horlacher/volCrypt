@@ -2031,6 +2031,156 @@ fn settings_toggles_update_context_workers_and_df_units() {
     assert_eq!(app.ctx.workers, 8);
 }
 
+#[test]
+fn settings_key_dir_warns_for_typed_values_and_after_edits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let runner = MockRunner::new();
+    let fs = crate::testkit::RealFs;
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let default = app.settings.keyfile_dir.clone();
+    let outside = tempfile::tempdir().unwrap();
+    let first = outside.path().join("first");
+    let second = outside.path().join("second");
+    for dir in [&first, &second] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let form = Form::new(
+        "key directory",
+        FormPurpose::SettingsKeyDir,
+        vec![FormField::text("path", first.to_string_lossy())],
+    );
+    let Screen::Form(mut form) = app.submit_form(form).unwrap().unwrap() else {
+        panic!("expected warning form");
+    };
+    assert!(form.warning_confirmed);
+    assert!(form.error.as_deref().unwrap().contains("warning:"));
+    assert_eq!(app.settings.keyfile_dir, default);
+
+    // Editing the value drops the confirmation...
+    form.focus = 0;
+    form.cursor = form.fields[0].value.chars().count();
+    let len = form.fields[0].value.chars().count();
+    for _ in 0..len {
+        app.handle_form_key(
+            &mut form,
+            KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+        )
+        .unwrap();
+    }
+    for c in second.to_string_lossy().chars() {
+        app.handle_form_key(
+            &mut form,
+            KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+        )
+        .unwrap();
+    }
+    assert!(!form.warning_confirmed);
+
+    // ...so the new unsafe value warns again before it is accepted.
+    let Screen::Form(form) = app.submit_form(form).unwrap().unwrap() else {
+        panic!("expected a warning for the edited path");
+    };
+    assert!(form.warning_confirmed);
+    let screen = app.submit_form(form).unwrap().unwrap();
+    assert!(matches!(screen, Screen::Back), "{screen:?}");
+    assert_eq!(app.settings.keyfile_dir, second);
+}
+
+#[test]
+fn settings_key_dir_rejects_a_non_directory() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_regular("/srv/not-a-dir");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let default = app.settings.keyfile_dir.clone();
+
+    let form = Form::new(
+        "key directory",
+        FormPurpose::SettingsKeyDir,
+        vec![FormField::text("path", "/srv/not-a-dir")],
+    );
+    let Screen::Form(form) = app.submit_form(form).unwrap().unwrap() else {
+        panic!("expected form error");
+    };
+    assert!(form
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("exists but is not a directory"));
+    assert_eq!(app.settings.keyfile_dir, default);
+}
+
+#[test]
+fn settings_picker_selection_warns_for_an_unsafe_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let runner = MockRunner::new();
+    let fs = crate::testkit::RealFs;
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let outside = tempfile::tempdir().unwrap();
+    let key_dir = outside.path().join("keys");
+    std::fs::create_dir(&key_dir).unwrap();
+    std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    app.screen = Screen::Settings {
+        selected: 4,
+        picker: Some(crate::picker::Picker::open(
+            &key_dir.to_string_lossy(),
+            crate::picker::Browse::SelectDir,
+            None,
+            &fs,
+        )),
+    };
+    press(&mut app, KeyCode::Char('x'));
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected warning form: {:?}", app.screen);
+    };
+    assert!(form.warning_confirmed);
+    assert!(form.error.as_deref().unwrap().contains("warning:"));
+    assert_ne!(app.settings.keyfile_dir, key_dir);
+
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.settings.keyfile_dir, key_dir);
+}
+
+#[test]
+fn key_dir_check_warns_about_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("real");
+    std::fs::create_dir(&target).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let warnings = crate::app::settings::keyfile_dir_check(&link, &crate::testkit::RealFs).unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("symbolic link")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn key_dir_check_rejects_root_untrusted_paths() {
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let warnings =
+        crate::app::settings::keyfile_dir_check(dir.path(), &crate::testkit::RealFs).unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("would not be trusted")),
+        "{warnings:?}"
+    );
+}
+
 fn luks_header(version: u8, label: Option<&str>, subsystem: Option<&str>) -> LuksHeader {
     LuksHeader {
         version,

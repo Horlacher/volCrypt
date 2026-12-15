@@ -499,6 +499,7 @@ impl<'a> App<'a> {
                 if let Some(field) = form.fields.get_mut(form.focus) {
                     field.value = path.to_string_lossy().into_owned();
                     form.cursor = field.value.chars().count();
+                    form.warning_confirmed = false;
                 }
                 form.picker = None;
             }

@@ -649,49 +649,18 @@ impl<'a> App<'a> {
             Ok(path) => path,
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
+        let warnings = match crate::app::settings::keyfile_dir_check(&normalized, self.ctx.fs) {
+            Ok(warnings) => warnings,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
 
-        if !form.warning_confirmed {
-            let mut warnings: Vec<String> = Vec::new();
-            if let Ok(meta) = std::fs::symlink_metadata(&normalized) {
-                if meta.is_dir() {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-                        let mode = meta.permissions().mode();
-                        let euid = unsafe { libc::geteuid() };
-                        if meta.uid() != euid {
-                            warnings.push(format!(
-                                "directory is owned by uid {}, not current user ({euid})",
-                                meta.uid()
-                            ));
-                        }
-                        if mode & 0o077 != 0 {
-                            warnings.push(format!(
-                                "directory permissions are {:04o} (expected 0700)",
-                                mode & 0o777
-                            ));
-                        }
-                        if crate::actions::header::has_posix_acl(&normalized) {
-                            warnings.push("directory has POSIX ACLs".to_string());
-                        }
-                    }
-                }
-            }
-            if !crate::app::settings::persisted_path_is_trusted(&normalized.to_string_lossy()) {
-                warnings.push(
-                    "as root, this path would not be trusted when read back from settings.json; \
-                     use a root-owned path with no group/other permissions and no symlinked ancestors"
-                        .to_string(),
-                );
-            }
-            if !warnings.is_empty() {
-                form.warning_confirmed = true;
-                form.error = Some(format!(
-                    "warning: {}. Press Enter again to accept.",
-                    warnings.join("; ")
-                ));
-                return Ok(Some(Screen::Form(form)));
-            }
+        if !form.warning_confirmed && !warnings.is_empty() {
+            form.warning_confirmed = true;
+            form.error = Some(format!(
+                "warning: {}. Press Enter again to accept.",
+                warnings.join("; ")
+            ));
+            return Ok(Some(Screen::Form(form)));
         }
 
         self.settings.keyfile_dir = normalized;

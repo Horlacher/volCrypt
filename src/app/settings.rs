@@ -112,6 +112,58 @@ fn trusted_or_normalized_keyfile_dir(value: &str, trusted_source: bool) -> Optio
     }
 }
 
+/// Check a normalized key directory before accepting it.
+///
+/// Returns an error when the path exists but is not a directory. Otherwise
+/// returns warnings for unsafe ownership/permissions/ACLs, a symlink, or a
+/// path root would not trust when reading it back from `settings.json`.
+pub fn keyfile_dir_check(
+    path: &Path,
+    fs: &dyn crate::backend::FsProbe,
+) -> Result<Vec<String>, String> {
+    let display = path.to_string_lossy();
+    let mut warnings = Vec::new();
+    if fs.path_exists(&display) {
+        if !fs.is_dir(&display) {
+            return Err(format!("{} exists but is not a directory", path.display()));
+        }
+        #[cfg(unix)]
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            if meta.file_type().is_symlink() {
+                warnings.push(format!("{} is a symbolic link", path.display()));
+            }
+            if meta.is_dir() {
+                let mode = meta.permissions().mode();
+                let euid = unsafe { libc::geteuid() };
+                if meta.uid() != euid {
+                    warnings.push(format!(
+                        "directory is owned by uid {}, not current user ({euid})",
+                        meta.uid()
+                    ));
+                }
+                if mode & 0o077 != 0 {
+                    warnings.push(format!(
+                        "directory permissions are {:04o} (expected 0700)",
+                        mode & 0o777
+                    ));
+                }
+                if crate::actions::header::has_posix_acl(path) {
+                    warnings.push("directory has POSIX ACLs".to_string());
+                }
+            }
+        }
+    }
+    if !persisted_path_is_trusted(&display) {
+        warnings.push(
+            "as root, this path would not be trusted when read back from settings.json; \
+             use a root-owned path with no group/other permissions and no symlinked ancestors"
+                .to_string(),
+        );
+    }
+    Ok(warnings)
+}
+
 /// Apply shared settings values without discarding fields the source omits.
 fn apply_settings(
     app: &mut App<'_>,
