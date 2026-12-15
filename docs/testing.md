@@ -22,10 +22,10 @@ review.
 `tests/system_cryptsetup.rs` is the end-to-end system suite. Its `#[ignore]`d
 tests drive the built `volcrypt` binary against a real `cryptsetup` on
 disposable file images: formatting (LUKS1/LUKS2, keyfile, passphrase on stdin,
-generated keyfile + crypttab entry), adding/removing key slots (including the
-last-slot guard), changing a passphrase, header backup/restore, LUKS2
-label/subsystem edits, wipe, and open/close of a real mapping when root and
-device-mapper are available. Run them with:
+generated keyfile + crypttab entry, `--size` file creation), adding/removing
+key slots (including the last-slot guard), changing a passphrase, header
+backup/restore, LUKS2 label/subsystem edits, wipe, and open/close of a real
+mapping when root and device-mapper are available. Run them with:
 
 ```console
 $ ./scripts/test-system.sh

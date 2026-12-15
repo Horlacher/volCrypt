@@ -8,6 +8,14 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ### Added
 
+- File-container support: regular files are probed, sized and listed like
+  block devices (including open loop-backed mappers not in crypttab, shown
+  by backing file). The TUI gains an `a` add-file flow with session-only
+  (`TMP`) rows or a new crypttab entry. `format --size` creates a new
+  0600 sparse container file (minimum 32MiB), and the format wizard can
+  create new file containers after confirmation. Existing files are never
+  resized and formatting a file with a LUKS header or loop attachment is
+  guarded.
 - The key directory used for generated and browsed key files is configurable
   in the TUI settings and persisted with the other settings.
 

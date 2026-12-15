@@ -4,7 +4,7 @@
 .SH NAME
 volcrypt\-format \- Format a device as LUKS (destructive)
 .SH SYNOPSIS
-\fBvolcrypt format\fR [\fB\-\-crypttab\fR] [\fB\-\-luks1\fR] [\fB\-\-cipher\fR] [\fB\-\-json\fR] [\fB\-\-key\-size\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-\-label\fR] [\fB\-\-subsystem\fR] [\fB\-\-benchmark\fR] [\fB\-\-target\-seconds\fR] [\fB\-\-memory\-kib\fR] [\fB\-\-iter\-time\fR] [\fB\-\-threads\fR] [\fB\-\-iterations\fR] [\fB\-\-key\-file\fR] [\fB\-\-passphrase\-stdin\fR] [\fB\-\-create\-keyfile\fR] [\fB\-\-write\-crypttab\fR] [\fB\-\-force\fR] [\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIDEVICE\fR>
+\fBvolcrypt format\fR [\fB\-\-crypttab\fR] [\fB\-\-luks1\fR] [\fB\-\-cipher\fR] [\fB\-\-json\fR] [\fB\-\-key\-size\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-\-label\fR] [\fB\-\-subsystem\fR] [\fB\-\-benchmark\fR] [\fB\-\-target\-seconds\fR] [\fB\-\-memory\-kib\fR] [\fB\-\-iter\-time\fR] [\fB\-\-threads\fR] [\fB\-\-iterations\fR] [\fB\-\-key\-file\fR] [\fB\-\-passphrase\-stdin\fR] [\fB\-\-create\-keyfile\fR] [\fB\-\-write\-crypttab\fR] [\fB\-\-size\fR] [\fB\-\-force\fR] [\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIDEVICE\fR>
 .SH DESCRIPTION
 Format a device as LUKS (destructive)
 .SH OPTIONS
@@ -65,6 +65,9 @@ Create a random 0600 keyfile at this path and use it
 .TP
 \fB\-\-write\-crypttab\fR \fI<WRITE_CRYPTTAB>\fR
 After a successful format, add/replace this crypttab entry name
+.TP
+\fB\-\-size\fR \fI<SIZE>\fR
+Create a new file container of this size (e.g. 1G) at the device path; the file must not exist yet (minimum 32MiB)
 .TP
 \fB\-\-force\fR
 Allow formatting a mounted/active/root device, including a mounted child partition of a disk target (dangerous)
