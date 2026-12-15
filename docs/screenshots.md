@@ -28,8 +28,10 @@ LUKS headers), and destructive entries are marked.
 
 ![Inspect panel](media/inspect.svg)
 
-`i` shows everything known about one volume: backing device, header details and key
-slots, findings, filesystem, mounts with `df` usage, and matching `fstab` rows.
+`i` shows everything known about one volume as a collapsible accordion under a
+fixed summary strip: Overview, Capacity and Findings are expanded by default,
+the other sections (volume header, key slots, filesystem, fstab, backing
+device) start collapsed with a one-line summary.
 
 ## Key slots
 

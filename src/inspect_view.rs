@@ -503,11 +503,14 @@ fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
     }
     if let Some(keyfile) = &report.keyfile {
         let value = if keyfile.exists {
-            if keyfile.insecure {
-                format!("{} (group/other bits set; use 0600/0400)", keyfile.path)
-            } else {
-                keyfile.path.clone()
+            let mut value = keyfile.path.clone();
+            if let Some(perms) = &keyfile.perms {
+                value.push_str(&format!(" - {perms}"));
             }
+            if keyfile.insecure {
+                value.push_str(" (group/other bits set; use 0600/0400)");
+            }
+            value
         } else {
             format!("{} (missing)", keyfile.path)
         };

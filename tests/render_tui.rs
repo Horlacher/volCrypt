@@ -1406,7 +1406,8 @@ fn help_overlay_lists_only_the_current_view() {
             HelpView::Inspect,
             &[
                 "Commands — Inspect",
-                "cycle fstab entry",
+                "next / previous section",
+                "fold / unfold section",
                 "mount",
                 "unlock with options",
             ],

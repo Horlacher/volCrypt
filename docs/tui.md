@@ -148,13 +148,21 @@ file container in the list.
 
 ## Inspect (`i`)
 
+Inspect is an accordion under a fixed summary strip (format, filesystem,
+mount state and the worst finding). Overview, Capacity and Findings start
+expanded; the other sections start collapsed with a one-line summary.
+
 | Key              | Action                          |
 | ---------------- | ------------------------------- |
 | `Esc` / `q` / `⌫` | back                           |
-| `↑`/`↓`, `j`/`k` | scroll                          |
-| `PgUp` / `PgDn`  | scroll by page                  |
-| `Tab` / `⇧Tab`   | cycle fstab entries             |
-| `m`              | mount                           |
+| `↑`/`↓`, `j`/`k` | move between rows               |
+| `Home` / `End`   | first / last row                |
+| `PgUp` / `PgDn`  | move by page                    |
+| `Tab` / `⇧Tab`   | next / previous section header  |
+| `Space` / `Enter` | fold / unfold a section header |
+| `E` / `C`        | expand all / collapse all       |
+| `r`              | refresh                         |
+| `m`              | mount (selected fstab row)      |
 | `o` or `u` / `l` | unlock / lock                   |
 | `O` or `U`       | unlock with options             |
 | `M`              | last result details             |

@@ -837,9 +837,13 @@ fn help_sections(
                 "Navigation",
                 &[
                     ("Esc / q / ⌫", "back"),
-                    ("↑↓ / j k", "scroll"),
-                    ("PgUp / PgDn", "scroll page"),
-                    ("⇥ / ⇧⇥", "cycle fstab entry"),
+                    ("↑↓ / j k", "move between rows"),
+                    ("Home / End", "first / last row"),
+                    ("PgUp / PgDn", "move by page"),
+                    ("⇥ / ⇧⇥", "next / previous section"),
+                    ("Space / ⏎", "fold / unfold section"),
+                    ("E / C", "expand all / collapse all"),
+                    ("r", "refresh"),
                     ("M", "last result details"),
                     ("h / F1 / ?", "this help"),
                 ],
@@ -847,7 +851,7 @@ fn help_sections(
             (
                 "Volume actions",
                 &[
-                    ("m", "mount"),
+                    ("m", "mount (selected fstab row)"),
                     ("o / u", "unlock"),
                     ("O / U", "unlock with options"),
                     ("l", "lock"),
