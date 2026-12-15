@@ -712,7 +712,16 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
         ]));
     }
     lines.push(Line::from(""));
-    lines.push(hint_line(app, crate::app::SETTINGS_HINT));
+    let hint = if matches!(selected, 4 | 5) {
+        format!(
+            "{}{}",
+            crate::app::SETTINGS_HINT,
+            crate::app::SETTINGS_BROWSE_HINT
+        )
+    } else {
+        crate::app::SETTINGS_HINT.to_string()
+    };
+    lines.push(hint_line(app, &hint));
     frame.render_widget(
         Paragraph::new(lines).block(Block::default().title(" Settings ").borders(Borders::ALL)),
         area,

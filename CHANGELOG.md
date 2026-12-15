@@ -15,7 +15,12 @@ All notable changes to volCrypt are documented here. The format is based on
 
 - The settings screen promotes only the essential keys: `w`/`c`/`d`/`p` were
   removed (select a row and change it instead), the hint now fits the modal,
-  and the picker is listed in the settings help.
+  and the picker is listed in the settings help. The footer shows
+  `F2 browse` only on the key-directory and crypttab-path rows (was
+  `F2 pick` on every row), and the settings help now says `browse`.
+- Generalizing the trusted-path check also changed `crypttab_path`
+  acceptance: a missing parent directory is now allowed, and ancestors
+  above the parent are trust-checked when running as root.
 
 ### Fixed
 
@@ -27,6 +32,10 @@ All notable changes to volCrypt are documented here. The format is based on
   after a warning warns again.
 - The format wizard proposes a generated keyfile path, and every key-file
   field opens the picker in the configured key directory.
+- Picking a crypttab path in settings now clears the parked crypttab
+  editor document and refreshes the volume table, exactly like typing
+  the path.
+- `/` (and paths resolving to `/`) are rejected as a key directory.
 
 ## [0.4.2] - 2026-12-14
 

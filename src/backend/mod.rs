@@ -84,6 +84,16 @@ pub trait CommandRunner: Send + Sync {
     }
 }
 
+/// Metadata for one path, from `symlink_metadata` (links are not followed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathMetadata {
+    pub is_symlink: bool,
+    pub is_dir: bool,
+    pub mode: u32,
+    pub uid: u32,
+    pub has_posix_acl: bool,
+}
+
 /// Filesystem/device presence checks.
 pub trait FsProbe: Send + Sync {
     fn is_block_device(&self, path: &str) -> bool;
@@ -98,4 +108,8 @@ pub trait FsProbe: Send + Sync {
     fn is_dir(&self, path: &str) -> bool;
     /// Create a directory (mode 0700 on real fs).
     fn create_dir(&self, path: &str) -> Result<(), String>;
+    /// Metadata for `path`; `None` when it does not exist or is unknown.
+    fn path_metadata(&self, _path: &str) -> Option<PathMetadata> {
+        None
+    }
 }

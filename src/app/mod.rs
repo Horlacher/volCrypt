@@ -239,10 +239,13 @@ impl Default for Settings {
 pub const SETTINGS_ROWS: usize = 6;
 
 /// Hint line for the settings screen: only the promoted keys.
-pub const SETTINGS_HINT: &str = " ↑↓ select · ←/→ change · ⏎ edit · F2 pick";
+pub const SETTINGS_HINT: &str = " ↑↓ select · ←/→ change · ⏎ edit";
+
+/// Browse segment appended to [`SETTINGS_HINT`] on the path rows only.
+pub const SETTINGS_BROWSE_HINT: &str = " · F2 browse";
 
 /// The path-picker entry in the settings help: keys and description.
-pub const SETTINGS_PICKER_HELP: (&str, &str) = ("F2 / Ctrl+O", "pick path");
+pub const SETTINGS_PICKER_HELP: (&str, &str) = ("F2 / Ctrl+O", "browse");
 
 /// Built-in default directory for generated and browsed keyfiles.
 pub const VOLUME_KEYS_DIR: &str = "/etc/volume-keys";
@@ -260,8 +263,8 @@ mod form;
 pub use form::*;
 
 pub use settings::{
-    keyfile_dir, normalize_keyfile_dir, persisted_path_is_trusted, shared_keyfile_dir,
-    shared_target_unlock_secs, shared_worker_count,
+    keyfile_dir, normalize_absolute_path, normalize_keyfile_dir, persisted_path_is_trusted,
+    shared_keyfile_dir, shared_target_unlock_secs, shared_worker_count,
 };
 
 mod confirm;

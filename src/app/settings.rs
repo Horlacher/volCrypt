@@ -30,10 +30,9 @@ fn settings_config_path() -> Option<std::path::PathBuf> {
     Some(base.join("volcrypt").join("settings.json"))
 }
 
-/// Lexically normalize an absolute path: trim, reject control chars/empty,
-/// drop `.`, resolve `..` by popping, reject escapes above `/`.
-/// Does not resolve symlinks.
-pub fn normalize_keyfile_dir(value: &str) -> Result<PathBuf, String> {
+/// Validate an absolute path without lexically resolving `.`/`..`:
+/// trim, reject control chars/empty/relative values, keep the rest as-is.
+pub fn normalize_absolute_path(value: &str) -> Result<PathBuf, String> {
     let value = value.trim();
     if value.is_empty() {
         return Err("path must not be empty".into());
@@ -45,6 +44,15 @@ pub fn normalize_keyfile_dir(value: &str) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err("path must be absolute".into());
     }
+    Ok(path.to_path_buf())
+}
+
+/// Lexically normalize an absolute key directory: drop `.`, resolve `..`
+/// by popping, reject escapes above `/` and the filesystem root itself
+/// (a keyfile can never land directly in `/` privately).
+/// Does not resolve symlinks.
+pub fn normalize_keyfile_dir(value: &str) -> Result<PathBuf, String> {
+    let path = normalize_absolute_path(value)?;
     let mut normalized = PathBuf::from("/");
     for component in path.components() {
         match component {
@@ -57,6 +65,9 @@ pub fn normalize_keyfile_dir(value: &str) -> Result<PathBuf, String> {
             Component::Normal(part) => normalized.push(part),
             Component::Prefix(_) => return Err("unsupported path prefix".into()),
         }
+    }
+    if normalized.as_path() == Path::new("/") {
+        return Err("path must not be the filesystem root".into());
     }
     Ok(normalized)
 }
@@ -127,28 +138,25 @@ pub fn keyfile_dir_check(
         if !fs.is_dir(&display) {
             return Err(format!("{} exists but is not a directory", path.display()));
         }
-        #[cfg(unix)]
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            if meta.file_type().is_symlink() {
+        if let Some(meta) = fs.path_metadata(&display) {
+            if meta.is_symlink {
                 warnings.push(format!("{} is a symbolic link", path.display()));
             }
-            if meta.is_dir() {
-                let mode = meta.permissions().mode();
+            if meta.is_dir {
                 let euid = unsafe { libc::geteuid() };
-                if meta.uid() != euid {
+                if meta.uid != euid {
                     warnings.push(format!(
                         "directory is owned by uid {}, not current user ({euid})",
-                        meta.uid()
+                        meta.uid
                     ));
                 }
-                if mode & 0o077 != 0 {
+                if meta.mode & 0o077 != 0 {
                     warnings.push(format!(
                         "directory permissions are {:04o} (expected 0700)",
-                        mode & 0o777
+                        meta.mode & 0o777
                     ));
                 }
-                if crate::actions::header::has_posix_acl(path) {
+                if meta.has_posix_acl {
                     warnings.push("directory has POSIX ACLs".to_string());
                 }
             }
@@ -602,6 +610,34 @@ mod tests {
     }
 
     #[test]
+    fn normalize_keyfile_dir_rejects_root_and_escapes() {
+        for root in ["/", "/a/.."] {
+            let err = normalize_keyfile_dir(root).unwrap_err();
+            assert!(err.contains("filesystem root"), "{root}: {err}");
+        }
+        for escaping in ["/a/../..", "/.."] {
+            let err = normalize_keyfile_dir(escaping).unwrap_err();
+            assert!(err.contains("path escapes /"), "{escaping}: {err}");
+        }
+        // Resolving to a non-root parent stays valid.
+        assert_eq!(
+            normalize_keyfile_dir("/a/b/..").unwrap(),
+            PathBuf::from("/a")
+        );
+    }
+
+    #[test]
+    fn normalize_absolute_path_does_not_collapse_dotdot() {
+        assert_eq!(
+            normalize_absolute_path("/srv/../etc/crypttab").unwrap(),
+            PathBuf::from("/srv/../etc/crypttab")
+        );
+        assert!(normalize_absolute_path("relative/crypttab").is_err());
+        assert!(normalize_absolute_path("").is_err());
+        assert!(normalize_absolute_path("/ok/\0bad").is_err());
+    }
+
+    #[test]
     fn normalize_keyfile_dir_normalizes_lexically() {
         assert_eq!(
             normalize_keyfile_dir("/srv/keys/./sub/../").unwrap(),
@@ -640,6 +676,14 @@ mod tests {
         apply_settings(
             &mut app,
             &serde_json::json!({ "keyfile_dir": "" }),
+            false,
+            true,
+        );
+        assert_eq!(app.settings.keyfile_dir, PathBuf::from("/srv/keys"));
+
+        apply_settings(
+            &mut app,
+            &serde_json::json!({ "keyfile_dir": "/" }),
             false,
             true,
         );

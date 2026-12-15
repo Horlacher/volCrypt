@@ -832,7 +832,7 @@ fn add_crypttab_entry_offers_optional_generated_keyfile_and_key_slot() {
     );
     assert_eq!(
         form.value_by_label("key file"),
-        available_generated_keyfile_path("cryptroot")
+        available_generated_keyfile_path_in(std::path::Path::new(VOLUME_KEYS_DIR), "cryptroot")
             .to_string_lossy()
             .as_ref()
     );
@@ -849,7 +849,7 @@ fn add_crypttab_entry_offers_optional_generated_keyfile_and_key_slot() {
 
 #[test]
 fn generated_crypttab_keyfile_path_is_in_volume_keys_dir() {
-    let path = generated_keyfile_path("cryptroot");
+    let path = generated_keyfile_path_in(std::path::Path::new(VOLUME_KEYS_DIR), "cryptroot");
     assert_eq!(path, PathBuf::from(VOLUME_KEYS_DIR).join("cryptroot.key"));
     assert_eq!(safe_keyfile_stem("crypt root/.."), "crypt_root_..");
 }
@@ -2056,20 +2056,24 @@ fn settings_toggles_update_context_workers_and_df_units() {
 
 #[test]
 fn settings_key_dir_warns_for_typed_values_and_after_edits() {
-    use std::os::unix::fs::PermissionsExt;
-
     let runner = MockRunner::new();
-    let fs = crate::testkit::RealFs;
+    let unsafe_dir = crate::backend::PathMetadata {
+        is_symlink: false,
+        is_dir: true,
+        mode: 0o755,
+        uid: unsafe { libc::geteuid() },
+        has_posix_acl: false,
+    };
+    let first = PathBuf::from("/outside/first");
+    let second = PathBuf::from("/outside/second");
+    let mut fs = FakeFs::new()
+        .with_metadata("/outside/first", unsafe_dir)
+        .with_metadata("/outside/second", unsafe_dir);
+    fs.dirs.insert("/outside/first".into(), Vec::new());
+    fs.dirs.insert("/outside/second".into(), Vec::new());
     let (_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let default = app.settings.keyfile_dir.clone();
-    let outside = tempfile::tempdir().unwrap();
-    let first = outside.path().join("first");
-    let second = outside.path().join("second");
-    for dir in [&first, &second] {
-        std::fs::create_dir(dir).unwrap();
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
 
     let form = Form::new(
         "key directory",
@@ -2139,16 +2143,21 @@ fn settings_key_dir_rejects_a_non_directory() {
 
 #[test]
 fn settings_picker_selection_warns_for_an_unsafe_directory() {
-    use std::os::unix::fs::PermissionsExt;
-
     let runner = MockRunner::new();
-    let fs = crate::testkit::RealFs;
+    let key_dir = PathBuf::from("/outside/keys");
+    let mut fs = FakeFs::new().with_metadata(
+        "/outside/keys",
+        crate::backend::PathMetadata {
+            is_symlink: false,
+            is_dir: true,
+            mode: 0o755,
+            uid: unsafe { libc::geteuid() },
+            has_posix_acl: false,
+        },
+    );
+    fs.dirs.insert("/outside/keys".into(), Vec::new());
     let (_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
-    let outside = tempfile::tempdir().unwrap();
-    let key_dir = outside.path().join("keys");
-    std::fs::create_dir(&key_dir).unwrap();
-    std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     app.screen = Screen::Settings {
         selected: 4,
@@ -2172,7 +2181,78 @@ fn settings_picker_selection_warns_for_an_unsafe_directory() {
 }
 
 #[test]
+fn settings_picker_crypttab_selection_clears_parked_tab_and_refreshes() {
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    runner.on_ok("lsblk", "");
+    let fs = crate::testkit::RealFs;
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    std::fs::write(&first, "first\t/dev/sda1\t-\tluks\n").unwrap();
+    std::fs::write(&second, "second\t/dev/sdb1\t-\tluks\n").unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(first);
+    let mut app = App::new(&ctx);
+    app.crypttab_tab = Some(CrypttabTabState {
+        doc: CrypttabDocument::parse("first\t/dev/sda1\t-\tluks\n"),
+        selected: 0,
+        dirty: true,
+    });
+    app.screen = Screen::Settings {
+        selected: 5,
+        picker: Some(crate::picker::Picker::open(
+            &second.to_string_lossy(),
+            crate::picker::Browse::OpenFile,
+            None,
+            &fs,
+        )),
+    };
+
+    press(&mut app, KeyCode::Enter);
+
+    assert_eq!(app.ctx.crypttab_path, second);
+    assert!(
+        app.crypttab_tab.is_none(),
+        "parked tab from the previous path survived"
+    );
+    assert!(
+        app.devices.iter().any(|device| device.name == "second"),
+        "volume table was not refreshed from the new path: {:?}",
+        app.devices.iter().map(|d| &d.name).collect::<Vec<_>>()
+    );
+    assert!(
+        !app.devices.iter().any(|device| device.name == "first"),
+        "volume table still shows entries from the old path"
+    );
+}
+
+#[test]
 fn key_dir_check_warns_about_symlinks() {
+    let mut fs = FakeFs::new().with_metadata(
+        "/srv/link",
+        crate::backend::PathMetadata {
+            is_symlink: true,
+            is_dir: false,
+            mode: 0o755,
+            uid: unsafe { libc::geteuid() },
+            has_posix_acl: false,
+        },
+    );
+    // is_dir follows the link, as on a real filesystem.
+    fs.dirs.insert("/srv/link".into(), Vec::new());
+
+    let warnings =
+        crate::app::settings::keyfile_dir_check(std::path::Path::new("/srv/link"), &fs).unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("symbolic link")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn key_dir_check_warns_about_symlinks_on_real_fs() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("real");
     std::fs::create_dir(&target).unwrap();
@@ -2186,6 +2266,57 @@ fn key_dir_check_warns_about_symlinks() {
             .any(|warning| warning.contains("symbolic link")),
         "{warnings:?}"
     );
+}
+
+#[test]
+fn key_dir_check_warns_about_owner_permissions_and_acls_on_fake_fs() {
+    let euid = unsafe { libc::geteuid() };
+    let mut fs = FakeFs::new().with_metadata(
+        "/srv/keys",
+        crate::backend::PathMetadata {
+            is_symlink: false,
+            is_dir: true,
+            mode: 0o755,
+            uid: euid + 1,
+            has_posix_acl: true,
+        },
+    );
+    fs.dirs.insert("/srv/keys".into(), Vec::new());
+
+    let warnings =
+        crate::app::settings::keyfile_dir_check(std::path::Path::new("/srv/keys"), &fs).unwrap();
+    for needle in ["owned by uid", "permissions are 0755", "POSIX ACLs"] {
+        assert!(
+            warnings.iter().any(|warning| warning.contains(needle)),
+            "{needle} missing: {warnings:?}"
+        );
+    }
+
+    // A private directory owned by the current user draws no privacy warnings.
+    let mut fs = FakeFs::new().with_metadata(
+        "/srv/private",
+        crate::backend::PathMetadata {
+            is_symlink: false,
+            is_dir: true,
+            mode: 0o700,
+            uid: euid,
+            has_posix_acl: false,
+        },
+    );
+    fs.dirs.insert("/srv/private".into(), Vec::new());
+    let warnings =
+        crate::app::settings::keyfile_dir_check(std::path::Path::new("/srv/private"), &fs).unwrap();
+    for needle in [
+        "symbolic link",
+        "owned by uid",
+        "permissions are",
+        "POSIX ACLs",
+    ] {
+        assert!(
+            !warnings.iter().any(|warning| warning.contains(needle)),
+            "{needle} warned for a private directory: {warnings:?}"
+        );
+    }
 }
 
 #[test]

@@ -448,9 +448,12 @@ impl<'a> App<'a> {
                                 return Ok(Some(self.message("invalid key directory", err)));
                             }
                         },
-                        5 => match crate::app::settings::normalize_keyfile_dir(&value) {
+                        5 => match crate::app::settings::normalize_absolute_path(&value) {
                             Ok(normalized) => {
                                 self.ctx.crypttab_path = normalized;
+                                // A parked editor document belongs to the previous path.
+                                self.crypttab_tab = None;
+                                self.refresh();
                             }
                             Err(err) => {
                                 return Ok(Some(self.message("invalid crypttab path", err)));
