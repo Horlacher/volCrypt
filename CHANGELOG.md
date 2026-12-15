@@ -18,6 +18,11 @@ All notable changes to volCrypt are documented here. The format is based on
   guarded.
 - The key directory used for generated and browsed key files is configurable
   in the TUI settings and persisted with the other settings.
+- Inspect is now a sectioned accordion (Overview, Capacity and Findings open
+  by default) with a row cursor, `Tab` section jumps, fold controls
+  (`Space`/`E`/`C`), a scrollbar, a fixed summary strip and page-wide aligned
+  fields with hanging-indent wrapping. The CLI inspect output prints the same
+  sections in the same order.
 
 ### Changed
 

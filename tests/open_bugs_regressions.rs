@@ -169,6 +169,85 @@ fn bug13_cli_inspect_prints_keyfile_path_when_permissions_are_insecure() {
 }
 
 #[test]
+fn cli_inspect_prints_sections_in_model_order() {
+    if std::env::var_os("VOLCRYPT_CLI_ORDER_CHILD").is_some() {
+        let report = volcrypt::model::InspectReport {
+            device: volcrypt::model::Device {
+                key: "data".into(),
+                name: "data".into(),
+                source: volcrypt::model::DeviceSource::Crypttab("data".into()),
+                container: Some("/dev/sda1".into()),
+                device_path: Some("/dev/sda1".into()),
+                crypttab: None,
+                mapper: Some("data".into()),
+                open: volcrypt::model::OpenState::Opened,
+                header: volcrypt::model::HeaderProbe::Valid(volcrypt::model::LuksHeader {
+                    version: 2,
+                    uuid: "uuid-1".into(),
+                    label: None,
+                    subsystem: None,
+                    cipher: None,
+                    key_size: None,
+                    pbkdf: None,
+                    keyslots: Vec::new(),
+                    tokens: Vec::new(),
+                }),
+                format: volcrypt::model::VolumeFormat::Luks2,
+                uid: None,
+                backing: None,
+                fs: Some(volcrypt::model::FsInfo {
+                    fstype: "ext4".into(),
+                    uuid: None,
+                    label: None,
+                }),
+                mounts: Vec::new(),
+                lvm: volcrypt::model::LvmInfo::None,
+                warnings: Vec::new(),
+            },
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+        };
+        volcrypt::cli::print_inspect(&report, false);
+        return;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "cli_inspect_prints_sections_in_model_order",
+            "--exact",
+            "--nocapture",
+        ])
+        .env("VOLCRYPT_CLI_ORDER_CHILD", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let titles = [
+        "Overview",
+        "Capacity",
+        "Findings",
+        "Volume header",
+        "Filesystem",
+    ];
+    let positions: Vec<usize> = titles
+        .iter()
+        .map(|title| {
+            stdout
+                .find(title)
+                .unwrap_or_else(|| panic!("missing {title} in:\n{stdout}"))
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|w| w[0] < w[1]),
+        "section order {positions:?} in:\n{stdout}"
+    );
+}
+
+#[test]
 fn bug16_wipe_form_points_to_real_backup_key_and_confirmation() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();

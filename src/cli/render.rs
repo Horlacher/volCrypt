@@ -214,434 +214,116 @@ fn section(color: bool, title: &str) -> String {
     )
 }
 
-// NOTE: Inspect rendering is intentionally duplicated between the CLI text
-// output and the TUI renderer. Both consume InspectReport but target different
-// output media (plain/ANSI lines vs ratatui widgets). Keep fields in sync.
+// CLI inspect output consumes the same section model as the TUI; formatting
+// stays plain text, but content and order come from `build_sections`.
 pub fn print_inspect(report: &InspectReport, color: bool) {
-    print_inspect_preamble(report, color);
+    use crate::inspect_view::{build_sections, InspectRow, RowKey, SectionId};
 
-    if let Some(backing) = &report.device.backing {
-        print_backing(color, backing);
-    }
-
-    print_volume_header(color, &report.device);
-
-    print_findings(color, &report.device);
-
-    if let Some(open_mode) = &report.open_mode {
-        print_open_mode(color, open_mode);
-    }
-
-    print_filesystem(color, &report.device);
-
-    if !report.device.mounts.is_empty() {
-        print_mounts(color, &report.device.mounts);
-    }
-
-    if !report.fstab.is_empty() {
-        print_fstab(color, &report.fstab);
-    }
-}
-
-fn print_inspect_preamble(report: &InspectReport, color: bool) {
-    let device = &report.device;
     println!();
     println!(
         "{}{} {}: {}{}",
         if color { BOLD } else { "" },
         if color { "\x1b[0;36m" } else { "" },
-        if device.mapper.is_some() {
+        if report.device.mapper.is_some() {
             "Mapping"
         } else {
             "Device"
         },
-        sanitize_controls(&device.name),
+        sanitize_controls(&report.device.name),
         if color { RESET } else { "" }
     );
     println!("{}", "-".repeat(60));
-    println!(
-        "{}",
-        field(
-            color,
-            "Device",
-            device.device_path.as_deref().unwrap_or("(none)")
-        )
-    );
-    let state = match device.open {
-        OpenState::Opened => paint(color, GREEN, "OPENED"),
-        OpenState::Closed => paint(color, GREY, "CLOSED"),
-        OpenState::Offline => paint(color, RED, "OFFLINE"),
-    };
-    println!("{}", field_rendered(color, "State", &state));
-    if let Some(mapper) = &device.mapper {
-        println!(
-            "{}",
-            field_rendered(
-                color,
-                "Mapper",
-                &paint(color, GREEN, &format!("/dev/mapper/{mapper}"))
-            )
-        );
-    }
-    let in_crypttab = if device.in_crypttab() {
-        paint(color, GREEN, "YES")
-    } else {
-        paint(color, GREY, "NO")
-    };
-    println!("{}", field_rendered(color, "In crypttab", &in_crypttab));
-    if let Some(entry) = &device.crypttab {
-        println!("{}", field(color, "Options", &entry.options.join(",")));
-    }
-    if let Some(keyfile) = &report.keyfile {
-        let text = if keyfile.exists {
-            if keyfile.insecure {
-                paint(
-                    color,
-                    YELLOW,
-                    &format!(
-                        "{} - {} - group/other bits set; should be 0600 or 0400",
-                        keyfile.path,
-                        keyfile.perms.as_deref().unwrap_or("?")
-                    ),
-                )
-            } else {
-                paint(color, GREEN, &keyfile.path)
-            }
-        } else {
-            paint(color, RED, &format!("{} (missing)", keyfile.path))
-        };
-        println!("{}", field_rendered(color, "Keyfile", &text));
-    }
-}
 
-fn print_backing(color: bool, backing: &crate::model::LsblkInfo) {
-    println!("{}", section(color, "Backing device"));
-    if let Some(model) = &backing.model {
-        println!("{}", field(color, "Model", model));
-    }
-    if let Some(size) = &backing.size {
-        println!("{}", field(color, "Size", size));
-    }
-    if let Some(sec) = backing.logical_sector {
-        println!("{}", field(color, "Logical sector", &format!("{sec} B")));
-    }
-    if let Some(sec) = backing.physical_sector {
-        println!("{}", field(color, "Physical sector", &format!("{sec} B")));
-    }
-    if backing.read_only {
-        println!(
-            "{}",
-            field_rendered(color, "Read-only", &paint(color, YELLOW, "yes"))
-        );
-    }
-    if let Some(partname) = &backing.partname {
-        println!("{}", field(color, "Partition name", partname));
-    }
-    if let Some(parent) = &backing.pkname {
-        println!("{}", field(color, "Parent device", parent));
-    }
-    if let Some(serial) = &backing.serial {
-        println!("{}", field(color, "Serial", serial));
-    }
-    if let Some(wwn) = &backing.wwn {
-        println!("{}", field(color, "WWN", wwn));
-    }
-}
-
-fn print_volume_header(color: bool, device: &Device) {
-    println!("{}", section(color, "Volume header"));
-    match &device.header {
-        crate::model::HeaderProbe::Valid(header) => print_valid_header(color, header),
-        crate::model::HeaderProbe::Bitlk(header) => print_bitlk_header(color, header),
-        crate::model::HeaderProbe::Tcrypt(header) => print_tcrypt_header(color, header),
-        crate::model::HeaderProbe::Plain => print_plain_header(color, device.crypttab.as_ref()),
-        crate::model::HeaderProbe::Invalid => {
-            println!(
-                "{}",
-                field_rendered(color, "Header", &paint(color, RED, "INVALID"))
-            );
+    let sections = build_sections(report, &[]);
+    for sec in &sections {
+        println!("{}", section(color, sec.title));
+        if sec.id == SectionId::Capacity {
+            print_capacity(color, report);
+            continue;
         }
-        crate::model::HeaderProbe::Na => {
-            println!(
-                "{}",
-                field_rendered(color, "Header", &paint(color, YELLOW, "N/A"))
-            );
-        }
-    }
-}
-
-fn print_valid_header(color: bool, header: &crate::model::LuksHeader) {
-    println!(
-        "{}",
-        field_rendered(color, "Header", &paint(color, GREEN, "VALID"))
-    );
-    println!("{}", field(color, "Version", &header.version.to_string()));
-    if let Some(cipher) = &header.cipher {
-        println!("{}", field(color, "Cipher", cipher));
-    }
-    if let Some(key_size) = &header.key_size {
-        println!("{}", field(color, "Key size", key_size));
-    }
-    if !header.uuid.is_empty() {
-        println!("{}", field(color, "Volume UUID", &header.uuid));
-    }
-    if let Some(pbkdf) = &header.pbkdf {
-        println!("{}", field(color, "PBKDF", pbkdf));
-    }
-    print_keyslots(color, header);
-    if header.version == 2 {
-        println!(
-            "{}",
-            field(color, "Label", header.label.as_deref().unwrap_or("(none)"))
-        );
-        println!(
-            "{}",
-            field(
-                color,
-                "Subsystem",
-                header.subsystem.as_deref().unwrap_or("(none)")
-            )
-        );
-    }
-}
-
-fn print_keyslots(color: bool, header: &crate::model::LuksHeader) {
-    let slots = header.enabled_slots();
-    let ids: Vec<String> = slots.iter().map(|slot| slot.id.to_string()).collect();
-    println!(
-        "{}",
-        field(
-            color,
-            "Key slots in use",
-            &format!(
-                "{}{}",
-                slots.len(),
-                if ids.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", ids.join(","))
+        for row in &sec.rows {
+            match row {
+                InspectRow::Field { label, value, .. } => {
+                    println!("{}", field(color, label, value.text()));
                 }
-            )
-        )
-    );
-}
-
-fn print_bitlk_header(color: bool, header: &crate::model::BitlkHeader) {
-    println!(
-        "{}",
-        field_rendered(color, "Header", &paint(color, GREEN, "BITLK"))
-    );
-    if let Some(version) = &header.version {
-        println!("{}", field(color, "Version", version));
-    }
-    if let Some(guid) = &header.guid {
-        println!("{}", field(color, "GUID", guid));
-    }
-    if let Some(description) = &header.description {
-        println!("{}", field(color, "Description", description));
-    }
-    if let Some(cipher) = &header.cipher {
-        println!("{}", field(color, "Cipher", cipher));
-    }
-    if let Some(key_size) = &header.key_size {
-        println!("{}", field(color, "Key size", key_size));
-    }
-    if let Some(created) = &header.created {
-        println!("{}", field(color, "Created", created));
-    }
-    for slot in &header.keyslots {
-        println!(
-            "{}",
-            field(
-                color,
-                &format!("Key slot {}", slot.id),
-                slot.protection.as_deref().unwrap_or("(unknown protection)")
-            )
-        );
-    }
-}
-
-fn print_tcrypt_header(color: bool, header: &crate::model::TcryptHeader) {
-    let declared = header.cipher.is_none()
-        && header.key_size.is_none()
-        && !header.veracrypt
-        && !header.hidden
-        && !header.system;
-    if declared {
-        println!(
-            "{}",
-            field(
-                color,
-                "Header",
-                &paint(
-                    color,
-                    YELLOW,
-                    "TCRYPT (declared; passphrase required to dump)"
-                )
-            )
-        );
-    } else {
-        println!(
-            "{}",
-            field_rendered(color, "Header", &paint(color, GREEN, "TCRYPT"))
-        );
-        if let Some(cipher) = &header.cipher {
-            println!("{}", field(color, "Cipher", cipher));
-        }
-        if let Some(key_size) = &header.key_size {
-            println!("{}", field(color, "Key size", key_size));
-        }
-    }
-    if header.veracrypt {
-        println!("{}", field(color, "VeraCrypt", "yes"));
-    }
-    if header.hidden {
-        println!("{}", field(color, "Hidden header", "yes"));
-    }
-    if header.system {
-        println!("{}", field(color, "System volume", "yes"));
-    }
-}
-
-fn print_plain_header(color: bool, entry: Option<&crate::model::CrypttabEntry>) {
-    println!(
-        "{}",
-        field_rendered(
-            color,
-            "Header",
-            &paint(color, GREEN, "PLAIN (no on-disk header)")
-        )
-    );
-    if let Some(entry) = entry {
-        for option in &entry.options {
-            if let Some(cipher) = option.strip_prefix("cipher=") {
-                println!("{}", field(color, "Cipher", cipher));
-            }
-            if let Some(size) = option.strip_prefix("size=") {
-                println!("{}", field(color, "Key size", size));
+                InspectRow::Item { key, text, .. } => match key {
+                    RowKey::Fstab { target } => {
+                        println!("{}", field(color, target, text));
+                    }
+                    _ => {
+                        println!("    {}", sanitize_controls(text));
+                    }
+                },
+                InspectRow::Gauge {
+                    percent_label,
+                    used,
+                    free,
+                    total,
+                    ..
+                } => {
+                    let text = match percent_label {
+                        Some(pct) if !used.is_empty() => {
+                            format!("{used} used ({pct}) of {total}, {free} free")
+                        }
+                        _ => "usage unavailable".to_string(),
+                    };
+                    println!("    {}", sanitize_controls(&text));
+                }
             }
         }
     }
 }
 
-fn print_findings(color: bool, device: &Device) {
-    println!("{}", section(color, "Findings"));
-    if device.warnings.is_empty() {
-        match device.warning_indicator() {
-            WarningIndicator::NotAssessed => {
-                println!("{}", field(color, "N/A", "not assessed"));
-            }
-            WarningIndicator::Assessed(_) => {
-                println!(
-                    "{}",
-                    field_rendered(color, "OK", &paint(color, GREEN, "no findings"))
-                );
-            }
-        }
-    } else {
-        for warning in &device.warnings {
-            let severity_color = match warning.severity {
-                Severity::Ok => GREEN,
-                Severity::Warn => YELLOW,
-                Severity::Error => RED,
-            };
-            let message = format!("[{}] {}", warning.code, warning.message);
+fn print_capacity(color: bool, report: &InspectReport) {
+    let groups = crate::inspect_view::capacity_groups(&report.device.mounts);
+    for group in &groups {
+        if group.mounts.len() == 1 {
+            let mount = &group.mounts[0];
+            println!("{}", field(color, &mount.target, &mount_usage_text(mount)));
+        } else {
+            let fstype = group.fstype.as_deref().unwrap_or("?");
             println!(
                 "{}",
-                field_rendered(
+                field(
                     color,
-                    warning.severity.label(),
-                    &paint(color, severity_color, &message),
+                    &group.source,
+                    &format!("({fstype}) shared by {} mounts", group.mounts.len())
                 )
             );
-        }
-    }
-}
-
-fn print_open_mode(color: bool, open_mode: &crate::model::OpenMode) {
-    println!("{}", section(color, "Open mode"));
-    if let Some(cipher) = &open_mode.cipher {
-        println!("{}", field(color, "Cipher", cipher));
-    }
-    if let Some(key_size) = &open_mode.key_size {
-        println!("{}", field(color, "Key size", key_size));
-    }
-    if let Some(type_) = &open_mode.r#type {
-        println!("{}", field(color, "Type", type_));
-    }
-    println!(
-        "{}",
-        field(
-            color,
-            "Mode",
-            if open_mode.read_only {
-                "read-only"
-            } else {
-                "read/write"
+            if let Some(first) = group.mounts.first() {
+                if !first.stack.is_empty() {
+                    println!("    {}", sanitize_controls(&first.stack.join(" → ")));
+                }
             }
-        )
-    );
-}
-
-fn print_filesystem(color: bool, device: &Device) {
-    println!("{}", section(color, "Filesystem"));
-    match &device.fs {
-        Some(fs) => {
-            println!("{}", field(color, "Type", &fs.fstype));
-            if let Some(uuid) = &fs.uuid {
-                println!("{}", field(color, "FS UUID", uuid));
-            }
-            if let Some(label) = &fs.label {
-                println!("{}", field(color, "FS Label", label));
+            for mount in &group.mounts {
+                println!("{}", field(color, &mount.target, &mount_usage_text(mount)));
             }
         }
-        None => println!("{}", field(color, "Type", "N/A")),
+    }
+    if groups.is_empty() {
+        println!("    not mounted");
     }
 }
 
-fn print_mounts(color: bool, mounts: &[crate::model::MountPoint]) {
-    println!("{}", section(color, "Mounts"));
-    for mount in mounts {
-        let df = mount
-            .df
-            .as_ref()
-            .map(|df| {
-                format!(
-                    " - {} used ({}) of {}, {} free",
-                    df.used, df.percent, df.size, df.avail
-                )
-            })
-            .unwrap_or_default();
-        println!(
-            "{}",
-            field(
-                color,
-                &mount.target,
-                &format!(
-                    "({}) {}{}",
-                    mount.fstype.as_deref().unwrap_or("?"),
-                    mount
-                        .label
-                        .as_deref()
-                        .map(|l| format!(" [{l}]"))
-                        .unwrap_or_default(),
-                    df
-                )
+fn mount_usage_text(mount: &crate::model::MountPoint) -> String {
+    let usage = mount
+        .df
+        .as_ref()
+        .map(|df| {
+            format!(
+                " - {} used ({}) of {}, {} free",
+                df.used, df.percent, df.size, df.avail
             )
-        );
-    }
-}
-
-fn print_fstab(color: bool, fstab: &[crate::model::FstabRef]) {
-    println!("{}", section(color, "fstab"));
-    for entry in fstab {
-        println!(
-            "{}",
-            field(
-                color,
-                &entry.target,
-                &format!("{} {} {}", entry.spec, entry.fstype, entry.options)
-            )
-        );
-    }
+        })
+        .unwrap_or_default();
+    format!(
+        "({}) {}{}",
+        mount.fstype.as_deref().unwrap_or("?"),
+        mount
+            .label
+            .as_deref()
+            .map(|label| format!("[{label}]"))
+            .unwrap_or_default(),
+        usage
+    )
 }
