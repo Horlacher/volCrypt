@@ -96,6 +96,7 @@ pub fn create_container_file(path: &Path, size_bytes: u64) -> Result<PathBuf> {
     }
     let mut created = false;
     let result = (|| -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -103,6 +104,9 @@ pub fn create_container_file(path: &Path, size_bytes: u64) -> Result<PathBuf> {
             .open(path)
             .with_context(|| format!("creating container file {}", path.display()))?;
         created = true;
+        // Explicit fchmod: the open mode above is still masked by umask.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("setting permissions on container file {}", path.display()))?;
         file.set_len(size_bytes)
             .with_context(|| format!("sizing container file {}", path.display()))?;
         file.sync_all()?;
@@ -152,6 +156,7 @@ pub fn create_random_keyfile(path: &Path) -> Result<PathBuf> {
     prepare_header_dir(path)?;
     let mut created = false;
     let result = (|| -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -159,6 +164,8 @@ pub fn create_random_keyfile(path: &Path) -> Result<PathBuf> {
             .open(path)
             .with_context(|| format!("creating keyfile {}", path.display()))?;
         created = true;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("setting permissions on keyfile {}", path.display()))?;
         file.write_all(&random)?;
         file.sync_all()?;
         Ok(())
@@ -628,6 +635,16 @@ mod tests {
         let other = dir.path().join("small.img");
         assert!(create_container_file(&other, 1024).is_err());
         assert!(!other.exists());
+        // The exact 0600 mode holds even under a restrictive umask.
+        let masked = dir.path().join("masked.img");
+        let previous_umask = unsafe { libc::umask(0o777) };
+        let created = create_container_file(&masked, size);
+        unsafe { libc::umask(previous_umask) };
+        created.unwrap();
+        assert_eq!(
+            std::fs::metadata(&masked).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]
