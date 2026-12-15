@@ -117,7 +117,7 @@ pub(super) fn run_format(
     if execute && unsafe { libc::geteuid() } != 0 {
         bail!("format requires root privileges");
     }
-    let guard_reasons = actions::format_device_guard_reasons(ctx.runner, ctx.fs, device);
+    let guard_reasons = actions::format_guard_reasons(ctx.runner, ctx.fs, device);
     if !guard_reasons.is_empty() {
         let msg = format!(
             "refusing to format {}: {}",
@@ -290,4 +290,59 @@ pub(super) fn run_format(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::CommandOutput;
+    use crate::testkit::{FakeFs, MockRunner};
+
+    #[test]
+    fn format_preview_scans_for_disk_child_guards() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|arg| arg == "NAME,SIZE,TYPE,PKNAME") {
+                CommandOutput::ok("sda 32G disk\nsda1 32G part sda\n")
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |args, _| {
+            if args.iter().any(|arg| arg == "/dev/sda1") {
+                CommandOutput::ok("/boot\n")
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let cli = super::super::Cli {
+            crypttab: None,
+            json: false,
+            no_color: true,
+            dry_run: true,
+            command: None,
+        };
+        let key_file = Some(PathBuf::from("/tmp/format.key"));
+        let result = run_format(
+            &ctx, &cli, "/dev/sda", &false, &None, &None, &None, &None, &false, &None, &None,
+            &None, &None, &None, &key_file, &false, &None, &None, &false, &false,
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert!(
+            runner
+                .calls_for("lsblk")
+                .iter()
+                .any(|call| call.args.iter().any(|arg| arg == "NAME,SIZE,TYPE,PKNAME")),
+            "CLI format did not scan lsblk for disk children"
+        );
+        // Refusal without --force rides on the shared aggregation: the
+        // mounted child must surface with its path prefixed.
+        let reasons = actions::format_guard_reasons(&runner, &fs, "/dev/sda");
+        assert!(
+            reasons.iter().any(|r| r == "/dev/sda1: mounted at /boot"),
+            "{reasons:?}"
+        );
+    }
 }

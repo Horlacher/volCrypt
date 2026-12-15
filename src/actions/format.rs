@@ -218,6 +218,60 @@ pub fn format_device_guard_reasons(
     reasons
 }
 
+/// Guard reasons for a disk target: its own reasons plus, per child
+/// partition, its reasons prefixed with the child path.
+pub fn format_disk_guard_reasons(
+    runner: &dyn crate::backend::CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    device: &str,
+    child_paths: &[String],
+) -> Vec<String> {
+    let mut reasons = format_device_guard_reasons(runner, fs, device);
+    for child in child_paths {
+        for reason in format_device_guard_reasons(runner, fs, child) {
+            reasons.push(format!("{child}: {reason}"));
+        }
+    }
+    reasons.sort();
+    reasons.dedup();
+    reasons
+}
+
+/// Guard reasons for a format target, aggregating over child partitions
+/// when the device is a whole disk. Shared by the CLI and the TUI so both
+/// enforce identical disk-child guards.
+pub fn format_guard_reasons(
+    runner: &dyn crate::backend::CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    device: &str,
+) -> Vec<String> {
+    let targets = crate::backend::lsblk::list_format_targets(runner, fs);
+    let resolved = fs.resolve_link(device);
+    let is_match = |block: &crate::backend::lsblk::BlockTarget| {
+        block.path == device || resolved.as_deref() == Some(block.path.as_str())
+    };
+    let disk_path = match targets.iter().find(|block| {
+        matches!(block.kind, crate::backend::lsblk::BlockTargetKind::Disk) && is_match(block)
+    }) {
+        Some(block) => Some(block.path.clone()),
+        None if matches!(
+            crate::backend::lsblk::device_block_kind(runner, device),
+            Some(crate::backend::lsblk::BlockTargetKind::Disk)
+        ) =>
+        {
+            Some(resolved.unwrap_or_else(|| device.to_string()))
+        }
+        None => None,
+    };
+    match disk_path {
+        Some(disk_path) => {
+            let children = crate::backend::lsblk::disk_child_paths(&disk_path, &targets);
+            format_disk_guard_reasons(runner, fs, device, &children)
+        }
+        None => format_device_guard_reasons(runner, fs, device),
+    }
+}
+
 pub fn format_plan(options: &FormatOptions) -> CommandPlan {
     let mut args = vec![
         "luksFormat".into(),
@@ -287,4 +341,49 @@ pub fn format_plan(options: &FormatOptions) -> CommandPlan {
         }
     }
     plan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::CommandOutput;
+    use crate::testkit::{FakeFs, MockRunner};
+
+    fn disk_with_mounted_child() -> MockRunner {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|arg| arg == "NAME,SIZE,TYPE,PKNAME") {
+                CommandOutput::ok("sda 32G disk\nsda1 32G part sda\n")
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |args, _| {
+            if args.iter().any(|arg| arg == "/dev/sda1") {
+                CommandOutput::ok("/boot\n")
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner
+    }
+
+    #[test]
+    fn disk_guards_aggregate_over_a_mounted_child_partition() {
+        let runner = disk_with_mounted_child();
+        let fs = FakeFs::new();
+        let reasons = format_guard_reasons(&runner, &fs, "/dev/sda");
+        assert!(
+            reasons
+                .iter()
+                .any(|reason| reason == "/dev/sda1: mounted at /boot"),
+            "{reasons:?}"
+        );
+        // The partition itself keeps its unprefixed reason.
+        let own = format_guard_reasons(&runner, &fs, "/dev/sda1");
+        assert!(
+            own.iter().any(|reason| reason == "mounted at /boot"),
+            "{own:?}"
+        );
+    }
 }
