@@ -164,7 +164,7 @@ Removing a key slot, end to end:
 | `↑`/`↓`, `j`/`k`     | select                                          |
 | `←`/`→`, `+`/`-`     | change value                                    |
 | `Enter`              | edit / toggle                                   |
-| `F2` / `Ctrl+O`      | open path picker (key directory / crypttab path) |
+| `F2` / `Ctrl+O`      | browse path (key directory / crypttab path rows only) |
 | `h` / `F1` / `?`     | help for this screen                            |
 
 Rows: unlock target (seconds), probe workers, color, df units, key directory,

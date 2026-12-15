@@ -465,14 +465,6 @@ pub fn available_generated_keyfile_path_in(dir: &std::path::Path, name: &str) ->
     first
 }
 
-pub fn generated_keyfile_path(name: &str) -> PathBuf {
-    generated_keyfile_path_in(&super::settings::keyfile_dir(), name)
-}
-
-pub fn available_generated_keyfile_path(name: &str) -> PathBuf {
-    available_generated_keyfile_path_in(&super::settings::keyfile_dir(), name)
-}
-
 pub fn keyfile_disabled(value: &str) -> bool {
     crate::model::is_disabled_keyfile(value.trim())
 }
@@ -861,17 +853,8 @@ const FORMAT_ADVANCED_LABELS: [&str; 7] = [
     "subsystem",
 ];
 
+/// Rebuild the format options fields after a choice changed.
 pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
-    sync_format_form_with_default(form, keyfile_dir, None);
-}
-
-/// Rebuild the format options fields, optionally proposing `default_keyfile`
-/// when "create key file" is selected and the new-keyfile field is empty.
-pub fn sync_format_form_with_default(
-    form: &mut Form,
-    keyfile_dir: &std::path::Path,
-    default_keyfile: Option<&std::path::Path>,
-) {
     let mut old = form.fields.clone();
     let (seed, mut parked) = match &mut form.purpose {
         FormPurpose::FormatOptions { state, parked } => {
@@ -1021,17 +1004,6 @@ pub fn sync_format_form_with_default(
     form.fields = fields;
     if let FormPurpose::FormatOptions { parked: slot, .. } = &mut form.purpose {
         *slot = parked;
-    }
-    if form.value_by_label("key source") == FORMAT_KEY_SOURCE_CREATE {
-        if let Some(default) = default_keyfile {
-            if let Some(field) = form
-                .fields
-                .iter_mut()
-                .find(|field| field.label == "new keyfile" && field.value.is_empty())
-            {
-                field.value = default.to_string_lossy().into_owned();
-            }
-        }
     }
     if form.focus >= form.fields.len() {
         form.focus = form.fields.len().saturating_sub(1);

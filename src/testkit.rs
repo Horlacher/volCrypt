@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 
-use crate::backend::{Call, CommandOutput, CommandRunner, FsProbe};
+use crate::backend::{Call, CommandOutput, CommandRunner, FsProbe, PathMetadata};
 
 type Handler = Box<dyn Fn(&[String], Option<&[u8]>) -> CommandOutput + Send + Sync>;
 
@@ -90,6 +90,7 @@ pub struct FakeFs {
     pub mappers: HashSet<String>,
     pub links: HashMap<String, String>,
     pub dirs: HashMap<String, Vec<String>>,
+    pub metadata: HashMap<String, PathMetadata>,
 }
 
 impl FakeFs {
@@ -123,6 +124,13 @@ impl FakeFs {
 
     pub fn with_link(mut self, from: impl Into<String>, to: impl Into<String>) -> Self {
         self.links.insert(from.into(), to.into());
+        self
+    }
+
+    pub fn with_metadata(mut self, path: impl Into<String>, metadata: PathMetadata) -> Self {
+        let path = path.into();
+        self.exists.insert(path.clone());
+        self.metadata.insert(path, metadata);
         self
     }
 }
@@ -162,6 +170,10 @@ impl FsProbe for FakeFs {
     fn create_dir(&self, _path: &str) -> Result<(), String> {
         // FakeFs is immutable; tests that need creation should use RealFs.
         Err("create_dir not supported by FakeFs".into())
+    }
+
+    fn path_metadata(&self, path: &str) -> Option<PathMetadata> {
+        self.metadata.get(path).copied()
     }
 }
 
@@ -216,5 +228,18 @@ impl FsProbe for RealFs {
             .mode(0o700)
             .create(path)
             .map_err(|e| e.to_string())
+    }
+
+    fn path_metadata(&self, path: &str) -> Option<PathMetadata> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let path = Path::new(path);
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        Some(PathMetadata {
+            is_symlink: meta.file_type().is_symlink(),
+            is_dir: meta.is_dir(),
+            mode: meta.permissions().mode(),
+            uid: meta.uid(),
+            has_posix_acl: crate::actions::header::has_posix_acl(path),
+        })
     }
 }

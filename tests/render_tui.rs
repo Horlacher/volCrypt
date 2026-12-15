@@ -1119,7 +1119,7 @@ fn settings_dialog_renders_over_the_main_screen() {
     assert!(text.contains("crypttab path"));
     assert!(text.contains("/etc/volume-keys"));
     assert!(
-        text.contains("↑↓ select · ←/→ change · ⏎ edit · F2 pick"),
+        text.contains("↑↓ select · ←/→ change · ⏎ edit · F2 browse"),
         "settings hint missing or clipped:\n{text}"
     );
     assert!(!text.contains("Concurrent checks"), "{text}");
@@ -1157,13 +1157,46 @@ fn settings_hint_is_fully_visible_at_80x24() {
         .unwrap();
     let text = render_to_text(&terminal);
     assert!(
-        text.contains("↑↓ select · ←/→ change · ⏎ edit · F2 pick"),
+        text.contains("↑↓ select · ←/→ change · ⏎ edit · F2 browse"),
         "settings hint clipped at 80x24:\n{text}"
     );
-    for removed in ["w workers", "c color", "d df", "p crypttab", "Ctrl+O pick"] {
+    for removed in [
+        "w workers",
+        "c color",
+        "d df",
+        "p crypttab",
+        "Ctrl+O pick",
+        "F2 pick",
+    ] {
         assert!(!text.contains(removed), "{removed} still rendered:\n{text}");
     }
     assert!(!text.contains("Concurrent checks"), "{text}");
+}
+
+#[test]
+fn settings_hint_omits_browse_segment_on_non_path_rows() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.back_stack = vec![Screen::Main];
+    app.screen = Screen::Settings {
+        selected: 0,
+        picker: None,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(
+        text.contains("↑↓ select · ←/→ change · ⏎ edit"),
+        "settings base hint missing:\n{text}"
+    );
+    assert!(!text.contains("F2"), "settings hint advertises F2:\n{text}");
+    assert!(!text.contains("F2 pick"), "{text}");
+    assert!(!text.contains("pick path"), "{text}");
 }
 
 fn render_help_text(view: HelpView) -> String {
@@ -1251,10 +1284,11 @@ fn help_overlay_lists_only_the_current_view() {
             &[
                 "Commands — Settings",
                 "F2 / Ctrl+O",
-                "pick path",
+                "browse",
                 "change value",
             ],
             &[
+                "pick path",
                 "wipe all keys",
                 "filter",
                 "switch tab",
