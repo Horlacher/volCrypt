@@ -1242,6 +1242,7 @@ fn bug36_cancel_post_format_form_does_not_reopen_completed_format_confirmation()
                 path: dir.path().join("device.img").to_string_lossy().to_string(),
                 kind: volcrypt::app::format::BlockKind::Partition,
             },
+            create_file_size: None,
             expected_token: "FORMAT".into(),
             guard_reasons: Vec::new(),
         },

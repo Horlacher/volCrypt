@@ -670,7 +670,7 @@ impl<'a> App<'a> {
     pub(in crate::app) fn submit_format_pick_file(
         &mut self,
         form: Form,
-        mut state: Box<FormatState>,
+        state: Box<FormatState>,
     ) -> Result<Option<Screen>> {
         let path = form.value_by_label("file path").trim().to_string();
         if path.is_empty() {
@@ -680,12 +680,39 @@ impl<'a> App<'a> {
         let metadata = match std::fs::metadata(&p) {
             Ok(m) => m,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Some(form_error(
-                    form,
-                    format!(
-                        "{path} does not exist; creating new container files is not available yet"
-                    ),
-                )));
+                if self.ctx.fs.is_regular_file(&path) || self.ctx.fs.path_exists(&path) {
+                    // Known only to the filesystem probe (test doubles):
+                    // treat it like a picked existing file.
+                    let size_bytes = self.ctx.fs.file_size(&path);
+                    let row = crate::app::format::TargetRow {
+                        target: crate::app::format::FormatTarget::File {
+                            path: p.clone(),
+                            exists: true,
+                            size_bytes,
+                        },
+                        size: size_bytes.map(human_bytes),
+                        identity: None,
+                        warnings: Vec::new(),
+                        probed: false,
+                        pkname: None,
+                    };
+                    return self.finish_format_pick(state, row);
+                }
+                // Missing file: a pending creation. The options form asks
+                // for a size and the file is created after confirmation.
+                let row = crate::app::format::TargetRow {
+                    target: crate::app::format::FormatTarget::File {
+                        path: p.clone(),
+                        exists: false,
+                        size_bytes: None,
+                    },
+                    size: None,
+                    identity: None,
+                    warnings: Vec::new(),
+                    probed: false,
+                    pkname: None,
+                };
+                return self.finish_format_pick(state, row);
             }
             Err(err) => {
                 return Ok(Some(form_error(
@@ -715,8 +742,17 @@ impl<'a> App<'a> {
             probed: false,
             pkname: None,
         };
+        self.finish_format_pick(state, row)
+    }
+
+    fn finish_format_pick(
+        &mut self,
+        mut state: Box<FormatState>,
+        row: crate::app::format::TargetRow,
+    ) -> Result<Option<Screen>> {
+        let p = row.target.display_path();
         if let Some(pos) = state.targets.iter().position(|r| {
-            matches!(&r.target, crate::app::format::FormatTarget::File { path: fp, .. } if !fp.as_os_str().is_empty() && fp == &p)
+            matches!(&r.target, crate::app::format::FormatTarget::File { path: fp, .. } if !fp.as_os_str().is_empty() && fp.display().to_string() == p)
         }) {
             state.targets[pos] = row;
             state.selected = pos;
@@ -752,6 +788,22 @@ impl<'a> App<'a> {
         // keep device
         self.sync_format_target(&mut state);
         state.options.version = version;
+
+        // Pending creations carry their parsed size to the confirmation;
+        // invalid sizes are form errors and nothing is created.
+        let pending_creation = matches!(
+            &state.target,
+            Some(crate::app::format::FormatTarget::File { path, exists: false, .. })
+                if !path.as_os_str().is_empty()
+        );
+        let create_file_size: Option<u64> = if pending_creation {
+            match actions::parse_container_size(form.value_by_label("size")) {
+                Ok(bytes) => Some(bytes),
+                Err(msg) => return Ok(Some(form_error(form, msg))),
+            }
+        } else {
+            None
+        };
 
         let key_source = form.value_by_label("key source").to_string();
         let passphrase: Option<SecretBytes>;
@@ -920,13 +972,14 @@ impl<'a> App<'a> {
             passphrase = extract_format_passphrase(&mut form, &key_source);
         }
 
-        self.finish_format_to_confirm(*state, passphrase)
+        self.finish_format_to_confirm(*state, passphrase, create_file_size)
     }
 
     fn finish_format_to_confirm(
         &mut self,
         state: FormatState,
         passphrase: Option<SecretBytes>,
+        create_file_size: Option<u64>,
     ) -> Result<Option<Screen>> {
         let Some(target) = state.target.clone() else {
             return Ok(Some(self.message("format", "no target selected")));
@@ -969,6 +1022,18 @@ impl<'a> App<'a> {
         }
         if let Some(identity) = identity {
             text.push_str(&format!("Identity: {identity}\n"));
+        }
+        if let Some(bytes) = create_file_size {
+            text.push_str(&format!(
+                "Will create: {} ({}, {bytes} bytes)\n",
+                target.display_path(),
+                actions::format_container_size(bytes)
+            ));
+            if let crate::app::format::FormatTarget::File { path, .. } = &target {
+                for warning in actions::container_parent_warnings(path) {
+                    text.push_str(&format!("⚠ {warning}\n"));
+                }
+            }
         }
         if let crate::app::format::FormatTarget::Block {
             kind: crate::app::format::BlockKind::Disk,
@@ -1031,6 +1096,7 @@ impl<'a> App<'a> {
                 options,
                 passphrase,
                 target,
+                create_file_size,
                 expected_token,
                 guard_reasons,
             },

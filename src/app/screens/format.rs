@@ -83,20 +83,12 @@ impl<'a> App<'a> {
                     return Ok(Some(self.format_file_picker(state)));
                 }
                 match &row.target {
-                    FormatTarget::File {
-                        exists: false,
-                        path,
-                        ..
-                    } => {
-                        state.error = Some(format!(
-                            "file {} does not exist; create-file is not available yet",
-                            path.display()
-                        ));
-                        return Ok(None);
-                    }
                     FormatTarget::File { path, .. } if path.as_os_str().is_empty() => {
                         return Ok(Some(self.format_file_picker(state)));
                     }
+                    // `File { exists: false }` rows are pending creations:
+                    // the options form carries the size field for them and
+                    // the file is created only after confirmation.
                     _ => {}
                 }
                 self.sync_format_target(state);
@@ -123,7 +115,9 @@ impl<'a> App<'a> {
                 },
                 vec![FormField::text("file path", "").with_browse(Browse::OpenFile)],
             )
-            .with_note("Select an existing file to format as a LUKS container."),
+            .with_note(
+                "Select an existing file to format, or type a new path to create a file container.",
+            ),
         )
     }
 

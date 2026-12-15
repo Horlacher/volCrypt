@@ -37,6 +37,9 @@ pub enum ConfirmAction {
         options: FormatOptions,
         passphrase: Option<SecretBytes>,
         target: crate::app::format::FormatTarget,
+        /// Size in bytes when a new container file must be created after
+        /// confirmation (`File { exists: false }` targets only).
+        create_file_size: Option<u64>,
         /// Confirmation token the user must type. `FORMAT` when unguarded,
         /// or the target short name when guard reasons are present.
         expected_token: String,

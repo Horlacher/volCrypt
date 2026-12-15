@@ -156,6 +156,7 @@ fn destructive_classification_covers_data_loss_actions_only() {
             path: "/dev/sda1".into(),
             kind: crate::app::format::BlockKind::Partition,
         },
+        create_file_size: None,
         expected_token: "FORMAT".into(),
         guard_reasons: Vec::new(),
     }
@@ -5001,7 +5002,15 @@ fn format_post_default_name_never_collides_with_an_existing_entry() {
         kind: crate::app::format::BlockKind::Partition,
     };
     let screen = app
-        .confirm_format(options, None, target, "FORMAT".into(), Vec::new(), "FORMAT")
+        .confirm_format(
+            options,
+            None,
+            target,
+            None,
+            "FORMAT".into(),
+            Vec::new(),
+            "FORMAT",
+        )
         .unwrap();
     let Screen::Form(form) = screen else {
         panic!("expected post-format form, got {screen:?}");
@@ -5262,6 +5271,7 @@ fn format_secret_debug_output_is_redacted_and_sanitized() {
             path: "/dev/sda1".into(),
             kind: crate::app::format::BlockKind::Partition,
         },
+        create_file_size: None,
         expected_token: "FORMAT".into(),
         guard_reasons: Vec::new(),
     };
@@ -5363,6 +5373,213 @@ fn format_create_keyfile_exists_only_after_confirmation() {
     assert!(!keyfile.exists(), "keyfile was created before confirmation");
     let _ = app.run_confirmed(action, "FORMAT").unwrap();
     assert!(keyfile.exists(), "keyfile was not created on confirmation");
+}
+
+fn format_file_state(path: std::path::PathBuf, exists: bool) -> FormatState {
+    let target = crate::app::format::FormatTarget::File {
+        path: path.clone(),
+        exists,
+        size_bytes: exists.then_some(4096),
+    };
+    FormatState {
+        targets: vec![
+            crate::app::format::TargetRow {
+                target: target.clone(),
+                size: exists.then(|| "4.0K".to_string()),
+                identity: None,
+                warnings: Vec::new(),
+                probed: false,
+                pkname: None,
+            },
+            crate::app::format::TargetRow::file_picker(),
+        ],
+        selected: 0,
+        version: LuksVersion::Luks2,
+        options: FormatOptions::defaults(path.display().to_string(), LuksVersion::Luks2),
+        recommendation: None,
+        benchmark: None,
+        error: None,
+        target: Some(target),
+    }
+}
+
+#[test]
+fn format_new_file_picked_missing_creates_only_after_confirmation() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let runner = MockRunner::new();
+    format_targets_lsblk(&runner, "sda 32G disk\nsda1 32G part sda\n");
+    runner.on_ok("cryptsetup", "");
+    runner.on_ok("losetup", "");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    let file = dir.path().join("created.img");
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('f'));
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected file picker, got {:?}", app.screen);
+    };
+    form.fields[0].value = file.to_string_lossy().into_owned();
+    press(&mut app, KeyCode::Enter);
+    let Screen::Format(state) = &app.screen else {
+        panic!("expected format screen, got {:?}", app.screen);
+    };
+    assert!(
+        state.targets.iter().any(|row| matches!(
+            &row.target,
+            crate::app::format::FormatTarget::File { path, exists: false, .. }
+                if path == &file
+        )),
+        "missing pick did not become a pending-creation row: {:?}",
+        state
+            .targets
+            .iter()
+            .map(|r| r.target.display_path())
+            .collect::<Vec<_>>()
+    );
+    press(&mut app, KeyCode::Enter);
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form, got {:?}", app.screen);
+    };
+    assert_eq!(form.value_by_label("size"), "1G");
+    fill_field(form, "size", "64M");
+    fill_field(form, "key file", "/tmp/format.key");
+    press(&mut app, KeyCode::Enter);
+    let Screen::Confirm { text, action, .. } = &app.screen else {
+        panic!("expected confirmation, got {:?}", app.screen);
+    };
+    assert!(text.contains("Will create:"), "{text}");
+    assert!(text.contains(&file.display().to_string()), "{text}");
+    assert!(text.contains("64M"), "{text}");
+    let ConfirmAction::Format {
+        create_file_size, ..
+    } = action
+    else {
+        panic!("expected format action");
+    };
+    assert_eq!(*create_file_size, Some(64 * 1024 * 1024));
+    assert!(!file.exists(), "file was created before confirmation");
+    for ch in "FORMAT".chars() {
+        press(&mut app, KeyCode::Char(ch));
+    }
+    press(&mut app, KeyCode::Enter);
+
+    assert!(
+        matches!(app.screen, Screen::Form(_)),
+        "expected post-format form, got {:?}",
+        app.screen
+    );
+    let meta = std::fs::metadata(&file).unwrap();
+    assert_eq!(meta.len(), 64 * 1024 * 1024);
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert!(meta.blocks() * 512 < meta.len(), "blocks={}", meta.blocks());
+    assert!(
+        runner.calls_for("cryptsetup").iter().any(|call| call
+            .args
+            .iter()
+            .any(|arg| arg == "luksFormat")
+            && call
+                .args
+                .iter()
+                .any(|arg| arg == &file.to_string_lossy().to_string())),
+        "luksFormat did not run on the created file"
+    );
+}
+
+#[test]
+fn format_new_file_too_small_size_is_a_form_error_and_creates_nothing() {
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    runner.on_ok("losetup", "");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    let file = dir.path().join("tiny.img");
+    let mut app = App::new(&ctx);
+    let state = format_file_state(file.clone(), false);
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(&mut form, "size", "1M");
+    fill_field(&mut form, "key file", "/tmp/format.key");
+    let screen = app
+        .submit_format_options(form, Box::new(state))
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected the options form back, got {screen:?}");
+    };
+    assert!(
+        form.error.as_deref().is_some_and(|e| e.contains("32 MiB")),
+        "{:?}",
+        form.error
+    );
+    assert!(!file.exists());
+}
+
+#[test]
+fn format_new_file_appearing_before_confirm_fails_unmodified() {
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    runner.on_ok("losetup", "");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    let file = dir.path().join("raced.img");
+    let mut app = App::new(&ctx);
+    let state = format_file_state(file.clone(), false);
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(&mut form, "size", "64M");
+    fill_field(&mut form, "key file", "/tmp/format.key");
+    let Screen::Confirm { action, .. } = app
+        .submit_format_options(form, Box::new(state))
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected confirmation");
+    };
+    std::fs::write(&file, b"someone-elses").unwrap();
+    let result = app.run_confirmed(action, "FORMAT").unwrap();
+    let Screen::Message { title, text } = result else {
+        panic!("expected failure message, got {result:?}");
+    };
+    assert!(title.contains("format failed"), "{title}");
+    assert!(text.contains("was created since confirmation"), "{text}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"someone-elses");
+    assert!(
+        runner
+            .calls_for("cryptsetup")
+            .iter()
+            .all(|call| !call.args.iter().any(|arg| arg == "luksFormat")),
+        "cryptsetup ran despite the race"
+    );
+}
+
+#[test]
+fn format_existing_file_never_shows_a_size_field() {
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    runner.on_ok("losetup", "");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    let file = dir.path().join("existing.img");
+    std::fs::write(&file, vec![7u8; 4096]).unwrap();
+    let app = App::new(&ctx);
+    let state = format_file_state(file, true);
+
+    let Screen::Form(form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    assert!(
+        form.fields.iter().all(|field| field.label != "size"),
+        "existing-file form shows size: {:?}",
+        form.fields.iter().map(|f| &f.label).collect::<Vec<_>>()
+    );
+    assert_eq!(form.value_by_label("size"), "");
 }
 
 #[test]
