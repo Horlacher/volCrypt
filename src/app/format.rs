@@ -184,25 +184,18 @@ pub fn format_target_guard_reasons(
             // file is created only after confirmation, so its absence is
             // not a guard reason (and there is no loop attachment to check).
             let pending_creation = !exists_now && !*exists && !path.as_os_str().is_empty();
-            if pending_creation {
-                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    let parent_str = parent.display().to_string();
-                    let parent_exists = parent.exists() || fs.path_exists(&parent_str);
-                    if !parent_exists {
-                        reasons.push(format!(
-                            "parent directory {} does not exist",
-                            parent.display()
-                        ));
+            // A pending creation's parent is validated as a hard error at
+            // options submit, and creation re-checks it after confirmation.
+            if !pending_creation {
+                if !exists_now {
+                    if *exists {
+                        reasons.push("file does not exist".into());
+                    } else {
+                        reasons.push("file does not exist (creation not available yet)".into());
                     }
+                } else if std_meta.as_ref().is_some_and(|meta| !meta.is_file()) {
+                    reasons.push(format!("{} is not a regular file", path.display()));
                 }
-            } else if !exists_now {
-                if *exists {
-                    reasons.push("file does not exist".into());
-                } else {
-                    reasons.push("file does not exist (creation not available yet)".into());
-                }
-            } else if std_meta.as_ref().is_some_and(|meta| !meta.is_file()) {
-                reasons.push(format!("{} is not a regular file", path.display()));
             }
             if exists_now && !path.as_os_str().is_empty() {
                 // Shared device guards cover LUKS-header and loop-attachment
