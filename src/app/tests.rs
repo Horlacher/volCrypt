@@ -4333,6 +4333,113 @@ fn format_passphrase_survives_label_and_advanced_validation_errors() {
 }
 
 #[test]
+fn format_benchmark_failure_keeps_the_typed_passphrase() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|arg| arg == "benchmark") {
+            crate::backend::CommandOutput::fail(1, "benchmark boom")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_PASSPHRASE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "passphrase", "hunter2");
+    fill_field(&mut form, "repeat passphrase", "hunter2");
+    fill_field(
+        &mut form,
+        "pbkdf",
+        crate::app::form::FORMAT_PBKDF_RECOMMENDED,
+    );
+    let screen = app
+        .submit_format_options(form, Box::new(state))
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected options form error, got {screen:?}");
+    };
+    assert_eq!(form.error.as_deref(), Some("cryptsetup benchmark failed"));
+    assert_eq!(form.value_by_label("passphrase"), "hunter2");
+    assert_eq!(form.value_by_label("repeat passphrase"), "hunter2");
+}
+
+#[test]
+fn format_overlong_subsystem_is_a_form_error_and_keeps_the_passphrase() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_PASSPHRASE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "passphrase", "hunter2");
+    fill_field(&mut form, "repeat passphrase", "hunter2");
+    fill_field(&mut form, "advanced options", "yes");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "subsystem", &"x".repeat(49));
+    let screen = app
+        .submit_format_options(form, Box::new(state))
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected options form error, got {screen:?}");
+    };
+    assert_eq!(
+        form.error.as_deref(),
+        Some("subsystem must be at most 48 bytes")
+    );
+    assert_eq!(form.value_by_label("passphrase"), "hunter2");
+}
+
+#[test]
+fn format_nonexistent_existing_keyfile_is_a_form_error() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(&mut form, "key file", "/tmp/no-such-volcrypt-key.key");
+    let screen = app
+        .submit_format_options(form, Box::new(state))
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected options form error, got {screen:?}");
+    };
+    assert!(
+        form.error
+            .as_deref()
+            .is_some_and(|err| err.contains("does not exist")),
+        "{:?}",
+        form.error
+    );
+}
+
+#[test]
 fn format_advanced_values_land_in_the_confirm_plan() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();

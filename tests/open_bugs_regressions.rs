@@ -1270,7 +1270,7 @@ fn bug37_switching_format_version_keeps_keyfile_and_applies_matching_pbkdf() {
     use volcrypt::actions::{FormatPbkdf, LuksVersion};
 
     let runner = MockRunner::new();
-    let fs = FakeFs::new();
+    let fs = FakeFs::new().with_regular("/tmp/probe-new.key");
     let ctx = volcrypt::gather::Context::new(&runner, &fs);
     let mut app = volcrypt::app::App::new(&ctx);
     app.screen = Screen::Format(volcrypt::app::FormatState {
