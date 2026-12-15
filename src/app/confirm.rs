@@ -52,6 +52,10 @@ pub enum ConfirmAction {
         plan: crate::actions::CommandPlan,
         form: Box<super::Form>,
     },
+    /// Busy-unmount fallback: type `lazy` or `force`.
+    Unmount {
+        target: String,
+    },
 }
 
 impl ConfirmAction {
@@ -76,6 +80,7 @@ impl ConfirmAction {
     pub fn requires_token(&self) -> bool {
         match self {
             ConfirmAction::ForceClose { mapping, force } => *force || mapping == "__discard__",
+            ConfirmAction::Unmount { .. } => true,
             _ => self.is_destructive(),
         }
     }

@@ -169,11 +169,39 @@ pub fn mount_plan(target: &str) -> CommandPlan {
     CommandPlan::new("mount", vec!["--".into(), target.to_string()])
 }
 
+/// Unmount a target, optionally lazy (`-l`) or forced (`-f`).
+pub fn plan_umount(target: &str, lazy: bool, force: bool) -> CommandPlan {
+    let mut args = Vec::new();
+    if lazy {
+        args.push("-l".into());
+    }
+    if force {
+        args.push("-f".into());
+    }
+    args.push("--".into());
+    args.push(target.to_string());
+    CommandPlan::new("umount", args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::backend::CommandOutput;
     use crate::testkit::{FakeFs, MockRunner};
+
+    #[test]
+    fn plan_umount_modes() {
+        assert_eq!(plan_umount("/data", false, false).args, vec!["--", "/data"]);
+        assert_eq!(
+            plan_umount("/data", true, false).args,
+            vec!["-l", "--", "/data"]
+        );
+        assert_eq!(
+            plan_umount("/data", false, true).args,
+            vec!["-f", "--", "/data"]
+        );
+        assert_eq!(plan_umount("/data", false, false).program, "umount");
+    }
 
     #[test]
     fn close_falls_back_to_direct_findmnt_when_graph_missing() {

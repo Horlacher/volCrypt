@@ -644,6 +644,8 @@ pub fn action_items_for(device: &Device) -> Vec<ActionItem> {
     if luks {
         if header_valid {
             items.push(ActionItem::BackupHeader);
+            items.push(ActionItem::ChangePassphrase);
+            items.push(ActionItem::Wipe);
         }
         items.push(ActionItem::RestoreHeader);
     }
@@ -1218,6 +1220,7 @@ impl<'a> App<'a> {
         if matches!(next, Screen::Back) {
             let mut popped = self.back_stack.pop().unwrap_or(Screen::Main);
             self.refresh_keys_screen(&mut popped);
+            self.refresh_inspect_screen(&mut popped);
             return popped;
         }
         if matches!(next, Screen::Main) {
