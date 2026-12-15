@@ -34,11 +34,28 @@ pub(super) fn run_format(
     passphrase_stdin: &bool,
     create_keyfile: &Option<PathBuf>,
     write_crypttab: &Option<String>,
+    size: &Option<String>,
     force: &bool,
     yes: &bool,
 ) -> Result<()> {
     if let Some(value) = *target_seconds {
         validate_target_seconds(value)?;
+    }
+    let create_size = match size {
+        Some(raw) => Some(actions::parse_container_size(raw).map_err(|err| anyhow::anyhow!(err))?),
+        None => None,
+    };
+    if create_size.is_some() {
+        let device_exists = ctx.fs.path_exists(device)
+            || ctx.fs.is_block_device(device)
+            || ctx.fs.is_regular_file(device)
+            || std::fs::symlink_metadata(device).is_ok();
+        if device_exists {
+            bail!(
+                "--size creates a new file container, but '{device}' already exists; \
+                 refusing to resize or truncate it (format without --size to reformat in place)"
+            );
+        }
     }
     let execute = *yes && !cli.dry_run;
     if iterations.is_some() && (memory_kib.is_some() || iter_time.is_some() || threads.is_some()) {
@@ -184,6 +201,39 @@ pub(super) fn run_format(
     } else {
         actions::format_plan(&options)
     };
+    let mut created_container = false;
+    if let Some(bytes) = create_size {
+        let device_path = std::path::Path::new(device);
+        for warning in actions::container_parent_warnings(device_path) {
+            if !cli.json {
+                eprintln!(
+                    "warning: {}",
+                    crate::render::table::sanitize_controls(&warning)
+                );
+            }
+        }
+        if execute {
+            actions::create_container_file(device_path, bytes)?;
+            created_container = true;
+        } else if !cli.json {
+            eprintln!(
+                "would create a new file container at {} ({})",
+                crate::render::table::sanitize_controls(device),
+                actions::format_container_size(bytes)
+            );
+        }
+    }
+    let orphan_note = |created: bool| -> String {
+        if created {
+            format!(
+                "\nthe new container file {} was created and left in place; \
+                 remove it yourself before retrying",
+                crate::render::table::sanitize_controls(device)
+            )
+        } else {
+            String::new()
+        }
+    };
     if !cli.json {
         println!("# format plan");
     }
@@ -223,12 +273,18 @@ pub(super) fn run_format(
         };
         if let Some(output) = &output {
             if !output.success {
-                bail!("command failed with status {:?}", output.code);
+                bail!(
+                    "command failed with status {:?}{}",
+                    output.code,
+                    orphan_note(created_container)
+                );
             }
         }
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
-        execute_or_preview(ctx.runner, &plan, !execute, false)?;
+        if let Err(err) = execute_or_preview(ctx.runner, &plan, !execute, false) {
+            bail!("{err}{}", orphan_note(created_container));
+        }
         if execute {
             if let Some(name) = write_crypttab {
                 let (backup, _) = write_format_crypttab(ctx, name, &options)?;
@@ -327,7 +383,7 @@ mod tests {
         let key_file = Some(PathBuf::from("/tmp/format.key"));
         let result = run_format(
             &ctx, &cli, "/dev/sda", &false, &None, &None, &None, &None, &false, &None, &None,
-            &None, &None, &None, &key_file, &false, &None, &None, &false, &false,
+            &None, &None, &None, &key_file, &false, &None, &None, &None, &false, &false,
         );
         assert!(result.is_ok(), "{result:?}");
         assert!(

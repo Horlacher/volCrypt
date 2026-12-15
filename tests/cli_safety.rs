@@ -196,6 +196,121 @@ fn dry_run_format_does_not_create_a_keyfile() {
 }
 
 #[test]
+fn dry_run_format_with_size_creates_no_file() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("new.img");
+    let keyfile = dir.path().join("new.key");
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--dry-run",
+            "format",
+            device.to_str().unwrap(),
+            "--size",
+            "64M",
+            "--create-keyfile",
+            keyfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!device.exists(), "dry-run created the container file");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("would create"), "{text}");
+}
+
+#[test]
+fn format_size_below_minimum_is_refused_without_creating() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("tiny.img");
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--dry-run",
+            "format",
+            device.to_str().unwrap(),
+            "--size",
+            "1M",
+            "--create-keyfile",
+            dir.path().join("k.key").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("32 MiB"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!device.exists());
+}
+
+#[test]
+fn format_size_on_existing_file_is_refused_without_truncation() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("existing.img");
+    std::fs::write(&device, b"keep-me").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "format",
+            device.to_str().unwrap(),
+            "--size",
+            "64M",
+            "--create-keyfile",
+            dir.path().join("k.key").to_str().unwrap(),
+            "--yes",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("already exists"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read(&device).unwrap(), b"keep-me");
+}
+
+#[test]
+fn format_with_size_creates_0600_sparse_file_when_executing() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if unsafe { libc::geteuid() } != 0 {
+        return; // executing a format requires root
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("created.img");
+    let keyfile = dir.path().join("created.key");
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "format",
+            device.to_str().unwrap(),
+            "--size",
+            "64M",
+            "--create-keyfile",
+            keyfile.to_str().unwrap(),
+            "--yes",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let meta = std::fs::metadata(&device).unwrap();
+    assert_eq!(meta.len(), 64 * 1024 * 1024);
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert!(meta.blocks() * 512 < meta.len(), "blocks={}", meta.blocks());
+    assert!(keyfile.exists());
+}
+
+#[test]
 fn help_marks_format_destructive() {
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
         .arg("--help")

@@ -190,6 +190,10 @@ pub enum Command {
         /// After a successful format, add/replace this crypttab entry name.
         #[arg(long)]
         write_crypttab: Option<String>,
+        /// Create a new file container of this size (e.g. 1G) at the device
+        /// path; the file must not exist yet (minimum 32MiB).
+        #[arg(long)]
+        size: Option<String>,
         /// Allow formatting a mounted/active/root device, including a mounted child partition of a disk target (dangerous).
         #[arg(long)]
         force: bool,
@@ -715,6 +719,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             passphrase_stdin,
             create_keyfile,
             write_crypttab,
+            size,
             force,
             yes,
         } => {
@@ -737,6 +742,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 passphrase_stdin,
                 create_keyfile,
                 write_crypttab,
+                size,
                 force,
                 yes,
             )?;
