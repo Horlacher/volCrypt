@@ -280,12 +280,7 @@ fn close_resolves_file_container_path_and_crypttab_name_to_mapping_name() {
     runner.on("losetup", |_, _| CommandOutput::ok(""));
     runner.on("findmnt", |_, _| CommandOutput::ok(""));
     let fs = FakeFs::new();
-    let ctx = context(
-        &runner,
-        &fs,
-        &dir,
-        "vault\t/srv/vault.img\t-\tluks\n",
-    );
+    let ctx = context(&runner, &fs, &dir, "vault\t/srv/vault.img\t-\tluks\n");
 
     // Close by backing file path (the real bug).
     let (steps, _) = plan_close(&ctx, "/srv/vault.img", false, false).unwrap();
