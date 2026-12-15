@@ -14,11 +14,12 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, Screen};
 use crate::inspect_view::{
-    build_sections, capacity_groups, summary_strip, Glyph, Group, InspectRow, InspectSection,
-    RowKey, SectionId,
+    bar_filled, build_sections, capacity_groups, fill_capacity_pools, parse_df_percent,
+    percent_cell, summary_strip, CapacityColumns, CapacityForm, Glyph, Group, InspectRow,
+    InspectSection, RowKey, SectionId,
 };
 use crate::model::Severity;
-use crate::render::table::{sanitize_controls, truncate_end};
+use crate::render::table::{pad_left, pad_right, sanitize_controls, truncate_end, truncate_middle};
 use crate::render::{centered_area, colored, hint_line};
 
 pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
@@ -254,16 +255,121 @@ fn item_lines(width: usize, glyph: Glyph, text: &str, selected: bool) -> Vec<Lin
     lines
 }
 
-fn gauge_text(group: &crate::inspect_view::CapacityGroup) -> String {
-    match &group.df {
-        Some(df) => format!(
-            "{} used ({}) of {}, {} free",
-            df.used, df.percent, df.size, df.avail
+fn bar_spans(app: &App, percent: Option<u8>, width: usize) -> Vec<Span<'static>> {
+    let filled = percent.map(|p| bar_filled(p, width)).unwrap_or(0);
+    let color = percent.map(usage_color_value).unwrap_or(Color::DarkGray);
+    vec![
+        Span::styled("█".repeat(filled), colored(app, color)),
+        Span::styled(
+            "░".repeat(width.saturating_sub(filled)),
+            colored(app, Color::DarkGray),
         ),
+    ]
+}
+
+fn pct_span(app: &App, percent: Option<u8>, label: Option<&str>) -> Span<'static> {
+    let label_owned = match label {
+        Some(label) => label.to_string(),
+        None => percent.map(|p| format!("{p}%")).unwrap_or_default(),
+    };
+    let color = percent.map(usage_color_value).unwrap_or(Color::DarkGray);
+    Span::styled(percent_cell(Some(&label_owned)), colored(app, color))
+}
+
+fn pool_lines(
+    app: &App,
+    header: &str,
+    data: Option<u8>,
+    metadata: Option<u8>,
+    bar_width: usize,
+) -> Vec<Line<'static>> {
+    let indent = " ".repeat(ROW_INDENT + MARKER_W);
+    let mut lines = vec![Line::from(vec![
+        Span::raw(indent.clone()),
+        Span::styled(
+            sanitize_controls(header),
+            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+        ),
+    ])];
+    for (label, percent) in [("data", data), ("metadata", metadata)] {
+        let mut spans = vec![
+            Span::raw(indent.clone()),
+            Span::raw("  "),
+            Span::styled(format!("{label:<8} "), colored(app, Color::DarkGray)),
+        ];
+        spans.extend(bar_spans(app, percent, bar_width));
+        let pct_label = percent.map(|p| format!("{p}%"));
+        spans.push(Span::raw(" "));
+        spans.push(pct_span(app, percent, pct_label.as_deref()));
+        if percent.is_some_and(|p| p >= 90) {
+            spans.push(Span::styled(" ⚠", colored(app, Color::Yellow)));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines
+}
+
+fn detail_text(df: Option<&crate::model::DfUsage>) -> String {
+    match df {
+        Some(df) => format!("{} used · {} free", df.used, df.avail),
         None => "usage unavailable".to_string(),
     }
 }
 
+fn size_spans(
+    app: &App,
+    cols: CapacityColumns,
+    df: Option<&crate::model::DfUsage>,
+) -> Vec<Span<'static>> {
+    let _ = app;
+    let (used, free, total) = match df {
+        Some(df) => (
+            pad_left(&df.used, cols.used as usize),
+            pad_left(&df.avail, cols.free as usize),
+            pad_left(&df.size, cols.total as usize),
+        ),
+        None => (
+            pad_left("", cols.used as usize),
+            pad_left("", cols.free as usize),
+            pad_left("", cols.total as usize),
+        ),
+    };
+    let mut spans = vec![
+        Span::raw(" "),
+        Span::raw(used),
+        Span::raw(" "),
+        Span::raw(free),
+    ];
+    if cols.total > 0 {
+        spans.push(Span::raw(" "));
+        spans.push(Span::raw(total));
+    }
+    spans
+}
+
+fn gauge_spans(
+    app: &App,
+    cols: CapacityColumns,
+    percent: Option<u8>,
+    percent_label: Option<&str>,
+    df: Option<&crate::model::DfUsage>,
+) -> Vec<Span<'static>> {
+    let mut spans = bar_spans(app, percent, cols.bar as usize);
+    spans.push(Span::raw(" "));
+    spans.push(pct_span(app, percent, percent_label));
+    match cols.form {
+        CapacityForm::Full | CapacityForm::NoTotal => {
+            spans.extend(size_spans(app, cols, df));
+        }
+        CapacityForm::Detail | CapacityForm::TwoLine => {
+            spans.push(Span::raw("  "));
+            spans.push(Span::raw(sanitize_controls(&detail_text(df))));
+        }
+    }
+    spans
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_capacity(
     app: &App,
     report: &crate::model::InspectReport,
@@ -273,7 +379,8 @@ fn render_capacity(
     items: &mut Vec<ListItem<'static>>,
     keys: &mut Vec<Option<RowKey>>,
 ) {
-    let groups = capacity_groups(&report.device.mounts);
+    let mut groups = capacity_groups(&report.device.mounts);
+    fill_capacity_pools(&mut groups, report);
     if groups.is_empty() {
         for row in &section.rows {
             let is_sel = row.key() == selected;
@@ -286,26 +393,75 @@ fn render_capacity(
         }
         return;
     }
+    let cols = CapacityColumns::for_width(width.saturating_sub(1) as u16);
+    let target_w = groups
+        .iter()
+        .filter(|g| g.mounts.len() == 1)
+        .map(|g| UnicodeWidthStr::width(g.mounts[0].target.as_str()))
+        .max()
+        .unwrap_or(8)
+        .clamp(8, 24);
     for group in &groups {
+        let percent = group
+            .df
+            .as_ref()
+            .and_then(|df| parse_df_percent(&df.percent));
+        let percent_label = group.df.as_ref().map(|df| df.percent.as_str());
         if group.mounts.len() == 1 {
             let mount = &group.mounts[0];
             let key = RowKey::Mount {
                 target: mount.target.clone(),
             };
             let is_sel = &key == selected;
-            let usage = gauge_text(group);
-            let mut lines = vec![Line::from(vec![
-                Span::raw(" ".repeat(ROW_INDENT)),
-                sel_span(is_sel),
-                Span::raw(sanitize_controls(&mount.target)),
-                Span::raw("  "),
-                Span::styled(
-                    sanitize_controls(mount.fstype.as_deref().unwrap_or("?")),
-                    colored(app, Color::DarkGray),
-                ),
-                Span::raw("  "),
-                Span::raw(sanitize_controls(&usage)),
-            ])];
+            let target_text = pad_right(&truncate_middle(&mount.target, target_w), target_w);
+            let fstype = pad_right(
+                &truncate_end(mount.fstype.as_deref().unwrap_or("?"), cols.fs as usize),
+                cols.fs as usize,
+            );
+            let mut lines: Vec<Line<'static>> = Vec::new();
+            match cols.form {
+                CapacityForm::TwoLine => {
+                    lines.push(Line::from(vec![
+                        Span::raw(" ".repeat(ROW_INDENT)),
+                        sel_span(is_sel),
+                        Span::raw(target_text),
+                        Span::raw("  "),
+                        Span::styled(fstype, colored(app, Color::DarkGray)),
+                        Span::raw("  "),
+                        Span::styled(
+                            truncate_middle(&mount.source, cols.source as usize),
+                            colored(app, Color::DarkGray),
+                        ),
+                    ]));
+                    let mut spans = vec![Span::raw(" ".repeat(ROW_INDENT + MARKER_W))];
+                    spans.extend(gauge_spans(
+                        app,
+                        cols,
+                        percent,
+                        percent_label,
+                        group.df.as_ref(),
+                    ));
+                    lines.push(Line::from(spans));
+                }
+                _ => {
+                    let mut spans = vec![
+                        Span::raw(" ".repeat(ROW_INDENT)),
+                        sel_span(is_sel),
+                        Span::raw(target_text),
+                        Span::raw(" "),
+                        Span::styled(fstype.clone(), colored(app, Color::DarkGray)),
+                        Span::raw(" "),
+                    ];
+                    spans.extend(gauge_spans(
+                        app,
+                        cols,
+                        percent,
+                        percent_label,
+                        group.df.as_ref(),
+                    ));
+                    lines.push(Line::from(spans));
+                }
+            }
             if is_sel {
                 bolden(&mut lines);
             }
@@ -313,34 +469,55 @@ fn render_capacity(
             items.push(ListItem::new(lines));
         } else {
             let fstype = group.fstype.as_deref().unwrap_or("?");
-            let mut header_lines = vec![Line::from(vec![
-                Span::raw(" ".repeat(ROW_INDENT)),
-                Span::styled(
-                    format!("{fstype} · {}", sanitize_controls(&group.source)),
-                    colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!("  shared by {} mounts", group.mounts.len()),
-                    colored(app, Color::DarkGray),
-                ),
-            ])];
+            let mut header_lines: Vec<Line<'static>> = Vec::new();
+            if cols.form == CapacityForm::TwoLine {
+                header_lines.push(Line::from(vec![
+                    Span::raw(" ".repeat(ROW_INDENT)),
+                    Span::styled(
+                        format!("{fstype} ×{}", group.mounts.len()),
+                        colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+            } else {
+                header_lines.push(Line::from(vec![
+                    Span::raw(" ".repeat(ROW_INDENT)),
+                    Span::styled(
+                        format!(
+                            "{fstype} · {}",
+                            truncate_middle(&group.source, cols.source as usize)
+                        ),
+                        colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("  shared by {} mounts", group.mounts.len()),
+                        colored(app, Color::DarkGray),
+                    ),
+                ]));
+            }
             if let Some(first) = group.mounts.first() {
                 if !first.stack.is_empty() {
-                    let _ = width;
                     header_lines.push(Line::from(Span::styled(
                         format!(
                             "{}{}",
-                            " ".repeat(ROW_INDENT),
-                            sanitize_controls(&first.stack.join(" → "))
+                            " ".repeat(ROW_INDENT + MARKER_W),
+                            truncate_middle(
+                                &first.stack.join(" → "),
+                                width.saturating_sub(ROW_INDENT)
+                            )
                         ),
                         colored(app, Color::DarkGray),
                     )));
                 }
             }
-            header_lines.push(Line::from(vec![
-                Span::raw(" ".repeat(ROW_INDENT + MARKER_W)),
-                Span::raw(sanitize_controls(&gauge_text(group))),
-            ]));
+            let mut gauge_line = vec![Span::raw(" ".repeat(ROW_INDENT + MARKER_W))];
+            gauge_line.extend(gauge_spans(
+                app,
+                cols,
+                percent,
+                percent_label,
+                group.df.as_ref(),
+            ));
+            header_lines.push(Line::from(gauge_line));
             keys.push(None);
             items.push(ListItem::new(header_lines));
             for mount in &group.mounts {
@@ -362,6 +539,97 @@ fn render_capacity(
                     bolden(&mut lines);
                 }
                 keys.push(Some(key));
+                items.push(ListItem::new(lines));
+            }
+        }
+    }
+    let mut seen_pools = std::collections::BTreeSet::new();
+    for group in &groups {
+        let Some(pool) = &group.pool else { continue };
+        if !seen_pools.insert((pool.vg.clone(), pool.name.clone())) {
+            continue;
+        }
+        let header = format!("thin pool {}/{}", pool.vg, pool.name);
+        keys.push(None);
+        items.push(ListItem::new(pool_lines(
+            app,
+            &header,
+            pool.data_percent,
+            pool.metadata_percent,
+            cols.bar as usize,
+        )));
+    }
+}
+
+fn render_lvm_rows(
+    app: &App,
+    report: &crate::model::InspectReport,
+    section: &InspectSection,
+    width: usize,
+    selected: &RowKey,
+    items: &mut Vec<ListItem<'static>>,
+    keys: &mut Vec<Option<RowKey>>,
+) {
+    let Some(lvm) = &report.lvm else { return };
+    for row in &section.rows {
+        match row.key() {
+            RowKey::LvmVg { name } => {
+                let is_sel = row.key() == selected;
+                let mut spans = vec![
+                    Span::raw(" ".repeat(ROW_INDENT)),
+                    sel_span(is_sel),
+                    Span::styled(
+                        format!("VG {name}"),
+                        colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+                    ),
+                ];
+                if let Some(vg) = lvm.vgs.iter().find(|vg| &vg.name == name) {
+                    let mut parts: Vec<String> = Vec::new();
+                    if !vg.size.is_empty() {
+                        parts.push(vg.size.clone());
+                    }
+                    if !vg.free.is_empty() {
+                        parts.push(format!("{} free", vg.free));
+                    }
+                    parts.push(format!("{} LVs", vg.lv_count));
+                    spans.push(Span::styled(
+                        format!("  {}", parts.join(" · ")),
+                        colored(app, Color::DarkGray),
+                    ));
+                }
+                let mut lines = vec![Line::from(spans)];
+                if is_sel {
+                    bolden(&mut lines);
+                }
+                keys.push(Some(row.key().clone()));
+                items.push(ListItem::new(lines));
+            }
+            RowKey::ThinPool { vg, name } => {
+                let is_sel = row.key() == selected;
+                let pool = lvm.pools.iter().find(|p| &p.vg == vg && &p.name == name);
+                let (data, metadata, size) = match pool {
+                    Some(p) => (p.data_percent, p.metadata_percent, p.size.clone()),
+                    None => (None, None, String::new()),
+                };
+                let header = format!("Thin pool {vg}/{name} {size}").trim().to_string();
+                let bar_w = CapacityColumns::for_width(width.saturating_sub(1) as u16).bar as usize;
+                let mut lines = pool_lines(app, &header, data, metadata, bar_w);
+                if is_sel {
+                    bolden(&mut lines);
+                }
+                keys.push(Some(row.key().clone()));
+                items.push(ListItem::new(lines));
+            }
+            _ => {
+                let is_sel = row.key() == selected;
+                let mut lines = match row {
+                    InspectRow::Item { glyph, text, .. } => item_lines(width, *glyph, text, is_sel),
+                    other => row_lines(app, Grid { label: 22 }, other, width, is_sel),
+                };
+                if is_sel {
+                    bolden(&mut lines);
+                }
+                keys.push(Some(row.key().clone()));
                 items.push(ListItem::new(lines));
             }
         }
@@ -492,6 +760,12 @@ fn render_inspect(
         }
         if section.id == SectionId::Capacity {
             render_capacity(
+                app, report, section, list_width, selected, &mut items, &mut keys,
+            );
+            continue;
+        }
+        if section.id == SectionId::Lvm {
+            render_lvm_rows(
                 app, report, section, list_width, selected, &mut items, &mut keys,
             );
             continue;

@@ -759,6 +759,162 @@ fn inspect_fields_align_wrap_hanging_and_summary_stays_visible() {
 }
 
 #[test]
+fn capacity_groups_bars_align_and_thin_pool_shows_once() {
+    use volcrypt::inspect_view::{RowKey, SectionId};
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    let mp =
+        |target: &str, source: &str, fstype: &str, key: &str, df: Option<DfUsage>| MountPoint {
+            target: target.into(),
+            source: source.into(),
+            fstype: Some(fstype.into()),
+            options: None,
+            label: None,
+            df,
+            capacity_key: Some(key.into()),
+            fsroot: Some("/".into()),
+            stack: vec!["sda2".into(), "cryptroot".into(), "vg0-home".into()],
+        };
+    let df42 = || {
+        Some(DfUsage {
+            size: "100G".into(),
+            used: "42G".into(),
+            avail: "58G".into(),
+            percent: "42%".into(),
+        })
+    };
+    device.mounts = vec![
+        mp("/home", "/dev/mapper/vg0-home", "btrfs", "fs:8:2", df42()),
+        mp(
+            "/var/log",
+            "/dev/mapper/vg0-home",
+            "btrfs",
+            "fs:8:2",
+            df42(),
+        ),
+        mp("/data", "/dev/sda3", "ext4", "fs:8:3", df42()),
+        mp("/t1", "/dev/vg0/thin1", "ext4", "fs:8:4", df42()),
+        mp("/t2", "/dev/vg0/thin2", "ext4", "fs:8:5", df42()),
+        mp("/empty", "/dev/sda4", "ext4", "fs:8:6", None),
+    ];
+    let mut report = InspectReport {
+        device,
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        lvm: Some(volcrypt::model::LvmReport {
+            vgs: vec![volcrypt::model::VgInfo {
+                name: "vg0".into(),
+                size: "100g".into(),
+                free: "20g".into(),
+                lv_count: 3,
+            }],
+            lvs: vec![
+                ("thin1", Some("pool")),
+                ("thin2", Some("pool")),
+                ("home", None),
+            ]
+            .into_iter()
+            .map(|(name, pool)| volcrypt::model::LvInfo {
+                path: format!("/dev/vg0/{name}"),
+                vg: "vg0".into(),
+                name: name.into(),
+                size: "10g".into(),
+                pool: pool.map(str::to_string),
+                attr: "-wi-ao----".into(),
+            })
+            .collect(),
+            pools: vec![volcrypt::model::ThinPoolInfo {
+                vg: "vg0".into(),
+                name: "pool".into(),
+                size: "900g".into(),
+                data_percent: Some(92),
+                metadata_percent: Some(40),
+            }],
+        }),
+    };
+    let _ = &mut report;
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Overview),
+        collapsed: Default::default(),
+        loading: false,
+    };
+    let bar_runs = |text: &str| -> Vec<usize> {
+        let mut runs = Vec::new();
+        for line in text.lines() {
+            // Drop the scrollbar thumb in the last content column.
+            let line = line.trim_end_matches('│');
+            let line: String = match line.chars().last() {
+                Some('█' | '║' | '▲' | '▼') => line[..line.len() - 3].to_string(),
+                _ => line.to_string(),
+            };
+            let mut run = 0usize;
+            for ch in line.chars() {
+                if ch == '█' || ch == '░' {
+                    run += 1;
+                } else if run > 0 {
+                    runs.push(run);
+                    run = 0;
+                }
+            }
+            if run > 0 {
+                runs.push(run);
+            }
+        }
+        runs
+    };
+    for (width, expected_bar) in [(100u16, 18usize), (80, 16)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 60)).unwrap();
+        terminal
+            .draw(|frame| volcrypt::render::render(frame, &app))
+            .unwrap();
+        let text = render_to_text(&terminal);
+        assert!(
+            text.contains("shared by 2 mounts"),
+            "width {width}:\n{text}"
+        );
+        assert!(
+            text.contains("sda2 → cryptroot → vg0-home"),
+            "width {width}:\n{text}"
+        );
+        assert!(
+            text.contains("VG vg0"),
+            "width {width} missing LVM:\n{text}"
+        );
+        assert!(
+            text.contains("Thin pool vg0/pool"),
+            "width {width} missing pool:\n{text}"
+        );
+        assert_eq!(
+            text.matches("thin pool vg0/pool").count(),
+            1,
+            "capacity pool block must show once at {width}:\n{text}"
+        );
+        assert!(
+            text.contains("--%"),
+            "width {width} missing placeholder:\n{text}"
+        );
+        let runs = bar_runs(&text);
+        assert!(
+            runs.iter().all(|len| *len == expected_bar),
+            "width {width} bar runs {runs:?} expected all {expected_bar}:\n{text}"
+        );
+        // btrfs group and the separate /data partition each get a 42% bar line.
+        let pct_lines = text.lines().filter(|l| l.contains("42%")).count();
+        assert!(
+            pct_lines >= 2,
+            "width {width} pct lines {pct_lines}:\n{text}"
+        );
+    }
+}
+
+#[test]
 fn inspect_renders_bitlocker_and_plain_sections() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
