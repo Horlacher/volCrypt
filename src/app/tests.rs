@@ -4516,6 +4516,126 @@ fn format_version_toggle_with_advanced_expanded_preserves_typed_values() {
 }
 
 #[test]
+fn format_version_toggle_keeps_focus_on_the_same_labelled_field() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(&mut form, "advanced options", "yes");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    form.focus = form
+        .fields
+        .iter()
+        .position(|field| field.label == "cipher")
+        .unwrap();
+
+    fill_field(&mut form, "version", "LUKS1");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert_eq!(form.fields[form.focus].label, "cipher");
+
+    fill_field(&mut form, "version", "LUKS2");
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert_eq!(form.fields[form.focus].label, "cipher");
+}
+
+#[test]
+fn format_key_path_fields_survive_key_source_round_trips() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    // Existing key file path parks while another source is selected.
+    fill_field(&mut form, "key file", "/tmp/format.key");
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_CREATE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "new keyfile", "/tmp/custom-created.key");
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_PASSPHRASE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_CREATE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert_eq!(
+        form.value_by_label("new keyfile"),
+        "/tmp/custom-created.key"
+    );
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_FILE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    assert_eq!(form.value_by_label("key file"), "/tmp/format.key");
+}
+
+#[test]
+fn format_rescan_preserves_picked_file_targets() {
+    let runner = MockRunner::new();
+    format_targets_lsblk(&runner, "sda 32G disk\nsda1 32G part sda\n");
+    runner.on_ok("losetup", "");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    let file = dir.path().join("container.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let mut app = App::new(&ctx);
+    let mut state = format_disk_state();
+    state.targets.insert(
+        state.targets.len() - 1,
+        crate::app::format::TargetRow {
+            target: crate::app::format::FormatTarget::File {
+                path: file.clone(),
+                exists: true,
+                size_bytes: Some(4096),
+            },
+            size: Some("4.0K".into()),
+            identity: None,
+            warnings: Vec::new(),
+            probed: false,
+            pkname: None,
+        },
+    );
+    app.screen = Screen::Format(state);
+
+    press(&mut app, KeyCode::Char('r'));
+    let Screen::Format(state) = &app.screen else {
+        panic!("expected format screen after rescan, got {:?}", app.screen);
+    };
+    let expected = file.display().to_string();
+    assert!(
+        state.targets.iter().any(|row| {
+            matches!(&row.target, crate::app::format::FormatTarget::File { path, .. }
+                if path.display().to_string() == expected)
+        }),
+        "picked file row lost on rescan: {:?}",
+        state
+            .targets
+            .iter()
+            .map(|r| r.target.display_path())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn format_options_esc_returns_to_the_target_list() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();

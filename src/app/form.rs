@@ -840,10 +840,11 @@ pub const FORMAT_KEY_SOURCE_PASSPHRASE: &str = "passphrase";
 pub const FORMAT_PBKDF_RECOMMENDED: &str = "recommended";
 pub const FORMAT_PBKDF_MANUAL: &str = "manual";
 
-/// Labels of the format fields that only appear while advanced options are
-/// expanded. They are parked when hidden so a collapse or version switch does
-/// not lose what was typed.
-const FORMAT_ADVANCED_LABELS: [&str; 7] = [
+/// Labels of format fields that only appear in some form states (advanced
+/// options expanded, or a specific key source selected). They are parked
+/// when hidden so collapsing the section, switching the version, or
+/// switching the key source away and back does not lose what was typed.
+const FORMAT_PARKED_LABELS: [&str; 9] = [
     "memory (KiB)",
     "time cost (ms)",
     "parallel threads",
@@ -851,6 +852,8 @@ const FORMAT_ADVANCED_LABELS: [&str; 7] = [
     "cipher",
     "key size (bits)",
     "subsystem",
+    "key file",
+    "new keyfile",
 ];
 
 /// Rebuild the format options fields after a choice changed.
@@ -983,10 +986,10 @@ pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
         }
     }
 
-    // Park advanced values that are hidden now, then restore typed values:
+    // Park values that are hidden now, then restore typed values:
     // the fields visible before this rebuild win over the ones parked earlier.
     for field in &old {
-        if FORMAT_ADVANCED_LABELS.contains(&field.label.as_str())
+        if FORMAT_PARKED_LABELS.contains(&field.label.as_str())
             && !fields.iter().any(|new| new.label == field.label)
         {
             match parked.iter_mut().find(|p| p.label == field.label) {
@@ -1001,12 +1004,21 @@ pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
     for field in &mut old {
         field.zeroize_value();
     }
+    let focused_label = old.get(form.focus).map(|field| field.label.clone());
     form.fields = fields;
     if let FormPurpose::FormatOptions { parked: slot, .. } = &mut form.purpose {
         *slot = parked;
     }
-    if form.focus >= form.fields.len() {
-        form.focus = form.fields.len().saturating_sub(1);
+    // Keep focus on the same labelled field when it survives the rebuild
+    // (e.g. a version toggle while focused on `cipher`), else clamp.
+    match focused_label.and_then(|label| form.fields.iter().position(|field| field.label == label))
+    {
+        Some(index) => form.focus = index,
+        None => {
+            if form.focus >= form.fields.len() {
+                form.focus = form.fields.len().saturating_sub(1);
+            }
+        }
     }
     form.cursor = form
         .fields
