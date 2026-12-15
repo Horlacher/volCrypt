@@ -23,6 +23,12 @@ All notable changes to volCrypt are documented here. The format is based on
   (`Space`/`E`/`C`), a scrollbar, a fixed summary strip and page-wide aligned
   fields with hanging-indent wrapping. The CLI inspect output prints the same
   sections in the same order.
+- Inspect capacity is grouped by filesystem instance with aligned usage bars
+  (green/yellow/red at 80%/90%), a responsive column ladder and placeholder
+  bars when `df` data is missing; btrfs subvolumes share one bar. Thin-pool
+  data/metadata usage is shown once per pool in Capacity and in the new LVM
+  section (relevant VGs, LV sizes/free space), with a finding at ≥90% pool
+  usage (error at ≥98%).
 
 ### Changed
 
