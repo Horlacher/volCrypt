@@ -200,6 +200,8 @@ fn build_inspect_report(
         None
     };
 
+    let lvm_inventory = lvm::LvmInventory::scan(ctx.runner);
+    let mut mount_inventory: Option<findmnt_df::MountInventory> = None;
     let mounts: Vec<MountPoint> = if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping)
     {
         let inv = findmnt_df::MountInventory::scan(ctx.runner, ctx.fs);
@@ -208,14 +210,19 @@ fn build_inspect_report(
         } else {
             findmnt_df::DfRequest::Bytes
         };
-        if let Some(devno) = findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping) {
-            inv.under(ctx.runner, &[devno], df)
-        } else {
-            Vec::new()
-        }
+        let mounts = match findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping) {
+            Some(devno) => inv.under(ctx.runner, &[devno], df),
+            None => Vec::new(),
+        };
+        mount_inventory = Some(inv);
+        mounts
     } else {
         Vec::new()
     };
+    if mount_inventory.is_none() && (!lvm_inventory.pvs.is_empty() || !lvm_inventory.lvs.is_empty())
+    {
+        mount_inventory = Some(findmnt_df::MountInventory::scan(ctx.runner, ctx.fs));
+    }
 
     let open_mode: Option<OpenMode> = if open == OpenState::Opened {
         let mode = status.open_mode();
@@ -228,10 +235,20 @@ fn build_inspect_report(
         None
     };
 
-    let lvm = lvm::detect(
-        ctx.runner,
+    let lvm = detect_from_inventory(
+        &lvm_inventory,
         (open == OpenState::Opened).then_some(mapping.as_str()),
         probe_dev.as_deref(),
+    );
+    let lvm_report = build_lvm_report(
+        ctx.fs,
+        &lvm_inventory,
+        mount_inventory.as_ref(),
+        &mapping,
+        open,
+        probe_dev.as_deref(),
+        &mounts,
+        &lvm,
     );
 
     let keyfile = keyfile
@@ -272,6 +289,7 @@ fn build_inspect_report(
         keyfile,
         open_mode,
         fstab: Vec::new(),
+        lvm: lvm_report,
     };
     report.device.uid = match &report.device.header {
         HeaderProbe::Valid(header) => Some(header.uuid.clone()),
@@ -281,6 +299,12 @@ fn build_inspect_report(
     .filter(|uuid| !uuid.is_empty());
     report.device.warnings =
         compute_warnings_with_keyfile_status(&report.device, keyfile_missing, keyfile_insecure);
+    if let Some(lvm_report) = &report.lvm {
+        report
+            .device
+            .warnings
+            .extend(thin_pool_warnings(lvm_report));
+    }
     let fstab_entries = findmnt_df::read_fstab(&ctx.fstab_path.to_string_lossy());
     let mut related_fstab = findmnt_df::related_fstab(
         &fstab_entries,
@@ -347,7 +371,353 @@ pub(super) fn keyfile_info(
     }
 }
 
+fn detect_from_inventory(
+    inv: &lvm::LvmInventory,
+    mapper: Option<&str>,
+    container: Option<&str>,
+) -> LvmInfo {
+    if let Some(mapper) = mapper {
+        let mut names: Vec<String> = inv
+            .pvs
+            .iter()
+            .filter(|row| row.pv_name == mapper || row.pv_name == format!("/dev/mapper/{mapper}"))
+            .map(|row| row.vg_name.clone())
+            .filter(|vg| !vg.is_empty())
+            .collect();
+        names.sort();
+        names.dedup();
+        if !names.is_empty() {
+            return LvmInfo::LuksOnLvm { vgs: names };
+        }
+    }
+    if let Some(container) = container {
+        for lv in &inv.lvs {
+            if lv.lv_path == container || container == format!("/dev/{}/{}", lv.vg_name, lv.lv_name)
+            {
+                return LvmInfo::LvmOnLuks {
+                    lv_path: lv.lv_path.clone(),
+                    vg: (!lv.vg_name.is_empty()).then(|| lv.vg_name.clone()),
+                    lv: (!lv.lv_name.is_empty()).then(|| lv.lv_name.clone()),
+                };
+            }
+        }
+    }
+    LvmInfo::None
+}
+
+fn devno_of(graph: &lsblk::BlockGraph, fs: &dyn FsProbe, name: &str) -> Option<String> {
+    graph
+        .devno_by_name(name)
+        .or_else(|| findmnt_df::device_devno(graph, fs, name))
+}
+
+fn lv_devno(graph: &lsblk::BlockGraph, fs: &dyn FsProbe, lv: &lvm::LvRow) -> Option<String> {
+    devno_of(graph, fs, &lv.lv_path)
+        .or_else(|| devno_of(graph, fs, &format!("{}-{}", lv.vg_name, lv.lv_name)))
+        .or_else(|| {
+            devno_of(
+                graph,
+                fs,
+                &format!("/dev/mapper/{}-{}", lv.vg_name, lv.lv_name),
+            )
+        })
+}
+
+/// Restrict the LVM inventory to VGs intersecting the inspected stack.
+#[allow(clippy::too_many_arguments)]
+fn build_lvm_report(
+    fs: &dyn FsProbe,
+    inv: &lvm::LvmInventory,
+    inventory: Option<&findmnt_df::MountInventory>,
+    mapping: &str,
+    open: OpenState,
+    container: Option<&str>,
+    mounts: &[MountPoint],
+    info: &LvmInfo,
+) -> Option<LvmReport> {
+    if inv.pvs.is_empty() && inv.vgs.is_empty() && inv.lvs.is_empty() {
+        return None;
+    }
+    let mut relevant: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    match info {
+        LvmInfo::LuksOnLvm { vgs } => relevant.extend(vgs.iter().cloned()),
+        LvmInfo::LvmOnLuks { vg: Some(vg), .. } => {
+            relevant.insert(vg.clone());
+        }
+        _ => {}
+    }
+    if let Some(inventory) = inventory {
+        let graph = &inventory.graph;
+        let mut known: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        if open == OpenState::Opened {
+            if let Some(devno) = findmnt_df::mapper_devno(graph, fs, mapping) {
+                known.insert(devno);
+            }
+        }
+        if let Some(container) = container {
+            if let Some(devno) = devno_of(graph, fs, container) {
+                known.insert(devno);
+            }
+        }
+        for mount in mounts {
+            let source = findmnt_df::strip_btrfs_subvol_suffix(&mount.source);
+            if let Some(devno) = devno_of(graph, fs, &source) {
+                known.extend(graph.ancestors_inclusive(&devno));
+            }
+        }
+        let seed_known: Vec<String> = known.iter().cloned().collect();
+        for devno in &seed_known {
+            known.extend(graph.ancestors_inclusive(devno));
+        }
+        loop {
+            let mut changed = false;
+            for pv in &inv.pvs {
+                if pv.vg_name.is_empty() {
+                    continue;
+                }
+                if devno_of(graph, fs, &pv.pv_name).is_some_and(|d| known.contains(&d))
+                    && relevant.insert(pv.vg_name.clone())
+                {
+                    changed = true;
+                }
+            }
+            for lv in &inv.lvs {
+                if lv_devno(graph, fs, lv).is_some_and(|d| known.contains(&d))
+                    && relevant.insert(lv.vg_name.clone())
+                {
+                    changed = true;
+                }
+            }
+            for lv in &inv.lvs {
+                if relevant.contains(&lv.vg_name) {
+                    if let Some(devno) = lv_devno(graph, fs, lv) {
+                        // Ancestors link the LV to its PV; descendants link
+                        // onward to a nested LUKS mapper sitting on the LV.
+                        for related in graph
+                            .ancestors_inclusive(&devno)
+                            .union(&graph.descendants_inclusive(&devno))
+                            .cloned()
+                            .collect::<Vec<_>>()
+                        {
+                            if known.insert(related) {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+    relevant.retain(|vg| !vg.is_empty());
+    if relevant.is_empty() {
+        return None;
+    }
+    let mut vgs: Vec<VgInfo> = inv
+        .vgs
+        .iter()
+        .filter(|vg| relevant.contains(&vg.vg_name))
+        .map(|vg| VgInfo {
+            name: vg.vg_name.clone(),
+            size: vg.size.clone(),
+            free: vg.free.clone(),
+            lv_count: vg.lv_count,
+        })
+        .collect();
+    for name in &relevant {
+        if !vgs.iter().any(|vg| &vg.name == name) {
+            vgs.push(VgInfo {
+                name: name.clone(),
+                size: String::new(),
+                free: String::new(),
+                lv_count: inv.lvs.iter().filter(|lv| &lv.vg_name == name).count(),
+            });
+        }
+    }
+    vgs.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut lvs: Vec<LvInfo> = inv
+        .lvs
+        .iter()
+        .filter(|lv| relevant.contains(&lv.vg_name))
+        .map(|lv| LvInfo {
+            path: lv.lv_path.clone(),
+            vg: lv.vg_name.clone(),
+            name: lv.lv_name.clone(),
+            size: lv.size.clone(),
+            pool: lv.pool_lv.clone(),
+            attr: lv.attr.clone(),
+        })
+        .collect();
+    lvs.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut pools: Vec<ThinPoolInfo> = inv
+        .pools
+        .iter()
+        .filter(|pool| relevant.contains(&pool.vg_name))
+        .map(|pool| ThinPoolInfo {
+            vg: pool.vg_name.clone(),
+            name: pool.lv_name.clone(),
+            size: pool.size.clone(),
+            data_percent: pool.data_percent,
+            metadata_percent: pool.metadata_percent,
+        })
+        .collect();
+    pools.sort_by(|a, b| (a.vg.as_str(), a.name.as_str()).cmp(&(b.vg.as_str(), b.name.as_str())));
+    if vgs.is_empty() && lvs.is_empty() && pools.is_empty() {
+        return None;
+    }
+    Some(LvmReport { vgs, lvs, pools })
+}
+
+/// Thin-pool findings owned by the LVM report (appended after main warnings).
+fn thin_pool_warnings(report: &LvmReport) -> Vec<Warning> {
+    let mut warnings = Vec::new();
+    for pool in &report.pools {
+        let worst = [pool.data_percent, pool.metadata_percent]
+            .into_iter()
+            .flatten()
+            .max();
+        let Some(worst) = worst else { continue };
+        let label = format!("thin pool {}/{}", pool.vg, pool.name);
+        if worst >= 98 {
+            warnings.push(Warning {
+                code: "thin-pool-full".into(),
+                severity: Severity::Error,
+                message: format!("{label} is {worst}% full"),
+            });
+        } else if worst >= 90 {
+            warnings.push(Warning {
+                code: "thin-pool-nearly-full".into(),
+                severity: Severity::Warn,
+                message: format!("{label} is {worst}% full"),
+            });
+        }
+    }
+    warnings
+}
+
 /// Read the LUKS header of a container without the inspect resolution.
 pub fn probe_container(ctx: &Context<'_>, device: &str) -> HeaderProbe {
     cryptsetup::probe_header(ctx.runner, ctx.fs, device)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::CommandOutput;
+    use crate::testkit::{FakeFs, MockRunner};
+
+    fn lv(path: &str, vg: &str, name: &str) -> lvm::LvRow {
+        lvm::LvRow {
+            lv_path: path.into(),
+            vg_name: vg.into(),
+            lv_name: name.into(),
+            size: "10g".into(),
+            attr: "-wi-ao----".into(),
+            pool_lv: None,
+            data_percent: None,
+            metadata_percent: None,
+        }
+    }
+
+    #[test]
+    fn nested_luks_lvm_closure_includes_both_vgs_once() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok(
+                    "NAME=\"sda2\" KNAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"100G\" MAJ:MIN=\"8:2\"\n\
+                     NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
+                     NAME=\"vg0-inner\" KNAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n\
+                     NAME=\"cryptdata\" KNAME=\"dm-2\" TYPE=\"crypt\" PKNAME=\"dm-1\" SIZE=\"50G\" MAJ:MIN=\"253:2\"\n\
+                     NAME=\"vg1-data\" KNAME=\"dm-3\" TYPE=\"lvm\" PKNAME=\"dm-2\" SIZE=\"50G\" MAJ:MIN=\"253:3\"\n\
+                     NAME=\"vg9-other\" KNAME=\"dm-4\" TYPE=\"lvm\" PKNAME=\"sdb1\" SIZE=\"50G\" MAJ:MIN=\"253:4\"\n",
+                )
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let fs = FakeFs::new();
+        let graph = lsblk::BlockGraph::scan(&runner, &fs);
+        let inventory = findmnt_df::MountInventory {
+            graph,
+            mounts: Vec::new(),
+            mount_scan_ok: true,
+        };
+        let inv = lvm::LvmInventory {
+            pvs: vec![
+                lvm::PvRow {
+                    pv_name: "/dev/mapper/cryptroot".into(),
+                    vg_name: "vg0".into(),
+                },
+                lvm::PvRow {
+                    pv_name: "/dev/mapper/cryptdata".into(),
+                    vg_name: "vg1".into(),
+                },
+            ],
+            vgs: vec![
+                lvm::VgRow {
+                    vg_name: "vg0".into(),
+                    size: "100g".into(),
+                    free: "10g".into(),
+                    lv_count: 1,
+                },
+                lvm::VgRow {
+                    vg_name: "vg1".into(),
+                    size: "100g".into(),
+                    free: "10g".into(),
+                    lv_count: 1,
+                },
+                lvm::VgRow {
+                    vg_name: "vg9".into(),
+                    size: "100g".into(),
+                    free: "10g".into(),
+                    lv_count: 1,
+                },
+            ],
+            lvs: vec![
+                lv("/dev/vg0/inner", "vg0", "inner"),
+                lv("/dev/vg1/data", "vg1", "data"),
+                lv("/dev/vg9/other", "vg9", "other"),
+            ],
+            pools: Vec::new(),
+        };
+        let report = build_lvm_report(
+            &fs,
+            &inv,
+            Some(&inventory),
+            "cryptroot",
+            OpenState::Opened,
+            Some("/dev/sda2"),
+            &[],
+            &LvmInfo::LuksOnLvm {
+                vgs: vec!["vg0".into()],
+            },
+        )
+        .expect("nested report");
+        let vg_names: Vec<&str> = report.vgs.iter().map(|vg| vg.name.as_str()).collect();
+        assert_eq!(vg_names, vec!["vg0", "vg1"]);
+        let lv_paths: Vec<&str> = report.lvs.iter().map(|lv| lv.path.as_str()).collect();
+        assert_eq!(lv_paths, vec!["/dev/vg0/inner", "/dev/vg1/data"]);
+    }
+
+    #[test]
+    fn thin_pool_warnings_at_thresholds() {
+        let report = LvmReport {
+            vgs: Vec::new(),
+            lvs: Vec::new(),
+            pools: vec![ThinPoolInfo {
+                vg: "vg0".into(),
+                name: "pool".into(),
+                size: "1t".into(),
+                data_percent: Some(98),
+                metadata_percent: Some(10),
+            }],
+        };
+        let warnings = thin_pool_warnings(&report);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "thin-pool-full");
+        assert_eq!(warnings[0].severity, Severity::Error);
+    }
 }

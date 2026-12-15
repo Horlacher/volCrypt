@@ -233,6 +233,7 @@ fn inspect_offline_device_reports_findings_as_not_assessed() {
             keyfile: None,
             open_mode: None,
             fstab: Vec::new(),
+            lvm: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -638,6 +639,7 @@ fn inspect_panel_renders_all_sections() {
             keyfile: None,
             open_mode: None,
             fstab: Vec::new(),
+            lvm: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -694,6 +696,7 @@ fn inspect_fields_align_wrap_hanging_and_summary_stays_visible() {
             keyfile: None,
             open_mode: None,
             fstab: Vec::new(),
+            lvm: None,
         }),
         device_key: "data".into(),
         selected,
@@ -782,6 +785,7 @@ fn inspect_renders_bitlocker_and_plain_sections() {
             keyfile: None,
             open_mode: None,
             fstab: Vec::new(),
+            lvm: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -821,6 +825,7 @@ fn inspect_renders_bitlocker_and_plain_sections() {
             keyfile: None,
             open_mode: None,
             fstab: Vec::new(),
+            lvm: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -863,6 +868,7 @@ fn inspect_lists_warning_messages_with_severity() {
             keyfile: None,
             open_mode: None,
             fstab: Vec::new(),
+            lvm: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -2097,6 +2103,7 @@ fn inspect_shows_luks2_label_and_subsystem() {
             keyfile: None,
             open_mode: None,
             fstab: Vec::new(),
+            lvm: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -2142,6 +2149,7 @@ fn inspect_omits_label_fields_for_luks1() {
             keyfile: None,
             open_mode: None,
             fstab: Vec::new(),
+            lvm: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(

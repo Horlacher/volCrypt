@@ -10,7 +10,8 @@ use crate::backend::{cryptsetup, dmsetup, findmnt_df, lsblk, lvm, CommandRunner,
 use crate::crypttab::{self, resolve_device_spec};
 use crate::model::{
     compute_warnings_with_keyfile_status, CrypttabEntry, Device, DeviceSource, FsInfo, HeaderProbe,
-    InspectReport, KeyfileInfo, LsblkInfo, LvmInfo, MountPoint, OpenMode, OpenState, VolumeFormat,
+    InspectReport, KeyfileInfo, LsblkInfo, LvInfo, LvmInfo, LvmReport, MountPoint, OpenMode,
+    OpenState, Severity, ThinPoolInfo, VgInfo, VolumeFormat, Warning,
 };
 
 /// Shared access to the outside world plus the configured crypttab path.

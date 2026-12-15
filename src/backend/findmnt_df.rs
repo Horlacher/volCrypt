@@ -259,7 +259,7 @@ fn scan_mounts(
     (mounts, true)
 }
 
-fn strip_btrfs_subvol_suffix(source: &str) -> String {
+pub(crate) fn strip_btrfs_subvol_suffix(source: &str) -> String {
     // btrfs reports SOURCE as `/dev/mapper/name[/@subvol]`; strip the suffix so
     // the device path can be resolved. Only strip a final `[...]` group.
     if source.ends_with(']') {
