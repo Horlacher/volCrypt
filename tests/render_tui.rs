@@ -451,6 +451,25 @@ fn main_footer_shows_the_format_hint_with_and_without_a_device() {
 }
 
 #[test]
+fn main_table_shows_tmp_and_temporary_detail_for_session_rows() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.source = DeviceSource::Session;
+    app.devices = vec![device];
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("TMP"), "{text}");
+    assert!(text.contains("(temporary)"), "{text}");
+}
+
+#[test]
 fn main_footer_mount_column_fits_first_mount_and_overflow_count() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

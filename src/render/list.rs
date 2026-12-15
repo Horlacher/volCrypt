@@ -19,7 +19,7 @@ const FOOTER_GAP: usize = 2;
 
 /// Comfortable widths for identity, mount and actions. The footer stops
 /// growing once these fit; it never stretches across the full terminal.
-const FOOTER_BASE_WIDTHS: [usize; 3] = [25, 24, 44];
+const FOOTER_BASE_WIDTHS: [usize; 3] = [25, 24, 58];
 
 /// The device column stays readable but never dominates: 14 to 25 cells.
 const FOOTER_IDENTITY_MIN: usize = 14;
@@ -192,7 +192,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
                 display.to_string()
             };
             if device.is_session() {
-                identity.push_str(" (temporary · not in crypttab)");
+                identity.push_str(" (temporary)");
             }
             let (mount_text, mount_style) = match device.mounts.as_slice() {
                 [] => ("○ not mounted".to_string(), colored(app, Color::DarkGray)),
@@ -210,14 +210,14 @@ fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
                 identity,
                 mount_text,
                 mount_style,
-                format!("⏎ actions · i inspect · {state_action} · f format"),
+                format!("⏎ actions · i inspect · {state_action} · f format · a add file"),
             )
         }
         None => (
             "(no device)".to_string(),
             String::new(),
             Style::default(),
-            "f format".to_string(),
+            "f format · a add file".to_string(),
         ),
     };
     let [identity_width, mount_width, action_width] = footer_columns(area.width as usize);

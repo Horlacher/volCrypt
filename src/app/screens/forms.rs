@@ -303,6 +303,44 @@ impl<'a> App<'a> {
         )))
     }
 
+    pub(in crate::app) fn add_file_crypttab_form(
+        &self,
+        path: &std::path::Path,
+        header: &crate::model::HeaderProbe,
+    ) -> Screen {
+        let stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let base = crypttab_name_from_label(&stem).unwrap_or_else(|| "volume".to_string());
+        let mut used: Vec<String> = self
+            .ctx
+            .entries()
+            .map(|entries| entries.into_iter().map(|entry| entry.name).collect())
+            .unwrap_or_default();
+        used.extend(crate::backend::dmsetup::open_mappings(self.ctx.runner));
+        let name =
+            unique_crypttab_name(&base, |candidate| used.iter().any(|used| used == candidate));
+        let options = match header.format() {
+            crate::model::VolumeFormat::Bitlk => "bitlk,noauto",
+            crate::model::VolumeFormat::Tcrypt => "tcrypt,noauto",
+            crate::model::VolumeFormat::Plain => "plain,noauto",
+            _ => "luks,noauto",
+        };
+        Screen::Form(Form::new(
+            format!("Add {} to crypttab", path.display()),
+            FormPurpose::AddFileCrypttab,
+            vec![
+                FormField::text("name", name),
+                FormField::text("device", path.display().to_string()),
+                FormField::text("key file", "-")
+                    .with_browse(Browse::OpenFile)
+                    .with_browse_start(self.settings.keyfile_dir.clone()),
+                FormField::text("options", options),
+            ],
+        ))
+    }
+
     pub(in crate::app) fn edit_crypttab(&self) -> Result<Option<Screen>> {
         match self.selected_device() {
             Some(device) => Ok(Some(self.crypttab_form_for_device(device)?)),
@@ -338,26 +376,59 @@ impl<'a> App<'a> {
         let mut selected = 0usize;
         let mut note = None;
         if let Some(device) = self.selected_device() {
-            if device.open == crate::model::OpenState::Opened {
+            let opened = device.open == crate::model::OpenState::Opened;
+            if opened {
                 note =
                     Some("Opened mapper selected; choose a block device or file to format.".into());
-            } else {
-                let candidate = device
-                    .device_path
-                    .clone()
-                    .or_else(|| device.container.clone())
-                    .or_else(|| {
-                        let key = &device.key;
-                        key.starts_with('/').then(|| key.clone())
-                    });
-                if let Some(candidate) = candidate {
-                    if let Some(pos) = targets.iter().position(|row| {
-                        matches!(
-                            &row.target,
-                            crate::app::format::FormatTarget::Block { path, .. } if path == &candidate
-                        )
-                    }) {
+            }
+            let candidate = device
+                .device_path
+                .clone()
+                .or_else(|| device.container.clone())
+                .or_else(|| {
+                    let key = &device.key;
+                    key.starts_with('/').then(|| key.clone())
+                });
+            if let Some(candidate) = candidate {
+                let block_pos = targets.iter().position(|row| {
+                    matches!(
+                        &row.target,
+                        crate::app::format::FormatTarget::Block { path, .. } if path == &candidate
+                    )
+                });
+                if !opened {
+                    if let Some(pos) = block_pos {
                         selected = pos;
+                    }
+                }
+                if block_pos.is_none() {
+                    // File containers are targeted by their file path:
+                    // preselect it as a file row (guards still apply).
+                    let is_file = fs.is_regular_file(&candidate)
+                        || std::fs::metadata(&candidate)
+                            .map(|meta| meta.is_file())
+                            .unwrap_or(false);
+                    if is_file {
+                        let size_bytes = fs
+                            .file_size(&candidate)
+                            .or_else(|| std::fs::metadata(&candidate).ok().map(|meta| meta.len()));
+                        let insert_at = targets.len().saturating_sub(1);
+                        targets.insert(
+                            insert_at,
+                            crate::app::format::TargetRow {
+                                target: crate::app::format::FormatTarget::File {
+                                    path: candidate.clone().into(),
+                                    exists: true,
+                                    size_bytes,
+                                },
+                                size: size_bytes.map(crate::actions::format_container_size),
+                                identity: None,
+                                warnings: Vec::new(),
+                                probed: false,
+                                pkname: None,
+                            },
+                        );
+                        selected = insert_at;
                     }
                 }
             }
@@ -368,6 +439,11 @@ impl<'a> App<'a> {
             .get(selected)
             .and_then(|row| match &row.target {
                 crate::app::format::FormatTarget::Block { path, .. } => Some(path.clone()),
+                crate::app::format::FormatTarget::File { path, .. }
+                    if !path.as_os_str().is_empty() =>
+                {
+                    Some(path.display().to_string())
+                }
                 _ => None,
             })
             .unwrap_or_default();

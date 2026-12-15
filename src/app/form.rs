@@ -218,6 +218,16 @@ pub enum FormPurpose {
         options: FormatOptions,
         target: crate::app::format::FormatTarget,
     },
+    /// Volumes `a`: pick a file container to add to the list.
+    AddFilePick,
+    /// After probing a picked file: add to crypttab, session only, or
+    /// (when it has no header) format it.
+    AddFileChoice {
+        path: PathBuf,
+        header: crate::model::HeaderProbe,
+    },
+    /// Add a picked file to crypttab (name/keyfile/options form).
+    AddFileCrypttab,
 }
 
 #[derive(Debug, Clone)]
