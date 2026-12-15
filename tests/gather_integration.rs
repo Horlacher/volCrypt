@@ -17,6 +17,7 @@ struct Fixture {
     bitlk: HashMap<String, String>,
     status: HashMap<String, String>,
     loop_backing: HashMap<String, String>,
+    losetup_backing: HashMap<String, String>,
     file_sizes: HashMap<String, u64>,
     open: Vec<String>,
     parts: Vec<String>,
@@ -103,6 +104,19 @@ impl Fixture {
                     }
                 }
                 _ => CommandOutput::fail(1, "unsupported"),
+            }
+        });
+
+        let losetup_backing = self.losetup_backing.clone();
+        runner.on("losetup", move |args, _| {
+            if args.iter().any(|arg| arg == "NAME,BACK-FILE") {
+                let text: String = losetup_backing
+                    .iter()
+                    .map(|(dev, file)| format!("{dev} {file}\n"))
+                    .collect();
+                CommandOutput::ok(text)
+            } else {
+                CommandOutput::ok("")
             }
         });
 
@@ -294,6 +308,37 @@ fn open_loop_backed_mapper_not_in_crypttab_resolves_to_backing_file() {
         device.backing.as_ref().and_then(|b| b.size.as_deref()),
         Some("512M")
     );
+}
+
+#[test]
+fn open_loop_backed_mapper_discovered_via_losetup_without_loop_line() {
+    let mut fx = Fixture::new();
+    let src = "/tmp/losetup-container.img";
+    fx.open = vec!["mapperx".into()];
+    fx.status.insert("mapperx".into(), "/dev/loop0".into());
+    // No `loop:` line in status: only losetup knows the backing file.
+    fx.losetup_backing.insert("/dev/loop0".into(), src.into());
+    fx.regular = vec![src.into()];
+    fx.luks.insert(src.into(), "OPEN-FILE-UUID".into());
+    fx.file_sizes.insert(src.into(), 512 * 1024 * 1024);
+    fx.block = vec!["/dev/loop0".into()];
+    fx.mounts
+        .insert("/dev/mapper/mapperx".into(), vec!["/mnt/vault".into()]);
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1, "{devices:?}");
+    let device = &devices[0];
+    assert_eq!(device.name, "mapperx");
+    assert_eq!(device.open, OpenState::Opened);
+    assert_eq!(device.mapper.as_deref(), Some("mapperx"));
+    assert_eq!(device.device_path.as_deref(), Some(src));
+    assert_eq!(device.container.as_deref(), Some(src));
+    assert!(matches!(device.header, HeaderProbe::Valid(_)));
+    assert_eq!(
+        device.backing.as_ref().and_then(|b| b.size.as_deref()),
+        Some("512M")
+    );
+    assert_eq!(device.mounts.len(), 1);
+    assert_eq!(device.mounts[0].target, "/mnt/vault");
 }
 
 #[test]

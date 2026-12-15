@@ -123,7 +123,7 @@ impl<'a> InspectResolver<'a> {
 pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> {
     let entries = ctx.entries()?;
     let open_names = dmsetup::open_mappings(ctx.runner);
-    let index = build_device_index(ctx.runner, &open_names);
+    let index = build_device_index(ctx.runner, ctx.fs, &open_names);
     let state = InspectResolver::new(ctx, &entries, &index).resolve(target)?;
     Ok(build_inspect_report(ctx, &entries, state))
 }

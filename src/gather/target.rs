@@ -216,9 +216,10 @@ where
                 container = container_for(&mapping);
             } else {
                 container = Some(hint.to_string());
-                if let Some(mapper) =
-                    hint_real.and_then(|hint_real| index.dev_to_mapper.get(hint_real))
-                {
+                let mapper_by_hint = hint_real
+                    .and_then(|hint_real| index.dev_to_mapper.get(hint_real))
+                    .or_else(|| index.dev_to_mapper.get(hint));
+                if let Some(mapper) = mapper_by_hint {
                     mapping = mapper.clone();
                     open = OpenState::Opened;
                     if let Some(file) = index.mapper_to_file.get(&mapping) {

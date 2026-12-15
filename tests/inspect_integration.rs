@@ -18,6 +18,7 @@ struct World {
     bitlk: HashMap<String, String>,
     status: HashMap<String, String>,
     loop_backing: HashMap<String, String>,
+    losetup_backing: HashMap<String, String>,
     regular: Vec<String>,
     file_sizes: HashMap<String, u64>,
     open: Vec<String>,
@@ -95,6 +96,19 @@ impl World {
             }
             Some("config") => CommandOutput::fail(1, ""),
             _ => CommandOutput::fail(1, ""),
+        });
+
+        let losetup_backing = self.losetup_backing.clone();
+        runner.on("losetup", move |args, _| {
+            if args.iter().any(|arg| arg == "NAME,BACK-FILE") {
+                let text: String = losetup_backing
+                    .iter()
+                    .map(|(dev, file)| format!("{dev} {file}\n"))
+                    .collect();
+                CommandOutput::ok(text)
+            } else {
+                CommandOutput::ok("")
+            }
         });
 
         let open = self.open.clone();
@@ -631,6 +645,113 @@ fn inspect_open_loop_backed_container_resolves_file_mounts_and_size() {
     assert_eq!(by_path.device.open, OpenState::Opened);
     assert_eq!(by_path.device.mapper.as_deref(), Some("vaultmap"));
     assert_eq!(by_path.device.container.as_deref(), Some(src));
+
+    // Opposite-direction alias: status reports the backing file under an
+    // alias path, inspect is called with the canonical path.
+    let alias = "/tmp/inspect-alias.img";
+    let alias_world = World {
+        crypttab: String::new(),
+        dump: Some("Version: 2\nUUID: LOOP-UUID\nCipher: aes-xts-plain64\n".into()),
+        open: vec!["vaultmap".into()],
+        mappers: vec!["vaultmap".into()],
+        status: HashMap::from([("vaultmap".to_string(), "/dev/loop0".to_string())]),
+        loop_backing: HashMap::from([("vaultmap".to_string(), alias.to_string())]),
+        regular: vec![src.into(), alias.into()],
+        file_sizes: HashMap::from([
+            (src.to_string(), 1024 * 1024 * 1024),
+            (alias.to_string(), 1024 * 1024 * 1024),
+        ]),
+        block: vec!["/dev/loop0".into()],
+        links: HashMap::from([(alias.to_string(), src.to_string())]),
+        mounts: HashMap::from([(
+            "/dev/mapper/vaultmap".to_string(),
+            vec!["/mnt/vault".to_string()],
+        )]),
+        ..Default::default()
+    };
+    let built = alias_world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(&built.crypttab);
+    let by_canonical = inspect_target(&ctx, src).unwrap();
+    assert_eq!(by_canonical.device.open, OpenState::Opened);
+    assert_eq!(by_canonical.device.mapper.as_deref(), Some("vaultmap"));
+    assert_eq!(by_canonical.device.mounts.len(), 1);
+    assert_eq!(by_canonical.device.mounts[0].target, "/mnt/vault");
+
+    // And vice versa: status reports the canonical path, inspect is called
+    // with the alias path.
+    let canonical_world = World {
+        crypttab: String::new(),
+        dump: Some("Version: 2\nUUID: LOOP-UUID\nCipher: aes-xts-plain64\n".into()),
+        open: vec!["vaultmap".into()],
+        mappers: vec!["vaultmap".into()],
+        status: HashMap::from([("vaultmap".to_string(), "/dev/loop0".to_string())]),
+        loop_backing: HashMap::from([("vaultmap".to_string(), src.to_string())]),
+        regular: vec![src.into(), alias.into()],
+        file_sizes: HashMap::from([
+            (src.to_string(), 1024 * 1024 * 1024),
+            (alias.to_string(), 1024 * 1024 * 1024),
+        ]),
+        block: vec!["/dev/loop0".into()],
+        links: HashMap::from([(alias.to_string(), src.to_string())]),
+        mounts: HashMap::from([(
+            "/dev/mapper/vaultmap".to_string(),
+            vec!["/mnt/vault".to_string()],
+        )]),
+        ..Default::default()
+    };
+    let built = canonical_world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(&built.crypttab);
+    let by_alias = inspect_target(&ctx, alias).unwrap();
+    assert_eq!(by_alias.device.open, OpenState::Opened);
+    assert_eq!(by_alias.device.mapper.as_deref(), Some("vaultmap"));
+    assert_eq!(by_alias.device.container.as_deref(), Some(src));
+    assert_eq!(by_alias.device.mounts.len(), 1);
+    assert_eq!(by_alias.device.mounts[0].target, "/mnt/vault");
+}
+
+#[test]
+fn inspect_open_loop_container_via_losetup_without_loop_line() {
+    let src = "/tmp/inspect-losetup.img";
+    let world = World {
+        crypttab: String::new(),
+        dump: Some("Version: 2\nUUID: LOOP-UUID\nCipher: aes-xts-plain64\n".into()),
+        open: vec!["vaultmap".into()],
+        mappers: vec!["vaultmap".into()],
+        status: HashMap::from([("vaultmap".to_string(), "/dev/loop0".to_string())]),
+        // No `loop:` line in status: only losetup knows the backing file.
+        losetup_backing: HashMap::from([("/dev/loop0".to_string(), src.to_string())]),
+        regular: vec![src.into()],
+        file_sizes: HashMap::from([(src.to_string(), 1024 * 1024 * 1024)]),
+        block: vec!["/dev/loop0".into()],
+        mounts: HashMap::from([(
+            "/dev/mapper/vaultmap".to_string(),
+            vec!["/mnt/vault".to_string()],
+        )]),
+        ..Default::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(&built.crypttab);
+
+    let by_mapper = inspect_target(&ctx, "vaultmap").unwrap();
+    assert_eq!(by_mapper.device.open, OpenState::Opened);
+    assert_eq!(by_mapper.device.container.as_deref(), Some(src));
+    assert_eq!(by_mapper.device.device_path.as_deref(), Some(src));
+    assert_eq!(
+        by_mapper
+            .device
+            .backing
+            .as_ref()
+            .and_then(|b| b.size.as_deref()),
+        Some("1G")
+    );
+    assert_eq!(by_mapper.device.mounts.len(), 1);
+
+    let by_path = inspect_target(&ctx, src).unwrap();
+    assert_eq!(by_path.device.open, OpenState::Opened);
+    assert_eq!(by_path.device.mapper.as_deref(), Some("vaultmap"));
+    assert_eq!(by_path.device.container.as_deref(), Some(src));
+    assert_eq!(by_path.device.mounts.len(), 1);
+    assert_eq!(by_path.device.mounts[0].target, "/mnt/vault");
 }
 
 #[test]

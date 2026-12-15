@@ -723,8 +723,8 @@ fn bug15_build_device_index_parses_lsblk_pairs_with_empty_middle_fields() {
             volcrypt::backend::CommandOutput::ok("dm-0 crypt  sda2\n")
         }
     });
-    let _fs = FakeFs::new();
-    let index = volcrypt::gather::build_device_index(&runner, &[]);
+    let fs = FakeFs::new();
+    let index = volcrypt::gather::build_device_index(&runner, &fs, &[]);
     assert_eq!(
         index.mapper_to_dev.get("dm-0").map(String::as_str),
         Some("/dev/sda2")

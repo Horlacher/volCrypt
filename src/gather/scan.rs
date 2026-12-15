@@ -29,7 +29,11 @@ struct PartitionProbeScan {
     scanned_order: Vec<(String, Option<String>)>,
 }
 
-pub fn build_device_index(runner: &dyn CommandRunner, open_names: &[String]) -> DeviceIndex {
+pub fn build_device_index(
+    runner: &dyn CommandRunner,
+    fs: &dyn FsProbe,
+    open_names: &[String],
+) -> DeviceIndex {
     let mut index = DeviceIndex::default();
     let loop_files = lsblk::loop_backing_files(runner);
     for name in open_names {
@@ -45,8 +49,11 @@ pub fn build_device_index(runner: &dyn CommandRunner, open_names: &[String]) -> 
                 .and_then(|device| loop_files.get(device).cloned())
         });
         if let Some(file) = backing_file {
-            index.mapper_to_file.insert(name.clone(), file.clone());
-            index.dev_to_mapper.insert(file, name.clone());
+            if let Some(resolved) = fs.resolve_link(&file) {
+                index.dev_to_mapper.insert(resolved, name.clone());
+            }
+            index.dev_to_mapper.insert(file.clone(), name.clone());
+            index.mapper_to_file.insert(name.clone(), file);
         }
     }
 
