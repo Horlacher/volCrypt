@@ -1099,6 +1099,12 @@ impl<'a> App<'a> {
                     )))
                 }
             };
+            if doc.find(&name).is_some() {
+                return Ok(Some(form_error(
+                    form,
+                    format!("crypttab entry '{name}' already exists; choose a different name"),
+                )));
+            }
             let keyfile_val = if key_file.is_empty() {
                 "-".to_string()
             } else {
@@ -1148,8 +1154,15 @@ impl<'a> App<'a> {
             }
 
             let key_path = PathBuf::from(&key_file);
-            let open_res =
-                actions::plan_manual_open(&self.ctx, &target_path, Some(&key_path), None);
+            // The post-format `name` is the mapping name of the immediate
+            // open, matching what the crypttab entry (if any) will use.
+            let open_res = actions::plan_manual_open_with_mapping_name(
+                &self.ctx,
+                &target_path,
+                &name,
+                Some(&key_path),
+                None,
+            );
             match open_res {
                 Ok(plan) => {
                     let out = self.run_plan("Opening...", &plan);

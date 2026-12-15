@@ -353,6 +353,37 @@ pub fn plan_manual_open_typed(
     passphrase: Option<&[u8]>,
     kind_override: Option<OpenKind>,
 ) -> Result<CommandPlan> {
+    plan_manual_open_inner(ctx, device_spec, None, key_file, passphrase, kind_override)
+}
+
+/// [`plan_manual_open`] with an explicit mapping name instead of the one
+/// derived from the device basename. The name is validated and must not
+/// already be open.
+pub fn plan_manual_open_with_mapping_name(
+    ctx: &Context<'_>,
+    device_spec: &str,
+    mapping_name: &str,
+    key_file: Option<&Path>,
+    passphrase: Option<&[u8]>,
+) -> Result<CommandPlan> {
+    plan_manual_open_inner(
+        ctx,
+        device_spec,
+        Some(mapping_name),
+        key_file,
+        passphrase,
+        None,
+    )
+}
+
+fn plan_manual_open_inner(
+    ctx: &Context<'_>,
+    device_spec: &str,
+    explicit_mapping: Option<&str>,
+    key_file: Option<&Path>,
+    passphrase: Option<&[u8]>,
+    kind_override: Option<OpenKind>,
+) -> Result<CommandPlan> {
     let device = crypttab::resolve_device_spec(ctx.runner, ctx.fs, device_spec);
     if device.starts_with("/dev/mapper/") {
         let name = device
@@ -369,7 +400,13 @@ pub fn plan_manual_open_typed(
     {
         bail!("device specifier '{device_spec}' did not resolve to a block device");
     }
-    let mapping = validated_mapping_name(&device)?;
+    let mapping = match explicit_mapping {
+        Some(name) => {
+            validate_mapping_name(name)?;
+            name.to_string()
+        }
+        None => validated_mapping_name(&device)?,
+    };
     ensure_open_target(ctx, &mapping, &device)?;
     let probe = cryptsetup::detect_format(
         ctx.runner,

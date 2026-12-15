@@ -4786,7 +4786,7 @@ fn format_post_form(
 }
 
 #[test]
-fn format_post_open_plan_names_the_target_device() {
+fn format_post_open_plan_uses_the_typed_name_as_the_mapping_name() {
     let runner = MockRunner::new();
     runner.on_ok("cryptsetup", "");
     let fs = FakeFs::new()
@@ -4830,11 +4830,8 @@ fn format_post_open_plan_names_the_target_device() {
         "{:?}",
         open.args
     );
-    assert!(
-        !open.args.iter().any(|arg| arg == "data"),
-        "{:?}",
-        open.args
-    );
+    // WP4 decision (a): the typed post-format name is the mapper name.
+    assert!(open.args.iter().any(|arg| arg == "data"), "{:?}", open.args);
 
     let runner = MockRunner::new();
     runner.on_ok("cryptsetup", "");
@@ -4875,6 +4872,76 @@ fn format_post_open_plan_names_the_target_device() {
         open.args.iter().any(|arg| arg == "/tmp/container.img"),
         "{:?}",
         open.args
+    );
+    assert!(
+        open.args.iter().any(|arg| arg == "container"),
+        "{:?}",
+        open.args
+    );
+}
+
+#[test]
+fn format_post_default_name_never_collides_with_an_existing_entry() {
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    std::fs::write(dir.path().join("crypttab"), "sda1 /dev/sdb1 - luks\n").unwrap();
+    let mut app = App::new(&ctx);
+    let options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+    let target = crate::app::format::FormatTarget::Block {
+        path: "/dev/sda1".into(),
+        kind: crate::app::format::BlockKind::Partition,
+    };
+    let screen = app
+        .confirm_format(options, None, target, "FORMAT".into(), Vec::new(), "FORMAT")
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected post-format form, got {screen:?}");
+    };
+    assert_eq!(form.value_by_label("name"), "sda1-2");
+}
+
+#[test]
+fn format_post_colliding_name_is_rejected_instead_of_replacing_the_entry() {
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    let crypttab_path = dir.path().join("crypttab");
+    std::fs::write(&crypttab_path, "data /dev/sdb1 - luks\n").unwrap();
+    let mut app = App::new(&ctx);
+    let options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+    let target = crate::app::format::FormatTarget::Block {
+        path: "/dev/sda1".into(),
+        kind: crate::app::format::BlockKind::Partition,
+    };
+    let form = format_post_form(
+        options.clone(),
+        target.clone(),
+        false,
+        true,
+        "data",
+        "",
+        "luks",
+    );
+    let screen = app
+        .submit_format_post(form, options, target)
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error, got {screen:?}");
+    };
+    assert!(
+        form.error
+            .as_deref()
+            .is_some_and(|err| err.contains("already exists")),
+        "{:?}",
+        form.error
+    );
+    assert_eq!(
+        std::fs::read_to_string(&crypttab_path).unwrap(),
+        "data /dev/sdb1 - luks\n"
     );
 }
 
