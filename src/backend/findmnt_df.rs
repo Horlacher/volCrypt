@@ -270,6 +270,20 @@ fn resolve_source_block_devno(
     })
 }
 
+/// Direct mount-target lookup by source (fallback when graph resolution fails).
+pub fn mount_targets_for_source(runner: &dyn CommandRunner, source: &str) -> Vec<String> {
+    let out = runner.run("findmnt", &["-n", "-o", "TARGET", "--source", source]);
+    if !out.success {
+        return Vec::new();
+    }
+    out.stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(unescape_findmnt)
+        .collect()
+}
+
 fn opt(value: String) -> Option<String> {
     if value.is_empty() {
         None
@@ -634,6 +648,17 @@ NAME=\"dm-1\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:1\"\n",
         assert_eq!(mounts.len(), 2);
         assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(mounts[0].capacity_key, mounts[1].capacity_key);
+    }
+
+    #[test]
+    fn mount_targets_for_source_fallback_unescapes() {
+        let runner = MockRunner::new();
+        runner.on("findmnt", |args, _| {
+            assert!(args.iter().any(|a| a == "--source"));
+            CommandOutput::ok("/mnt/my\\x20disk\n/mnt/other\n")
+        });
+        let targets = mount_targets_for_source(&runner, "/dev/mapper/x");
+        assert_eq!(targets, vec!["/mnt/my disk", "/mnt/other"]);
     }
 
     #[test]

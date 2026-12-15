@@ -795,7 +795,13 @@ pub fn mapping_mounts(
             .map(|m| m.target)
             .collect()
     } else {
-        Vec::new()
+        // Graph could not resolve the mapper (lsblk unavailable/missing node).
+        // Fall back to a direct source lookup so mounts still block lock/close.
+        let mut mounts =
+            findmnt_df::mount_targets_for_source(runner, &format!("/dev/mapper/{mapping}"));
+        mounts.sort();
+        mounts.dedup();
+        mounts
     }
 }
 

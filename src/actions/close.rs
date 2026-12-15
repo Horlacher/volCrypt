@@ -79,7 +79,13 @@ pub fn plan_close(
                 .map(|m| m.target)
                 .collect::<Vec<_>>()
         } else {
-            Vec::new()
+            // Graph could not resolve the mapper (lsblk unavailable/missing node).
+            // Fall back to a direct source lookup so mounts still block close.
+            let mut mounts =
+                findmnt_df::mount_targets_for_source(ctx.runner, &format!("/dev/mapper/{mapping}"));
+            mounts.sort();
+            mounts.dedup();
+            mounts
         }
     };
     if !mounts.is_empty() && !force && !lazy_unmount {
@@ -142,4 +148,40 @@ pub fn resolve_target_device(ctx: &Context<'_>, target: &str) -> Result<String> 
 /// Mount an fstab target (uses the existing fstab entry, if any).
 pub fn mount_plan(target: &str) -> CommandPlan {
     CommandPlan::new("mount", vec!["--".into(), target.to_string()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::CommandOutput;
+    use crate::testkit::{FakeFs, MockRunner};
+
+    #[test]
+    fn close_falls_back_to_direct_findmnt_when_graph_missing() {
+        let runner = MockRunner::new();
+        // lsblk fails => empty graph, mapper cannot be resolved
+        runner.on("lsblk", |_, _| CommandOutput::fail(1, "no lsblk"));
+        runner.on("dmsetup", |_, _| CommandOutput::ok("cryptroot\n"));
+        runner.on("cryptsetup", |args, _| {
+            if args.first().map(String::as_str) == Some("status") {
+                CommandOutput::ok("  type:    LUKS2\n  device:  /dev/sda2\n")
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        // Global scan fails (empty inventory); direct source lookup finds a mount.
+        runner.on("findmnt", |args, _| {
+            if args.iter().any(|a| a == "--source") {
+                CommandOutput::ok("/mnt/data\n")
+            } else {
+                CommandOutput::fail(1, "no findmnt")
+            }
+        });
+        let fs = FakeFs::new().with_mapper("cryptroot");
+        let ctx = Context::new(&runner, &fs);
+        let err = plan_close(&ctx, "cryptroot", false, false).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("still has active mounts"), "{msg}");
+        assert!(msg.contains("/mnt/data"), "{msg}");
+    }
 }
