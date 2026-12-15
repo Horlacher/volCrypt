@@ -142,6 +142,7 @@ pub enum FormPurpose {
     CrypttabEntry { original: Option<String> },
     SettingsCrypttab,
     FormatKeyfile { state: Box<FormatState> },
+    FormatPickFile { state: Box<FormatState> },
     FormatLabels { state: Box<FormatState> },
 }
 

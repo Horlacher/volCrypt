@@ -15,7 +15,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
 use crate::actions::FormatOptions;
-use crate::cli::{format_partitions, mapping_mounts};
+use crate::cli::mapping_mounts;
 use crate::crypttab::CrypttabDocument;
 use crate::gather::{self, Context};
 use crate::model::{Device, HeaderProbe, InspectReport, LuksHeader, OpenState};
@@ -255,7 +255,7 @@ pub use settings::{shared_target_unlock_secs, shared_worker_count};
 mod confirm;
 pub use confirm::ConfirmAction;
 
-mod format;
+pub mod format;
 pub use format::FormatState;
 
 /// Top-level TUI destinations, shown as tabs in the shared header.

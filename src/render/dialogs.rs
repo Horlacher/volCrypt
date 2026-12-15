@@ -9,7 +9,6 @@ use ratatui::widgets::{
 };
 use ratatui::Frame;
 
-use crate::actions;
 use crate::app::{App, ConfirmAction, HelpView, Screen, SortColumn, Tab};
 use crate::picker::Browse;
 use crate::render::table::{sanitize_controls, sanitize_text_block};
@@ -513,108 +512,66 @@ fn render_crypttab(
 }
 
 fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) {
-    let area = frame.area();
-    let chunks = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(2),
-    ])
-    .split(area);
-    let mut lines = vec![
-        Line::from(format!(
-            " version: {}   cipher: {}   key size: {}",
-            state.version.label(),
-            sanitize_controls(&state.options.cipher),
-            state.options.key_size
-        )),
-        Line::from(format!(" pbkdf: {:?}", state.options.pbkdf)),
-        Line::from(format!(
-            " device: {}",
-            sanitize_controls(&state.options.device)
-        )),
-        Line::from(format!(
-            " label: {}   subsystem: {}",
-            sanitize_controls(state.options.label.as_deref().unwrap_or("(none)")),
-            sanitize_controls(state.options.subsystem.as_deref().unwrap_or("(none)"))
-        )),
-        Line::from(""),
-        Line::from(Span::styled(" partitions:", colored(app, Color::DarkGray))),
-    ];
-    let total = state.partitions.len();
-    let window = 12usize.min(total);
-    let start = if total <= window {
-        0
-    } else {
-        let half = window / 2;
-        let max_start = total - window;
-        state.selected.saturating_sub(half).min(max_start)
-    };
-    if start > 0 {
-        lines.push(Line::from(Span::styled(
-            format!("  … {} more above", start),
-            colored(app, Color::DarkGray),
-        )));
-    }
-    for (offset, partition) in state.partitions.iter().skip(start).take(window).enumerate() {
-        let index = start + offset;
-        lines.push(Line::from(format!(
-            "  {} {}",
-            if index == state.selected { "▶" } else { " " },
-            sanitize_controls(partition)
-        )));
-    }
-    let below = total.saturating_sub(start + window);
-    if below > 0 {
-        lines.push(Line::from(Span::styled(
-            format!("  … {below} more below"),
-            colored(app, Color::DarkGray),
-        )));
-    }
-    if let Some(rec) = &state.recommendation {
-        let text = match rec {
-            crate::benchmark::Recommendation::Argon2id { explanation, .. }
-            | crate::benchmark::Recommendation::Pbkdf2 { explanation, .. } => explanation,
+    let area = centered_area(frame.area(), 78, 80);
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Format: choose target ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let chunks = Layout::vertical([Constraint::Min(5), Constraint::Length(2)]).split(inner);
+
+    // Build flat rows with group headers, then window around selection.
+    struct R { text: Line<'static>, selectable: bool, index: Option<usize> }
+    let mut rows: Vec<R> = Vec::new();
+    let mut last_group: Option<&str> = None;
+    for (idx, row) in state.targets.iter().enumerate() {
+        let group = match &row.target {
+            crate::app::format::FormatTarget::Block { kind: crate::app::format::BlockKind::Disk, .. } => "Disks & USB sticks",
+            crate::app::format::FormatTarget::Block { kind: crate::app::format::BlockKind::Partition, .. } => "Partitions",
+            crate::app::format::FormatTarget::File { .. } => "File containers",
         };
-        lines.push(Line::from(Span::styled(
-            format!(" recommendation: {}", sanitize_controls(text)),
-            colored(app, Color::Green),
-        )));
+        if last_group != Some(group) {
+            if last_group.is_some() { rows.push(R { text: Line::from(""), selectable: false, index: None }); }
+            rows.push(R { text: Line::from(Span::styled(format!(" {group}"), colored(app, Color::DarkGray))), selectable: false, index: None });
+            last_group = Some(group);
+        }
+        let selected = idx == state.selected;
+        let marker = if selected { "▶" } else { " " };
+        let label = if row.is_file_picker() {
+            "＋ file container…".to_string()
+        } else {
+            let path = row.target.display_path();
+            let size = row.size.clone().unwrap_or_else(|| "?".into());
+            let ident = row.identity.clone().unwrap_or_default();
+            if ident.is_empty() { format!("{path:<16} {size:>6}") } else { format!("{path:<16} {size:>6}  {ident}") }
+        };
+        let style = if selected { Style::default().add_modifier(Modifier::BOLD) } else { Style::default() };
+        rows.push(R { text: Line::from(Span::raw(format!(" {marker} {label}"))).style(style), selectable: true, index: Some(idx) });
+        if selected && !row.is_file_picker() {
+            for w in &row.warnings {
+                rows.push(R { text: Line::from(Span::styled(format!("     ⚠ {}", sanitize_controls(w)), colored(app, Color::Yellow))), selectable: false, index: None });
+            }
+        }
     }
-    if let Some(warning) = &state.warning {
+    let max_lines = chunks[0].height as usize;
+    let sel_row = rows.iter().position(|r| r.index == Some(state.selected)).unwrap_or(0);
+    let start = if rows.len() <= max_lines { 0 } else { sel_row.saturating_sub(max_lines / 2).min(rows.len().saturating_sub(max_lines)) };
+    let mut lines: Vec<Line> = rows.into_iter().skip(start).take(max_lines).map(|r| r.text).collect();
+
+    if let Some(err) = &state.error {
+        lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
-            format!(" ⚠ warning: {}", sanitize_controls(warning)),
-            colored(app, Color::Yellow),
-        )));
-    }
-    if let Some(error) = &state.error {
-        lines.push(Line::from(Span::styled(
-            format!(" ✖ error: {}", sanitize_controls(error)),
+            format!(" ✖ {}", sanitize_controls(err)),
             colored(app, Color::Red),
         )));
     }
-    lines.push(Line::from(""));
-    lines.push(hint_line(
-        app,
-        " ↑↓ partition · v version · b benchmark · K keyfile · L label · m memory · t time · i iterations · ⏎ confirm · Esc volumes",
-    ));
+
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chunks[0]);
     frame.render_widget(
-        Paragraph::new(lines)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" Format wizard "),
-            )
+        Paragraph::new(hint_line(app, " ↑↓ partition · v version · b benchmark · K keyfile · L label · m memory · t time · i iterations · ⏎ confirm · Esc volumes"))
             .wrap(Wrap { trim: false }),
         chunks[1],
-    );
-    frame.render_widget(
-        Paragraph::new(format!(
-            " plan: {}",
-            sanitize_controls(&actions::format_plan(&state.options).shell_line())
-        ))
-        .block(Block::default().borders(Borders::TOP))
-        .wrap(Wrap { trim: true }),
-        chunks[2],
     );
 }
 

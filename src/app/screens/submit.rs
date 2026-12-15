@@ -15,6 +15,7 @@ impl<'a> App<'a> {
             FormPurpose::CrypttabEntry { original } => self.submit_crypttab_entry(form, original),
             FormPurpose::SettingsCrypttab => self.submit_settings_crypttab(form),
             FormPurpose::FormatKeyfile { state } => self.submit_format_keyfile(form, state),
+            FormPurpose::FormatPickFile { state } => self.submit_format_pick_file(form, state),
             FormPurpose::FormatLabels { state } => self.submit_format_labels(form, state),
         }
     }
@@ -635,6 +636,52 @@ impl<'a> App<'a> {
         Ok(Some(Screen::Back))
     }
 
+    pub(in crate::app) fn submit_format_pick_file(
+        &mut self,
+        form: Form,
+        mut state: Box<FormatState>,
+    ) -> Result<Option<Screen>> {
+        let path = form.value_by_label("file path").trim().to_string();
+        if path.is_empty() {
+            return Ok(Some(form_error(form, "file path is required")));
+        }
+        let p = PathBuf::from(&path);
+        let exists = p.exists();
+        let size_bytes = std::fs::metadata(&p).ok().map(|m| m.len());
+        let size = size_bytes.map(human_bytes);
+        if !exists {
+            return Ok(Some(form_error(
+                form,
+                format!("{path} does not exist; creating new container files is not available yet"),
+            )));
+        }
+        // Replace or add file target row (keep picker row at end).
+        let row = crate::app::format::TargetRow {
+            target: crate::app::format::FormatTarget::File {
+                path: p.clone(),
+                exists,
+                size_bytes,
+            },
+            size,
+            identity: None,
+            warnings: Vec::new(),
+            probed: false,
+            pkname: None,
+        };
+        if let Some(pos) = state.targets.iter().position(|r| matches!(&r.target, crate::app::format::FormatTarget::File { path: fp, .. } if !fp.as_os_str().is_empty() && fp == &p)) {
+            state.targets[pos] = row;
+            state.selected = pos;
+        } else {
+            let insert_at = state.targets.len().saturating_sub(1);
+            state.targets.insert(insert_at, row);
+            state.selected = insert_at;
+        }
+        state.error = None;
+        self.sync_format_target(&mut state);
+        self.probe_format_target(&mut state);
+        Ok(Some(Screen::Format(*state)))
+    }
+
     pub(in crate::app) fn submit_format_keyfile(
         &mut self,
         form: Form,
@@ -719,6 +766,16 @@ impl<'a> App<'a> {
         }
     }
 }
+
+fn human_bytes(bytes: u64) -> String {
+    const K: f64 = 1024.0;
+    let b = bytes as f64;
+    if b >= K*K*K { format!("{:.1}G", b/(K*K*K)) }
+    else if b >= K*K { format!("{:.1}M", b/(K*K)) }
+    else if b >= K { format!("{:.1}K", b/K) }
+    else { format!("{bytes}B") }
+}
+
 
 fn form_error(form: Form, message: impl Into<String>) -> Screen {
     Screen::Form(Form {

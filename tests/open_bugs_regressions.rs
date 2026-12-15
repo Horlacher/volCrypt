@@ -194,7 +194,7 @@ fn bug16_wipe_form_points_to_real_backup_key_and_confirmation() {
 }
 
 #[test]
-fn bug17_format_version_switch_clears_stale_error() {
+fn bug17_format_target_move_clears_stale_error() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let ctx = volcrypt::gather::Context::new(&runner, &fs);
@@ -204,17 +204,26 @@ fn bug17_format_version_switch_clears_stale_error() {
         volcrypt::actions::LuksVersion::Luks1,
     );
     app.screen = Screen::Format(volcrypt::app::FormatState {
-        partitions: vec!["/dev/sda1".into()],
+        targets: vec![
+            volcrypt::app::format::TargetRow {
+                target: volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition },
+                size: Some("1G".into()), identity: None, warnings: vec![], probed: true, pkname: Some("sda".into()),
+            },
+            volcrypt::app::format::TargetRow {
+                target: volcrypt::app::format::FormatTarget::Block { path: "/dev/sda2".into(), kind: volcrypt::app::format::BlockKind::Partition },
+                size: Some("2G".into()), identity: None, warnings: vec![], probed: true, pkname: Some("sda".into()),
+            },
+            volcrypt::app::format::TargetRow::file_picker(),
+        ],
         selected: 0,
         version: volcrypt::actions::LuksVersion::Luks1,
         options,
         recommendation: None,
         benchmark: None,
-        warning: None,
-        error: None,
+        error: Some("old".into()),
+        target: Some(volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition }),
     });
-    app.handle_key(key(KeyCode::Char('L'))).unwrap();
-    app.handle_key(key(KeyCode::Char('v'))).unwrap();
+    app.handle_key(key(KeyCode::Down)).unwrap();
     let Screen::Format(state) = app.screen else {
         panic!("expected format");
     };
@@ -1244,14 +1253,17 @@ fn bug37_switching_format_version_preserves_non_version_specific_options() {
     options.label = Some("volume-label".into());
     options.subsystem = Some("crypt".into());
     app.screen = Screen::Format(volcrypt::app::FormatState {
-        partitions: vec!["/dev/sda1".into()],
+        targets: vec![volcrypt::app::format::TargetRow {
+            target: volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition },
+            size: Some("1G".into()), identity: None, warnings: vec![], probed: true, pkname: Some("sda".into()),
+        }, volcrypt::app::format::TargetRow::file_picker()],
         selected: 0,
         version: volcrypt::actions::LuksVersion::Luks2,
         options,
         recommendation: None,
         benchmark: None,
-        warning: None,
         error: None,
+        target: Some(volcrypt::app::format::FormatTarget::Block { path: "/dev/sda1".into(), kind: volcrypt::app::format::BlockKind::Partition }),
     });
 
     let _ = app.handle_key(key(KeyCode::Char('v'))).unwrap();

@@ -767,11 +767,6 @@ pub fn state_color(state: OpenState) -> &'static str {
     }
 }
 
-/// Partitions for the format wizard (exposed for the TUI).
-pub fn format_partitions(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Vec<String> {
-    lsblk::list_partitions(runner, fs)
-}
-
 /// Block devices for the format wizard (disks + partitions, exposed for the TUI).
 pub fn format_targets(
     runner: &dyn CommandRunner,
