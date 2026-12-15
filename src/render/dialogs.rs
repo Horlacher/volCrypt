@@ -282,6 +282,15 @@ fn rendered_field_hint(
         (crate::app::FormPurpose::FormatOptions { .. }, "label") => {
             Some("LUKS2 label (optional, max 48 bytes). Empty leaves it unset.".into())
         }
+        (crate::app::FormPurpose::FormatOptions { .. }, "pbkdf")
+            if form.value_by_label(crate::app::ADVANCED_OPTIONS_LABEL)
+                == crate::app::ADVANCED_OPTIONS_YES =>
+        {
+            Some(
+                "Advanced fields are visible: their values are used instead of the recommendation."
+                    .into(),
+            )
+        }
         _ => None,
     }
 }

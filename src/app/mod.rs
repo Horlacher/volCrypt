@@ -463,8 +463,9 @@ impl ActionItem {
 
     /// Whether acting on this item can destroy data or lock the user out.
     ///
-    /// `Format` is a global action (`f`) rather than an actions-menu entry, so
-    /// its destructive marking lives on [`ConfirmAction`].
+    /// Formatting is launched with `f` from Volumes rather than being an
+    /// actions-menu entry, so its destructive marking lives on
+    /// [`ConfirmAction`].
     pub fn is_destructive(self) -> bool {
         matches!(self, ActionItem::RestoreHeader | ActionItem::Wipe)
     }

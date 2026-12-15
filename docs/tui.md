@@ -72,7 +72,7 @@ Unlocking a closed volume, end to end:
 
 Opened with `f` from Volumes. Format is a modal flow (not a tab).
 
-Steps: target -> options -> (advanced, optional) -> confirm -> post-format.
+Steps: target -> options -> confirm -> post-format.
 
 | Key              | Action                          |
 | ---------------- | ------------------------------- |
@@ -92,8 +92,10 @@ label. Key source is one of:
 - create key file (a new random key file is created on confirmation)
 - passphrase (entered twice; never written to disk)
 
-Advanced (optional): cipher, key size, PBKDF parameters and (LUKS2)
-subsystem.
+`advanced options` expands cipher, key size, PBKDF parameters and
+(LUKS2) subsystem in the same form; collapsing it keeps what was typed
+for the next expansion. When the advanced fields are visible, their
+values take precedence over the `recommended` PBKDF benchmark.
 
 Confirm: shows target, size, identity, any guard reasons, child
 partitions for disks, the destructive warning and the exact `cryptsetup`
