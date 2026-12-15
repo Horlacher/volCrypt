@@ -323,6 +323,111 @@ pub fn capacity_groups(mounts: &[MountPoint]) -> Vec<CapacityGroup> {
     groups
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapacityForm {
+    Full,
+    NoTotal,
+    Detail,
+    TwoLine,
+}
+
+/// Fixed column widths for the capacity section, chosen once per render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapacityColumns {
+    pub fs: u16,
+    pub source: u16,
+    pub bar: u16,
+    pub percent: u16,
+    pub used: u16,
+    pub free: u16,
+    pub total: u16,
+    pub form: CapacityForm,
+}
+
+impl CapacityColumns {
+    pub fn for_width(width: u16) -> Self {
+        match width {
+            100.. => {
+                let source = width.saturating_sub(62).clamp(12, 28);
+                Self {
+                    fs: 8,
+                    source,
+                    bar: 20,
+                    percent: 4,
+                    used: 8,
+                    free: 8,
+                    total: 8,
+                    form: CapacityForm::Full,
+                }
+            }
+            85..=99 => Self {
+                fs: 8,
+                source: width.saturating_sub(50).clamp(12, 24),
+                bar: 18,
+                percent: 4,
+                used: 8,
+                free: 8,
+                total: 0,
+                form: CapacityForm::NoTotal,
+            },
+            70..=84 => Self {
+                fs: 8,
+                source: width.saturating_sub(32).clamp(10, 20),
+                bar: 16,
+                percent: 4,
+                used: 0,
+                free: 0,
+                total: 0,
+                form: CapacityForm::Detail,
+            },
+            _ => Self {
+                fs: 8,
+                source: width.saturating_sub(10).max(10),
+                bar: 12,
+                percent: 4,
+                used: 0,
+                free: 0,
+                total: 0,
+                form: CapacityForm::TwoLine,
+            },
+        }
+    }
+}
+
+/// Filled cells for `percent` in a bar of `width`, rounded and clamped.
+pub fn bar_filled(percent: u8, width: usize) -> usize {
+    if width == 0 {
+        return 0;
+    }
+    let filled = (f32::from(percent) / 100.0 * width as f32).round() as usize;
+    filled.min(width)
+}
+
+/// Bar string; missing percent renders a full placeholder bar.
+pub fn bar_string(percent: Option<u8>, width: usize) -> String {
+    match percent {
+        Some(percent) => {
+            let filled = bar_filled(percent, width);
+            format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
+        }
+        None => "░".repeat(width),
+    }
+}
+
+/// Percent cell right-aligned in 4 cells; missing data shows ` --%`.
+pub fn percent_cell(percent_label: Option<&str>) -> String {
+    match percent_label
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+    {
+        Some(label) if label.chars().count() <= 4 => {
+            format!("{:>4}", label)
+        }
+        Some(label) => label.chars().take(4).collect(),
+        None => " --%".to_string(),
+    }
+}
+
 /// Parse a raw `df` percent (`"42%"`, `"105%"`) clamped to `0..=100`.
 pub fn parse_df_percent(raw: &str) -> Option<u8> {
     let value: f32 = raw.trim().trim_end_matches('%').trim().parse().ok()?;
@@ -1383,6 +1488,39 @@ mod tests {
         assert!(strip.contains("LUKS2"), "{strip}");
         assert!(strip.contains("mounted /data"), "{strip}");
         assert!(strip.contains("WARN 1"), "{strip}");
+    }
+
+    #[test]
+    fn capacity_columns_ladder_at_boundary_widths() {
+        for (width, form, total) in [
+            (120, CapacityForm::Full, 8),
+            (100, CapacityForm::Full, 8),
+            (99, CapacityForm::NoTotal, 0),
+            (85, CapacityForm::NoTotal, 0),
+            (84, CapacityForm::Detail, 0),
+            (70, CapacityForm::Detail, 0),
+            (69, CapacityForm::TwoLine, 0),
+            (60, CapacityForm::TwoLine, 0),
+        ] {
+            let cols = CapacityColumns::for_width(width);
+            assert_eq!(cols.form, form, "width {width}");
+            assert_eq!(cols.total, total, "width {width}");
+            assert!((12..=30).contains(&cols.bar), "width {width}: {}", cols.bar);
+        }
+    }
+
+    #[test]
+    fn bar_string_fill_placeholder_and_percent_cell() {
+        assert_eq!(bar_string(Some(42), 20), "████████░░░░░░░░░░░░");
+        assert_eq!(bar_string(Some(100), 4), "████");
+        assert_eq!(bar_string(Some(0), 3), "░░░");
+        assert_eq!(bar_string(None, 3), "░░░");
+        assert_eq!(bar_filled(42, 20), 8);
+        assert_eq!(percent_cell(Some("42%")), " 42%");
+        assert_eq!(percent_cell(Some("0%")), "  0%");
+        assert_eq!(percent_cell(Some("100%")), "100%");
+        assert_eq!(percent_cell(Some("105%")), "105%");
+        assert_eq!(percent_cell(None), " --%");
     }
 
     #[test]
