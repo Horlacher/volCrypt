@@ -2429,6 +2429,87 @@ fn format_options_form_scrolls_to_the_focused_field_on_a_short_terminal() {
 }
 
 #[test]
+fn format_options_pbkdf_hint_shows_when_advanced_fields_are_visible() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    runner.on("lsblk", |args, _| {
+        if args.iter().any(|arg| arg == "NAME,SIZE,TYPE,PKNAME") {
+            CommandOutput::ok("sda 32G disk\nsda1 32G part sda\n")
+        } else if args.iter().any(|arg| arg == "/dev/sda1") {
+            let field = args
+                .iter()
+                .find(|arg| matches!(arg.as_str(), "FSTYPE" | "LABEL" | "UUID"));
+            match field.map(String::as_str) {
+                Some("FSTYPE") => CommandOutput::ok("ext4\n"),
+                Some("UUID") => CommandOutput::ok("child-uuid\n"),
+                _ => CommandOutput::ok(""),
+            }
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    press(&mut app, crossterm::event::KeyCode::Char('f'));
+    press(&mut app, crossterm::event::KeyCode::Enter);
+    let keyfile_dir = app.settings.keyfile_dir.clone();
+
+    let hint = "Advanced fields are visible: their values are used instead of the \
+                recommendation.";
+    let normalized = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+
+    // Advanced on, pbkdf focused: the hint line is rendered.
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form, got {:?}", app.screen);
+    };
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "advanced options")
+        .unwrap()
+        .value = "yes".into();
+    volcrypt::app::sync_format_form(form, &keyfile_dir);
+    form.focus = form
+        .fields
+        .iter()
+        .position(|field| field.label == "pbkdf")
+        .unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(
+        normalized(&text).contains(hint),
+        "pbkdf hint missing with advanced on:\n{text}"
+    );
+
+    // Advanced off, pbkdf still focused: the hint is gone.
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected options form, got {:?}", app.screen);
+    };
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "advanced options")
+        .unwrap()
+        .value = "no".into();
+    volcrypt::app::sync_format_form(form, &keyfile_dir);
+    form.focus = form
+        .fields
+        .iter()
+        .position(|field| field.label == "pbkdf")
+        .unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(
+        !normalized(&text).contains("Advanced fields are visible:"),
+        "pbkdf hint shown with advanced off:\n{text}"
+    );
+}
+
+#[test]
 fn format_disk_confirm_renders_children_and_guards() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
