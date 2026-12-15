@@ -38,10 +38,12 @@ All notable changes to volCrypt are documented here. The format is based on
 
 - Inspect/gather mount discovery: btrfs subvolumes (anonymous filesystem
   devno and `[/subvol]` source suffix) are now attributed to their block
-  device, so LUKS->LVM+btrfs mounts appear in inspect; multi-parent
-  `lsblk -s` fallback parses real PKNAME output; close/lock now fall back
-  to a direct mount lookup when graph resolution fails; and `df` uses
-  POSIX output for robust parsing.
+  device, so LUKS->LVM+btrfs mounts appear in inspect; the block graph
+  indexes lsblk kernel names so device-mapper parent chains resolve;
+  multi-parent `lsblk -s` fallback parses real PKNAME output; close/lock
+  now fall back to a direct mount lookup when graph resolution fails; and
+  `df` usage is parsed from the first data line of the machine-readable
+  output.
 - The path picker starts key-file and key-directory fields at the nearest
   existing ancestor while still confirming paths below a not-yet-created
   directory, and shows the typed name while creating a directory.

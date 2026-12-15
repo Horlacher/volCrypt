@@ -15,9 +15,9 @@ Any format can also live in a regular file (a file container): detection,
 `inspect`, open/close and all LUKS-only actions work the same way, because
 `cryptsetup` attaches a loop device for the file itself. An open file
 container is listed by its backing file (from the `loop:` line of
-`cryptsetup status`), and its mounts are found through the open mapper
-(direct mounts only; mounts on descendants below the mapper, such as LVM
-on LUKS, are out of scope, same as for block devices).
+`cryptsetup status`), and its mounts are found through the open mapper,
+including filesystems on stacked descendants (LVM, md, nested device
+mapper), the same as for block devices.
 New LUKS file containers can be created with `volcrypt format <path>
 --size <size>` or from the format wizard by picking a not-yet-existing
 path; existing files are formatted in place and never resized.
