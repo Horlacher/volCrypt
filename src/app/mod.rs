@@ -191,8 +191,7 @@ pub struct Status {
 pub fn is_modal(screen: &Screen) -> bool {
     matches!(
         screen,
-        Screen::Actions { .. }
-            | Screen::Form(_)
+        Screen::Form(_)
             | Screen::Confirm { .. }
             | Screen::Message { .. }
             | Screen::Help { .. }
@@ -372,7 +371,6 @@ pub enum HelpView {
     Inspect,
     Keys,
     Settings,
-    Actions,
 }
 
 impl HelpView {
@@ -387,7 +385,6 @@ impl HelpView {
             Screen::Inspect { .. } => Some(HelpView::Inspect),
             Screen::Keys { .. } => Some(HelpView::Keys),
             Screen::Settings { .. } => Some(HelpView::Settings),
-            Screen::Actions { .. } => Some(HelpView::Actions),
             Screen::Back
             | Screen::Replace(_)
             | Screen::Form(_)
@@ -406,7 +403,6 @@ impl HelpView {
             HelpView::Inspect => "Inspect",
             HelpView::Keys => "Keys",
             HelpView::Settings => "Settings",
-            HelpView::Actions => "Actions",
         }
     }
 }
@@ -436,9 +432,6 @@ pub enum Screen {
         selected: crate::inspect_view::RowKey,
         collapsed: std::collections::BTreeSet<crate::inspect_view::SectionId>,
         loading: bool,
-    },
-    Actions {
-        selected: usize,
     },
     Form(Form),
     Confirm {

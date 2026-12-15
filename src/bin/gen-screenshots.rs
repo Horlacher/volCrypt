@@ -778,10 +778,11 @@ fn main() {
         loading: false,
     };
     shot(&out_dir, &app, "inspect");
+    let inspect_screen = app.screen.clone();
 
-    // 3. Actions popup over the dimmed main screen.
+    // 3. Inspect again (the Actions popup is gone; Enter opens inspect).
     app.back_stack = vec![Screen::Main];
-    app.screen = Screen::Actions { selected: 3 };
+    app.screen = inspect_screen;
     shot(&out_dir, &app, "actions");
 
     // 4. Key slots for the opened data volume.
@@ -798,13 +799,27 @@ fn main() {
     };
     shot(&out_dir, &app, "keys");
 
-    // 5. Unlock story: pick a closed volume, open its menu, unlock it.
+    // 5. Unlock story: pick a closed volume, open inspect, unlock it.
     app.selected = 0; // backup
     app.screen = Screen::Main;
     shot(&out_dir, &app, "story-unlock-main");
 
     app.back_stack = vec![Screen::Main];
-    app.screen = Screen::Actions { selected: 1 };
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device: device_by_key(&app.devices, "backup").clone(),
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+        }),
+        device_key: "backup".into(),
+        selected: volcrypt::inspect_view::RowKey::Section(
+            volcrypt::inspect_view::SectionId::Overview,
+        ),
+        collapsed: Default::default(),
+        loading: false,
+    };
     shot(&out_dir, &app, "story-unlock-actions");
 
     let mut form = Form::new(

@@ -11,7 +11,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tempfile::TempDir;
 
 use volcrypt::actions::{CommandPlan, SecretFile};
-use volcrypt::app::{ActionItem, App, ConfirmAction, Screen};
+use volcrypt::app::{App, ConfirmAction, Screen};
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
 use volcrypt::model::{Device, DeviceSource, HeaderProbe, KeySlot, LuksHeader, OpenState};
@@ -700,15 +700,12 @@ fn restore_header_success_closes_the_form() {
     app.devices = vec![device()];
 
     press(&mut app, KeyCode::Enter);
-    let restore = app
-        .action_items()
-        .iter()
-        .position(|item| *item == ActionItem::RestoreHeader)
-        .expect("restore action");
-    for _ in 0..restore {
-        press(&mut app, KeyCode::Down);
-    }
-    enter(&mut app);
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "Enter must open inspect, got {:?}",
+        app.screen
+    );
+    press(&mut app, KeyCode::Char('R'));
     type_text(&mut app, &backup.to_string_lossy());
     tab(&mut app);
     type_text(&mut app, "/dev/sda1");
@@ -723,8 +720,8 @@ fn restore_header_success_closes_the_form() {
 
     press(&mut app, KeyCode::Esc);
     assert!(
-        matches!(app.screen, Screen::Actions { .. }),
-        "expected the actions screen below the form, got {:?}",
+        matches!(app.screen, Screen::Inspect { .. }),
+        "expected inspect below the form, got {:?}",
         app.screen
     );
 }

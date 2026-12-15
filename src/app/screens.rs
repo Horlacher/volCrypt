@@ -52,11 +52,6 @@ impl<'a> App<'a> {
                     screen = new_screen;
                 }
             }
-            Screen::Actions { selected } => {
-                if let Some(new_screen) = self.handle_actions(selected, key)? {
-                    screen = new_screen;
-                }
-            }
             Screen::Form(form) => {
                 if let Some(new_screen) = self.handle_form_screen(form, key)? {
                     screen = new_screen;
@@ -453,39 +448,6 @@ impl<'a> App<'a> {
             }
             Err(err) => self.message("inspect failed", err.to_string()),
         }
-    }
-
-    pub(super) fn handle_actions(
-        &mut self,
-        selected: &mut usize,
-        key: KeyEvent,
-    ) -> Result<Option<Screen>> {
-        let items = self.action_items();
-        let mut next = None;
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => next = Some(Screen::Back),
-            KeyCode::Down | KeyCode::Char('j') => {
-                *selected = (*selected + 1).min(items.len().saturating_sub(1))
-            }
-            KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
-            KeyCode::Enter => {
-                if let Some(item) = items.get(*selected).copied() {
-                    if let Some(new_screen) = self.activate(item)? {
-                        next = Some(new_screen);
-                    }
-                }
-            }
-            KeyCode::Char(c) if c.is_ascii_digit() => {
-                let index = c.to_digit(10).unwrap_or(0) as usize;
-                if index > 0 && index <= items.len() {
-                    if let Some(new_screen) = self.activate(items[index - 1])? {
-                        next = Some(new_screen);
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(next)
     }
 
     pub(super) fn handle_form_screen(
@@ -894,9 +856,8 @@ impl<'a> App<'a> {
             KeyCode::Char('R') => self.sort_desc = !self.sort_desc,
             KeyCode::Char('r') | KeyCode::F(5) => self.refresh(),
             KeyCode::Enter => {
-                return Ok(Some(Screen::Actions { selected: 0 }));
+                return self.open_inspect();
             }
-            KeyCode::Char('i') => return self.open_inspect(),
             KeyCode::Char('o') | KeyCode::Char('u') => {
                 if let Some(device) = self.selected_device() {
                     if device.open != OpenState::Opened {
@@ -1026,13 +987,6 @@ impl<'a> App<'a> {
         } else {
             self.message(failure, text)
         }
-    }
-
-    pub(super) fn activate(&mut self, item: ActionItem) -> Result<Option<Screen>> {
-        let Some(device) = self.selected_device().cloned() else {
-            return Ok(None);
-        };
-        self.activate_volume(item, &device)
     }
 
     /// Activate a volume action for an explicit device (inspect row dispatch).
