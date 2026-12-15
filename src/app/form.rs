@@ -141,9 +141,12 @@ pub enum FormPurpose {
     EditLabel { device: String },
     CrypttabEntry { original: Option<String> },
     SettingsCrypttab,
-    FormatKeyfile { state: Box<FormatState> },
     FormatPickFile { state: Box<FormatState> },
-    FormatLabels { state: Box<FormatState> },
+    FormatOptions { state: Box<FormatState> },
+    FormatAdvanced {
+        state: Box<FormatState>,
+        passphrase: Option<Vec<u8>>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -741,4 +744,115 @@ pub fn apply_recommendation(
         }
         None => {}
     }
+}
+
+pub const FORMAT_KEY_SOURCE_FILE: &str = "key file";
+pub const FORMAT_KEY_SOURCE_CREATE: &str = "create key file";
+pub const FORMAT_KEY_SOURCE_PASSPHRASE: &str = "passphrase";
+pub const FORMAT_PBKDF_RECOMMENDED: &str = "recommended";
+pub const FORMAT_PBKDF_MANUAL: &str = "manual";
+
+pub fn sync_format_form(form: &mut Form) {
+    let old = form.fields.clone();
+    let mut fields: Vec<FormField> = Vec::new();
+    let version = old
+        .iter()
+        .find(|f| f.label == "version")
+        .map(|f| f.value.as_str())
+        .unwrap_or("LUKS2");
+    let key_source = old
+        .iter()
+        .find(|f| f.label == "key source")
+        .map(|f| f.value.as_str())
+        .unwrap_or(FORMAT_KEY_SOURCE_FILE);
+    let pbkdf_mode = old
+        .iter()
+        .find(|f| f.label == "pbkdf")
+        .map(|f| f.value.as_str())
+        .unwrap_or(FORMAT_PBKDF_MANUAL);
+    let advanced = old
+        .iter()
+        .find(|f| f.label == "advanced options")
+        .map(|f| f.value.as_str())
+        .unwrap_or(CREATE_KEYFILE_NO);
+
+    fields.push(FormField::choice(
+        "version",
+        vec!["LUKS2".into(), "LUKS1".into()],
+        if version == "LUKS1" { 1 } else { 0 },
+    ));
+    fields.push(FormField::choice(
+        "key source",
+        vec![
+            FORMAT_KEY_SOURCE_FILE.into(),
+            FORMAT_KEY_SOURCE_CREATE.into(),
+            FORMAT_KEY_SOURCE_PASSPHRASE.into(),
+        ],
+        match key_source {
+            FORMAT_KEY_SOURCE_CREATE => 1,
+            FORMAT_KEY_SOURCE_PASSPHRASE => 2,
+            _ => 0,
+        },
+    ));
+    match key_source {
+        FORMAT_KEY_SOURCE_CREATE => {
+            fields.push(FormField::text("new keyfile", "").with_browse(Browse::SaveFile));
+        }
+        FORMAT_KEY_SOURCE_PASSPHRASE => {
+            fields.push(FormField::secret("passphrase"));
+            fields.push(FormField::secret("repeat passphrase"));
+        }
+        _ => {
+            fields.push(FormField::text("key file", "").with_browse(Browse::OpenFile));
+        }
+    }
+    fields.push(FormField::choice(
+        "pbkdf",
+        vec![FORMAT_PBKDF_RECOMMENDED.into(), FORMAT_PBKDF_MANUAL.into()],
+        if pbkdf_mode == FORMAT_PBKDF_MANUAL { 1 } else { 0 },
+    ));
+    if version != "LUKS1" {
+        fields.push(FormField::text("label", "").with_placeholder("(no label)"));
+    }
+    fields.push(FormField::choice(
+        "advanced options",
+        vec![CREATE_KEYFILE_NO.into(), ADVANCED_OPTIONS_YES.into()],
+        if advanced == ADVANCED_OPTIONS_YES { 1 } else { 0 },
+    ));
+
+    preserve_fields(&mut fields, &old);
+    form.fields = fields;
+    if form.focus >= form.fields.len() {
+        form.focus = form.fields.len().saturating_sub(1);
+    }
+    form.cursor = form
+        .fields
+        .get(form.focus)
+        .map(|f| f.value.chars().count())
+        .unwrap_or(0);
+}
+
+pub fn sync_format_advanced_form(form: &mut Form, version_luks2: bool) {
+    let old = form.fields.clone();
+    let mut fields: Vec<FormField> = Vec::new();
+    if version_luks2 {
+        fields.push(FormField::text("memory (KiB)", "1048576"));
+        fields.push(FormField::text("time cost (ms)", "2000"));
+        fields.push(FormField::text("parallel threads", "4"));
+    } else {
+        fields.push(FormField::text("PBKDF2 iterations", "100000"));
+    }
+    fields.push(FormField::text("cipher", "aes-xts-plain64"));
+    fields.push(FormField::text("key size (bits)", "512"));
+    fields.push(FormField::text("subsystem", "").with_placeholder("(no subsystem)"));
+    preserve_fields(&mut fields, &old);
+    form.fields = fields;
+    if form.focus >= form.fields.len() {
+        form.focus = form.fields.len().saturating_sub(1);
+    }
+    form.cursor = form
+        .fields
+        .get(form.focus)
+        .map(|f| f.value.chars().count())
+        .unwrap_or(0);
 }

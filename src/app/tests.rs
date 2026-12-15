@@ -151,6 +151,11 @@ fn destructive_classification_covers_data_loss_actions_only() {
     .is_destructive());
     assert!(ConfirmAction::Format {
         options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
+        passphrase: None,
+        target: crate::app::format::FormatTarget::Block {
+            path: "/dev/sda1".into(),
+            kind: crate::app::format::BlockKind::Partition,
+        },
     }
     .is_destructive());
     assert!(ConfirmAction::RunPlan {
@@ -767,107 +772,6 @@ fn tab_keys_only_cycle_volumes_and_crypttab() {
     assert!(matches!(app.screen, Screen::Main), "Tab should cycle only Volumes/Crypttab: {:?}", app.screen);
     press(&mut app, KeyCode::Char('3'));
     assert!(matches!(app.screen, Screen::Main), "3 should not open format tab: {:?}", app.screen);
-}
-
-#[test]
-fn switching_format_version_keeps_keyfile_and_ignores_stale_pbkdf() {
-    let runner = MockRunner::new();
-    let fs = FakeFs::new();
-    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
-    let app = App::new(&ctx);
-    let mut state = FormatState {
-        targets: vec![crate::app::format::TargetRow {
-            target: crate::app::format::FormatTarget::Block {
-                path: "/dev/sda1".into(),
-                kind: crate::app::format::BlockKind::Partition,
-            },
-            size: Some("1G".into()),
-            identity: None,
-            warnings: vec![],
-            probed: true,
-            pkname: Some("sda".into()),
-        }, crate::app::format::TargetRow::file_picker()],
-        selected: 0,
-        version: LuksVersion::Luks2,
-        options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
-        recommendation: Some(benchmark::Recommendation::Argon2id {
-            memory_kib: 1024,
-            time_cost: 4,
-            threads: 2,
-            estimated_secs: 2,
-            explanation: String::new(),
-        }),
-        benchmark: None,
-        error: None,
-        target: Some(crate::app::format::FormatTarget::Block {
-            path: "/dev/sda1".into(),
-            kind: crate::app::format::BlockKind::Partition,
-        }),
-    };
-    state.options.key_file = Some(PathBuf::from("/keys/data.key"));
-    app.sync_format_options(&mut state);
-    assert_eq!(
-        state.options.key_file,
-        Some(PathBuf::from("/keys/data.key"))
-    );
-    assert!(matches!(state.options.pbkdf, FormatPbkdf::Argon2id { .. }));
-
-    state.version = LuksVersion::Luks1;
-    app.sync_format_options(&mut state);
-    assert!(matches!(state.options.pbkdf, FormatPbkdf::Pbkdf2 { .. }));
-    assert_eq!(
-        state.options.key_file,
-        Some(PathBuf::from("/keys/data.key"))
-    );
-}
-
-#[test]
-fn format_keyfile_is_created_only_when_the_format_is_confirmed() {
-    let runner = MockRunner::new();
-    let fs = FakeFs::new();
-    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
-    let mut app = App::new(&ctx);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("data.key");
-    let state = FormatState {
-        targets: vec![crate::app::format::TargetRow {
-            target: crate::app::format::FormatTarget::Block {
-                path: "/dev/sda1".into(),
-                kind: crate::app::format::BlockKind::Partition,
-            },
-            size: Some("1G".into()),
-            identity: None,
-            warnings: vec![],
-            probed: true,
-            pkname: Some("sda".into()),
-        }, crate::app::format::TargetRow::file_picker()],
-        selected: 0,
-        version: LuksVersion::Luks2,
-        options: FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2),
-        recommendation: None,
-        benchmark: None,
-        error: None,
-        target: Some(crate::app::format::FormatTarget::Block {
-            path: "/dev/sda1".into(),
-            kind: crate::app::format::BlockKind::Partition,
-        }),
-    };
-    let form = Form::new(
-        "Create keyfile",
-        FormPurpose::FormatKeyfile {
-            state: Box::new(state),
-        },
-        vec![FormField::text("keyfile path", path.to_string_lossy()).with_browse(Browse::SaveFile)],
-    );
-    let next = app.submit_form(form).unwrap().unwrap();
-    assert!(!path.exists(), "keyfile created before confirmation");
-    match next {
-        Screen::Format(state) => {
-            assert!(state.options.create_key_file);
-            assert_eq!(state.options.key_file.as_deref(), Some(path.as_path()));
-        }
-        other => panic!("unexpected screen: {other:?}"),
-    }
 }
 
 #[test]

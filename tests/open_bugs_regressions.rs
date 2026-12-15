@@ -1217,7 +1217,7 @@ fn bug36_cancel_post_format_form_does_not_reopen_completed_format_confirmation()
         title: "Format device".into(),
         text: "format".into(),
         typed: "FORMAT".into(),
-        action: ConfirmAction::Format { options },
+        action: ConfirmAction::Format { options, passphrase: None, target: volcrypt::app::format::FormatTarget::Block { path: dir.path().join("device.img").to_string_lossy().to_string(), kind: volcrypt::app::format::BlockKind::Partition } },
     };
 
     let _ = app.handle_key(key(KeyCode::Enter)).unwrap();

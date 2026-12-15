@@ -241,10 +241,8 @@ fn rendered_field_hint(form: &crate::app::Form, field_label: &str) -> Option<Str
              LABEL= references, initramfs and /dev/disk/by-label symlinks."
                 .into(),
         ),
-        (crate::app::FormPurpose::FormatLabels { .. }, "label") => Some(
-            "The label is optional and limited to 48 bytes. \
-             An empty field leaves the header label unset."
-                .into(),
+        (crate::app::FormPurpose::FormatOptions { .. }, "label") => Some(
+            "LUKS2 label (optional, max 48 bytes). Empty leaves it unset.".into(),
         ),
         _ => None,
     }
@@ -569,7 +567,7 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chunks[0]);
     frame.render_widget(
-        Paragraph::new(hint_line(app, " ↑↓ partition · v version · b benchmark · K keyfile · L label · m memory · t time · i iterations · ⏎ confirm · Esc volumes"))
+        Paragraph::new(hint_line(app, " j/k move · ⏎ choose · f file picker · r rescan · Esc cancel · ? help"))
             .wrap(Wrap { trim: false }),
         chunks[1],
     );
@@ -698,23 +696,17 @@ fn help_sections(
             (
                 "Navigation",
                 &[
-                    ("↑↓ / j k", "select partition"),
-                    ("⇥ / ⇧⇥", "switch tab"),
-                    ("1 / 2 / 3", "volumes / crypttab / format tab"),
-                    ("Esc / q", "volumes tab"),
+                    ("↑↓ / j k", "select target"),
+                    ("Esc / q", "back"),
                     ("h / F1 / ?", "this help"),
                 ],
             ),
             (
                 "Format",
                 &[
-                    ("v", "toggle LUKS1 / LUKS2"),
-                    ("K", "create keyfile"),
-                    ("L", "label (LUKS2)"),
-                    ("m", "memory (argon2id)"),
-                    ("t", "time cost"),
-                    ("i", "iterations (PBKDF2)"),
-                    ("b", "benchmark"),
+                    ("⏎", "choose target / open options"),
+                    ("f", "pick file container"),
+                    ("r", "rescan targets"),
                     ("⏎", "confirm format (destructive)"),
                 ],
             ),

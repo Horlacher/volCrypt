@@ -14,9 +14,9 @@ impl<'a> App<'a> {
             FormPurpose::EditLabel { device } => self.submit_edit_label(form, device),
             FormPurpose::CrypttabEntry { original } => self.submit_crypttab_entry(form, original),
             FormPurpose::SettingsCrypttab => self.submit_settings_crypttab(form),
-            FormPurpose::FormatKeyfile { state } => self.submit_format_keyfile(form, state),
+            FormPurpose::FormatOptions { state } => self.submit_format_options(form, state),
             FormPurpose::FormatPickFile { state } => self.submit_format_pick_file(form, state),
-            FormPurpose::FormatLabels { state } => self.submit_format_labels(form, state),
+            FormPurpose::FormatAdvanced { state, passphrase } => self.submit_format_advanced(form, state, passphrase),
         }
     }
 
@@ -682,36 +682,240 @@ impl<'a> App<'a> {
         Ok(Some(Screen::Format(*state)))
     }
 
-    pub(in crate::app) fn submit_format_keyfile(
+    pub(in crate::app) fn submit_format_options(
         &mut self,
         form: Form,
-        state: Box<FormatState>,
+        mut state: Box<FormatState>,
     ) -> Result<Option<Screen>> {
-        let path = PathBuf::from(form.value(0).trim());
-        if path.as_os_str().is_empty() {
-            return Ok(Some(form_error(form, "keyfile path must not be empty")));
+        // Apply options from form
+        let version = match form.value_by_label("version") {
+            "LUKS1" => LuksVersion::Luks1,
+            _ => LuksVersion::Luks2,
+        };
+        state.version = version;
+        state.options.version = version;
+        state.options = FormatOptions::defaults(state.options.device.clone(), version);
+        // keep device
+        self.sync_format_target(&mut state);
+        state.options.version = version;
+
+        let key_source = form.value_by_label("key source").to_string();
+        let mut passphrase: Option<String> = None;
+        match key_source.as_str() {
+            FORMAT_KEY_SOURCE_CREATE => {
+                let path = form.value_by_label("new keyfile").trim();
+                if path.is_empty() { return Ok(Some(form_error(form, "new keyfile path is required"))); }
+                state.options.key_file = Some(PathBuf::from(path));
+                state.options.create_key_file = true;
+            }
+            FORMAT_KEY_SOURCE_PASSPHRASE => {
+                let p1 = form.value_by_label("passphrase").to_string();
+                let p2 = form.value_by_label("repeat passphrase").to_string();
+                if p1.is_empty() { return Ok(Some(form_error(form, "passphrase is required"))); }
+                if p1 != p2 { return Ok(Some(form_error(form, "passphrases do not match"))); }
+                passphrase = Some(p1);
+                state.options.key_file = None;
+                state.options.create_key_file = false;
+            }
+            _ => {
+                let path = form.value_by_label("key file").trim();
+                if path.is_empty() { return Ok(Some(form_error(form, "key file path is required"))); }
+                state.options.key_file = Some(PathBuf::from(path));
+                state.options.create_key_file = false;
+            }
         }
-        let mut state = *state;
-        state.options.key_file = Some(path);
-        state.options.create_key_file = true;
-        Ok(Some(Screen::Format(state)))
+
+        if version == LuksVersion::Luks2 {
+            let label = form.value_by_label("label").to_string();
+            if let Err(err) = actions::validate_label_value("label", &label) {
+                return Ok(Some(form_error(form, err)));
+            }
+            state.options.label = (!label.is_empty()).then_some(label);
+        } else {
+            state.options.label = None;
+        }
+
+        let pbkdf_mode = form.value_by_label("pbkdf").to_string();
+        if pbkdf_mode == FORMAT_PBKDF_RECOMMENDED {
+            // run benchmark now if needed
+            if state.recommendation.is_none() || state.benchmark.is_none() {
+                let runner = self.ctx.runner;
+                let out = self.run_animated("Benchmarking...", move || runner.run("cryptsetup", &["benchmark"]));
+                if out.success {
+                    let bench = benchmark::parse(&out.stdout);
+                    let rec = match version {
+                        LuksVersion::Luks2 => bench.argon2id.as_ref().map(|argon| {
+                            benchmark::recommend_argon2id(argon, self.settings.target_unlock_secs, None, None)
+                        }),
+                        LuksVersion::Luks1 => bench.pbkdf2_sha512.or(bench.pbkdf2_sha256).map(|iters| {
+                            benchmark::recommend_pbkdf2(iters, self.settings.target_unlock_secs)
+                        }),
+                    };
+                    state.benchmark = Some(bench);
+                    state.recommendation = rec;
+                } else {
+                    return Ok(Some(form_error(form, "cryptsetup benchmark failed")));
+                }
+            }
+            self.sync_format_options_from_recommendation(&mut state);
+        } else {
+            // manual defaults already set by defaults()
+        }
+
+        let advanced = form.value_by_label("advanced options") == ADVANCED_OPTIONS_YES;
+        if advanced {
+            let mut adv = Form::new(
+                "Advanced format options",
+                FormPurpose::FormatAdvanced {
+                    state: state.clone(),
+                    passphrase: passphrase.clone().map(|p| p.into_bytes()),
+                },
+                Vec::new(),
+            );
+            sync_format_advanced_form(&mut adv, version == LuksVersion::Luks2);
+            return Ok(Some(Screen::Form(adv)));
+        }
+
+        self.finish_format_to_confirm(*state, passphrase)
     }
 
-    pub(in crate::app) fn submit_format_labels(
+    pub(in crate::app) fn submit_format_advanced(
         &mut self,
         form: Form,
-        state: Box<FormatState>,
+        mut state: Box<FormatState>,
+        passphrase: Option<Vec<u8>>,
     ) -> Result<Option<Screen>> {
-        if state.version != LuksVersion::Luks2 {
-            return Ok(Some(form_error(form, "labels are only supported on LUKS2")));
+        let version = state.version;
+        if version == LuksVersion::Luks2 {
+            let memory_kib: u64 = form.value_by_label("memory (KiB)").trim().parse().map_err(|_| anyhow::anyhow!("memory must be a number")).unwrap_or(1048576);
+            let iter_time_ms: u64 = form.value_by_label("time cost (ms)").trim().parse().unwrap_or(2000);
+            let threads: u32 = form.value_by_label("parallel threads").trim().parse().unwrap_or(4);
+            state.options.pbkdf = FormatPbkdf::Argon2id { memory_kib, iter_time_ms, threads };
+        } else {
+            let iterations: u64 = form.value_by_label("PBKDF2 iterations").trim().parse().unwrap_or(100000);
+            state.options.pbkdf = FormatPbkdf::Pbkdf2 { iterations };
         }
-        let label = form.value_by_label("label").to_string();
-        if let Err(err) = actions::validate_label_value("label", &label) {
-            return Ok(Some(form_error(form, err)));
+        let cipher = form.value_by_label("cipher").trim();
+        if !cipher.is_empty() { state.options.cipher = cipher.to_string(); }
+        let key_size: u32 = form.value_by_label("key size (bits)").trim().parse().unwrap_or(state.options.key_size);
+        state.options.key_size = key_size;
+        let subsystem = form.value_by_label("subsystem").trim().to_string();
+        if version == LuksVersion::Luks2 {
+            state.options.subsystem = (!subsystem.is_empty()).then_some(subsystem);
         }
-        let mut state = *state;
-        state.options.label = (!label.is_empty()).then_some(label);
-        Ok(Some(Screen::Format(state)))
+        let passphrase = passphrase.map(|b| String::from_utf8_lossy(&b).into_owned());
+        self.finish_format_to_confirm(*state, passphrase)
+    }
+
+    fn finish_format_to_confirm(
+        &mut self,
+        state: FormatState,
+        passphrase: Option<String>,
+    ) -> Result<Option<Screen>> {
+        let Some(target) = state.target.clone() else {
+            return Ok(Some(self.message("format", "no target selected")));
+        };
+        if state.options.device.is_empty() {
+            return Ok(Some(self.message("format", "no target selected")));
+        }
+        let options = state.options.clone();
+        let passphrase_bytes = passphrase.as_deref().map(|p| p.as_bytes().to_vec());
+
+        // Build preview plan
+        let plan = if let Some(bytes) = &passphrase_bytes {
+            actions::format_plan_with_passphrase(&options, bytes)
+        } else {
+            actions::format_plan(&options)
+        };
+
+        // Guard reasons
+        let runner = self.ctx.runner;
+        let fs = self.ctx.fs;
+        let mut guard_reasons: Vec<String> = Vec::new();
+        match &target {
+            crate::app::format::FormatTarget::Block { path, kind } => {
+                guard_reasons.extend(actions::format_device_guard_reasons(runner, fs, path));
+                if matches!(kind, crate::app::format::BlockKind::Disk) {
+                    // aggregate children
+                    let disk_name = path.rsplit('/').next().unwrap_or(path).to_string();
+                    let children: Vec<String> = state.targets.iter().filter_map(|row| match &row.target {
+                        crate::app::format::FormatTarget::Block { path: child_path, kind: crate::app::format::BlockKind::Partition } => {
+                            let child_name = child_path.rsplit('/').next().unwrap_or(child_path);
+                            let by_pkname = row.pkname.as_deref().is_some_and(|pk| pk == disk_name);
+                            let by_name = child_name.starts_with(&disk_name) && child_name.len() > disk_name.len();
+                            (by_pkname || by_name).then(|| child_path.clone())
+                        }
+                        _ => None,
+                    }).collect();
+                    for child in children {
+                        for reason in actions::format_device_guard_reasons(runner, fs, &child) {
+                            guard_reasons.push(format!("{child}: {reason}"));
+                        }
+                    }
+                }
+            }
+            crate::app::format::FormatTarget::File { path, exists, .. } => {
+                if !*exists {
+                    guard_reasons.push("file does not exist (creation not available yet)".into());
+                }
+                // attached loop check
+                let path_str = path.display().to_string();
+                let out = runner.run("losetup", &["-j", &path_str]);
+                if out.success {
+                    for line in out.stdout.lines() {
+                        if let Some(dev) = line.split(':').next().map(str::trim).filter(|s| !s.is_empty()) {
+                            guard_reasons.push(format!("attached to loop device {dev}"));
+                            for reason in actions::format_device_guard_reasons(runner, fs, dev) {
+                                guard_reasons.push(format!("{dev}: {reason}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard_reasons.sort();
+        guard_reasons.dedup();
+        if !guard_reasons.is_empty() {
+            let mut msg = String::from("Refusing to format:\n");
+            for r in &guard_reasons { msg.push_str(&format!("- {r}\n")); }
+            return Ok(Some(self.message("format blocked", msg)));
+        }
+
+        let mut text = String::new();
+        let size = state.targets.iter().find(|r| r.target == target).and_then(|r| r.size.clone());
+        let identity = state.targets.iter().find(|r| r.target == target).and_then(|r| r.identity.clone());
+        text.push_str(&format!("Target: {} ({})\n", target.display_path(), target.kind_label()));
+        if let Some(size) = size { text.push_str(&format!("Size: {size}\n")); }
+        if let Some(identity) = identity { text.push_str(&format!("Identity: {identity}\n")); }
+        text.push_str("This DESTROYS every header and key slot on the target.\n");
+        text.push_str(&format!("{}\n", plan.shell_line()));
+        text.push_str("Type 'FORMAT' to confirm.");
+
+        // Pass secret via SecretFile if passphrase was provided? format_plan_with_passphrase already embeds it in plan.stdin.
+        // But we must not store secret in FormatState. The plan carries stdin bytes; that's in the ConfirmAction plan.
+        // Also create_key_file will be handled at confirm time.
+        Ok(Some(Screen::Confirm {
+            title: "Format device".into(),
+            text,
+            typed: String::new(),
+            action: ConfirmAction::Format {
+                options,
+                passphrase: passphrase_bytes,
+                target,
+            },
+        }))
+    }
+
+    pub(in crate::app) fn sync_format_options_from_recommendation(&self, state: &mut FormatState) {
+        match (&state.recommendation, state.version) {
+            (Some(benchmark::Recommendation::Argon2id { memory_kib, threads, estimated_secs, .. }), LuksVersion::Luks2) => {
+                state.options.pbkdf = FormatPbkdf::Argon2id { memory_kib: *memory_kib, iter_time_ms: (*estimated_secs).max(1) * 1000, threads: *threads };
+            }
+            (Some(benchmark::Recommendation::Pbkdf2 { iterations, .. }), LuksVersion::Luks1) => {
+                state.options.pbkdf = FormatPbkdf::Pbkdf2 { iterations: *iterations };
+            }
+            _ => {}
+        }
     }
 
     pub(in crate::app) fn after_command(

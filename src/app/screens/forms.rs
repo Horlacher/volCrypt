@@ -420,9 +420,18 @@ impl<'a> App<'a> {
                     .unwrap_or_else(|| form.fields.len().saturating_sub(1));
                 form.cursor = field_len(form);
             }
-            KeyCode::Left if focused_is_choice => cycle_form_choice(form, false),
-            KeyCode::Right if focused_is_choice => cycle_form_choice(form, true),
-            KeyCode::Char(' ') if focused_is_choice => cycle_form_choice(form, true),
+            KeyCode::Left if focused_is_choice => {
+                cycle_form_choice(form, false);
+                if matches!(form.purpose, FormPurpose::FormatOptions { .. }) { crate::app::form::sync_format_form(form); }
+            }
+            KeyCode::Right if focused_is_choice => {
+                cycle_form_choice(form, true);
+                if matches!(form.purpose, FormPurpose::FormatOptions { .. }) { crate::app::form::sync_format_form(form); }
+            }
+            KeyCode::Char(' ') if focused_is_choice => {
+                cycle_form_choice(form, true);
+                if matches!(form.purpose, FormPurpose::FormatOptions { .. }) { crate::app::form::sync_format_form(form); }
+            }
             KeyCode::Backspace if !focused_is_choice => edit_field(form, |chars, cursor| {
                 if *cursor > 0 {
                     chars.remove(*cursor - 1);

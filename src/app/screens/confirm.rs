@@ -40,7 +40,11 @@ impl<'a> App<'a> {
                 secrets,
             ),
             ConfirmAction::EditLabel { plan, form } => self.confirm_edit_label(plan, form),
-            ConfirmAction::Format { options } => self.confirm_format(options, typed),
+            ConfirmAction::Format {
+                options,
+                passphrase,
+                target,
+            } => self.confirm_format(options, passphrase, target, typed),
         }
     }
 
@@ -308,15 +312,17 @@ impl<'a> App<'a> {
     pub(in crate::app) fn confirm_format(
         &mut self,
         options: FormatOptions,
+        passphrase: Option<Vec<u8>>,
+        _target: crate::app::format::FormatTarget,
         typed: &str,
     ) -> Result<Screen> {
         if typed.trim() != "FORMAT" {
             return Ok(self.message("not formatted", "confirmation text did not match"));
         }
-        if options.key_file.is_none() {
+        if options.key_file.is_none() && passphrase.is_none() {
             return Ok(self.message(
                 "format failed",
-                "a key source is required (select or create a key file)",
+                "a key source is required (key file or passphrase)",
             ));
         }
         if options.create_key_file {
@@ -324,7 +330,11 @@ impl<'a> App<'a> {
                 actions::create_random_keyfile(path)?;
             }
         }
-        let plan = actions::format_plan(&options);
+        let plan = if let Some(pass) = &passphrase {
+            actions::format_plan_with_passphrase(&options, pass)
+        } else {
+            actions::format_plan(&options)
+        };
         let output = self.run_plan("Formatting...", &plan);
         self.refresh();
         if !output.success {
