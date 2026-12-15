@@ -2687,6 +2687,7 @@ fn format_file_confirm_renders_the_file_target() {
     std::fs::write(&file, vec![0u8; 4096]).unwrap();
     let runner = MockRunner::new();
     format_lsblk(&runner);
+    runner.on_ok("losetup", "");
     let fs = FakeFs::new();
     let ctx = empty_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
