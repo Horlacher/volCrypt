@@ -433,7 +433,8 @@ impl<'a> App<'a> {
                 FormField::choice("add to crypttab", vec!["no".into(), "yes".into()], 1),
                 FormField::text("name", default_name),
                 FormField::text("key file", keyfile_value)
-                    .with_browse(crate::picker::Browse::OpenFile),
+                    .with_browse(crate::picker::Browse::OpenFile)
+                    .with_browse_start(self.settings.keyfile_dir.clone()),
                 FormField::text("options", default_options),
                 FormField::choice("open now", vec!["no".into(), "yes".into()], 0),
             ],

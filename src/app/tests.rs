@@ -864,6 +864,89 @@ fn generated_crypttab_keyfile_path_honors_configured_dir() {
 }
 
 #[test]
+fn crypttab_key_file_fields_start_in_the_key_directory() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+    let expected = Some(app.settings.keyfile_dir.clone());
+
+    let mut device = test_device(None);
+    device.name = "cryptroot".into();
+    device.device_path = Some("/dev/sda2".into());
+    let Screen::Form(form) = app.crypttab_form_for_device(&device).unwrap() else {
+        panic!("expected form");
+    };
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|field| field.label == "key file")
+            .unwrap()
+            .browse_start,
+        expected
+    );
+
+    let mut doc = CrypttabDocument::default();
+    doc.upsert(crate::model::CrypttabEntry {
+        name: "data".into(),
+        device: "/dev/sda1".into(),
+        keyfile: "/keys/data.key".into(),
+        options: vec!["luks".into()],
+    });
+    let Screen::Form(form) = app.crypttab_form_from_doc(&doc, Some("data".into())) else {
+        panic!("expected form");
+    };
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|field| field.label == "key file")
+            .unwrap()
+            .browse_start,
+        expected
+    );
+}
+
+#[test]
+fn generated_crypttab_keyfile_uses_the_in_memory_key_directory() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.settings.keyfile_dir = PathBuf::from("/srv/session-keys");
+
+    let Screen::Form(mut form) = app.crypttab_form(None).unwrap() else {
+        panic!("expected form");
+    };
+    form.fields[0].value = "cryptroot".into();
+    form.fields[1].value = "/dev/sda1".into();
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == CREATE_KEYFILE_LABEL)
+        .unwrap()
+        .value = CREATE_KEYFILE_YES.into();
+    sync_key_form(&mut form, &app.settings.keyfile_dir);
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "existing passphrase")
+        .unwrap()
+        .value = "old secret".into();
+
+    let screen = app.submit_form(form).unwrap().unwrap();
+    let Screen::Confirm {
+        action: ConfirmAction::CreateCrypttabKeyfile { keyfile, .. },
+        ..
+    } = screen
+    else {
+        panic!("expected keyfile confirmation: {screen:?}");
+    };
+    assert!(
+        keyfile.starts_with("/srv/session-keys"),
+        "{}",
+        keyfile.display()
+    );
+}
+
+#[test]
 fn submitting_create_keyfile_prepares_confirmation_without_mutating_yet() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
@@ -4412,6 +4495,15 @@ fn format_post_failed_open_keeps_a_retry_form() {
         form.purpose
     );
     assert!(form.error.is_some());
+    let key_file = form
+        .fields
+        .iter()
+        .find(|field| field.label == "key file")
+        .unwrap();
+    assert_eq!(
+        key_file.browse_start,
+        Some(app.settings.keyfile_dir.clone())
+    );
 }
 
 #[test]
@@ -4534,4 +4626,45 @@ fn format_create_keyfile_exists_only_after_confirmation() {
     assert!(!keyfile.exists(), "keyfile was created before confirmation");
     let _ = app.run_confirmed(action, "FORMAT").unwrap();
     assert!(keyfile.exists(), "keyfile was not created on confirmation");
+}
+
+#[test]
+fn format_post_key_file_field_starts_in_the_key_directory() {
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let keyfile = dir.path().join("new.key");
+    let mut app = App::new(&ctx);
+    let state = format_disk_state();
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(
+        &mut form,
+        "key source",
+        crate::app::form::FORMAT_KEY_SOURCE_CREATE,
+    );
+    crate::app::form::sync_format_form(&mut form, &app.settings.keyfile_dir);
+    fill_field(&mut form, "new keyfile", &keyfile.to_string_lossy());
+    let Screen::Confirm { action, .. } = app
+        .submit_format_options(form, Box::new(state))
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected confirmation");
+    };
+    let screen = app.run_confirmed(action, "FORMAT").unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected post-format form, got {screen:?}");
+    };
+    let field = form
+        .fields
+        .iter()
+        .find(|field| field.label == "key file")
+        .unwrap();
+    assert_eq!(field.browse_start, Some(app.settings.keyfile_dir.clone()));
 }

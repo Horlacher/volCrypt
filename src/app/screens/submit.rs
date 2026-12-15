@@ -543,7 +543,7 @@ impl<'a> App<'a> {
             }
 
             let keyfile = if keyfile_disabled(&keyfile_raw) {
-                available_generated_keyfile_path(&name)
+                available_generated_keyfile_path_in(&self.settings.keyfile_dir, &name)
             } else {
                 PathBuf::from(keyfile_raw)
             };
@@ -1211,7 +1211,8 @@ impl<'a> App<'a> {
                                 ),
                                 FormField::text("name", name.clone()),
                                 FormField::text("key file", key_file.clone())
-                                    .with_browse(crate::picker::Browse::OpenFile),
+                                    .with_browse(crate::picker::Browse::OpenFile)
+                                    .with_browse_start(self.settings.keyfile_dir.clone()),
                                 FormField::text("options", options_str.clone()),
                                 FormField::choice(
                                     "open now",
