@@ -234,8 +234,12 @@ fn inspect_offline_device_reports_findings_as_not_assessed() {
             open_mode: None,
             fstab: Vec::new(),
         }),
-        scroll: 0,
-        fstab_selected: 0,
+        device_key: "data".into(),
+        selected: volcrypt::inspect_view::RowKey::Section(
+            volcrypt::inspect_view::SectionId::Overview,
+        ),
+        collapsed: Default::default(),
+        loading: false,
     };
     let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
     terminal
@@ -635,8 +639,12 @@ fn inspect_panel_renders_all_sections() {
             open_mode: None,
             fstab: Vec::new(),
         }),
-        scroll: 0,
-        fstab_selected: 0,
+        device_key: "data".into(),
+        selected: volcrypt::inspect_view::RowKey::Section(
+            volcrypt::inspect_view::SectionId::Overview,
+        ),
+        collapsed: Default::default(),
+        loading: false,
     };
     let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
     terminal
@@ -648,7 +656,7 @@ fn inspect_panel_renders_all_sections() {
         "Backing device",
         "Volume header",
         "Filesystem",
-        "Mounts",
+        "Capacity",
         "Samsung SSD",
         "ext4",
         "/data",
@@ -656,6 +664,95 @@ fn inspect_panel_renders_all_sections() {
     ] {
         assert!(text.contains(needle), "missing {needle}:\n{text}");
     }
+}
+
+#[test]
+fn inspect_fields_align_wrap_hanging_and_summary_stays_visible() {
+    use volcrypt::inspect_view::{RowKey, SectionId};
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.crypttab = Some(volcrypt::model::CrypttabEntry {
+        name: "data".into(),
+        device: "/dev/sda1".into(),
+        keyfile: "-".into(),
+        options: vec![
+            "discard".into(),
+            "noauto".into(),
+            "luks".into(),
+            "x-systemd.device-timeout=10".into(),
+            "comment=very-long-option-value-that-keeps-going".into(),
+            "second=another-long-option-token-to-force-wrapping-here".into(),
+        ],
+    });
+    let make_screen = |device: Device, selected: RowKey| Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+        }),
+        device_key: "data".into(),
+        selected,
+        collapsed: Default::default(),
+        loading: false,
+    };
+    for width in [80u16, 100] {
+        app.screen = make_screen(device.clone(), RowKey::Section(SectionId::Overview));
+        let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
+        terminal
+            .draw(|frame| volcrypt::render::render(frame, &app))
+            .unwrap();
+        let text = render_to_text(&terminal);
+        let device_line = text
+            .lines()
+            .find(|line| line.contains("Device"))
+            .unwrap_or_else(|| panic!("no Device field at {width}:\n{text}"));
+        let state_line = text
+            .lines()
+            .find(|line| line.contains("State"))
+            .unwrap_or_else(|| panic!("no State field at {width}:\n{text}"));
+        assert_eq!(
+            device_line.find(':'),
+            state_line.find(':'),
+            "field colons differ at {width}:\n{device_line}\n{state_line}"
+        );
+        // Long Options value wraps with a hanging indent under the value column.
+        let lines: Vec<&str> = text.lines().collect();
+        let options_index = lines
+            .iter()
+            .position(|line| line.contains("Options"))
+            .expect("options field");
+        let options_line = lines[options_index];
+        let colon_chars = options_line[..options_line.find(':').unwrap()]
+            .chars()
+            .count();
+        let continuation = lines[options_index + 1];
+        let value_start = continuation
+            .chars()
+            .position(|c| c != ' ' && c != '│')
+            .unwrap_or_else(|| panic!("blank continuation:\n{continuation}"));
+        assert_eq!(
+            value_start,
+            colon_chars + 2,
+            "continuation aligns under value:\n{continuation}"
+        );
+    }
+    // Summary strip is pinned above the list even when scrolled to the end.
+    app.screen = make_screen(device, RowKey::Section(SectionId::VolumeHeader));
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("LUKS2"), "summary strip missing:\n{text}");
+    assert!(
+        text.contains("Volume header"),
+        "selected section missing:\n{text}"
+    );
 }
 
 #[test]
@@ -686,8 +783,12 @@ fn inspect_renders_bitlocker_and_plain_sections() {
             open_mode: None,
             fstab: Vec::new(),
         }),
-        scroll: 0,
-        fstab_selected: 0,
+        device_key: "data".into(),
+        selected: volcrypt::inspect_view::RowKey::Section(
+            volcrypt::inspect_view::SectionId::Overview,
+        ),
+        collapsed: Default::default(),
+        loading: false,
     };
     let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
     terminal
@@ -721,8 +822,12 @@ fn inspect_renders_bitlocker_and_plain_sections() {
             open_mode: None,
             fstab: Vec::new(),
         }),
-        scroll: 0,
-        fstab_selected: 0,
+        device_key: "data".into(),
+        selected: volcrypt::inspect_view::RowKey::Section(
+            volcrypt::inspect_view::SectionId::Overview,
+        ),
+        collapsed: Default::default(),
+        loading: false,
     };
     terminal
         .draw(|frame| volcrypt::render::render(frame, &app))
@@ -759,8 +864,12 @@ fn inspect_lists_warning_messages_with_severity() {
             open_mode: None,
             fstab: Vec::new(),
         }),
-        scroll: 0,
-        fstab_selected: 0,
+        device_key: "data".into(),
+        selected: volcrypt::inspect_view::RowKey::Section(
+            volcrypt::inspect_view::SectionId::Overview,
+        ),
+        collapsed: Default::default(),
+        loading: false,
     };
     let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
     terminal
@@ -1988,8 +2097,12 @@ fn inspect_shows_luks2_label_and_subsystem() {
             open_mode: None,
             fstab: Vec::new(),
         }),
-        scroll: 0,
-        fstab_selected: 0,
+        device_key: "data".into(),
+        selected: volcrypt::inspect_view::RowKey::Section(
+            volcrypt::inspect_view::SectionId::Overview,
+        ),
+        collapsed: Default::default(),
+        loading: false,
     };
     let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
     terminal
@@ -2029,8 +2142,12 @@ fn inspect_omits_label_fields_for_luks1() {
             open_mode: None,
             fstab: Vec::new(),
         }),
-        scroll: 0,
-        fstab_selected: 0,
+        device_key: "data".into(),
+        selected: volcrypt::inspect_view::RowKey::Section(
+            volcrypt::inspect_view::SectionId::Overview,
+        ),
+        collapsed: Default::default(),
+        loading: false,
     };
     let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
     terminal

@@ -1593,8 +1593,12 @@ fn bug43_unlock_shortcuts_on_unreadable_crypttab_show_message_and_keep_tui_alive
     };
     app.screen = Screen::Inspect {
         report: Box::new(report),
-        scroll: 0,
-        fstab_selected: 0,
+        device_key: "data".into(),
+        selected: volcrypt::inspect_view::RowKey::Section(
+            volcrypt::inspect_view::SectionId::Overview,
+        ),
+        collapsed: Default::default(),
+        loading: false,
     };
     let _ = app.handle_key(key(KeyCode::Char('o'))).unwrap();
     assert!(matches!(app.screen, Screen::Message { .. }));

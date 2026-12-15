@@ -430,8 +430,12 @@ pub enum Screen {
     Replace(Box<Screen>),
     Inspect {
         report: Box<InspectReport>,
-        scroll: u16,
-        fstab_selected: usize,
+        /// Target string passed to `gather::inspect_target` (the table row's
+        /// `Device.key`); stable identity for cache/probe and re-probe.
+        device_key: String,
+        selected: crate::inspect_view::RowKey,
+        collapsed: std::collections::BTreeSet<crate::inspect_view::SectionId>,
+        loading: bool,
     },
     Actions {
         selected: usize,
@@ -612,6 +616,42 @@ fn command_message_text(command: &str, output: &crate::backend::CommandOutput) -
         format!("$ {command}\n\n{body}")
     }
 }
+/// Volume actions that apply to `device` (pure filtering, no `App` state).
+pub fn action_items_for(device: &Device) -> Vec<ActionItem> {
+    let header_valid = matches!(device.header, HeaderProbe::Valid(_));
+    let luks = device.luks_capable();
+    let mut items = Vec::new();
+    if device.open != OpenState::Opened {
+        if device
+            .crypttab
+            .as_ref()
+            .is_some_and(|entry| entry.has_keyfile())
+        {
+            items.push(ActionItem::Unlock);
+        }
+        items.push(ActionItem::UnlockDialog);
+    }
+    if device.open == OpenState::Opened {
+        items.push(ActionItem::Lock);
+    }
+    if luks {
+        if device.editable_labels() {
+            items.push(ActionItem::EditLabel);
+        }
+        if header_valid {
+            items.push(ActionItem::Keys);
+        }
+    }
+    items.push(ActionItem::EditCrypttab);
+    if luks {
+        if header_valid {
+            items.push(ActionItem::BackupHeader);
+        }
+        items.push(ActionItem::RestoreHeader);
+    }
+    items
+}
+
 impl<'a> App<'a> {
     pub fn new(ctx: &Context<'a>) -> Self {
         Self {
@@ -874,40 +914,8 @@ impl<'a> App<'a> {
         let Some(device) = self.selected_device() else {
             return vec![ActionItem::EditCrypttab];
         };
-        let header_valid = matches!(device.header, HeaderProbe::Valid(_));
-        let luks = device.luks_capable();
         let mut items = vec![ActionItem::Inspect];
-        if device.open != OpenState::Opened {
-            if device
-                .crypttab
-                .as_ref()
-                .is_some_and(|entry| entry.has_keyfile())
-            {
-                items.push(ActionItem::Unlock);
-            }
-            items.push(ActionItem::UnlockDialog);
-        }
-        if device.open == OpenState::Opened {
-            items.push(ActionItem::Lock);
-        }
-        if luks {
-            if device.editable_labels() {
-                items.push(ActionItem::EditLabel);
-            }
-            if header_valid {
-                // Key changes live in the keys screen; `p` stays as a shortcut.
-                items.push(ActionItem::Keys);
-            }
-        }
-        items.push(ActionItem::EditCrypttab);
-        if luks {
-            if header_valid {
-                items.push(ActionItem::BackupHeader);
-            }
-            // Restore stays available for a damaged header: it is the
-            // recovery path when the header cannot be read.
-            items.push(ActionItem::RestoreHeader);
-        }
+        items.extend(action_items_for(device));
         items
     }
 

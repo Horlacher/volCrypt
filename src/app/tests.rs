@@ -3158,8 +3158,10 @@ fn help_opens_per_view_and_returns_to_the_origin() {
             open_mode: None,
             fstab: Vec::new(),
         }),
-        scroll: 3,
-        fstab_selected: 0,
+        device_key: "data".into(),
+        selected: crate::inspect_view::RowKey::Section(crate::inspect_view::SectionId::Overview),
+        collapsed: Default::default(),
+        loading: false,
     };
     for code in help_keys {
         press(&mut app, code);
@@ -3176,7 +3178,7 @@ fn help_opens_per_view_and_returns_to_the_origin() {
         );
         press(&mut app, KeyCode::Esc);
         assert!(
-            matches!(app.screen, Screen::Inspect { scroll: 3, .. }),
+            matches!(app.screen, Screen::Inspect { .. }),
             "closing inspect help did not return to inspect: {:?}",
             app.screen
         );
@@ -3457,13 +3459,15 @@ fn inspect_f_does_nothing_and_actions_never_offer_format() {
             open_mode: None,
             fstab: Vec::new(),
         }),
-        scroll: 3,
-        fstab_selected: 0,
+        device_key: "data".into(),
+        selected: crate::inspect_view::RowKey::Section(crate::inspect_view::SectionId::Overview),
+        collapsed: Default::default(),
+        loading: false,
     };
 
     press(&mut app, KeyCode::Char('f'));
     assert!(
-        matches!(app.screen, Screen::Inspect { scroll: 3, .. }),
+        matches!(app.screen, Screen::Inspect { .. }),
         "f inside inspect changed the screen: {:?}",
         app.screen
     );
@@ -3472,6 +3476,109 @@ fn inspect_f_does_nothing_and_actions_never_offer_format() {
         !labels.iter().any(|label| label.contains("Format")),
         "{labels:?}"
     );
+}
+
+#[test]
+fn inspect_navigation_folds_jumps_and_survives_report_change() {
+    use crate::inspect_view::{RowKey, SectionId};
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.mapper = Some("data".into());
+    device.open = OpenState::Opened;
+    let mount = |target: &str| crate::model::MountPoint {
+        target: target.into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("btrfs".into()),
+        options: None,
+        label: None,
+        df: None,
+        capacity_key: Some("fs:8:2".into()),
+        fsroot: None,
+        stack: Vec::new(),
+    };
+    device.mounts = vec![mount("/home"), mount("/var/log")];
+    let report = crate::model::InspectReport {
+        device: device.clone(),
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+    };
+    let sections =
+        crate::inspect_view::build_sections(&report, &crate::app::action_items_for(&report.device));
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Overview),
+        collapsed: crate::inspect_view::default_collapsed(&sections),
+        loading: false,
+    };
+    let selected = |app: &App| match &app.screen {
+        Screen::Inspect { selected, .. } => selected.clone(),
+        other => panic!("expected inspect, got {other:?}"),
+    };
+    // j/k walk selectable rows, skipping the capacity-group header.
+    let mut visited = Vec::new();
+    for _ in 0..20 {
+        press(&mut app, KeyCode::Char('j'));
+        visited.push(selected(&app));
+    }
+    assert!(
+        !visited
+            .iter()
+            .any(|k| matches!(k, RowKey::CapacityGroup { .. })),
+        "{visited:?}"
+    );
+    let home = visited.iter().position(|k| {
+        *k == RowKey::Mount {
+            target: "/home".into(),
+        }
+    });
+    let log = visited.iter().position(|k| {
+        *k == RowKey::Mount {
+            target: "/var/log".into(),
+        }
+    });
+    assert!(home.is_some() && log.is_some() && home < log, "{visited:?}");
+    // Tab jumps to the next section header.
+    press(&mut app, KeyCode::Tab);
+    let after_tab = selected(&app);
+    assert!(matches!(after_tab, RowKey::Section(_)), "{after_tab:?}");
+    // Space folds the header section; E/C expand/collapse all.
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::Char(' '));
+    assert!(match &app.screen {
+        Screen::Inspect { collapsed, .. } => collapsed.contains(&SectionId::Overview),
+        _ => false,
+    });
+    press(&mut app, KeyCode::Char('E'));
+    assert!(match &app.screen {
+        Screen::Inspect { collapsed, .. } => collapsed.is_empty(),
+        _ => false,
+    });
+    press(&mut app, KeyCode::Char('C'));
+    assert!(match &app.screen {
+        Screen::Inspect { collapsed, .. } => collapsed.contains(&SectionId::Overview),
+        _ => false,
+    });
+    press(&mut app, KeyCode::Char('E'));
+    // Selection survives a report replacement by RowKey: drop the mounts,
+    // move down, and selection falls back to a still-visible row.
+    if let Screen::Inspect { report, .. } = &mut app.screen {
+        report.device.mounts.clear();
+    }
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(
+        selected(&app),
+        RowKey::Field(SectionId::Overview, "device"),
+        "{:?}",
+        app.screen
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
 }
 
 // ---------------------------------------------------------------------------
