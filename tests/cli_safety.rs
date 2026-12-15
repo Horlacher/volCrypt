@@ -227,6 +227,71 @@ fn dry_run_format_with_size_creates_no_file() {
 }
 
 #[test]
+fn format_missing_path_without_size_fails_before_creating_keyfile() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("missing.img");
+    let keyfile = dir.path().join("orphan.key");
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--dry-run",
+            "format",
+            device.to_str().unwrap(),
+            "--create-keyfile",
+            keyfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("does not exist"), "{stderr}");
+    assert!(stderr.contains("--size"), "{stderr}");
+    assert!(!keyfile.exists(), "keyfile must not be created");
+}
+
+#[test]
+fn format_json_size_dry_run_reports_creation_without_stderr_noise() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("new.img");
+    let keyfile = dir.path().join("new.key");
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--dry-run",
+            "--json",
+            "format",
+            device.to_str().unwrap(),
+            "--size",
+            "64M",
+            "--create-keyfile",
+            keyfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("would create"),
+        "stderr leaked creation notice: {stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("json stdout");
+    let create = &value["create_file"];
+    assert_eq!(create["path"], device.to_str().unwrap());
+    assert_eq!(create["bytes"], 64 * 1024 * 1024);
+    assert_eq!(create["size"], "64M");
+    assert_eq!(create["created"], false);
+    let ck = &value["create_keyfile"];
+    assert_eq!(ck["path"], keyfile.to_str().unwrap());
+    assert_eq!(ck["created"], false);
+    assert!(!device.exists());
+    assert!(!keyfile.exists());
+}
+
+#[test]
 fn format_size_below_minimum_is_refused_without_creating() {
     let dir = tempfile::TempDir::new().unwrap();
     let device = dir.path().join("tiny.img");
