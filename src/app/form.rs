@@ -852,7 +852,7 @@ pub const FORMAT_PBKDF_RECOMMENDED: &str = "recommended";
 pub const FORMAT_PBKDF_MANUAL: &str = "manual";
 
 pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
-    let old = form.fields.clone();
+    let mut old = form.fields.clone();
     let mut fields: Vec<FormField> = Vec::new();
     let version = old
         .iter()
@@ -936,6 +936,9 @@ pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
     ));
 
     preserve_fields(&mut fields, &old);
+    for field in &mut old {
+        field.zeroize_value();
+    }
     form.fields = fields;
     if form.focus >= form.fields.len() {
         form.focus = form.fields.len().saturating_sub(1);
