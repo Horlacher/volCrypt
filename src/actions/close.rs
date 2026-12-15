@@ -33,13 +33,30 @@ fn resolve_open_mapping(ctx: &Context<'_>, target: &str, open: &[String]) -> Res
     } else {
         bail!("'{target}' is not open");
     };
-    let device = ctx.fs.resolve_link(&device).unwrap_or(device);
+    let device_key = ctx
+        .fs
+        .resolve_link(&device)
+        .unwrap_or_else(|| device.clone());
+    let loop_files = crate::backend::lsblk::loop_backing_files(ctx.runner);
     for name in open {
-        if let Some(backing) = crate::backend::cryptsetup::status_device(ctx.runner, name) {
-            let backing = ctx.fs.resolve_link(&backing).unwrap_or(backing);
-            if backing == device {
-                return Ok(name.clone());
+        let status = crate::backend::cryptsetup::status(ctx.runner, name);
+        let mut candidates: Vec<String> = Vec::new();
+        if let Some(backing) = &status.device {
+            candidates.push(backing.clone());
+            if let Some(file) = loop_files.get(backing) {
+                candidates.push(file.clone());
             }
+        }
+        if let Some(file) = &status.loop_backing {
+            candidates.push(file.clone());
+        }
+        let matches = candidates.iter().any(|candidate| {
+            candidate == &device
+                || ctx.fs.resolve_link(candidate).as_deref() == Some(device_key.as_str())
+                || ctx.fs.resolve_link(candidate).as_deref() == Some(device.as_str())
+        });
+        if matches {
+            return Ok(name.clone());
         }
     }
     bail!("'{target}' is not open")
@@ -101,7 +118,7 @@ pub fn resolve_target_device(ctx: &Context<'_>, target: &str) -> Result<String> 
         return Ok(crypttab::resolve_device_spec(ctx.runner, ctx.fs, target));
     }
     if ctx.fs.is_mapper_present(target) {
-        if let Some(device) = crate::backend::cryptsetup::status_device(ctx.runner, target) {
+        if let Some(device) = crate::backend::cryptsetup::status_container(ctx.runner, target) {
             return Ok(device);
         }
         return Ok(format!("/dev/mapper/{target}"));
