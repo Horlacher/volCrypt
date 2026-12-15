@@ -1243,7 +1243,7 @@ fn bug36_cancel_post_format_form_does_not_reopen_completed_format_confirmation()
                 kind: volcrypt::app::format::BlockKind::Partition,
             },
             create_file_size: None,
-            expected_token: "FORMAT".into(),
+            expected_token: Some("FORMAT".into()),
             guard_reasons: Vec::new(),
         },
     };

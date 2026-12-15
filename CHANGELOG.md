@@ -29,6 +29,10 @@ All notable changes to volCrypt are documented here. The format is based on
 - Generalizing the trusted-path check also changed `crypttab_path`
   acceptance: a missing parent directory is now allowed, and ancestors
   above the parent are trust-checked when running as root.
+- Creating a new container file in the format wizard now uses a simple
+  Enter confirmation ("Create new container") instead of the destructive
+  "Format device" warning and typed `FORMAT` token, since nothing is
+  overwritten. Formatting existing targets is unchanged.
 
 ### Fixed
 

@@ -157,10 +157,25 @@ fn destructive_classification_covers_data_loss_actions_only() {
             kind: crate::app::format::BlockKind::Partition,
         },
         create_file_size: None,
-        expected_token: "FORMAT".into(),
+        expected_token: Some("FORMAT".into()),
         guard_reasons: Vec::new(),
     }
     .is_destructive());
+    // Creating a new container file overwrites nothing: no token, not destructive.
+    let create_new = ConfirmAction::Format {
+        options: FormatOptions::defaults("/tmp/new.img", LuksVersion::Luks2),
+        passphrase: None,
+        target: crate::app::format::FormatTarget::File {
+            path: "/tmp/new.img".into(),
+            exists: false,
+            size_bytes: None,
+        },
+        create_file_size: Some(64 * 1024 * 1024),
+        expected_token: None,
+        guard_reasons: Vec::new(),
+    };
+    assert!(!create_new.is_destructive());
+    assert!(!create_new.requires_token());
     assert!(ConfirmAction::RunPlan {
         title: "remove key".into(),
         plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
@@ -3681,7 +3696,7 @@ fn format_disk_confirm_summarizes_target_children_guards_and_plan() {
     else {
         panic!("expected format action");
     };
-    assert_eq!(expected_token, "sda");
+    assert_eq!(expected_token.as_deref(), Some("sda"));
     assert!(!guard_reasons.is_empty());
 }
 
@@ -3930,7 +3945,7 @@ fn format_file_attached_to_a_loop_device_is_guarded_in_probe_and_confirm() {
     let ConfirmAction::Format { expected_token, .. } = action else {
         panic!("expected format action");
     };
-    assert_eq!(expected_token, "container.img");
+    assert_eq!(expected_token.as_deref(), Some("container.img"));
 }
 
 #[test]
@@ -5007,7 +5022,7 @@ fn format_post_default_name_never_collides_with_an_existing_entry() {
             None,
             target,
             None,
-            "FORMAT".into(),
+            Some("FORMAT".into()),
             Vec::new(),
             "FORMAT",
         )
@@ -5272,7 +5287,7 @@ fn format_secret_debug_output_is_redacted_and_sanitized() {
             kind: crate::app::format::BlockKind::Partition,
         },
         create_file_size: None,
-        expected_token: "FORMAT".into(),
+        expected_token: Some("FORMAT".into()),
         guard_reasons: Vec::new(),
     };
     assert!(!format!("{action:?}").contains("hunter2"));
@@ -5447,23 +5462,35 @@ fn format_new_file_picked_missing_creates_only_after_confirmation() {
     fill_field(form, "size", "64M");
     fill_field(form, "key file", "/tmp/format.key");
     press(&mut app, KeyCode::Enter);
-    let Screen::Confirm { text, action, .. } = &app.screen else {
+    let Screen::Confirm {
+        title,
+        text,
+        action,
+        ..
+    } = &app.screen
+    else {
         panic!("expected confirmation, got {:?}", app.screen);
     };
+    assert_eq!(title, "Create new container");
     assert!(text.contains("Will create:"), "{text}");
     assert!(text.contains(&file.display().to_string()), "{text}");
     assert!(text.contains("64M"), "{text}");
+    // Nothing is overwritten, so no destructive warning or typed token.
+    assert!(!text.contains("DESTROYS"), "{text}");
+    assert!(!text.contains("Type 'FORMAT'"), "{text}");
     let ConfirmAction::Format {
-        create_file_size, ..
+        create_file_size,
+        expected_token,
+        ..
     } = action
     else {
         panic!("expected format action");
     };
     assert_eq!(*create_file_size, Some(64 * 1024 * 1024));
+    assert!(expected_token.is_none());
+    assert!(!action.requires_token());
+    assert!(!action.is_destructive());
     assert!(!file.exists(), "file was created before confirmation");
-    for ch in "FORMAT".chars() {
-        press(&mut app, KeyCode::Char(ch));
-    }
     press(&mut app, KeyCode::Enter);
 
     assert!(
@@ -5543,7 +5570,7 @@ fn format_new_file_appearing_before_confirm_fails_unmodified() {
         panic!("expected confirmation");
     };
     std::fs::write(&file, b"someone-elses").unwrap();
-    let result = app.run_confirmed(action, "FORMAT").unwrap();
+    let result = app.run_confirmed(action, "").unwrap();
     let Screen::Message { title, text } = result else {
         panic!("expected failure message, got {result:?}");
     };
