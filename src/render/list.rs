@@ -210,7 +210,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
                 identity,
                 mount_text,
                 mount_style,
-                format!("⏎ actions · i inspect · {state_action} · f format · a add file"),
+                format!("⏎ inspect · {state_action} · f format · a add file"),
             )
         }
         None => (

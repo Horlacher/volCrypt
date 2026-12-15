@@ -32,6 +32,13 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ### Changed
 
+- `Enter` on the Volumes table now opens Inspect directly (the `i` shortcut
+  and the separate Actions popup are gone). Volume actions live on inspect
+  rows: the Overview header carries unlock/lock, keys, passphrase, backup,
+  label, restore, wipe and crypttab; mount rows unmount on `Enter`, fstab
+  rows mount, and key-slot rows open the Keys screen. `Enter` never runs a
+  destructive action. After an action, inspect re-probes with folds and
+  selection preserved.
 - The settings screen promotes only the essential keys: `w`/`c`/`d`/`p` were
   removed (select a row and change it instead), the hint now fits the modal,
   and the picker is listed in the settings help. The footer shows

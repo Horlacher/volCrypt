@@ -495,7 +495,15 @@ fn navigation_stack_returns_to_the_parent_screen() {
     let mut app = App::new(&ctx);
 
     let current = app.screen.clone();
-    app.screen = app.navigate(&current, Screen::Actions { selected: 0 });
+    app.screen = app.navigate(
+        &current,
+        Screen::Keys {
+            device: "/dev/sda1".into(),
+            header: None,
+            selected: 0,
+            backup_exists: false,
+        },
+    );
     let form = Screen::Form(Form::new(
         "unlock",
         FormPurpose::Unlock {
@@ -509,7 +517,7 @@ fn navigation_stack_returns_to_the_parent_screen() {
 
     let current = app.screen.clone();
     app.screen = app.navigate(&current, Screen::Back);
-    assert!(matches!(app.screen, Screen::Actions { .. }));
+    assert!(matches!(app.screen, Screen::Keys { .. }));
 
     let current = app.screen.clone();
     app.screen = app.navigate(&current, Screen::Back);
@@ -557,7 +565,15 @@ fn dismissing_a_submitted_forms_message_does_not_restore_the_form() {
     let mut app = App::new(&ctx);
 
     let current = app.screen.clone();
-    app.screen = app.navigate(&current, Screen::Actions { selected: 0 });
+    app.screen = app.navigate(
+        &current,
+        Screen::Keys {
+            device: "/dev/sda1".into(),
+            header: None,
+            selected: 0,
+            backup_exists: false,
+        },
+    );
     let current = app.screen.clone();
     app.screen = app.navigate(
         &current,
@@ -577,7 +593,7 @@ fn dismissing_a_submitted_forms_message_does_not_restore_the_form() {
         .unwrap();
 
     assert!(
-        matches!(app.screen, Screen::Actions { .. }),
+        matches!(app.screen, Screen::Keys { .. }),
         "{:?}",
         app.screen
     );
@@ -591,7 +607,15 @@ fn dismissing_a_result_message_does_not_restore_the_consumed_confirmation() {
     let mut app = App::new(&ctx);
 
     let current = app.screen.clone();
-    app.screen = app.navigate(&current, Screen::Actions { selected: 0 });
+    app.screen = app.navigate(
+        &current,
+        Screen::Keys {
+            device: "/dev/sda1".into(),
+            header: None,
+            selected: 0,
+            backup_exists: false,
+        },
+    );
     let current = app.screen.clone();
     app.screen = app.navigate(
         &current,
@@ -615,7 +639,7 @@ fn dismissing_a_result_message_does_not_restore_the_consumed_confirmation() {
         .unwrap();
 
     assert!(
-        matches!(app.screen, Screen::Actions { .. }),
+        matches!(app.screen, Screen::Keys { .. }),
         "{:?}",
         app.screen
     );
@@ -3240,28 +3264,6 @@ fn help_opens_per_view_and_returns_to_the_origin() {
         );
     }
 
-    app.screen = Screen::Actions { selected: 2 };
-    for code in help_keys {
-        press(&mut app, code);
-        assert!(
-            matches!(
-                app.screen,
-                Screen::Help {
-                    view: HelpView::Actions,
-                    ..
-                }
-            ),
-            "help key on actions did not open actions help: {:?}",
-            app.screen
-        );
-        press(&mut app, KeyCode::Esc);
-        assert!(
-            matches!(app.screen, Screen::Actions { selected: 2 }),
-            "closing actions help did not return to actions: {:?}",
-            app.screen
-        );
-    }
-
     // Modified help keys are not help keys.
     app.screen = Screen::Main;
     for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
@@ -3664,6 +3666,34 @@ fn enter_on_mount_row_unmounts_and_fstab_row_mounts() {
     assert!(
         matches!(app.screen, Screen::Inspect { .. }),
         "{:?}",
+        app.screen
+    );
+}
+
+#[test]
+fn enter_opens_inspect_and_i_is_gone() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("status") {
+            crate::backend::CommandOutput::ok("  type: LUKS2\n  device: /dev/sda1\n")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new().with_mapper("data").with_block("/dev/sda1");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.mapper = Some("data".into());
+    device.open = OpenState::Opened;
+    app.devices = vec![device];
+    app.selected = 0;
+    press(&mut app, KeyCode::Char('i'));
+    assert!(matches!(app.screen, Screen::Main), "i: {:?}", app.screen);
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "Enter: {:?}",
         app.screen
     );
 }

@@ -16,7 +16,6 @@ use crate::render::{centered_area, colored, hint_line};
 
 pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
     match screen {
-        Screen::Actions { selected } => render_actions(frame, app, *selected),
         Screen::Form(form) => render_form(frame, app, form),
         Screen::Confirm {
             title,
@@ -40,40 +39,6 @@ fn popup_block(title: &str) -> Block<'static> {
     Block::default()
         .title(format!(" {} ", sanitize_controls(title)))
         .borders(Borders::ALL)
-}
-
-fn render_actions(frame: &mut Frame, app: &App, selected: usize) {
-    let items = app.action_items();
-    let area = centered_area(frame.area(), 56, 60);
-    frame.render_widget(Clear, area);
-    let block = popup_block("Actions");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).split(inner);
-    let entries: Vec<ListItem> = items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let style = if item.is_destructive() {
-                colored(app, Color::Red)
-            } else {
-                Style::default()
-            };
-            ListItem::new(Line::from(vec![
-                Span::styled(format!(" {}. ", index + 1), colored(app, Color::DarkGray)),
-                Span::styled(item.label(), style),
-            ]))
-        })
-        .collect();
-    let list = List::new(entries)
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
-        .highlight_symbol("▶");
-    let mut state = ratatui::widgets::ListState::default().with_selected(Some(selected));
-    frame.render_stateful_widget(list, chunks[0], &mut state);
-    frame.render_widget(
-        Paragraph::new(hint_line(app, " ⏎ select · Esc back · 1-9 jump")),
-        chunks[1],
-    );
 }
 
 fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
@@ -764,7 +729,7 @@ fn help_sections(
                 &[
                     ("↑↓ / j k", "move"),
                     ("Home / End", "first / last"),
-                    ("⏎", "actions"),
+                    ("⏎", "inspect"),
                     ("⇥ / ⇧⇥", "switch tab"),
                     ("1 / 2", "volumes / crypttab tab"),
                     ("/", "filter"),
@@ -779,7 +744,6 @@ fn help_sections(
             (
                 "Volume actions",
                 &[
-                    ("i", "inspect"),
                     ("o / u", "unlock"),
                     ("O / U", "unlock with options"),
                     ("l", "lock"),
@@ -899,16 +863,6 @@ fn help_sections(
                 ],
             ),
         ],
-        HelpView::Actions => &[(
-            "Navigation",
-            &[
-                ("↑↓ / j k", "move"),
-                ("⏎", "select"),
-                ("1-9", "jump to item (runs it)"),
-                ("Esc / q / ⌫", "back"),
-                ("h / F1 / ?", "this help"),
-            ],
-        )],
     }
 }
 

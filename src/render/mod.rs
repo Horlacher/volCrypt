@@ -102,7 +102,6 @@ fn draw_screen(frame: &mut Frame, app: &App, screen: &Screen) {
         }
         Screen::Crypttab { .. }
         | Screen::Format(_)
-        | Screen::Actions { .. }
         | Screen::Form(_)
         | Screen::Confirm { .. }
         | Screen::Message { .. }

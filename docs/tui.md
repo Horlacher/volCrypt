@@ -33,8 +33,7 @@ are parked.
 | ---------------- | --------------------------- |
 | `↑`/`↓`, `j`/`k` | move                        |
 | `Home` / `End`   | first / last volume         |
-| `Enter`          | actions menu                |
-| `i`              | inspect                     |
+| `Enter`          | inspect                     |
 | `o` or `u` / `l` | unlock / lock               |
 | `O` or `U`       | unlock with options         |
 | `K`              | key slots                   |
@@ -146,7 +145,7 @@ crypttab entry name if you added and saved one, otherwise from the
 device basename. Rescanning targets (`r`) keeps a previously picked
 file container in the list.
 
-## Inspect (`i`)
+## Inspect
 
 Inspect is an accordion under a fixed summary strip (format, filesystem,
 mount state and the worst finding). Overview, Capacity and Findings start
@@ -170,20 +169,12 @@ inspected volume's stack; a thin pool at 90% or more also appears in Findings.
 | `Space` / `Enter` | fold / unfold a section header |
 | `E` / `C`        | expand all / collapse all       |
 | `r`              | refresh                         |
-| `m`              | mount (selected fstab row)      |
-| `o` or `u` / `l` | unlock / lock                   |
-| `O` or `U`       | unlock with options             |
+| `Enter`          | primary action of the selected row: unmount a mount, mount an fstab row, open key slots, or fold a section header — never destructive |
+| `u` / `U`        | unlock / unlock with options    |
+| `l`              | lock                            |
+| `K` / `p` / `b`  | manage keys / change passphrase / backup header |
+| `L` / `R` / `w`  | edit label / restore header / wipe keys (destructive flows keep their typed confirmations) |
 | `M`              | last result details             |
-| `h` / `F1` / `?` | help for this screen            |
-
-## Actions menu (`Enter` on a volume)
-
-| Key              | Action                          |
-| ---------------- | ------------------------------- |
-| `↑`/`↓`, `j`/`k` | move                            |
-| `Enter`          | select action                   |
-| `1`–`9`          | jump to item (runs it)          |
-| `Esc` / `q` / `⌫` | back                           |
 | `h` / `F1` / `?` | help for this screen            |
 
 ## Keys screen (`K`)

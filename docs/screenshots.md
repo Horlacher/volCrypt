@@ -16,19 +16,11 @@ The merged crypttab + disk-scan table. Ten volumes cover the interesting states:
 selected `data` volume is mounted, so the footer shows its format, mount point, the
 `lock` action and the `f format` entry point.
 
-## Actions
-
-![Actions popup](media/actions.svg)
-
-`Enter` on a volume opens the context menu. It only lists actions that apply to the
-selection (`Unlock` for closed volumes, `Lock` for opened ones, LUKS-only entries for
-LUKS headers), and destructive entries are marked.
-
 ## Inspect
 
 ![Inspect panel](media/inspect.svg)
 
-`i` shows everything known about one volume as a collapsible accordion under a
+Opened with `Enter`, inspect shows everything known about one volume as a collapsible accordion under a
 fixed summary strip: Overview, Capacity and Findings are expanded by default,
 the other sections (volume header, key slots, LVM, filesystem, fstab, backing
 device) start collapsed with a one-line summary. Capacity groups mounts by

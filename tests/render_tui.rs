@@ -393,7 +393,7 @@ fn main_footer_columns_are_fixed_width_and_ellipsize() {
     let footer_line = |terminal: &Terminal<TestBackend>| {
         render_to_text(terminal)
             .lines()
-            .find(|line| line.contains("⏎ actions"))
+            .find(|line| line.contains("⏎ inspect"))
             .unwrap()
             .to_string()
     };
@@ -408,7 +408,7 @@ fn main_footer_columns_are_fixed_width_and_ellipsize() {
         .unwrap();
     let short = footer_line(&terminal);
     let mount_start = column(&short, "● /mnt/data");
-    let action_start = column(&short, "⏎ actions");
+    let action_start = column(&short, "⏎ inspect");
 
     app.devices[0].name = "a-really-long-device-name-that-will-not-fit".into();
     terminal
@@ -416,7 +416,7 @@ fn main_footer_columns_are_fixed_width_and_ellipsize() {
         .unwrap();
     let long = footer_line(&terminal);
     assert_eq!(column(&long, "● /mnt/data"), mount_start, "{long}");
-    assert_eq!(column(&long, "⏎ actions"), action_start, "{long}");
+    assert_eq!(column(&long, "⏎ inspect"), action_start, "{long}");
     assert!(long.contains('…'), "{long}");
 
     let mut narrow = Terminal::new(TestBackend::new(40, 30)).unwrap();
@@ -446,7 +446,7 @@ fn main_footer_shows_the_format_hint_with_and_without_a_device() {
     let text = render_to_text(&terminal);
     let footer = text
         .lines()
-        .find(|line| line.contains("⏎ actions"))
+        .find(|line| line.contains("⏎ inspect"))
         .unwrap();
     assert!(footer.contains("· f format"), "{footer}");
     assert!(!footer.contains('…'), "{footer}");
@@ -1233,35 +1233,7 @@ fn form_placeholders_show_only_for_unfocused_empty_fields() {
 }
 
 #[test]
-fn actions_menu_is_context_sensitive() {
-    let dir = TempDir::new().unwrap();
-    let runner = MockRunner::new();
-    let fs = FakeFs::new();
-    let ctx = empty_context(&runner, &fs, &dir);
-    let mut app = App::new(&ctx);
-    app.devices = vec![sample_device()];
-    app.screen = Screen::Actions { selected: 0 };
-    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
-    terminal
-        .draw(|frame| volcrypt::render::render(frame, &app))
-        .unwrap();
-    let text = render_to_text(&terminal);
-    assert!(!text.contains("Inspect"), "inspect is the new Enter screen");
-    assert!(text.contains("Lock"));
-    assert!(!text.contains("Unlock"), "unlock must be hidden when open");
-    assert!(
-        !text.contains("Format new LUKS"),
-        "format is a global action"
-    );
-    assert!(
-        !text.contains("Settings"),
-        "settings is a global action, not a device action"
-    );
-    assert_eq!(app.action_items().last(), Some(&ActionItem::RestoreHeader));
-}
-
-#[test]
-fn actions_menu_order_keeps_related_volume_actions_together() {
+fn volume_action_items_keep_related_actions_together() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
     let fs = FakeFs::new();
@@ -1283,45 +1255,6 @@ fn actions_menu_order_keeps_related_volume_actions_together() {
         ]
     );
     assert!(app.action_items().contains(&ActionItem::Wipe));
-}
-
-#[test]
-fn destructive_actions_are_marked_even_without_color() {
-    let dir = TempDir::new().unwrap();
-    let runner = MockRunner::new();
-    let fs = FakeFs::new();
-    let ctx = empty_context(&runner, &fs, &dir);
-    let mut app = App::new(&ctx);
-    app.devices = vec![sample_device()];
-    app.screen = Screen::Actions { selected: 0 };
-    app.settings.color = true;
-    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
-    terminal
-        .draw(|frame| volcrypt::render::render(frame, &app))
-        .unwrap();
-    let text = render_to_text(&terminal);
-    let buffer = terminal.backend().buffer();
-    let needle = "Restore header (destructive)";
-    let (row, line) = text
-        .lines()
-        .enumerate()
-        .find(|(_, line)| line.contains(needle))
-        .unwrap_or_else(|| panic!("missing {needle}:\n{text}"));
-    let column = line.find(needle).unwrap();
-    assert_eq!(
-        buffer.cell((column as u16, row as u16)).unwrap().fg,
-        Color::Red,
-        "{needle} is not red:\n{text}"
-    );
-    assert!(text.contains("Wipe keys (destructive)"), "{text}");
-
-    app.settings.color = false;
-    terminal
-        .draw(|frame| volcrypt::render::render(frame, &app))
-        .unwrap();
-    let text = render_to_text(&terminal);
-    assert!(text.contains("Restore header (destructive)"), "{text}");
-    assert!(text.contains("Wipe keys (destructive)"), "{text}");
 }
 
 #[test]
@@ -1704,11 +1637,6 @@ fn help_overlay_lists_only_the_current_view() {
                 "human sizes",
                 "workers",
             ],
-        ),
-        (
-            HelpView::Actions,
-            &["Commands — Actions", "jump to item (runs it)"],
-            &["switch tab", "filter", "wipe all keys"],
         ),
     ];
     for &(view, present, absent) in cases {
@@ -2678,9 +2606,9 @@ fn footer_and_header_keys_are_bold_glyphs() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    assert!(text.contains("⏎ actions"), "{text}");
+    assert!(text.contains("⏎ inspect"), "{text}");
     assert!(text.contains("⇥ switch tab"), "{text}");
-    assert!(!text.contains("Enter actions"), "{text}");
+    assert!(!text.contains("⏎ actions"), "{text}");
     assert!(!text.contains("Tab switch tab"), "{text}");
     for needle in ["⏎", "⇥"] {
         let key = find_cell(&terminal, needle).expect(needle);
@@ -2689,7 +2617,7 @@ fn footer_and_header_keys_are_bold_glyphs() {
             "{needle} key is not bold"
         );
     }
-    for description in ["actions", "switch tab"] {
+    for description in ["inspect", "switch tab"] {
         let cell = label_cell(&terminal, description).expect(description);
         assert_eq!(
             cell.fg,
@@ -2727,7 +2655,7 @@ fn help_keys_are_bold_but_keep_their_colors() {
         key.modifier.contains(Modifier::BOLD),
         "help key is not bold like a footer key"
     );
-    let description = label_cell(&terminal, "actions").expect("help description");
+    let description = label_cell(&terminal, "inspect").expect("help description");
     assert_eq!(description.fg, Color::Reset);
     assert!(
         !description.modifier.contains(Modifier::BOLD),
