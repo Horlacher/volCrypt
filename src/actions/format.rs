@@ -90,8 +90,13 @@ pub fn create_container_file(path: &Path, size_bytes: u64) -> Result<PathBuf> {
         );
     }
     if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            anyhow::bail!("parent directory {} does not exist", parent.display());
+        if !parent.as_os_str().is_empty() {
+            if !parent.exists() {
+                anyhow::bail!("parent directory {} does not exist", parent.display());
+            }
+            if !parent.is_dir() {
+                anyhow::bail!("parent path {} is not a directory", parent.display());
+            }
         }
     }
     let mut created = false;
@@ -635,16 +640,46 @@ mod tests {
         let other = dir.path().join("small.img");
         assert!(create_container_file(&other, 1024).is_err());
         assert!(!other.exists());
-        // The exact 0600 mode holds even under a restrictive umask.
+        // A parent that is a regular file is rejected before creation.
+        let not_a_dir = dir.path().join("file-parent");
+        std::fs::write(&not_a_dir, b"").unwrap();
+        let under_file = not_a_dir.join("child.img");
+        let err = create_container_file(&under_file, size).unwrap_err();
+        assert!(err.to_string().contains("not a directory"), "{err}");
+        assert!(!under_file.exists());
+        // The exact 0600 mode holds even under a restrictive umask. umask is
+        // process-wide, so the check runs in a child process that selects
+        // only the helper test below.
         let masked = dir.path().join("masked.img");
-        let previous_umask = unsafe { libc::umask(0o777) };
-        let created = create_container_file(&masked, size);
-        unsafe { libc::umask(previous_umask) };
-        created.unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "actions::format::tests::create_container_file_keeps_0600_under_restrictive_umask",
+                "--exact",
+            ])
+            .env("VOLCRYPT_UMASK_CHILD", &masked)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert_eq!(
             std::fs::metadata(&masked).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn create_container_file_keeps_0600_under_restrictive_umask() {
+        let Some(path) = std::env::var_os("VOLCRYPT_UMASK_CHILD") else {
+            return;
+        };
+        let previous_umask = unsafe { libc::umask(0o777) };
+        let created = create_container_file(&PathBuf::from(path), 32 * 1024 * 1024);
+        unsafe { libc::umask(previous_umask) };
+        created.unwrap();
     }
 
     #[test]
