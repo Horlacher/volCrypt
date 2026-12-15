@@ -389,8 +389,11 @@ impl BlockGraph {
         }
     }
 
-    /// Connect `child_devno` to its parents using `lsblk -s` when PKNAME was
-    /// missing (md/multipath). Best-effort.
+    /// Connect missing parent edges using `lsblk -s` when PKNAME was empty
+    /// (md/multipath/thin-pool). Best-effort.
+    ///
+    /// Uses pair/raw output and PKNAME edges so only immediate parent
+    /// relationships are added (never "all ancestors as direct parents").
     pub fn connect_parents_fallback(&mut self, runner: &dyn CommandRunner, child_devno: &str) {
         if self.parents.get(child_devno).is_some_and(|p| !p.is_empty()) {
             return;
@@ -400,19 +403,41 @@ impl BlockGraph {
         };
         let out = runner.run(
             "lsblk",
-            &["-s", "-n", "-o", "NAME", &format!("/dev/{name}")],
+            &[
+                "-s",
+                "-n",
+                "-P",
+                "-o",
+                "NAME,PKNAME",
+                &format!("/dev/{name}"),
+            ],
         );
         if !out.success {
             return;
         }
         for line in out.stdout.lines() {
-            let parent_name = line.trim();
-            if parent_name.is_empty() || parent_name == name {
+            let (child_name, pkname) = if line.contains("NAME=") {
+                (
+                    lsblk_pair_value(line, "NAME"),
+                    lsblk_pair_value(line, "PKNAME"),
+                )
+            } else {
+                let mut parts = line.split_whitespace();
+                (
+                    parts.next().unwrap_or("").to_string(),
+                    parts.next().unwrap_or("").to_string(),
+                )
+            };
+            if child_name.is_empty() || pkname.is_empty() || pkname == child_name {
                 continue;
             }
-            if let Some(parent_devno) = self.name_to_devno.get(parent_name).cloned() {
-                self.add_edge(&parent_devno, child_devno);
-            }
+            let Some(child_d) = self.name_to_devno.get(&child_name).cloned() else {
+                continue;
+            };
+            let Some(parent_d) = self.name_to_devno.get(&pkname).cloned() else {
+                continue;
+            };
+            self.add_edge(&parent_d, &child_d);
         }
     }
 

@@ -764,6 +764,66 @@ NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"512M\" MAJ:MIN=\"253:1\"\n",
     }
 
     #[test]
+    fn lsblk_s_fallback_connects_nested_chain_realistic_output() {
+        // Realistic -P output from `lsblk -s -n -P -o NAME,PKNAME`: includes the
+        // queried device and its ancestors, one immediate-parent edge per row.
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok(
+                    "NAME=\"sda\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"50G\" MAJ:MIN=\"8:0\"\n\
+NAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"50G\" MAJ:MIN=\"8:2\"\n\
+NAME=\"sdb\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"50G\" MAJ:MIN=\"8:16\"\n\
+NAME=\"sdb2\" TYPE=\"part\" PKNAME=\"sdb\" SIZE=\"50G\" MAJ:MIN=\"8:18\"\n\
+NAME=\"md0\" TYPE=\"raid1\" PKNAME=\"\" SIZE=\"50G\" MAJ:MIN=\"9:0\"\n\
+NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"md0\" SIZE=\"50G\" MAJ:MIN=\"253:0\"\n",
+                )
+            } else if args.iter().any(|a| a == "-s") {
+                CommandOutput::ok(
+                    "NAME=\"dm-0\" PKNAME=\"md0\"\n\
+NAME=\"md0\" PKNAME=\"sda2\"\n\
+NAME=\"md0\" PKNAME=\"sdb2\"\n\
+NAME=\"sda2\" PKNAME=\"sda\"\n\
+NAME=\"sdb2\" PKNAME=\"sdb\"\n\
+NAME=\"sda\" PKNAME=\"\"\n\
+NAME=\"sdb\" PKNAME=\"\"\n",
+                )
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |_, _| {
+            CommandOutput::ok("/mnt/raid /dev/mapper/raidcrypt ext4 rw / u1 l1 253:0\n")
+        });
+        let mut fs = FakeFs::new();
+        fs.dirs
+            .insert("/dev/mapper".into(), vec!["raidcrypt".into()]);
+        fs.links
+            .insert("/dev/mapper/raidcrypt".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+
+        // Root at md0: stack must show the real intermediate device (md0 -> crypt mapper).
+        let root = inv.graph.devno_by_name("md0").unwrap();
+        let mounts = inv.under(&runner, std::slice::from_ref(&root), DfRequest::None);
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].target, "/mnt/raid");
+        assert_eq!(mounts[0].stack, vec!["md0", "raidcrypt"]);
+
+        // Ancestry connects through md0 to both legs (not flattened).
+        let leaf = inv.graph.devno_by_name("dm-0").unwrap();
+        let ancestors = inv.graph.ancestors_inclusive(&leaf);
+        assert!(ancestors.contains(&root));
+        assert!(ancestors.contains(&inv.graph.devno_by_name("sda2").unwrap()));
+        assert!(ancestors.contains(&inv.graph.devno_by_name("sdb2").unwrap()));
+
+        // No flattened shortcut: stack from sda2 must go through md0.
+        let sda2 = inv.graph.devno_by_name("sda2").unwrap();
+        let mounts_sda2 = inv.under(&runner, &[sda2], DfRequest::None);
+        assert_eq!(mounts_sda2.len(), 1);
+        assert_eq!(mounts_sda2[0].stack, vec!["sda2", "md0", "raidcrypt"]);
+    }
+
+    #[test]
     fn lsblk_s_fallback_connects_multi_parent_md_device() {
         let runner = MockRunner::new();
         runner.on("lsblk", |args, _| {
@@ -776,12 +836,26 @@ NAME=\"md0\" TYPE=\"raid1\" PKNAME=\"\" SIZE=\"50G\" MAJ:MIN=\"9:0\"\n\
 NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"md0\" SIZE=\"50G\" MAJ:MIN=\"253:0\"\n",
                 )
             } else if args.iter().any(|a| a == "-s") {
-                // lsblk -s -n -o NAME /dev/<name>
                 let dev = args.last().map(String::as_str).unwrap_or("");
                 if dev == "/dev/md0" {
-                    CommandOutput::ok("md0\nsda2\nsdb2\n")
+                    CommandOutput::ok(
+                        "NAME=\"md0\" PKNAME=\"sda2\"\n\
+NAME=\"md0\" PKNAME=\"sdb2\"\n\
+NAME=\"sda2\" PKNAME=\"sda\"\n\
+NAME=\"sdb2\" PKNAME=\"sdb\"\n\
+NAME=\"sda\" PKNAME=\"\"\n\
+NAME=\"sdb\" PKNAME=\"\"\n",
+                    )
                 } else if dev == "/dev/dm-0" {
-                    CommandOutput::ok("dm-0\nmd0\nsda2\nsdb2\n")
+                    CommandOutput::ok(
+                        "NAME=\"dm-0\" PKNAME=\"md0\"\n\
+NAME=\"md0\" PKNAME=\"sda2\"\n\
+NAME=\"md0\" PKNAME=\"sdb2\"\n\
+NAME=\"sda2\" PKNAME=\"sda\"\n\
+NAME=\"sdb2\" PKNAME=\"sdb\"\n\
+NAME=\"sda\" PKNAME=\"\"\n\
+NAME=\"sdb\" PKNAME=\"\"\n",
+                    )
                 } else {
                     CommandOutput::ok("")
                 }
