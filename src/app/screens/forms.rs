@@ -215,7 +215,8 @@ impl<'a> App<'a> {
                         .map(|e| e.keyfile.clone())
                         .unwrap_or_else(|| "-".into()),
                 )
-                .with_browse(Browse::OpenFile),
+                .with_browse(Browse::OpenFile)
+                .with_browse_start(self.settings.keyfile_dir.clone()),
                 FormField::text(
                     "options",
                     existing
@@ -294,7 +295,9 @@ impl<'a> App<'a> {
                         .unwrap_or_else(|| device.key.clone()),
                 ),
                 crypttab_create_keyfile_field(),
-                FormField::text("key file", "-").with_browse(Browse::OpenFile),
+                FormField::text("key file", "-")
+                    .with_browse(Browse::OpenFile)
+                    .with_browse_start(self.settings.keyfile_dir.clone()),
                 FormField::text("options", default_options),
             ],
         )))
