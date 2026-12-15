@@ -14,8 +14,88 @@ pub struct LvRow {
     pub lv_path: String,
     pub vg_name: String,
     pub lv_name: String,
+    pub size: String,
+    pub attr: String,
+    pub pool_lv: Option<String>,
+    pub data_percent: Option<u8>,
+    pub metadata_percent: Option<u8>,
 }
 
+impl LvRow {
+    pub fn kind_label(&self) -> &'static str {
+        match self.attr.chars().next() {
+            Some('t') => "thin pool",
+            Some('V') => "thin volume",
+            Some('r') => "raid",
+            Some('-') => "normal",
+            _ => "lv",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VgRow {
+    pub vg_name: String,
+    pub size: String,
+    pub free: String,
+    pub lv_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThinPoolRow {
+    pub vg_name: String,
+    pub lv_name: String,
+    pub size: String,
+    pub data_percent: Option<u8>,
+    pub metadata_percent: Option<u8>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LvmInventory {
+    pub pvs: Vec<PvRow>,
+    pub vgs: Vec<VgRow>,
+    pub lvs: Vec<LvRow>,
+    pub pools: Vec<ThinPoolRow>,
+}
+
+impl LvmInventory {
+    pub fn scan(runner: &dyn CommandRunner) -> Self {
+        let lvs = lvs(runner);
+        let pools = lvs
+            .iter()
+            .filter(|lv| lv.attr.starts_with('t'))
+            .map(|lv| ThinPoolRow {
+                vg_name: lv.vg_name.clone(),
+                lv_name: lv.lv_name.clone(),
+                size: lv.size.clone(),
+                data_percent: lv.data_percent,
+                metadata_percent: lv.metadata_percent,
+            })
+            .collect();
+        Self {
+            pvs: pvs(runner),
+            vgs: vgs(runner),
+            lvs,
+            pools,
+        }
+    }
+}
+
+/// Parse an LVM percent (`"92.00"`, `"-"`) as round/clamp `0..=100`.
+pub fn parse_percent(value: &str) -> Option<u8> {
+    let value = value.trim();
+    if value.is_empty() || value == "-" {
+        return None;
+    }
+    let parsed: f32 = value.parse().ok()?;
+    if !parsed.is_finite() {
+        return None;
+    }
+    Some(parsed.round().clamp(0.0, 100.0) as u8)
+}
+
+/// Split on the explicit `|` separator (keeping empty fields); fall back to
+/// whitespace splitting for output without separators.
 fn rows(runner: &dyn CommandRunner, program: &str, args: &[&str]) -> Vec<Vec<String>> {
     let out = runner.run(program, args);
     if !out.success {
@@ -23,34 +103,100 @@ fn rows(runner: &dyn CommandRunner, program: &str, args: &[&str]) -> Vec<Vec<Str
     }
     out.stdout
         .lines()
-        .map(|line| line.split_whitespace().map(str::to_string).collect())
+        .map(|line| {
+            if line.contains('|') {
+                line.split('|').map(|f| f.trim().to_string()).collect()
+            } else {
+                line.split_whitespace().map(str::to_string).collect()
+            }
+        })
         .collect()
 }
 
+fn field(fields: &[String], index: usize) -> String {
+    fields.get(index).cloned().unwrap_or_default()
+}
+
+fn opt_field(fields: &[String], index: usize) -> Option<String> {
+    let value = field(fields, index);
+    (!value.is_empty()).then_some(value)
+}
+
 pub fn pvs(runner: &dyn CommandRunner) -> Vec<PvRow> {
-    rows(runner, "pvs", &["--noheadings", "-o", "pv_name,vg_name"])
-        .into_iter()
-        .filter_map(|fields| {
-            Some(PvRow {
-                pv_name: fields.first()?.clone(),
-                vg_name: fields.get(1).cloned().unwrap_or_default(),
-            })
+    rows(
+        runner,
+        "pvs",
+        &["--noheadings", "--separator", "|", "-o", "pv_name,vg_name"],
+    )
+    .into_iter()
+    .filter_map(|fields| {
+        let pv_name = fields.first()?.clone();
+        if pv_name.is_empty() {
+            return None;
+        }
+        Some(PvRow {
+            pv_name,
+            vg_name: field(&fields, 1),
         })
-        .collect()
+    })
+    .collect()
+}
+
+pub fn vgs(runner: &dyn CommandRunner) -> Vec<VgRow> {
+    rows(
+        runner,
+        "vgs",
+        &[
+            "--noheadings",
+            "--separator",
+            "|",
+            "-o",
+            "vg_name,vg_size,vg_free,lv_count",
+        ],
+    )
+    .into_iter()
+    .filter_map(|fields| {
+        let vg_name = fields.first()?.clone();
+        if vg_name.is_empty() {
+            return None;
+        }
+        Some(VgRow {
+            vg_name,
+            size: field(&fields, 1),
+            free: field(&fields, 2),
+            lv_count: field(&fields, 3).parse().unwrap_or(0),
+        })
+    })
+    .collect()
 }
 
 pub fn lvs(runner: &dyn CommandRunner) -> Vec<LvRow> {
     rows(
         runner,
         "lvs",
-        &["--noheadings", "-o", "lv_path,vg_name,lv_name"],
+        &[
+            "--noheadings",
+            "--separator",
+            "|",
+            "-o",
+            "lv_path,vg_name,lv_name,lv_size,lv_attr,pool_lv,data_percent,metadata_percent",
+        ],
     )
     .into_iter()
     .filter_map(|fields| {
+        let lv_path = fields.first()?.clone();
+        if lv_path.is_empty() {
+            return None;
+        }
         Some(LvRow {
-            lv_path: fields.first()?.clone(),
-            vg_name: fields.get(1).cloned().unwrap_or_default(),
-            lv_name: fields.get(2).cloned().unwrap_or_default(),
+            lv_path,
+            vg_name: field(&fields, 1),
+            lv_name: field(&fields, 2),
+            size: field(&fields, 3),
+            attr: field(&fields, 4),
+            pool_lv: opt_field(&fields, 5),
+            data_percent: parse_percent(&field(&fields, 6)),
+            metadata_percent: parse_percent(&field(&fields, 7)),
         })
     })
     .collect()
@@ -156,5 +302,58 @@ mod tests {
             detect(&runner, Some("data"), Some("/dev/sda1")),
             LvmInfo::None
         );
+    }
+
+    #[test]
+    fn inventory_parses_vgs_lvs_and_thin_pool() {
+        let runner = MockRunner::new();
+        runner.on("pvs", |args, _| {
+            assert!(args.iter().any(|a| a == "|"), "{args:?}");
+            CommandOutput::ok("/dev/mapper/cryptroot|vg0\n")
+        });
+        runner.on("vgs", |_, _| {
+            CommandOutput::ok("vg0|100.00g|20.00g|3\nvg1|50g|50g|0\n")
+        });
+        runner.on("lvs", |_, _| {
+            CommandOutput::ok(
+                "/dev/vg0/root|vg0|root|50g|-wi-ao----||- |-\n\
+                 /dev/vg0/pool|vg0|pool|900g|twiaotz---||92.50|40.00\n\
+                 /dev/vg0/thin1|vg0|thin1|10g|Vwi-ao---- |pool|92.50|40.00\n",
+            )
+        });
+        let inv = LvmInventory::scan(&runner);
+        assert_eq!(inv.pvs.len(), 1);
+        assert_eq!(inv.vgs[0].vg_name, "vg0");
+        assert_eq!(inv.vgs[0].free, "20.00g");
+        assert_eq!(inv.vgs[0].lv_count, 3);
+        assert_eq!(inv.lvs.len(), 3);
+        assert_eq!(inv.lvs[0].pool_lv, None);
+        assert_eq!(inv.lvs[0].data_percent, None);
+        assert_eq!(inv.lvs[0].kind_label(), "normal");
+        assert_eq!(inv.lvs[2].pool_lv.as_deref(), Some("pool"));
+        assert_eq!(inv.lvs[1].kind_label(), "thin pool");
+        assert_eq!(inv.lvs[2].kind_label(), "thin volume");
+        assert_eq!(inv.pools.len(), 1);
+        assert_eq!(inv.pools[0].lv_name, "pool");
+        assert_eq!(inv.pools[0].data_percent, Some(93));
+        assert_eq!(inv.pools[0].metadata_percent, Some(40));
+    }
+
+    #[test]
+    fn missing_lvm_binaries_return_empty_inventory() {
+        let runner = MockRunner::new();
+        let inv = LvmInventory::scan(&runner);
+        assert!(
+            inv.pvs.is_empty() && inv.vgs.is_empty() && inv.lvs.is_empty() && inv.pools.is_empty()
+        );
+    }
+
+    #[test]
+    fn percent_parsing_rounds_clamps_and_rejects_dash() {
+        assert_eq!(parse_percent("92.00"), Some(92));
+        assert_eq!(parse_percent("105.4"), Some(100));
+        assert_eq!(parse_percent("-"), None);
+        assert_eq!(parse_percent(""), None);
+        assert_eq!(parse_percent("x"), None);
     }
 }
