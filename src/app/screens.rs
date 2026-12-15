@@ -139,35 +139,63 @@ impl<'a> App<'a> {
             .iter()
             .position(|row| &row.key == selected)
             .unwrap_or(0);
-        let mut next = None;
+        let plain = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         let toggle = |collapsed: &mut std::collections::BTreeSet<SectionId>, id: SectionId| {
             if !collapsed.remove(&id) {
                 collapsed.insert(id);
             }
         };
+        // Enter: primary row action (never destructive), else fold a header.
+        if plain && key.code == KeyCode::Enter {
+            let actions = crate::inspect_view::actions_for_key(&sections, selected);
+            if let Some(primary) = crate::inspect_view::primary_action(&actions)
+                .filter(|action| !action.destructive)
+                .cloned()
+            {
+                return self.dispatch_inspect_action(
+                    primary.action,
+                    report,
+                    device_key,
+                    selected,
+                    collapsed,
+                );
+            }
+            if let RowKey::Section(id) = *selected {
+                toggle(collapsed, id);
+            }
+            return Ok(None);
+        }
+        // Navigation keys.
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => next = Some(Screen::Back),
             KeyCode::Down | KeyCode::Char('j') if !visible.is_empty() => {
                 *selected = visible[(pos + 1).min(visible.len() - 1)].key.clone();
+                return Ok(None);
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 *selected = visible[pos.saturating_sub(1)].key.clone();
+                return Ok(None);
             }
             KeyCode::Home => {
                 if let Some(first) = visible.first() {
                     *selected = first.key.clone();
                 }
+                return Ok(None);
             }
             KeyCode::End => {
                 if let Some(last) = visible.last() {
                     *selected = last.key.clone();
                 }
+                return Ok(None);
             }
             KeyCode::PageDown if !visible.is_empty() => {
                 *selected = visible[(pos + 10).min(visible.len() - 1)].key.clone();
+                return Ok(None);
             }
             KeyCode::PageUp => {
                 *selected = visible[pos.saturating_sub(10)].key.clone();
+                return Ok(None);
             }
             KeyCode::Tab | KeyCode::BackTab => {
                 let headers: Vec<RowKey> = sections.iter().map(|s| RowKey::Section(s.id)).collect();
@@ -184,20 +212,40 @@ impl<'a> App<'a> {
                     };
                     *selected = headers[next_index].clone();
                 }
+                return Ok(None);
             }
             KeyCode::Char(' ') => {
                 if let RowKey::Section(id) = *selected {
                     toggle(collapsed, id);
                 }
+                return Ok(None);
             }
-            KeyCode::Enter => {
-                if let RowKey::Section(id) = *selected {
-                    toggle(collapsed, id);
-                }
+            KeyCode::Char('E') => {
+                collapsed.clear();
+                return Ok(None);
             }
-            KeyCode::Char('E') => collapsed.clear(),
             KeyCode::Char('C') => {
                 *collapsed = sections.iter().map(|s| s.id).collect();
+                return Ok(None);
+            }
+            _ => {}
+        }
+        // Row action keys win over global keys with the same code.
+        if plain {
+            let actions = crate::inspect_view::actions_for_key(&sections, selected);
+            if let Some(action) = actions.iter().find(|a| a.key == key.code).cloned() {
+                return self.dispatch_inspect_action(
+                    action.action,
+                    report,
+                    device_key,
+                    selected,
+                    collapsed,
+                );
+            }
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => {
+                return Ok(Some(Screen::Back));
             }
             KeyCode::Char('r') => {
                 return Ok(Some(self.reprobe_inspect(
@@ -206,51 +254,176 @@ impl<'a> App<'a> {
                     collapsed.clone(),
                 )));
             }
-            // Legacy inspect shortcuts, replaced by row actions in the
-            // actions-hub task; kept working while that lands.
-            KeyCode::Char('m') => {
-                let entry = match &*selected {
-                    RowKey::Fstab { target } => {
-                        report.fstab.iter().find(|entry| &entry.target == target)
-                    }
-                    _ => report.fstab.first(),
-                };
-                if let Some(entry) = entry {
-                    next = Some(self.confirm_mount(entry.target.clone())?);
-                } else {
-                    next = Some(Screen::Message {
-                        title: "nothing to mount".into(),
-                        text: "No matching fstab entry for this volume.".into(),
-                    });
-                }
-            }
-            KeyCode::Char('o') | KeyCode::Char('u') if report.device.open != OpenState::Opened => {
-                let target_key = device_key.to_string();
-                if let Some(new_screen) = self.unlock_default(target_key)? {
-                    next = Some(new_screen);
-                }
-            }
-            KeyCode::Char('O') | KeyCode::Char('U') if report.device.open != OpenState::Opened => {
-                let target_key = device_key.to_string();
-                next = Some(self.unlock_form(target_key));
-            }
-            KeyCode::Char('l') if report.device.open == OpenState::Opened => {
-                let target_key = device_key.to_string();
-                let mapping = report
-                    .device
-                    .mapper
-                    .clone()
-                    .unwrap_or_else(|| target_key.clone());
-                next = Some(self.lock_volume(mapping)?);
-            }
             _ => {}
         }
-        *selected = crate::inspect_view::normalize_selection(
-            &crate::inspect_view::build_sections(report, &volume_actions),
-            collapsed,
+        Ok(None)
+    }
+
+    fn dispatch_inspect_action(
+        &mut self,
+        action: crate::inspect_view::InspectAction,
+        report: &crate::model::InspectReport,
+        device_key: &str,
+        selected: &crate::inspect_view::RowKey,
+        collapsed: &mut std::collections::BTreeSet<crate::inspect_view::SectionId>,
+    ) -> Result<Option<Screen>> {
+        use crate::inspect_view::InspectAction;
+        Ok(Some(match action {
+            InspectAction::Fold(id) => {
+                if !collapsed.remove(&id) {
+                    collapsed.insert(id);
+                }
+                return Ok(None);
+            }
+            InspectAction::Refresh => {
+                self.reprobe_inspect(device_key.to_string(), selected.clone(), collapsed.clone())
+            }
+            InspectAction::Volume(item) => {
+                let device = report.device.clone();
+                let result = self.activate_volume(item, &device)?;
+                match result {
+                    Some(Screen::Back) | None => self.inspect_after_action(
+                        device_key.to_string(),
+                        selected.clone(),
+                        collapsed.clone(),
+                    ),
+                    Some(screen) => screen,
+                }
+            }
+            InspectAction::Mount { target } => match self.confirm_mount(target)? {
+                Screen::Back => self.inspect_after_action(
+                    device_key.to_string(),
+                    selected.clone(),
+                    collapsed.clone(),
+                ),
+                screen => screen,
+            },
+            InspectAction::Unmount { target } => {
+                self.run_unmount(&target, device_key, selected, collapsed)?
+            }
+            InspectAction::Browse { .. } => return Ok(None),
+            InspectAction::Keys { device } => {
+                let index = match selected {
+                    crate::inspect_view::RowKey::KeySlot(id) => report
+                        .device
+                        .header
+                        .header()
+                        .and_then(|header| header.keyslots.iter().position(|slot| slot.id == *id))
+                        .unwrap_or(0),
+                    _ => 0,
+                };
+                self.keys_screen_with_selection(device, index)
+            }
+        }))
+    }
+
+    /// Re-probe after an action; fall back to the main screen when the
+    /// target no longer resolves (the action's status stays visible).
+    pub(super) fn inspect_after_action(
+        &mut self,
+        device_key: String,
+        selected: crate::inspect_view::RowKey,
+        collapsed: std::collections::BTreeSet<crate::inspect_view::SectionId>,
+    ) -> Screen {
+        let ctx = self.ctx.clone();
+        let target = device_key.clone();
+        match self.run_animated("Inspecting...", move || {
+            gather::inspect_target(&ctx, &target)
+        }) {
+            Ok(report) => {
+                let volume_actions = crate::app::action_items_for(&report.device);
+                let sections = crate::inspect_view::build_sections(&report, &volume_actions);
+                let selected =
+                    crate::inspect_view::normalize_selection(&sections, &collapsed, &selected);
+                Screen::Inspect {
+                    report: Box::new(report),
+                    device_key,
+                    selected,
+                    collapsed,
+                    loading: false,
+                }
+            }
+            Err(_) => Screen::Main,
+        }
+    }
+
+    pub(super) fn run_unmount(
+        &mut self,
+        target: &str,
+        device_key: &str,
+        selected: &crate::inspect_view::RowKey,
+        collapsed: &std::collections::BTreeSet<crate::inspect_view::SectionId>,
+    ) -> Result<Screen> {
+        if !target.starts_with('/')
+            || target.starts_with('-')
+            || target.chars().any(|c| c == '\0' || c.is_control())
+        {
+            return Ok(self.message(
+                "unmount",
+                format!(
+                    "refusing to unmount unsafe target '{}'",
+                    crate::render::table::sanitize_controls(target)
+                ),
+            ));
+        }
+        let plan = actions::plan_umount(target, false, false);
+        let output = self.run_plan("Unmounting...", &plan);
+        self.refresh();
+        if output.success {
+            self.set_status(
+                StatusKind::Success,
+                format!("unmounted '{target}'"),
+                Some(command_message_text(&plan.shell_line(), &output)),
+            );
+            return Ok(self.inspect_after_action(
+                device_key.to_string(),
+                selected.clone(),
+                collapsed.clone(),
+            ));
+        }
+        let combined = format!("{} {}", output.stdout, output.stderr).to_lowercase();
+        if combined.contains("busy") {
+            return Ok(Screen::Confirm {
+                title: format!("Unmount {target}"),
+                text: format!(
+                    "'{target}' is busy.\n\n{}\n\nType 'lazy' to lazy-unmount, or 'force' to force-unmount.",
+                    command_message_text(&plan.shell_line(), &output)
+                ),
+                typed: String::new(),
+                action: ConfirmAction::Unmount {
+                    target: target.to_string(),
+                },
+            });
+        }
+        Ok(self.message(
+            format!("unmount '{target}' failed"),
+            command_message_text(&plan.shell_line(), &output),
+        ))
+    }
+
+    /// Refresh a popped inspect snapshot after a child action flow.
+    pub(in crate::app) fn refresh_inspect_screen(&mut self, screen: &mut Screen) {
+        let Screen::Inspect {
+            report,
+            device_key,
             selected,
-        );
-        Ok(next)
+            collapsed,
+            loading,
+        } = screen
+        else {
+            return;
+        };
+        let ctx = self.ctx.clone();
+        let target = device_key.clone();
+        if let Ok(fresh) = self.run_animated("Inspecting...", move || {
+            gather::inspect_target(&ctx, &target)
+        }) {
+            **report = fresh;
+            *loading = false;
+            let volume_actions = crate::app::action_items_for(&report.device);
+            let sections = crate::inspect_view::build_sections(report, &volume_actions);
+            *selected = crate::inspect_view::normalize_selection(&sections, collapsed, selected);
+        }
     }
 
     /// Synchronous re-probe preserving folds and selection (pre-lazy-refresh).
@@ -985,6 +1158,10 @@ impl<'a> App<'a> {
     }
 
     pub(super) fn keys_screen(&mut self, device: String) -> Screen {
+        self.keys_screen_with_selection(device, 0)
+    }
+
+    pub(super) fn keys_screen_with_selection(&mut self, device: String, selected: usize) -> Screen {
         let ctx = self.ctx.clone();
         let device_for_probe = device.clone();
         let header = match self.run_animated("Reading keys...", move || {
@@ -998,7 +1175,7 @@ impl<'a> App<'a> {
         Screen::Keys {
             device,
             header,
-            selected: 0,
+            selected,
             backup_exists,
         }
     }

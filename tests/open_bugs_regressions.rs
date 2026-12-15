@@ -1743,7 +1743,12 @@ fn bug43_unlock_shortcuts_on_unreadable_crypttab_show_message_and_keep_tui_alive
             source: volcrypt::model::DeviceSource::Crypttab("data".into()),
             container: Some("/dev/sda1".into()),
             device_path: Some("/dev/sda1".into()),
-            crypttab: None,
+            crypttab: Some(volcrypt::model::CrypttabEntry {
+                name: "data".into(),
+                device: "/dev/sda1".into(),
+                keyfile: "/keys/data.key".into(),
+                options: vec!["luks".into()],
+            }),
             mapper: None,
             open: volcrypt::model::OpenState::Closed,
             header: volcrypt::model::HeaderProbe::Na,
@@ -1769,7 +1774,9 @@ fn bug43_unlock_shortcuts_on_unreadable_crypttab_show_message_and_keep_tui_alive
         collapsed: Default::default(),
         loading: false,
     };
-    let _ = app.handle_key(key(KeyCode::Char('o'))).unwrap();
+    // The Overview header's `u` unlock row action hits the same unreadable
+    // crypttab path as the old inspect shortcut.
+    let _ = app.handle_key(key(KeyCode::Char('u'))).unwrap();
     assert!(matches!(app.screen, Screen::Message { .. }));
 }
 

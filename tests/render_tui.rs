@@ -1176,10 +1176,12 @@ fn actions_menu_order_keeps_related_volume_actions_together() {
             ActionItem::Keys,
             ActionItem::EditCrypttab,
             ActionItem::BackupHeader,
+            ActionItem::ChangePassphrase,
+            ActionItem::Wipe,
             ActionItem::RestoreHeader,
         ]
     );
-    assert!(!app.action_items().contains(&ActionItem::Wipe));
+    assert!(app.action_items().contains(&ActionItem::Wipe));
 }
 
 #[test]
@@ -1210,7 +1212,7 @@ fn destructive_actions_are_marked_even_without_color() {
         Color::Red,
         "{needle} is not red:\n{text}"
     );
-    assert!(!text.contains("Wipe keys (destructive)"), "{text}");
+    assert!(text.contains("Wipe keys (destructive)"), "{text}");
 
     app.settings.color = false;
     terminal
@@ -1218,7 +1220,7 @@ fn destructive_actions_are_marked_even_without_color() {
         .unwrap();
     let text = render_to_text(&terminal);
     assert!(text.contains("Restore header (destructive)"), "{text}");
-    assert!(!text.contains("Wipe keys (destructive)"), "{text}");
+    assert!(text.contains("Wipe keys (destructive)"), "{text}");
 }
 
 #[test]

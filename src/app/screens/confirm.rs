@@ -40,6 +40,7 @@ impl<'a> App<'a> {
                 secrets,
             ),
             ConfirmAction::EditLabel { plan, form } => self.confirm_edit_label(plan, form),
+            ConfirmAction::Unmount { target } => self.confirm_unmount(target, typed),
             ConfirmAction::Format {
                 options,
                 passphrase,
@@ -290,6 +291,32 @@ impl<'a> App<'a> {
         Ok(self.finish_command(
             format!("mounted '{target}'"),
             format!("mount '{target}' failed"),
+            &plan.shell_line(),
+            &output,
+        ))
+    }
+
+    pub(in crate::app) fn confirm_unmount(
+        &mut self,
+        target: String,
+        typed: &str,
+    ) -> Result<Screen> {
+        let (lazy, force) = match typed.trim() {
+            "lazy" => (true, false),
+            "force" => (false, true),
+            _ => {
+                return Ok(self.message(
+                    "not unmounted",
+                    "type 'lazy' to lazy-unmount or 'force' to force-unmount",
+                ));
+            }
+        };
+        let plan = actions::plan_umount(&target, lazy, force);
+        let output = self.run_plan("Unmounting...", &plan);
+        self.refresh();
+        Ok(self.finish_command(
+            format!("unmounted '{target}'"),
+            format!("unmount '{target}' failed"),
             &plan.shell_line(),
             &output,
         ))

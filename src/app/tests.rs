@@ -3581,6 +3581,152 @@ fn inspect_navigation_folds_jumps_and_survives_report_change() {
     assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
 }
 
+#[test]
+fn enter_on_mount_row_unmounts_and_fstab_row_mounts() {
+    use crate::inspect_view::RowKey;
+    let runner = MockRunner::new();
+    runner.on("umount", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("mount", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("status") {
+            crate::backend::CommandOutput::ok("  type: LUKS2\n  device: /dev/sda1\n")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new().with_mapper("data").with_block("/dev/sda1");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.mapper = Some("data".into());
+    device.open = OpenState::Opened;
+    device.mounts = vec![crate::model::MountPoint {
+        target: "/data".into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: None,
+        label: None,
+        df: None,
+        capacity_key: Some("fs:8:1".into()),
+        fsroot: None,
+        stack: Vec::new(),
+    }];
+    app.devices = vec![device.clone()];
+    app.selected = 0;
+    let make_screen = |device: Device, selected: RowKey| Screen::Inspect {
+        report: Box::new(crate::model::InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: vec![crate::model::FstabRef {
+                spec: "UUID=fs-1".into(),
+                target: "/mnt/data".into(),
+                fstype: "ext4".into(),
+                options: "defaults".into(),
+            }],
+            lvm: None,
+        }),
+        device_key: "data".into(),
+        selected,
+        collapsed: Default::default(),
+        loading: false,
+    };
+    // Enter on the mount row unmounts (primary, non-destructive).
+    app.screen = make_screen(
+        device.clone(),
+        RowKey::Mount {
+            target: "/data".into(),
+        },
+    );
+    press(&mut app, KeyCode::Enter);
+    let umount_calls = runner.calls_for("umount");
+    assert_eq!(umount_calls.len(), 1, "{umount_calls:?}");
+    assert_eq!(umount_calls[0].args, vec!["--", "/data"]);
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "expected return to inspect, got {:?}",
+        app.screen
+    );
+    assert_eq!(
+        app.status.as_ref().map(|s| s.title.as_str()),
+        Some("unmounted '/data'")
+    );
+    // Enter on the fstab row mounts.
+    app.screen = make_screen(
+        device,
+        RowKey::Fstab {
+            target: "/mnt/data".into(),
+        },
+    );
+    press(&mut app, KeyCode::Enter);
+    let mount_calls = runner.calls_for("mount");
+    assert_eq!(mount_calls.len(), 1, "{mount_calls:?}");
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "{:?}",
+        app.screen
+    );
+}
+
+#[test]
+fn inspect_destructive_row_keys_open_typed_flows() {
+    use crate::inspect_view::{RowKey, SectionId};
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_mapper("data");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.mapper = Some("data".into());
+    device.open = OpenState::Opened;
+    device.header = HeaderProbe::Valid(luks_header(2, Some("data"), None));
+    device.format = crate::model::VolumeFormat::Luks2;
+    app.devices = vec![device.clone()];
+    app.selected = 0;
+    let report = crate::model::InspectReport {
+        device,
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        lvm: None,
+    };
+    let original_report = report.clone();
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Overview),
+        collapsed: Default::default(),
+        loading: false,
+    };
+    // Enter on the Overview header folds, never runs a destructive action.
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "{:?}",
+        app.screen
+    );
+    press(&mut app, KeyCode::Enter);
+    // w / R open their existing (typed-confirmation) forms.
+    press(&mut app, KeyCode::Char('w'));
+    assert!(matches!(app.screen, Screen::Form(_)), "w: {:?}", app.screen);
+    press(&mut app, KeyCode::Esc);
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "{:?}",
+        app.screen
+    );
+    // Returning re-probes inspect (the mock probe yields a minimal report);
+    // rebuild the fixture screen before checking the next row key.
+    app.screen = Screen::Inspect {
+        report: Box::new(original_report),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Overview),
+        collapsed: Default::default(),
+        loading: false,
+    };
+    press(&mut app, KeyCode::Char('R'));
+    assert!(matches!(app.screen, Screen::Form(_)), "R: {:?}", app.screen);
+}
+
 // ---------------------------------------------------------------------------
 // Format wizard
 // ---------------------------------------------------------------------------
