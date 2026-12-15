@@ -5587,6 +5587,48 @@ fn format_new_file_appearing_before_confirm_fails_unmodified() {
 }
 
 #[test]
+fn format_new_file_under_missing_parent_errors_before_confirm() {
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    runner.on_ok("losetup", "");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    let parent = dir.path().join("no-such-dir");
+    let file = parent.join("created.img");
+    let mut app = App::new(&ctx);
+    let state = format_file_state(file.clone(), false);
+
+    let Screen::Form(mut form) = app.format_options_form(&state) else {
+        panic!("expected options form");
+    };
+    fill_field(&mut form, "size", "64M");
+    fill_field(&mut form, "key file", "/tmp/format.key");
+    let screen = app
+        .submit_format_options(form, Box::new(state))
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected options form back before confirm, got {screen:?}");
+    };
+    assert!(
+        form.error
+            .as_deref()
+            .is_some_and(|e| e.contains("parent directory") && e.contains("does not exist")),
+        "{:?}",
+        form.error
+    );
+    assert!(!file.exists());
+    assert!(!parent.exists());
+    assert!(
+        runner
+            .calls_for("cryptsetup")
+            .iter()
+            .all(|call| !call.args.iter().any(|arg| arg == "luksFormat")),
+        "cryptsetup ran despite the missing parent"
+    );
+}
+
+#[test]
 fn format_existing_file_never_shows_a_size_field() {
     let runner = MockRunner::new();
     runner.on_ok("cryptsetup", "");

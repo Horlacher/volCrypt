@@ -211,7 +211,11 @@ pub fn format_target_guard_reasons(
                     runner, fs, &path_str,
                 ));
             }
-            if !pending_creation && !path.as_os_str().is_empty() {
+            // Existing files are covered by the shared fail-closed losetup
+            // check above; keep it here only for a picked file that has
+            // since vanished, so the shared guard's regular-file check
+            // cannot run.
+            if !pending_creation && !exists_now && !path.as_os_str().is_empty() {
                 let resolved = fs.resolve_link(&path_str).unwrap_or(path_str.clone());
                 let losetup = runner.run("losetup", &["-j", &resolved]);
                 if !losetup.success {

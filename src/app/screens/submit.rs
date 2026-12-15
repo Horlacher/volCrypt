@@ -1129,6 +1129,26 @@ impl<'a> App<'a> {
             None
         };
 
+        // A pending creation under a missing parent directory can never
+        // succeed, so it is a hard form error here rather than an
+        // overridable guard reason on the confirmation screen.
+        if pending_creation {
+            if let Some(path) = match &state.target {
+                Some(crate::app::format::FormatTarget::File { path, .. }) => Some(path.clone()),
+                _ => None,
+            } {
+                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    let parent_str = parent.display().to_string();
+                    if !parent.exists() && !self.ctx.fs.path_exists(&parent_str) {
+                        return Ok(Some(form_error(
+                            form,
+                            format!("parent directory {} does not exist", parent.display()),
+                        )));
+                    }
+                }
+            }
+        }
+
         let key_source = form.value_by_label("key source").to_string();
         let passphrase: Option<SecretBytes>;
         match key_source.as_str() {
