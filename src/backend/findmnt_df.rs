@@ -337,13 +337,9 @@ fn parse_df_line(line: &str, columns: &[&str]) -> Option<DfUsage> {
 
 fn df_usage(runner: &dyn CommandRunner, target: &str, human: bool) -> Option<DfUsage> {
     let size_flag = if human { "-h" } else { "-B1" };
-    let args = vec![
-        "-P",
-        size_flag,
-        "--output=size,used,avail,pcent",
-        "--",
-        target,
-    ];
+    // `-P` cannot be combined with `--output` in GNU df; `--output` already
+    // prints one line per filesystem.
+    let args = vec![size_flag, "--output=size,used,avail,pcent", "--", target];
     let columns = vec!["size", "used", "avail", "pcent"];
     let out = runner.run("df", &args);
     if !out.success {
@@ -465,11 +461,14 @@ mod tests {
 
     #[test]
     fn luks_lvm_mounts_are_discovered() {
+        // Real lsblk naming: NAME is the mapper name, KNAME the kernel name,
+        // and PKNAME the parent kernel name.
         let runner = graph_runner(
-            "NAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"100G\" MAJ:MIN=\"8:2\"\n\
-NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
-NAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n\
-NAME=\"dm-2\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:2\"\n",
+            "NAME=\"sda\" KNAME=\"sda\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"8:0\"\n\
+NAME=\"sda2\" KNAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"100G\" MAJ:MIN=\"8:2\"\n\
+NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n\
+NAME=\"vg0-root\" KNAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:1\"\n\
+NAME=\"vg0-home\" KNAME=\"dm-2\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:MIN=\"253:2\"\n",
             "/ /dev/mapper/vg0-root ext4 rw / abc 253:1\n\
 /home /dev/mapper/vg0-home ext4 rw / def 253:2\n",
         );
@@ -691,7 +690,9 @@ NAME=\"dm-1\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:1\"\n",
         let df_calls2 = df_calls.clone();
         runner.on("df", move |args, _| {
             df_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            assert!(args.iter().any(|a| a == "-P"));
+            // GNU df rejects `-P` together with `--output`.
+            assert!(!args.iter().any(|a| a == "-P"), "{args:?}");
+            assert!(args.iter().any(|a| a == "--output=size,used,avail,pcent"));
             CommandOutput::ok("Size Used Avail Use%\n100 40 60 40%\n")
         });
         let mut fs = FakeFs::new();
