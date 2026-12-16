@@ -6,69 +6,77 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-16
+
 ### Added
 
+- Format is now a modal wizard opened with `f` from Volumes instead of a
+  tab: target -> options -> confirm -> post-format. The target picker lists
+  disks, partitions and file slots; options and advanced forms cover
+  passphrase and key-file sources; the post-format form can add a crypttab
+  entry and/or open the volume. Guards (disk children, in-use targets, file
+  safety) are re-checked at confirmation, and the post-format mapper name is
+  uniquified or rejected. The path picker gained directory and read-only
+  modes.
 - File-container support: regular files are probed, sized and listed like
   block devices (including open loop-backed mappers not in crypttab, shown
   by backing file). The TUI gains an `a` add-file flow with session-only
-  (`TMP`) rows or a new crypttab entry. `format --size` creates a new
-  0600 sparse container file (minimum 32MiB), and the format wizard can
-  create new file containers after confirmation. Existing files are never
-  resized and formatting a file with a LUKS header or loop attachment is
-  guarded.
-- The key directory used for generated and browsed key files is configurable
-  in the TUI settings and persisted with the other settings.
-- Inspect is now a sectioned accordion (Overview, Capacity and Findings open
-  by default) with a row cursor, `Tab` section jumps, fold controls
-  (`Space`/`E`/`C`), a scrollbar, a fixed summary strip and page-wide aligned
-  fields with hanging-indent wrapping. The CLI inspect output prints the same
-  sections in the same order.
-- Mount rows in Inspect can be browsed read-only with `Enter` (`u` unmounts),
-  opening the built-in picker at the mountpoint; browsing never writes a path
-  anywhere. Mounted fstab rows also browse with `Enter`.
+  (`TMP`) rows or a new crypttab entry. `format --size` creates a new 0600
+  sparse container file (minimum 32MiB, reported in JSON), and the format
+  wizard can create new file containers after confirmation. Existing files
+  are never resized, and formatting a file with a LUKS header or loop
+  attachment is guarded.
+- The key directory used for generated and browsed key files is
+  configurable in the TUI settings and persisted with the other settings.
+- Inspect is now a sectioned accordion (Overview, Capacity and Findings
+  open by default) with a row cursor, `Tab` section jumps, fold controls
+  (`Space`/`E`/`C`), a scrollbar, a fixed summary strip and page-wide
+  aligned fields with hanging-indent wrapping; the CLI inspect output
+  prints the same sections in the same order.
+- Inspect capacity is grouped by filesystem instance with aligned usage
+  bars (green/yellow/red at 80%/90%), a responsive column ladder and
+  placeholder bars when `df` data is missing; btrfs subvolumes share one
+  bar. Thin-pool data/metadata usage is shown once per pool in Capacity and
+  in the new LVM section (relevant VGs, LV sizes/free space), with a finding
+  at ≥90% pool usage (error at ≥98%). Chapter previews show size and free
+  space - the worst (least-free) filesystem, never an average - and a
+  filesystem at ≥90% used raises a finding (error at ≥98%), mirroring the
+  thin-pool thresholds.
+- Inspect Capacity also lists unmounted filesystems that can be mounted - LVs
+  (and the opened mapper's own filesystem) with a known filesystem, plus
+  unmounted fstab targets. `Enter` mounts via the matching fstab target when
+  there is one, and otherwise opens the directory picker and mounts the
+  device at the chosen target (`mount <device> <target>`). The CLI prints the
+  same rows and `inspect --json` gains the additive `available` field.
+- Mount rows in Inspect can be browsed read-only with `Enter` (`u`
+  unmounts), opening the built-in picker at the mountpoint; browsing never
+  writes a path anywhere. Mounted fstab rows also browse with `Enter`.
 - Inspect opens from a per-device cache and refreshes in the background
   (generation-guarded, folds and selection preserved); actions invalidate
   the cache and re-probe automatically, and a failed refresh keeps the last
   good report.
-- Inspect capacity is grouped by filesystem instance with aligned usage bars
-  (green/yellow/red at 80%/90%), a responsive column ladder and placeholder
-  bars when `df` data is missing; btrfs subvolumes share one bar. Thin-pool
-  data/metadata usage is shown once per pool in Capacity and in the new LVM
-  section (relevant VGs, LV sizes/free space), with a finding at ≥90% pool
-  usage (error at ≥98%).
-- Inspect chapter previews show size and free space: Overview includes the
-  backing (container) size and Capacity shows filesystem size and free %
-  (the worst — least-free — filesystem when several are mounted, never an
-  average). A filesystem at ≥90% used raises a finding (error at ≥98%),
-  mirroring the thin-pool thresholds.
 - The Backing device section now shows the disk model for partitions and
   mappers too: `MODEL`/serial/WWN are fetched in one batched `lsblk` call
   (down from nine per-field calls) and fall back to the parent disk, which
   is where a partition's model actually lives.
-- Inspect Capacity lists unmounted filesystems that can be mounted — LVs
-  (and the opened mapper's own filesystem) with a known filesystem, plus
-  unmounted fstab targets — instead of only what is currently mounted.
-  `Enter` mounts via the matching fstab target when there is one, and
-  otherwise opens the directory picker and mounts the device at the chosen
-  target (`mount <device> <target>`). The CLI prints the same rows and
-  `inspect --json` gains the additive `available` field.
 
 ### Changed
 
 - `Enter` on the Volumes table now opens Inspect directly (the `i` shortcut
   and the separate Actions popup are gone). Volume actions live on inspect
-  rows: the Overview header carries unlock/lock/keys/passphrase/label (backup
-  and restore stay on the Volume header, wipe on the Keys screen, crypttab on
-  its own section); mount rows browse on `Enter` (`u` unmounts), fstab rows
-  mount when unmounted and browse when mounted, and key-slot rows open the
-  Keys screen. `Enter` never runs a destructive action. After an action,
-  inspect re-probes with folds and selection preserved.
+  rows: the Overview header carries unlock/lock/keys/passphrase/label
+  (backup and restore stay on the Volume header, wipe on the Keys screen,
+  crypttab on its own section); mount rows browse on `Enter` (`u`
+  unmounts), fstab rows mount when unmounted and browse when mounted, and
+  key-slot rows open the Keys screen. `Enter` never runs a destructive
+  action. After an action, inspect re-probes with folds and selection
+  preserved.
 - Inspect Overview keeps a compact crypttab status (`YES · keyfile` /
-  `passphrase` / `NO`); crypttab details (device, options, keyfile) moved to a
-  collapsed `crypttab` section in the Encryption group.
-- The settings screen promotes only the essential keys: `w`/`c`/`d`/`p` were
-  removed (select a row and change it instead), the hint now fits the modal,
-  and the picker is listed in the settings help. The footer shows
+  `passphrase` / `NO`); crypttab details (device, options, keyfile) moved to
+  a collapsed `crypttab` section in the Encryption group.
+- The settings screen promotes only the essential keys: `w`/`c`/`d`/`p`
+  were removed (select a row and change it instead), the hint now fits the
+  modal, and the picker is listed in the settings help. The footer shows
   `F2 browse` only on the key-directory and crypttab-path rows (was
   `F2 pick` on every row), and the settings help now says `browse`.
 - Generalizing the trusted-path check also changed `crypttab_path`
@@ -85,35 +93,31 @@ All notable changes to volCrypt are documented here. The format is based on
   ancestry parsing and device-index argv, prefixed mount stacks with
   container/loop context and escaped LVM mapper names, hardened
   mountable-fstype/format-guard checks, preserved empty LVM fields, made
-  inspect row keys unique with stale-probe/cache/selection guards,
-  scoped inspect crypttab edits to the inspected device, budgeted the
-  capacity columns to the content width, finished cache invalidation after
-  every state-changing action, and deduplicated fstab row keys. All review
-  items are closed; the media refresh stays deferred to pre-release.
+  inspect row keys unique with stale-probe/cache/selection guards, scoped
+  inspect crypttab edits to the inspected device, budgeted the capacity
+  columns to the content width, finished cache invalidation after every
+  state-changing action, and deduplicated fstab row keys. All review items
+  are closed.
 - Inspect navigation no longer traps `j`/`↓` on the Capacity "not mounted"
   or Findings "no findings" placeholder rows: those rows reused the
-  section-header key, so the cursor could never advance past them
-  (collapsing the section or `Tab` was the only way through).
+  section-header key, so the cursor could never advance past them.
 - Inspect/gather mount discovery: btrfs subvolumes (anonymous filesystem
-  devno and `[/subvol]` source suffix) are now attributed to their block
-  device, so LUKS->LVM+btrfs mounts appear in inspect; the block graph
-  indexes lsblk kernel names so device-mapper parent chains resolve;
-  multi-parent `lsblk -s` fallback parses real PKNAME output; close/lock
-  now fall back to a direct mount lookup when graph resolution fails; and
-  `df` usage is parsed from the first data line of the machine-readable
+  devno and `[/subvol]` source suffix) are attributed to their block device,
+  the block graph indexes lsblk kernel names so device-mapper parent chains
+  resolve, multi-parent `lsblk -s` fallback parses real PKNAME output,
+  close/lock fall back to a direct mount lookup when graph resolution fails,
+  and `df` usage is parsed from the first data line of the machine-readable
   output.
-- The path picker starts key-file and key-directory fields at the nearest
-  existing ancestor while still confirming paths below a not-yet-created
-  directory, and shows the typed name while creating a directory.
-- Unsafe key directories (non-private, untrusted, symlinked or not a
-  directory) are reported the same way whether typed or picked, and editing
-  after a warning warns again.
-- The format wizard proposes a generated keyfile path, and every key-file
-  field opens the picker in the configured key directory.
-- Picking a crypttab path in settings now clears the parked crypttab
-  editor document and refreshes the volume table, exactly like typing
-  the path.
-- `/` (and paths resolving to `/`) are rejected as a key directory.
+- Key-directory and picker polish: unsafe key directories (non-private,
+  untrusted, symlinked or not a directory) are reported the same way
+  whether typed or picked, and editing after a warning warns again; the
+  picker starts key-file and key-directory fields at the nearest existing
+  ancestor while still confirming paths below a not-yet-created directory,
+  and shows the typed name while creating one. The format wizard proposes a
+  generated keyfile path, and every key-file field opens the picker in the
+  configured key directory. `/` (and paths resolving to `/`) is rejected as
+  a key directory, and picking a crypttab path in settings clears the parked
+  crypttab editor document and refreshes the volume table.
 
 ## [0.4.2] - 2026-12-14
 
