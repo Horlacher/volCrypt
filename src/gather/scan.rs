@@ -441,11 +441,27 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
                 if let Some(devno) =
                     crate::backend::findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mount_mapper)
                 {
-                    inv.under(
+                    let mut mounts = inv.under(
                         ctx.runner,
-                        &[devno],
+                        std::slice::from_ref(&devno),
                         crate::backend::findmnt_df::DfRequest::None,
-                    )
+                    );
+                    let container_hint = container
+                        .as_deref()
+                        .or_else(|| (device_path != "-").then_some(device_path.as_str()));
+                    let container_devno = resolve_container_devno_with_loops(
+                        ctx.fs,
+                        &inv.graph,
+                        container_hint,
+                        &loop_files,
+                    );
+                    prefix_mount_stacks(
+                        &inv.graph,
+                        Some(&devno),
+                        container_devno.as_deref(),
+                        &mut mounts,
+                    );
+                    mounts
                 } else {
                     Vec::new()
                 }
