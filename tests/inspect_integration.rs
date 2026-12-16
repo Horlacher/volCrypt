@@ -29,6 +29,8 @@ struct World {
     uuid_listing: Vec<(String, String)>,
     mounts: HashMap<String, Vec<String>>,
     mount_fields: HashMap<(String, String), String>,
+    /// Child graph name (`dm-0`, `sda2`, `loop0`) -> parent graph name.
+    graph_parents: HashMap<String, String>,
     df: String,
     pvs: String,
     lvs: String,
@@ -124,6 +126,8 @@ impl World {
         let uuid_listing = self.uuid_listing.clone();
         let open_for_lsblk = self.open.clone();
         let mappers_for_lsblk = self.mappers.clone();
+        let block_for_lsblk = self.block.clone();
+        let graph_parents = self.graph_parents.clone();
         runner.on("lsblk", move |args, _| {
             if args.iter().any(|a| a.contains("MAJ:MIN")) {
                 let mut out = String::new();
@@ -136,8 +140,17 @@ impl World {
                 for (i, _name) in names.iter().enumerate() {
                     let dm = format!("dm-{i}");
                     let devno = format!("253:{i}");
+                    let pkname = graph_parents.get(&dm).cloned().unwrap_or_default();
                     out.push_str(&format!(
-                        "NAME=\"{dm}\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"{devno}\"\n"
+                        "NAME=\"{dm}\" TYPE=\"crypt\" PKNAME=\"{pkname}\" SIZE=\"1G\" MAJ:MIN=\"{devno}\"\n"
+                    ));
+                }
+                for (i, path) in block_for_lsblk.iter().enumerate() {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    let devno = format!("8:{i}");
+                    let pkname = graph_parents.get(name).cloned().unwrap_or_default();
+                    out.push_str(&format!(
+                        "NAME=\"{name}\" TYPE=\"part\" PKNAME=\"{pkname}\" SIZE=\"1G\" MAJ:MIN=\"{devno}\"\n"
                     ));
                 }
                 return CommandOutput::ok(out);
@@ -771,9 +784,11 @@ fn inspect_open_loop_backed_container_resolves_file_mounts_and_size() {
         mappers: vec!["vaultmap".into()],
         status: HashMap::from([("vaultmap".to_string(), "/dev/loop0".to_string())]),
         loop_backing: HashMap::from([("vaultmap".to_string(), src.to_string())]),
+        losetup_backing: HashMap::from([("/dev/loop0".to_string(), src.to_string())]),
         regular: vec![src.into()],
         file_sizes: HashMap::from([(src.to_string(), 1024 * 1024 * 1024)]),
         block: vec!["/dev/loop0".into()],
+        graph_parents: HashMap::from([("dm-0".to_string(), "loop0".to_string())]),
         mounts: HashMap::from([(
             "/dev/mapper/vaultmap".to_string(),
             vec!["/mnt/vault".to_string()],
@@ -801,6 +816,12 @@ fn inspect_open_loop_backed_container_resolves_file_mounts_and_size() {
     );
     assert_eq!(report.device.mounts.len(), 1);
     assert_eq!(report.device.mounts[0].target, "/mnt/vault");
+    assert_eq!(
+        report.device.mounts[0].stack.first().map(String::as_str),
+        Some("loop0"),
+        "stack: {:?}",
+        report.device.mounts[0].stack
+    );
     assert_eq!(
         report
             .open_mode

@@ -1,6 +1,7 @@
 //! Detailed inspect report construction.
 
 use super::scan::*;
+use super::util::{prefix_mount_stacks, resolve_container_devno};
 use super::*;
 
 /// I/O stage of inspect resolution: probe facts, then apply the pure stages.
@@ -452,67 +453,6 @@ fn lv_devno(graph: &lsblk::BlockGraph, fs: &dyn FsProbe, lv: &lvm::LvRow) -> Opt
             )
         })
         .or_else(|| devno_of(graph, fs, &format!("/dev/{}/{}", lv.vg_name, lv.lv_name)))
-}
-
-fn resolve_container_devno(
-    ctx: &Context,
-    graph: &lsblk::BlockGraph,
-    container: Option<&str>,
-) -> Option<String> {
-    let container = container?;
-    graph
-        .devno_by_name(container)
-        .or_else(|| findmnt_df::device_devno(graph, ctx.fs, container))
-        .or_else(|| {
-            let loop_files = lsblk::loop_backing_files(ctx.runner);
-            let resolved = ctx
-                .fs
-                .resolve_link(container)
-                .unwrap_or_else(|| container.to_string());
-            loop_files.iter().find_map(|(loop_dev, backing)| {
-                let backing_resolved = ctx
-                    .fs
-                    .resolve_link(backing)
-                    .unwrap_or_else(|| backing.to_string());
-                if backing == container || backing_resolved == resolved {
-                    graph
-                        .devno_by_name(loop_dev)
-                        .or_else(|| findmnt_df::device_devno(graph, ctx.fs, loop_dev))
-                } else {
-                    None
-                }
-            })
-        })
-}
-
-fn prefix_mount_stacks(
-    graph: &lsblk::BlockGraph,
-    mapper_devno: Option<&str>,
-    container_devno: Option<&str>,
-    mounts: &mut [MountPoint],
-) {
-    let (Some(mapper_devno), Some(container_devno)) = (mapper_devno, container_devno) else {
-        return;
-    };
-    if container_devno == mapper_devno {
-        return;
-    }
-    let mut prefix = graph.path_display_names(container_devno, mapper_devno);
-    if prefix.last().is_some_and(|last| {
-        graph
-            .node_by_devno(mapper_devno)
-            .is_some_and(|n| &n.display == last)
-    }) {
-        prefix.pop();
-    }
-    if prefix.is_empty() {
-        return;
-    }
-    for mount in mounts {
-        let mut stack = prefix.clone();
-        stack.extend(mount.stack.clone());
-        mount.stack = stack;
-    }
 }
 
 /// Restrict the LVM inventory to VGs intersecting the inspected stack.

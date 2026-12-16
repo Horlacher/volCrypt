@@ -409,8 +409,9 @@ pub struct MountPoint {
     /// `findmnt` FSROOT (btrfs subvolume path, bind-mount origin).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fsroot: Option<String>,
-    /// Display names from the inspected root down to the mount source
-    /// (root → source order).
+    /// Display names from the volume's container or loop device down to the
+    /// mount source (container → source order). Falls back to the mapper when
+    /// the container cannot be resolved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stack: Vec<String>,
 }

@@ -30,6 +30,8 @@ struct Fixture {
     labels: HashMap<String, String>,
     subsystems: HashMap<String, String>,
     mounts: HashMap<String, Vec<String>>,
+    /// Child graph name (`dm-0`, `sda2`) -> parent graph name.
+    graph_parents: HashMap<String, String>,
 }
 
 impl Fixture {
@@ -132,6 +134,7 @@ impl Fixture {
         let parts = self.parts.clone();
         let fields = self.lsblk_fields.clone();
         let open_for_lsblk = self.open.clone();
+        let graph_parents = self.graph_parents.clone();
         runner.on("lsblk", move |args, _| {
             if args.iter().any(|arg| arg == "NAME,SIZE,TYPE") {
                 let text: String = parts
@@ -149,13 +152,15 @@ impl Fixture {
                 for (i, _name) in open_for_lsblk.iter().enumerate() {
                     let dm = format!("dm-{i}");
                     let devno = format!("253:{i}");
+                    let pkname = graph_parents.get(&dm).cloned().unwrap_or_default();
                     out.push_str(&format!(
-                        "NAME=\"{dm}\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"{devno}\"\n"
+                        "NAME=\"{dm}\" TYPE=\"crypt\" PKNAME=\"{pkname}\" SIZE=\"1G\" MAJ:MIN=\"{devno}\"\n"
                     ));
                 }
                 for p in &parts {
+                    let pkname = graph_parents.get(p).cloned().unwrap_or_default();
                     out.push_str(&format!(
-                        "NAME=\"{p}\" TYPE=\"part\" PKNAME=\"\" SIZE=\"1G\" MAJ:MIN=\"8:1\"\n"
+                        "NAME=\"{p}\" TYPE=\"part\" PKNAME=\"{pkname}\" SIZE=\"1G\" MAJ:MIN=\"8:1\"\n"
                     ));
                 }
                 return CommandOutput::ok(out);
@@ -593,6 +598,28 @@ fn scenario_11_custom_mapper_regression() {
     assert_eq!(device.open, OpenState::Opened);
     assert!(matches!(device.header, HeaderProbe::Valid(_)));
     assert_eq!(device.uid.as_deref(), Some("ROOT-UUID-7"));
+}
+
+#[test]
+fn gathered_mount_stack_starts_at_the_luks_container() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "cryptroot\t/dev/sda2\t-\tluks\n".into();
+    fx.open = vec!["cryptroot".into()];
+    fx.status.insert("cryptroot".into(), "/dev/sda2".into());
+    fx.parts = vec!["sda2".into()];
+    fx.block = vec!["/dev/sda2".into()];
+    fx.mounts
+        .insert("/dev/mapper/cryptroot".into(), vec!["/data".into()]);
+    fx.graph_parents.insert("dm-0".into(), "sda2".into());
+    let devices = gather(&mut fx);
+    let device = row(&devices, "cryptroot");
+    assert_eq!(device.mounts.len(), 1);
+    assert_eq!(
+        device.mounts[0].stack.first().map(String::as_str),
+        Some("sda2"),
+        "stack: {:?}",
+        device.mounts[0].stack
+    );
 }
 
 #[test]
