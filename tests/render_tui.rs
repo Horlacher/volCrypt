@@ -2016,7 +2016,13 @@ fn help_overlay_lists_only_the_current_view() {
                 "mount",
                 "unlock with options",
             ],
-            &["switch tab", "filter", "wipe all keys"],
+            &[
+                "switch tab",
+                "filter",
+                "wipe all keys",
+                "wipe device",
+                "O / U",
+            ],
         ),
         (
             HelpView::Keys,

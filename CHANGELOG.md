@@ -18,11 +18,11 @@ All notable changes to volCrypt are documented here. The format is based on
   guarded.
 - The key directory used for generated and browsed key files is configurable
   in the TUI settings and persisted with the other settings.
-- Inspect is now a sectioned accordion (Overview, Capacity and Findings open
-  by default) with a row cursor, `Tab` section jumps, fold controls
-  (`Space`/`E`/`C`), a scrollbar, a fixed summary strip and page-wide aligned
-  fields with hanging-indent wrapping. The CLI inspect output prints the same
-  sections in the same order.
+- Inspect is now a sectioned accordion (Overview and Capacity open by
+  default; Findings opens when it has findings) with a row cursor, `Tab`
+  section jumps, fold controls (`Space`/`E`/`C`), a scrollbar, a fixed
+  summary strip and page-wide aligned fields with hanging-indent wrapping.
+  The CLI inspect output prints the same sections in the same order.
 - Mount rows in Inspect can be browsed read-only with `Enter` (`u` unmounts),
   opening the built-in picker at the mountpoint; browsing never writes a path
   anywhere. Mounted fstab rows also browse with `Enter`.
@@ -75,8 +75,9 @@ All notable changes to volCrypt are documented here. The format is based on
   and restore stay on the Volume header, wipe on the Keys screen, crypttab on
   its own section); mount rows browse on `Enter` (`u` unmounts), fstab rows
   mount when unmounted and browse when mounted, and key-slot rows open the
-  Keys screen. `Enter` never runs a destructive action. After an action,
-  inspect re-probes with folds and selection preserved.
+  edit-keyslot form (`r` offers the guarded remove; `K` opens the Keys screen).
+  `Enter` never runs a destructive action. After an action, inspect re-probes
+  with folds and selection preserved.
 - Inspect Overview keeps a compact crypttab status (`YES · keyfile` /
   `passphrase` / `NO`); crypttab details (device, options, keyfile) moved to a
   collapsed `crypttab` section in the Encryption group.

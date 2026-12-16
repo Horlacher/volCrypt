@@ -829,7 +829,7 @@ fn help_sections(
                 &[
                     ("⏎", "row action (browse / mount / edit key slot)"),
                     ("u", "unlock, or unmount on a mount row"),
-                    ("O / U", "unlock with options"),
+                    ("U", "unlock with options"),
                     ("l", "lock"),
                     ("K", "manage key slots"),
                     ("p", "change passphrase"),
@@ -838,7 +838,6 @@ fn help_sections(
                     ("L", "edit LUKS label"),
                     ("R", "restore header"),
                     ("r", "remove key slot (key slots) / refresh"),
-                    ("w", "wipe device"),
                 ],
             ),
         ],

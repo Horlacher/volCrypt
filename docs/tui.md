@@ -209,7 +209,7 @@ new key and `K` to open the full Keys screen.
 | `U`              | unlock with options             |
 | `l`              | lock                            |
 | `K` / `p` / `b`  | manage keys / change passphrase / backup header |
-| `L` / `R` / `w`  | edit label / restore header / wipe keys (destructive flows keep their typed confirmations) |
+| `L` / `R`        | edit label / restore header (destructive flows keep their typed confirmations) |
 | `c`              | edit crypttab entry, or create a key on the Key slots header |
 | `M`              | last result details             |
 | `h` / `F1` / `?` | help for this screen            |

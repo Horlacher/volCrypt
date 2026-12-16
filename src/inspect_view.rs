@@ -775,7 +775,7 @@ fn crypttab_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
         rows.push(InspectRow::Item {
             key: RowKey::Section(id),
             glyph: Glyph::Bullet,
-            text: "no entry — press c to create".to_string(),
+            text: "no entry".to_string(),
             actions: Vec::new(),
         });
     }
@@ -3050,7 +3050,7 @@ mod tests {
         match &section.rows[0] {
             InspectRow::Item { key, text, .. } => {
                 assert_eq!(key, &RowKey::Section(SectionId::Crypttab));
-                assert_eq!(text, "no entry — press c to create");
+                assert_eq!(text, "no entry");
                 assert!(!section.rows[0].is_selectable());
             }
             other => panic!("expected placeholder item, got {other:?}"),
