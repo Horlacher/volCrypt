@@ -86,9 +86,10 @@ All notable changes to volCrypt are documented here. The format is based on
   container/loop context and escaped LVM mapper names, hardened
   mountable-fstype/format-guard checks, preserved empty LVM fields, made
   inspect row keys unique with stale-probe/cache/selection guards,
-  scoped inspect crypttab edits to the inspected device, and refreshed
-  inspect help/docs/fixture defaults (remaining layout/test items tracked
-  in the fixup task closeout).
+  scoped inspect crypttab edits to the inspected device, budgeted the
+  capacity columns to the content width, finished cache invalidation after
+  every state-changing action, and deduplicated fstab row keys. All review
+  items are closed; the media refresh stays deferred to pre-release.
 - Inspect navigation no longer traps `j`/`↓` on the Capacity "not mounted"
   or Findings "no findings" placeholder rows: those rows reused the
   section-header key, so the cursor could never advance past them
