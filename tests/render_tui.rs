@@ -901,6 +901,10 @@ fn capacity_groups_bars_align_and_thin_pool_shows_once() {
             "capacity pool block must show once at {width}:\n{text}"
         );
         assert!(
+            text.contains('⚠'),
+            "width {width} missing pool warning at 92%:\n{text}"
+        );
+        assert!(
             text.contains("--%"),
             "width {width} missing placeholder:\n{text}"
         );
@@ -1022,7 +1026,72 @@ fn capacity_lines_fit_the_list_width_at_every_ladder_step() {
 }
 
 #[test]
-fn footer_keeps_every_action_label_at_40_columns() {
+fn missing_df_keeps_the_percent_column_aligned_with_a_sibling() {
+    use volcrypt::inspect_view::{RowKey, SectionId};
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    let with_df = MountPoint {
+        target: "/data".into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: None,
+        label: None,
+        df: Some(DfUsage {
+            size: "100G".into(),
+            used: "42G".into(),
+            avail: "58G".into(),
+            percent: "42%".into(),
+        }),
+        capacity_key: Some("fs:8:1".into()),
+        fsroot: None,
+        stack: Vec::new(),
+    };
+    let mut without_df = with_df.clone();
+    without_df.target = "/nodf".into();
+    without_df.source = "/dev/mapper/nodf".into();
+    without_df.df = None;
+    without_df.capacity_key = Some("fs:8:2".into());
+    device.mounts = vec![with_df, without_df];
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+            available: Vec::new(),
+        }),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Capacity),
+        collapsed: Default::default(),
+        loading: false,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let line_with = text
+        .lines()
+        .find(|line| line.contains("/data") && line.contains('░'))
+        .unwrap_or_else(|| panic!("no /data row:\n{text}"));
+    let line_without = text
+        .lines()
+        .find(|line| line.contains("/nodf") && line.contains('░'))
+        .unwrap_or_else(|| panic!("no /nodf row:\n{text}"));
+    assert_eq!(
+        line_with.find("42%"),
+        line_without.find("--%"),
+        "percent columns shifted:\n{line_with}\n{line_without}"
+    );
+}
+
+#[test]
+fn footer_keeps_every_action_label_at_every_width() {
     use volcrypt::inspect_view::RowKey;
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
@@ -1062,13 +1131,15 @@ fn footer_keeps_every_action_label_at_40_columns() {
         collapsed: Default::default(),
         loading: false,
     };
-    let mut terminal = Terminal::new(TestBackend::new(40, 60)).unwrap();
-    terminal
-        .draw(|frame| volcrypt::render::render(frame, &app))
-        .unwrap();
-    let text = render_to_text(&terminal);
-    for label in ["unmount", "browse"] {
-        assert!(text.contains(label), "missing {label} at 40 cols:\n{text}");
+    for width in [40u16, 60, 70, 80, 84, 100] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 60)).unwrap();
+        terminal
+            .draw(|frame| volcrypt::render::render(frame, &app))
+            .unwrap();
+        let text = render_to_text(&terminal);
+        for label in ["unmount", "browse"] {
+            assert!(text.contains(label), "width {width} hides {label}:\n{text}");
+        }
     }
 }
 
@@ -1129,6 +1200,12 @@ fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
         .find(|line| line.contains("/data") && line.contains("ext4"))
         .unwrap_or_else(|| panic!("no mount row:\n{text}"));
     assert!(row.contains("unmount"), "chip not inline:\n{row}");
+    // The chip is right-aligned against the list edge.
+    let content: String = row.chars().skip(1).take(110 - 3).collect();
+    assert!(
+        content.ends_with("unmount"),
+        "chip not right-aligned:\n{row:?}"
+    );
     // Narrow with a long source: the label moves to the footer.
     let mut long_device = device.clone();
     long_device.mounts[0].source = "/dev/mapper/a-very-long-source-name-for-overflow".into();
@@ -1172,6 +1249,117 @@ fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
         buffer.cell((column as u16, row_idx as u16)).unwrap().fg,
         Color::Red,
         "destructive footer key is not red:\n{line}"
+    );
+}
+
+#[test]
+fn overflow_keeps_keys_inline_and_moves_labels_to_the_footer() {
+    use volcrypt::inspect_view::RowKey;
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.settings.color = true;
+    let mut device = sample_device();
+    let target = "/mnt/abcdefgh".to_string();
+    device.mounts = vec![MountPoint {
+        target: target.clone(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: None,
+        label: None,
+        df: Some(DfUsage {
+            size: "100G".into(),
+            used: "42G".into(),
+            avail: "58G".into(),
+            percent: "42%".into(),
+        }),
+        capacity_key: Some("fs:8:1".into()),
+        fsroot: None,
+        stack: Vec::new(),
+    }];
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+            available: Vec::new(),
+        }),
+        device_key: "data".into(),
+        selected: RowKey::Mount {
+            target: target.clone(),
+        },
+        collapsed: Default::default(),
+        loading: false,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(84, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let mount_line = text
+        .lines()
+        .find(|line| line.contains(&target) && line.contains('░'))
+        .unwrap_or_else(|| panic!("no mount row:\n{text}"));
+    assert!(mount_line.contains('⏎'), "keys not inline:\n{mount_line}");
+    assert!(mount_line.contains('u'), "keys not inline:\n{mount_line}");
+    assert!(
+        !mount_line.contains("unmount"),
+        "label stayed inline:\n{mount_line}"
+    );
+    assert!(text.contains("unmount"), "footer missing label:\n{text}");
+}
+
+#[test]
+fn duplicate_warning_codes_render_exactly_one_selection_marker() {
+    use volcrypt::inspect_view::RowKey;
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.warnings = vec![
+        Warning {
+            code: "thin-pool-nearly-full".into(),
+            severity: Severity::Warn,
+            message: "pool a is 92% full".into(),
+        },
+        Warning {
+            code: "thin-pool-nearly-full".into(),
+            severity: Severity::Warn,
+            message: "pool b is 94% full".into(),
+        },
+    ];
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+            available: Vec::new(),
+        }),
+        device_key: "data".into(),
+        selected: RowKey::Finding {
+            code: "thin-pool-nearly-full".into(),
+            ordinal: 0,
+        },
+        collapsed: Default::default(),
+        loading: false,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert_eq!(
+        text.matches('▶').count(),
+        1,
+        "duplicate codes marked more than one row:\n{text}"
     );
 }
 
