@@ -77,6 +77,10 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ### Fixed
 
+- Inspect rework review (2026-12-16) follow-ups in progress: graph/stack
+  correctness, stale-probe/cache invalidation, device-scoped inspect
+  actions, capacity layout, and help/docs cleanup (details filled as fixup
+  commits land; see `.devtools-projectdocs/tasks/inspect/inspect-rework-fixups.md`).
 - Inspect navigation no longer traps `j`/`↓` on the Capacity "not mounted"
   or Findings "no findings" placeholder rows: those rows reused the
   section-header key, so the cursor could never advance past them
