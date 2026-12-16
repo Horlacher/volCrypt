@@ -256,15 +256,35 @@ impl<'a> App<'a> {
         args.push(device.clone());
         let plan = crate::actions::CommandPlan::new("cryptsetup", args)
             .with_note("test whether the key unlocks the device");
-        // Read-only: the submitted form is confirmation enough.
-        Ok(Some(self.confirm_run_plan(
-            "test key".into(),
-            plan,
-            None,
-            secrets,
-            None,
-            "",
-        )?))
+        // Read-only, so the submitted form is confirmation enough. A test is
+        // run on purpose to see the verdict, so both outcomes stay in a
+        // dialog instead of the transient status line.
+        let _secrets = secrets;
+        let output = self.run_plan("Testing key...", &plan);
+        self.refresh();
+        if output.success {
+            self.invalidate_inspect_cache(Some(&device));
+            self.discard_submitted_form();
+        }
+        let scope = match slot {
+            Some(slot) => format!("key slot {slot}"),
+            None => "all key slots".to_string(),
+        };
+        let (title, verdict) = if output.success {
+            ("test key passed", format!("The key unlocks {scope}."))
+        } else {
+            (
+                "test key failed",
+                format!("The key does not unlock {scope}."),
+            )
+        };
+        Ok(Some(self.message(
+            title,
+            format!(
+                "{verdict}\n\n{}",
+                crate::app::command_message_text(&plan.shell_line(), &output)
+            ),
+        )))
     }
 
     pub(in crate::app) fn submit_change_key(

@@ -185,14 +185,12 @@ impl<'a> App<'a> {
         let progress_label = match title.as_str() {
             "unlock" => "Unlocking...".into(),
             "remove key" => "Removing key...".into(),
-            "test key" => "Testing key...".into(),
             "edit keyslot" => "Editing keyslot...".into(),
             _ => format!("{title}..."),
         };
         let done = match title.as_str() {
             "unlock" => "unlocked volume".to_string(),
             "remove key" => "removed key slot".to_string(),
-            "test key" => "tested key".to_string(),
             "edit keyslot" => "edited key slot".to_string(),
             other => format!("{other} completed"),
         };

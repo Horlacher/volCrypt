@@ -75,6 +75,13 @@ impl<'a> App<'a> {
             Vec::new(),
         );
         sync_key_form(&mut form, &self.settings.keyfile_dir);
+        form.note = Some(match slot {
+            Some(slot) => format!(
+                "Tests the selected key slot only (slot {slot}), not all slots. \
+                 The device is not changed."
+            ),
+            None => "Tests the key against all key slots. The device is not changed.".into(),
+        });
         Screen::Form(form)
     }
 

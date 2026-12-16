@@ -236,6 +236,11 @@ to `yes`. That expands optional PBKDF fields (PBKDF, time cost, memory, parallel
 threads, or PBKDF2 iterations); collapsing the section drops the hidden values,
 so they are never passed to `cryptsetup`.
 
+Testing a key (`t`) opens a form for the selected slot. The form states that it
+tests that slot only (or all slots when no slot is selected), and the verdict is
+shown in a dialog with the `cryptsetup` output, for both pass and fail. Testing
+never changes the device.
+
 Removing a key slot, end to end:
 
 ![Key removal walkthrough](media/story-keys.webp)

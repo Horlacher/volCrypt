@@ -358,17 +358,23 @@ fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
         Screen::Form(form) => form,
         other => panic!("expected test form, got {other:?}"),
     };
+    let note = form.note.as_deref().unwrap_or_default();
+    assert!(note.contains("slot 0"), "{note}");
+    assert!(note.contains("not all slots"), "{note}");
     form.fields
         .iter_mut()
         .find(|field| field.label == "passphrase")
         .unwrap()
         .value = "secret".into();
     let screen = app.submit_form(form).unwrap().unwrap();
-    assert!(matches!(screen, Screen::Back), "{screen:?}");
-    assert_eq!(
-        app.status.as_ref().map(|s| s.title.as_str()),
-        Some("tested key")
-    );
+    match screen {
+        Screen::Message { title, text } => {
+            assert_eq!(title, "test key passed");
+            assert!(text.contains("The key unlocks key slot 0."), "{text}");
+        }
+        other => panic!("expected the test result dialog, got {other:?}"),
+    }
+    assert!(app.status.is_none(), "{:?}", app.status);
     let call = runner
         .calls_for("cryptsetup")
         .pop()
@@ -428,6 +434,45 @@ fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
         "{:?}",
         plan.args
     );
+}
+
+#[test]
+fn failed_key_test_reports_the_slot_scope_and_verdict_in_a_dialog() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| {
+        crate::backend::CommandOutput::fail(2, "No key available with this passphrase.")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.devices = vec![test_device(None)];
+
+    let mut form = match app.test_key_form("data".into(), None) {
+        Screen::Form(form) => form,
+        other => panic!("expected test form, got {other:?}"),
+    };
+    let note = form.note.as_deref().unwrap_or_default();
+    assert!(note.contains("all key slots"), "{note}");
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "passphrase")
+        .unwrap()
+        .value = "wrong".into();
+    let screen = app.submit_form(form).unwrap().unwrap();
+    match screen {
+        Screen::Message { title, text } => {
+            assert_eq!(title, "test key failed");
+            assert!(
+                text.contains("The key does not unlock all key slots."),
+                "{text}"
+            );
+            assert!(
+                text.contains("No key available with this passphrase."),
+                "{text}"
+            );
+        }
+        other => panic!("expected the test result dialog, got {other:?}"),
+    }
 }
 
 #[test]

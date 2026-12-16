@@ -681,7 +681,7 @@ fn render_message(frame: &mut Frame, app: &App, title: &str, text: &str) {
         } else if lower.contains("warn") || lower.starts_with("not ") || lower.contains("cancelled")
         {
             ("⚠ ", Color::Yellow)
-        } else if lower.contains("ok") || lower.contains("restored") {
+        } else if lower.contains("ok") || lower.contains("restored") || lower.contains("passed") {
             ("✔ ", Color::Green)
         } else {
             ("", Color::Gray)
