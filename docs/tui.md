@@ -153,8 +153,10 @@ finding). Overview and Capacity start expanded; Findings starts expanded
 when there are findings and collapsed when empty. The other sections
 start collapsed with a one-line summary. Overview rows are
 Device/State/Mountpoint/Mapper/In-crypttab (the status row carries the
-keyfile basename or `passphrase`); crypttab details live in the
-collapsed `crypttab` section.
+keyfile source: a basename, `sops:<name>` / `agenix:<name>` / `cred:<name>` /
+`random` / `keyscript:<name>` / `initrd`, or `passphrase`); crypttab details
+live in the collapsed `crypttab` section and show the source kind for managed
+secrets (for example a SOPS secret name and its `/run/secrets/...` path).
 
 Inspect opens instantly from the cached report when one is available and
 refreshes in the background (the summary strip shows `⟳ refreshing`); the

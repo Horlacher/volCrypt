@@ -23,6 +23,13 @@ All notable changes to volCrypt are documented here. The format is based on
   section jumps, fold controls (`Space`/`E`/`C`), a scrollbar, a fixed
   summary strip and page-wide aligned fields with hanging-indent wrapping.
   The CLI inspect output prints the same sections in the same order.
+- Inspect labels crypttab keyfile sources by kind (SOPS/agenix/systemd
+  credential/random/block device/keyscript/initrd) instead of treating every
+  keyfile as a plain path: the Overview row shows a compact source label (for
+  example `sops:<name>`), the crypttab section shows the source name and path,
+  and missing/insecure-keyfile warnings are suppressed or reworded for sources
+  where POSIX mode or local existence is not meaningful. JSON `inspect` adds the
+  additive `keyfile.kind`/`keyfile.secret_name` fields.
 - Mount rows in Inspect can be browsed read-only with `Enter` (`u` unmounts),
   opening the built-in picker at the mountpoint; browsing never writes a path
   anywhere. Mounted fstab rows also browse with `Enter`.

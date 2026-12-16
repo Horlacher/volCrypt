@@ -171,3 +171,66 @@ fn missing_keyfile_is_error_when_checked() {
         Severity::Error
     ));
 }
+
+#[test]
+fn missing_sops_secret_mentions_sops_nix() {
+    let mut device = device(HeaderProbe::Valid(healthy_header(2)));
+    device.crypttab.as_mut().unwrap().keyfile = "/run/secrets/luks/ophion-shared-key".into();
+    let keyfile = volcrypt::model::KeyfileInfo {
+        path: "/run/secrets/luks/ophion-shared-key".into(),
+        exists: false,
+        mode: None,
+        perms: None,
+        insecure: false,
+        kind: volcrypt::model::KeyfileKind::Sops,
+        secret_name: Some("luks/ophion-shared-key".into()),
+    };
+    let warnings = volcrypt::model::compute_warnings_with_keyfile_source(&device, Some(&keyfile));
+    let warning = warnings
+        .iter()
+        .find(|w| w.code == "missing-keyfile")
+        .expect("missing-keyfile warning");
+    assert_eq!(warning.severity, Severity::Error);
+    assert!(warning.message.contains("sops secret not materialized"));
+    assert!(warning.message.contains("luks/ophion-shared-key"));
+    assert!(warning.message.contains("is sops-nix running?"));
+}
+
+#[test]
+fn random_and_block_device_keyfiles_do_not_trigger_mode_or_missing_warnings() {
+    let mut device = device(HeaderProbe::Valid(healthy_header(2)));
+    device.crypttab.as_mut().unwrap().keyfile = "/dev/urandom".into();
+    let random = volcrypt::model::KeyfileInfo {
+        path: "/dev/urandom".into(),
+        exists: true,
+        mode: Some("666".into()),
+        perms: Some("crw-rw-rw-".into()),
+        insecure: false,
+        kind: volcrypt::model::KeyfileKind::Random,
+        secret_name: None,
+    };
+    let warnings = volcrypt::model::compute_warnings_with_keyfile_source(&device, Some(&random));
+    assert!(!has_code(&warnings, "missing-keyfile", Severity::Error));
+    assert!(!has_code(
+        &warnings,
+        "insecure-keyfile-mode",
+        Severity::Warn
+    ));
+
+    let block = volcrypt::model::KeyfileInfo {
+        path: "/dev/disk/by-id/usb-key".into(),
+        exists: true,
+        mode: Some("660".into()),
+        perms: Some("brw-rw----".into()),
+        insecure: false,
+        kind: volcrypt::model::KeyfileKind::BlockDevice,
+        secret_name: None,
+    };
+    let warnings = volcrypt::model::compute_warnings_with_keyfile_source(&device, Some(&block));
+    assert!(!has_code(&warnings, "missing-keyfile", Severity::Error));
+    assert!(!has_code(
+        &warnings,
+        "insecure-keyfile-mode",
+        Severity::Warn
+    ));
+}

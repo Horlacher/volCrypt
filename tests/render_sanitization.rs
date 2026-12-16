@@ -249,6 +249,8 @@ fn bug50_cli_inspect_emits_no_terminal_controls() {
                 mode: Some(payload.clone()),
                 perms: Some(payload.clone()),
                 insecure: true,
+                kind: volcrypt::model::KeyfileKind::File,
+                secret_name: None,
             }),
             open_mode: Some(volcrypt::model::OpenMode {
                 cipher: Some(payload.clone()),

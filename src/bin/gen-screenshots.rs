@@ -758,6 +758,8 @@ fn main() {
             mode: Some("0600".into()),
             perms: None,
             insecure: false,
+            kind: volcrypt::model::KeyfileKind::File,
+            secret_name: None,
         }),
         open_mode: None,
         fstab: vec![volcrypt::model::FstabRef {

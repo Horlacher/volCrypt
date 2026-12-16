@@ -134,6 +134,8 @@ fn bug13_cli_inspect_prints_keyfile_path_when_permissions_are_insecure() {
                 mode: Some("444".into()),
                 perms: Some("-r--r--r--".into()),
                 insecure: true,
+                kind: volcrypt::model::KeyfileKind::File,
+                secret_name: None,
             }),
             open_mode: None,
             fstab: Vec::new(),
