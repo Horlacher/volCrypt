@@ -278,15 +278,15 @@ pub fn print_inspect(report: &InspectReport, color: bool) {
     }
 }
 
-fn print_pool_lines(
+fn pool_text_lines(
     indent: &str,
     header: &str,
     data: Option<u8>,
     metadata: Option<u8>,
     bar_width: usize,
-) {
+) -> Vec<String> {
     use crate::inspect_view::{bar_string, percent_cell};
-    println!("{}{}", indent, sanitize_controls(header));
+    let mut lines = vec![format!("{}{}", indent, sanitize_controls(header))];
     for (label, percent) in [("data", data), ("metadata", metadata)] {
         let bar = bar_string(percent, bar_width);
         let pct = percent_cell(percent.map(|p| format!("{p}%")).as_deref());
@@ -295,13 +295,26 @@ fn print_pool_lines(
         } else {
             ""
         };
-        println!(
+        lines.push(format!(
             "{indent}  {:<8} {} {}{}",
             label,
             sanitize_controls(&bar),
             pct,
             warn
-        );
+        ));
+    }
+    lines
+}
+
+fn print_pool_lines(
+    indent: &str,
+    header: &str,
+    data: Option<u8>,
+    metadata: Option<u8>,
+    bar_width: usize,
+) {
+    for line in pool_text_lines(indent, header, data, metadata, bar_width) {
+        println!("{line}");
     }
 }
 
@@ -397,8 +410,11 @@ fn print_capacity(
     }
 }
 
-fn print_lvm(report: &InspectReport) {
-    let Some(lvm) = &report.lvm else { return };
+fn lvm_lines(report: &InspectReport) -> Vec<String> {
+    let Some(lvm) = &report.lvm else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
     for vg in &lvm.vgs {
         let mut parts: Vec<String> = Vec::new();
         if !vg.size.is_empty() {
@@ -408,11 +424,11 @@ fn print_lvm(report: &InspectReport) {
             parts.push(format!("{} free", vg.free));
         }
         parts.push(format!("{} LVs", vg.lv_count));
-        println!(
+        lines.push(format!(
             "    VG {}  {}",
             sanitize_controls(&vg.name),
             sanitize_controls(&parts.join(" · "))
-        );
+        ));
         for lv in lvm
             .lvs
             .iter()
@@ -432,17 +448,137 @@ fn print_lvm(report: &InspectReport) {
                 let targets: Vec<&str> = mounts.iter().map(|m| m.target.as_str()).collect();
                 text.push_str(&format!("  {}", targets.join(" ")));
             }
-            println!("      {}", sanitize_controls(&text));
+            lines.push(format!("      {}", sanitize_controls(&text)));
         }
         for pool in lvm.pools.iter().filter(|pool| pool.vg == vg.name) {
             let bar = crate::inspect_view::CapacityColumns::for_width(100, 8).bar as usize;
-            print_pool_lines(
+            lines.extend(pool_text_lines(
                 "    ",
                 &format!("Thin pool {}/{}  {}", pool.vg, pool.name, pool.size),
                 pool.data_percent,
                 pool.metadata_percent,
                 bar,
-            );
+            ));
         }
+    }
+    lines
+}
+
+fn print_lvm(report: &InspectReport) {
+    for line in lvm_lines(report) {
+        println!("{line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inspect_view::SECTION_ORDER;
+    use crate::model::{
+        Device, DeviceSource, HeaderProbe, LvInfo, LvmReport, OpenState, ThinPoolInfo, VgInfo,
+        VolumeFormat,
+    };
+
+    fn report() -> InspectReport {
+        InspectReport {
+            device: Device {
+                key: "data".into(),
+                name: "data".into(),
+                source: DeviceSource::Standalone,
+                container: Some("/dev/sda1".into()),
+                device_path: Some("/dev/sda1".into()),
+                crypttab: None,
+                mapper: Some("data".into()),
+                open: OpenState::Opened,
+                header: HeaderProbe::Na,
+                format: VolumeFormat::Unknown,
+                uid: None,
+                backing: None,
+                fs: None,
+                mounts: Vec::new(),
+                lvm: Default::default(),
+                warnings: Vec::new(),
+            },
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: Some(LvmReport {
+                vgs: vec![VgInfo {
+                    name: "vg0".into(),
+                    size: "100g".into(),
+                    free: "20g".into(),
+                    lv_count: 2,
+                }],
+                lvs: vec![
+                    LvInfo {
+                        path: "/dev/vg0/home".into(),
+                        vg: "vg0".into(),
+                        name: "home".into(),
+                        size: "10g".into(),
+                        pool: Some("pool".into()),
+                        attr: "Vwi-ao----".into(),
+                    },
+                    LvInfo {
+                        path: "/dev/vg0/pool".into(),
+                        vg: "vg0".into(),
+                        name: "pool".into(),
+                        size: "90g".into(),
+                        pool: None,
+                        attr: "twi-aotz--".into(),
+                    },
+                ],
+                pools: vec![ThinPoolInfo {
+                    vg: "vg0".into(),
+                    name: "pool".into(),
+                    size: "90g".into(),
+                    data_percent: Some(92),
+                    metadata_percent: Some(40),
+                }],
+            }),
+            available: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn inspect_sections_are_printed_in_the_pinned_order() {
+        let report = report();
+        let sections = crate::inspect_view::build_sections(&report, &[]);
+        let positions: Vec<usize> = sections
+            .iter()
+            .map(|section| {
+                SECTION_ORDER
+                    .iter()
+                    .position(|id| *id == section.id)
+                    .unwrap()
+            })
+            .collect();
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "{positions:?}"
+        );
+    }
+
+    #[test]
+    fn lvm_lines_list_vg_lv_and_pool_without_duplicating_the_pool_lv() {
+        let lines = lvm_lines(&report());
+        let text = lines.join("\n");
+        assert!(text.contains("VG vg0"), "{text}");
+        assert!(text.contains("home  10g"), "{text}");
+        assert!(text.contains("Thin pool vg0/pool"), "{text}");
+        assert!(text.contains("92% ⚠"), "{text}");
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.trim_start().starts_with("pool  90g")),
+            "pool LV listed as an LV row:\n{text}"
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("Thin pool vg0/pool"))
+                .count(),
+            1,
+            "{text}"
+        );
     }
 }

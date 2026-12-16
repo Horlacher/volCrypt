@@ -403,33 +403,44 @@ impl CapacityColumns {
     /// Every column comes from the same width budget, so a long target or
     /// source shrinks instead of pushing the bar and sizes past the edge.
     pub fn for_width(width: u16, max_target: u16) -> Self {
-        let (bar, used, free, total, form, detail) = match width {
-            100.. => (20, 8, 8, 8, CapacityForm::Full, 0),
-            85..=99 => (18, 8, 8, 0, CapacityForm::NoTotal, 0),
-            70..=84 => (16, 0, 0, 0, CapacityForm::Detail, 24),
-            _ => (12, 0, 0, 0, CapacityForm::TwoLine, 0),
+        // Keep at least this much room for the `used · free` detail text.
+        const DETAIL_MIN: u16 = 20;
+        let (bar, used, free, total, form) = match width {
+            100.. => (20, 8, 8, 8, CapacityForm::Full),
+            85..=99 => (18, 8, 8, 0, CapacityForm::NoTotal),
+            70..=84 => (16, 0, 0, 0, CapacityForm::Detail),
+            _ => (12, 0, 0, 0, CapacityForm::TwoLine),
         };
         let fs = 8;
         let percent = 4;
         let before_target = (ROW_INDENT + MARKER_W) as u16;
-        let sizes = match form {
-            CapacityForm::Full => 1 + used + 1 + free + 1 + total,
-            CapacityForm::NoTotal => 1 + used + 1 + free,
-            CapacityForm::Detail => 1 + detail,
-            CapacityForm::TwoLine => 0, // detail lives on the second line
-        };
-        let after_target = 1 + fs + 1 + bar + 1 + percent + sizes;
-        let target = max_target
-            .max(8)
-            .min(width.saturating_sub(before_target + after_target).max(8));
-        let source = match form {
-            // Two-line rows spend line 1 on marker + target + fstype + source.
-            CapacityForm::TwoLine => width
-                .saturating_sub(before_target + target + 2 + fs + 2)
-                .max(10),
-            _ => width
-                .saturating_sub(before_target + target + after_target)
-                .max(10),
+        let (target, source) = if form == CapacityForm::Detail {
+            // target + " " + fs + " " + bar + " " + pct + "  " + detail
+            let fixed = before_target + 1 + fs + 1 + bar + 1 + percent + 2;
+            let target = max_target
+                .max(8)
+                .min(width.saturating_sub(fixed + DETAIL_MIN).max(8));
+            (target, width.saturating_sub(fixed + target))
+        } else {
+            let sizes = match form {
+                CapacityForm::Full => 1 + used + 1 + free + 1 + total,
+                CapacityForm::NoTotal => 1 + used + 1 + free,
+                _ => 0, // two-line rows keep the detail on line two
+            };
+            let after_target = 1 + fs + 1 + bar + 1 + percent + sizes;
+            let target = max_target
+                .max(8)
+                .min(width.saturating_sub(before_target + after_target).max(8));
+            let source = match form {
+                // Two-line rows spend line 1 on marker + target + fstype + source.
+                CapacityForm::TwoLine => width
+                    .saturating_sub(before_target + target + 2 + fs + 2)
+                    .max(10),
+                _ => width
+                    .saturating_sub(before_target + target + after_target)
+                    .max(10),
+            };
+            (target, source)
         };
         Self {
             target,
@@ -1493,8 +1504,15 @@ fn fstab_section(report: &InspectReport) -> Option<InspectSection> {
         return None;
     }
     let id = SectionId::Fstab;
-    let rows = report
+    // RowKey::Fstab is keyed by target, so duplicate targets collapse to the
+    // first entry (matching mount semantics: one target, one mount).
+    let mut seen_targets = std::collections::BTreeSet::new();
+    let entries: Vec<&crate::model::FstabRef> = report
         .fstab
+        .iter()
+        .filter(|entry| seen_targets.insert(entry.target.clone()))
+        .collect();
+    let rows = entries
         .iter()
         .map(|entry| {
             let mounted = report
@@ -1537,10 +1555,10 @@ fn fstab_section(report: &InspectReport) -> Option<InspectSection> {
         id,
         Some(format!(
             "{} entr{}",
-            report.fstab.len(),
-            if report.fstab.len() == 1 { "y" } else { "ies" }
+            entries.len(),
+            if entries.len() == 1 { "y" } else { "ies" }
         )),
-        dim_badge(report.fstab.len().to_string()),
+        dim_badge(entries.len().to_string()),
         rows,
         Vec::new(),
     ))
@@ -2074,8 +2092,9 @@ mod tests {
                     assert!(before + cols.target + rest <= width, "width {width}");
                 }
                 CapacityForm::Detail => {
-                    // 24 cells are reserved for the detail text.
-                    let rest = 1 + cols.fs + 1 + cols.bar + 1 + cols.percent + 1 + 24;
+                    // 20 cells are reserved for the detail text, plus its
+                    // two-space separator.
+                    let rest = 1 + cols.fs + 1 + cols.bar + 1 + cols.percent + 2 + 20;
                     assert!(before + cols.target + rest <= width, "width {width}");
                 }
                 CapacityForm::TwoLine => {
@@ -2087,6 +2106,86 @@ mod tests {
             }
             assert!(cols.target >= 8, "width {width}");
         }
+    }
+
+    #[test]
+    fn selectable_keys_are_unique_in_a_rich_report() {
+        let mut report = report();
+        report.device.warnings = vec![
+            Warning {
+                code: "thin-pool-nearly-full".into(),
+                severity: Severity::Warn,
+                message: "pool a is 92% full".into(),
+            },
+            Warning {
+                code: "thin-pool-nearly-full".into(),
+                severity: Severity::Warn,
+                message: "pool b is 94% full".into(),
+            },
+            Warning {
+                code: "missing-keyfile".into(),
+                severity: Severity::Error,
+                message: "key missing".into(),
+            },
+        ];
+        report.device.mounts = vec![
+            mount("/a", Some("fs:1"), Some(("40G", "40%"))),
+            mount("/b", Some("fs:1"), Some(("40G", "40%"))),
+            mount("/c", Some("fs:2"), None),
+        ];
+        // A duplicate fstab target: RowKey::Fstab is keyed by target only.
+        report.fstab.push(crate::model::FstabRef {
+            spec: "UUID=dup".into(),
+            target: "/data".into(),
+            fstype: "ext4".into(),
+            options: "defaults".into(),
+        });
+        report.available = vec![crate::model::AvailableMount {
+            source: "/dev/vg0/free".into(),
+            fstype: Some("ext4".into()),
+            uuid: None,
+            label: None,
+            size: Some("10G".into()),
+        }];
+        report.lvm = Some(crate::model::LvmReport {
+            vgs: vec![crate::model::VgInfo {
+                name: "vg0".into(),
+                size: "100g".into(),
+                free: "10g".into(),
+                lv_count: 2,
+            }],
+            lvs: vec![crate::model::LvInfo {
+                path: "/dev/vg0/home".into(),
+                vg: "vg0".into(),
+                name: "home".into(),
+                size: "10g".into(),
+                pool: Some("pool".into()),
+                attr: "Vwi-ao----".into(),
+            }],
+            pools: vec![crate::model::ThinPoolInfo {
+                vg: "vg0".into(),
+                name: "pool".into(),
+                size: "90g".into(),
+                data_percent: Some(92),
+                metadata_percent: Some(40),
+            }],
+        });
+        let collapsed = BTreeSet::new();
+        let sections = build_sections(&report, &[]);
+        let keys = selectable_keys(&sections, &collapsed);
+        let unique: std::collections::HashSet<&RowKey> = keys.iter().collect();
+        assert_eq!(
+            unique.len(),
+            keys.len(),
+            "duplicate selectable keys: {keys:?}"
+        );
+
+        let fstab = sections
+            .iter()
+            .find(|section| section.id == SectionId::Fstab)
+            .expect("fstab section");
+        assert_eq!(fstab.rows.len(), 1, "duplicate target was not collapsed");
+        assert_eq!(fstab.summary.as_deref(), Some("1 entry"));
     }
 
     #[test]

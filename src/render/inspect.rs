@@ -1249,6 +1249,46 @@ mod tests {
     }
 
     #[test]
+    fn usage_color_thresholds_are_80_and_90() {
+        assert_eq!(usage_color_value(79), Color::Green);
+        assert_eq!(usage_color_value(80), Color::Yellow);
+        assert_eq!(usage_color_value(89), Color::Yellow);
+        assert_eq!(usage_color_value(90), Color::Red);
+    }
+
+    #[test]
+    fn field_lines_wrap_wide_values_within_the_width() {
+        let runner = crate::testkit::MockRunner::new();
+        let fs = crate::testkit::FakeFs::new();
+        let ctx = crate::gather::Context::new(&runner, &fs);
+        let app = crate::app::App::new(&ctx);
+        let value = "データベースのラベルはとても長い値です";
+        let lines = field_lines(&app, Grid { label: 10 }, 40, "ラベル", value, false);
+        assert!(lines.len() > 1, "wide value did not wrap: {lines:?}");
+        for line in &lines {
+            assert!(
+                line.width() <= 40,
+                "line is {} cells: {line:?}",
+                line.width()
+            );
+        }
+        let value_col = ROW_INDENT + MARKER_W + 10 + 3;
+        for line in lines.iter().skip(1) {
+            assert_eq!(line.spans[0].content.chars().count(), value_col);
+        }
+        let joined: String = lines
+            .iter()
+            .flat_map(|line| {
+                line.spans
+                    .iter()
+                    .skip(if line.spans.len() > 2 { 3 } else { 1 })
+            })
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(joined, value);
+    }
+
+    #[test]
     fn scrollbar_state_tracks_offset_viewport_and_len() {
         assert_eq!(
             scrollbar_state(3, 10, 50),
