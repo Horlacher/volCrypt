@@ -202,6 +202,7 @@ fn build_inspect_report(
 
     let lvm_inventory = lvm::LvmInventory::scan(ctx.runner);
     let mut mount_inventory: Option<findmnt_df::MountInventory> = None;
+    let mut container_devno: Option<String> = None;
     let mounts: Vec<MountPoint> = if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping)
     {
         let inv = findmnt_df::MountInventory::scan(ctx.runner, ctx.fs);
@@ -210,11 +211,18 @@ fn build_inspect_report(
         } else {
             findmnt_df::DfRequest::Bytes
         };
-        let mut mounts = match findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping) {
-            Some(devno) => inv.under(ctx.runner, &[devno], df),
+        let mapper_devno = findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping);
+        container_devno = resolve_container_devno(ctx, &inv.graph, probe_dev.as_deref());
+        let mut mounts = match mapper_devno.as_deref() {
+            Some(devno) => inv.under(ctx.runner, &[devno.to_string()], df),
             None => Vec::new(),
         };
-        prefix_mount_stacks(ctx, &inv, &mapping, probe_dev.as_deref(), &mut mounts);
+        prefix_mount_stacks(
+            &inv.graph,
+            mapper_devno.as_deref(),
+            container_devno.as_deref(),
+            &mut mounts,
+        );
         mount_inventory = Some(inv);
         mounts
     } else {
@@ -223,6 +231,11 @@ fn build_inspect_report(
     if mount_inventory.is_none() && (!lvm_inventory.pvs.is_empty() || !lvm_inventory.lvs.is_empty())
     {
         mount_inventory = Some(findmnt_df::MountInventory::scan(ctx.runner, ctx.fs));
+    }
+    if container_devno.is_none() {
+        if let Some(inv) = mount_inventory.as_ref() {
+            container_devno = resolve_container_devno(ctx, &inv.graph, probe_dev.as_deref());
+        }
     }
 
     let open_mode: Option<OpenMode> = if open == OpenState::Opened {
@@ -247,7 +260,7 @@ fn build_inspect_report(
         mount_inventory.as_ref(),
         &mapping,
         open,
-        probe_dev.as_deref(),
+        container_devno.as_deref(),
         &mounts,
         &lvm,
     );
@@ -441,25 +454,17 @@ fn lv_devno(graph: &lsblk::BlockGraph, fs: &dyn FsProbe, lv: &lvm::LvRow) -> Opt
         .or_else(|| devno_of(graph, fs, &format!("/dev/{}/{}", lv.vg_name, lv.lv_name)))
 }
 
-fn prefix_mount_stacks(
+fn resolve_container_devno(
     ctx: &Context,
-    inv: &findmnt_df::MountInventory,
-    mapping: &str,
+    graph: &lsblk::BlockGraph,
     container: Option<&str>,
-    mounts: &mut [MountPoint],
-) {
-    let Some(container) = container else {
-        return;
-    };
-    let Some(mapper_devno) = findmnt_df::mapper_devno(&inv.graph, ctx.fs, mapping) else {
-        return;
-    };
-    let loop_files = lsblk::loop_backing_files(ctx.runner);
-    let container_devno = inv
-        .graph
+) -> Option<String> {
+    let container = container?;
+    graph
         .devno_by_name(container)
-        .or_else(|| findmnt_df::device_devno(&inv.graph, ctx.fs, container))
+        .or_else(|| findmnt_df::device_devno(graph, ctx.fs, container))
         .or_else(|| {
+            let loop_files = lsblk::loop_backing_files(ctx.runner);
             let resolved = ctx
                 .fs
                 .resolve_link(container)
@@ -470,26 +475,32 @@ fn prefix_mount_stacks(
                     .resolve_link(backing)
                     .unwrap_or_else(|| backing.to_string());
                 if backing == container || backing_resolved == resolved {
-                    inv.graph
+                    graph
                         .devno_by_name(loop_dev)
-                        .or_else(|| findmnt_df::device_devno(&inv.graph, ctx.fs, loop_dev))
+                        .or_else(|| findmnt_df::device_devno(graph, ctx.fs, loop_dev))
                 } else {
                     None
                 }
             })
-        });
-    let Some(container_devno) = container_devno else {
+        })
+}
+
+fn prefix_mount_stacks(
+    graph: &lsblk::BlockGraph,
+    mapper_devno: Option<&str>,
+    container_devno: Option<&str>,
+    mounts: &mut [MountPoint],
+) {
+    let (Some(mapper_devno), Some(container_devno)) = (mapper_devno, container_devno) else {
         return;
     };
     if container_devno == mapper_devno {
         return;
     }
-    let mut prefix = inv
-        .graph
-        .path_display_names(&container_devno, &mapper_devno);
+    let mut prefix = graph.path_display_names(container_devno, mapper_devno);
     if prefix.last().is_some_and(|last| {
-        inv.graph
-            .node_by_devno(&mapper_devno)
+        graph
+            .node_by_devno(mapper_devno)
             .is_some_and(|n| &n.display == last)
     }) {
         prefix.pop();
@@ -512,7 +523,7 @@ fn build_lvm_report(
     inventory: Option<&findmnt_df::MountInventory>,
     mapping: &str,
     open: OpenState,
-    container: Option<&str>,
+    container_devno: Option<&str>,
     mounts: &[MountPoint],
     info: &LvmInfo,
 ) -> Option<LvmReport> {
@@ -535,10 +546,8 @@ fn build_lvm_report(
                 known.insert(devno);
             }
         }
-        if let Some(container) = container {
-            if let Some(devno) = devno_of(graph, fs, container) {
-                known.insert(devno);
-            }
+        if let Some(container_devno) = container_devno {
+            known.insert(container_devno.to_string());
         }
         for mount in mounts {
             let source = findmnt_df::strip_btrfs_subvol_suffix(&mount.source);
@@ -651,12 +660,29 @@ fn build_lvm_report(
     Some(LvmReport { vgs, lvs, pools })
 }
 
-/// Filesystem types that carry no mountable filesystem.
+/// Filesystem types volCrypt may offer to mount directly.
+/// Unknown types are excluded (fail closed).
 fn mountable_fstype(fstype: &str) -> bool {
-    !matches!(
+    matches!(
         fstype,
-        "crypto_LUKS" | "swap" | "LVM2_member" | "multipath_member"
-    ) && !fstype.ends_with("_raid_member")
+        "ext2"
+            | "ext3"
+            | "ext4"
+            | "xfs"
+            | "btrfs"
+            | "vfat"
+            | "msdos"
+            | "exfat"
+            | "ntfs"
+            | "ntfs3"
+            | "f2fs"
+            | "jfs"
+            | "reiserfs"
+            | "iso9660"
+            | "udf"
+            | "squashfs"
+            | "hfsplus"
+    )
 }
 
 /// Unmounted filesystems on this volume's stack that Capacity can offer

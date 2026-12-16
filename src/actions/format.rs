@@ -336,9 +336,11 @@ fn format_device_guard_reasons_scanned(
         }
     }
     // Also check direct source match for non-graph/block-name cases.
+    let mut mount_lookup_ok = inv.mount_scan_ok;
     for target in targets.iter().chain(resolved_targets.iter()) {
         let out = runner.run("findmnt", &["-n", "-o", "TARGET", "--", target]);
         if out.success {
+            mount_lookup_ok = true;
             for line in out.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
                 let msg = format!("mounted at {line}");
                 if !reasons.contains(&msg) {
@@ -346,6 +348,9 @@ fn format_device_guard_reasons_scanned(
                 }
             }
         }
+    }
+    if !mount_lookup_ok {
+        reasons.push("mount state cannot be determined (findmnt failed)".into());
     }
 
     // Active mapper backing device.
@@ -788,6 +793,42 @@ mod tests {
                 .iter()
                 .any(|r| r.contains("cannot check loop attachment")),
             "{block_reasons:?}"
+        );
+    }
+
+    #[test]
+    fn guard_fails_closed_when_mount_state_cannot_be_determined() {
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", |_, _| CommandOutput::fail(1, ""));
+        runner.on("dmsetup", |_, _| CommandOutput::ok(""));
+        runner.on("losetup", |_, _| CommandOutput::ok(""));
+        runner.on("lsblk", |_, _| CommandOutput::fail(1, ""));
+        runner.on("findmnt", |_, _| CommandOutput::fail(1, ""));
+        let fs = FakeFs::new().with_block("/dev/sdz9");
+        let reasons = format_device_guard_reasons(&runner, &fs, "/dev/sdz9");
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("mount state cannot be determined")),
+            "{reasons:?}"
+        );
+    }
+
+    #[test]
+    fn guard_does_not_report_mount_unknown_when_findmnt_succeeds() {
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", |_, _| CommandOutput::fail(1, ""));
+        runner.on("dmsetup", |_, _| CommandOutput::ok(""));
+        runner.on("losetup", |_, _| CommandOutput::ok(""));
+        runner.on("lsblk", |_, _| CommandOutput::fail(1, ""));
+        runner.on("findmnt", |_, _| CommandOutput::ok(""));
+        let fs = FakeFs::new().with_block("/dev/sdz9");
+        let reasons = format_device_guard_reasons(&runner, &fs, "/dev/sdz9");
+        assert!(
+            !reasons
+                .iter()
+                .any(|r| r.contains("mount state cannot be determined")),
+            "{reasons:?}"
         );
     }
 
