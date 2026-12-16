@@ -100,21 +100,24 @@ pub fn dm_name(vg: &str, lv: &str) -> String {
     format!("{}-{}", vg.replace('-', "--"), lv.replace('-', "--"))
 }
 
-/// Split on the explicit `|` separator (keeping empty fields); fall back to
-/// whitespace splitting for output without separators.
-fn rows(runner: &dyn CommandRunner, program: &str, args: &[&str]) -> Vec<Vec<String>> {
+/// Split on an explicit separator, keeping empty fields.
+fn rows(
+    runner: &dyn CommandRunner,
+    program: &str,
+    args: &[&str],
+    separator: &str,
+) -> Vec<Vec<String>> {
     let out = runner.run(program, args);
     if !out.success {
         return Vec::new();
     }
     out.stdout
         .lines()
+        .filter(|line| !line.trim().is_empty())
         .map(|line| {
-            if line.contains('|') {
-                line.split('|').map(|f| f.trim().to_string()).collect()
-            } else {
-                line.split_whitespace().map(str::to_string).collect()
-            }
+            line.split(separator)
+                .map(|f| f.trim().to_string())
+                .collect()
         })
         .collect()
 }
@@ -133,6 +136,7 @@ pub fn pvs(runner: &dyn CommandRunner) -> Vec<PvRow> {
         runner,
         "pvs",
         &["--noheadings", "--separator", "|", "-o", "pv_name,vg_name"],
+        "|",
     )
     .into_iter()
     .filter_map(|fields| {
@@ -159,6 +163,7 @@ pub fn vgs(runner: &dyn CommandRunner) -> Vec<VgRow> {
             "-o",
             "vg_name,vg_size,vg_free,lv_count",
         ],
+        "|",
     )
     .into_iter()
     .filter_map(|fields| {
@@ -187,6 +192,7 @@ pub fn lvs(runner: &dyn CommandRunner) -> Vec<LvRow> {
             "-o",
             "lv_path,vg_name,lv_name,lv_size,lv_attr,pool_lv,data_percent,metadata_percent",
         ],
+        "|",
     )
     .into_iter()
     .filter_map(|fields| {
@@ -266,9 +272,9 @@ mod tests {
     fn detects_luks_on_lvm() {
         let runner = MockRunner::new();
         runner.on("pvs", |_, _| {
-            CommandOutput::ok("  /dev/mapper/cryptroot   vg0\n  /dev/sdb   vg1\n")
+            CommandOutput::ok("/dev/mapper/cryptroot|vg0\n/dev/sdb|vg1\n")
         });
-        runner.on("vgs", |_, _| CommandOutput::ok("  vg0\n  vg1\n"));
+        runner.on("vgs", |_, _| CommandOutput::ok("vg0|||\nvg1|||\n"));
         let lvm = detect(&runner, Some("cryptroot"), Some("/dev/sda2"));
         assert_eq!(
             lvm,
@@ -281,7 +287,7 @@ mod tests {
     #[test]
     fn empty_vg_name_does_not_report_unrelated_vgs() {
         let runner = MockRunner::new();
-        runner.on("pvs", |_, _| CommandOutput::ok("/dev/mapper/cryptroot\n"));
+        runner.on("pvs", |_, _| CommandOutput::ok("/dev/mapper/cryptroot|\n"));
         runner.on("vgs", |_, _| CommandOutput::ok("vg1\n"));
         assert_eq!(
             detect(&runner, Some("cryptroot"), Some("/dev/sda2")),
@@ -294,7 +300,7 @@ mod tests {
         let runner = MockRunner::new();
         runner.on("pvs", |_, _| CommandOutput::ok(""));
         runner.on("lvs", |_, _| {
-            CommandOutput::ok("  /dev/vg0/root  vg0  root\n  /dev/vg0/data  vg0  data\n")
+            CommandOutput::ok("/dev/vg0/root|vg0|root|||||\n/dev/vg0/data|vg0|data|||||\n")
         });
         let lvm = detect(&runner, Some("cryptroot"), Some("/dev/vg0/data"));
         assert_eq!(
