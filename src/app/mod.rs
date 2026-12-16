@@ -57,12 +57,12 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
     app.refresh();
     maybe_show_unprivileged_empty_warning(&mut app, current_user_is_root());
     let run_result = std::thread::scope(|scope| -> Result<()> {
-        let (request_tx, request_rx) = std::sync::mpsc::channel::<InspectRequest>();
+        let (request_tx, request_rx) = std::sync::mpsc::channel::<InspectJob<'_>>();
         let (result_tx, result_rx) = std::sync::mpsc::channel::<InspectResult>();
         scope.spawn(move || {
-            for request in request_rx {
-                let result = gather::inspect_target(ctx, &request.device_key);
-                let message = (request.device_key, request.generation, result);
+            for job in request_rx {
+                let result = gather::inspect_target(&job.ctx, &job.request.device_key);
+                let message = (job.request.device_key, job.request.generation, result);
                 if result_tx.send(message).is_err() {
                     break;
                 }
@@ -600,10 +600,19 @@ pub struct InspectRequest {
 
 pub type InspectResult = (String, u64, Result<InspectReport>);
 
-pub struct InspectProbe {
-    pub pending: Option<InspectRequest>,
-    pub request_tx: std::sync::mpsc::Sender<InspectRequest>,
-    pub result_rx: std::sync::mpsc::Receiver<InspectResult>,
+/// Private worker envelope: one probe request plus the app context snapshot
+/// taken when it was queued, so a background probe sees the same settings as a
+/// synchronous one.
+#[derive(Clone)]
+pub(crate) struct InspectJob<'a> {
+    pub(crate) request: InspectRequest,
+    pub(crate) ctx: Context<'a>,
+}
+
+pub struct InspectProbe<'a> {
+    pub(crate) pending: Option<InspectRequest>,
+    pub(crate) request_tx: std::sync::mpsc::Sender<InspectJob<'a>>,
+    pub(crate) result_rx: std::sync::mpsc::Receiver<InspectResult>,
 }
 
 type ProgressHook = Box<dyn FnMut(&str, usize)>;
@@ -627,7 +636,7 @@ pub struct App<'a> {
     pub status: Option<Status>,
     pub inspect_cache: std::collections::HashMap<String, InspectCacheEntry>,
     pub inspect_cache_order: std::collections::VecDeque<String>,
-    pub inspect_probe: Option<InspectProbe>,
+    pub inspect_probe: Option<InspectProbe<'a>>,
     pub next_generation: u64,
     progress: Option<ProgressHook>,
 }
@@ -889,6 +898,7 @@ impl<'a> App<'a> {
     }
 
     fn queue_inspect_probe_with_generation(&mut self, device_key: &str, generation: u64) -> bool {
+        let ctx = self.ctx.clone();
         let Some(probe) = &mut self.inspect_probe else {
             return false;
         };
@@ -904,7 +914,7 @@ impl<'a> App<'a> {
             generation,
         };
         probe.pending = Some(request.clone());
-        let _ = probe.request_tx.send(request);
+        let _ = probe.request_tx.send(InspectJob { request, ctx });
         true
     }
 
@@ -1178,13 +1188,6 @@ impl<'a> App<'a> {
             .map(|index| &self.devices[*index])
     }
 
-    pub fn action_items(&self) -> Vec<ActionItem> {
-        let Some(device) = self.selected_device() else {
-            return vec![ActionItem::EditCrypttab];
-        };
-        action_items_for(device)
-    }
-
     pub fn handle_key(&mut self, key: KeyEvent) -> Result<Flow> {
         if key.kind == crossterm::event::KeyEventKind::Release {
             return Ok(Flow::Continue);
@@ -1313,6 +1316,17 @@ impl<'a> App<'a> {
         if matches!(self.screen, Screen::Message { .. }) {
             self.status = None;
         }
+    }
+
+    /// Device key of the nearest inspect screen on the back stack, if any.
+    fn inspected_device_key(&self) -> Option<&str> {
+        self.back_stack
+            .iter()
+            .rev()
+            .find_map(|screen| match screen {
+                Screen::Inspect { device_key, .. } => Some(device_key.as_str()),
+                _ => None,
+            })
     }
 
     /// Find a listed device by row key, container path or device path.

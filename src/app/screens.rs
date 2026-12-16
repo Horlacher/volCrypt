@@ -305,7 +305,7 @@ impl<'a> App<'a> {
                     Some(screen) => screen,
                 }
             }
-            InspectAction::Mount { target } => match self.confirm_mount(target)? {
+            InspectAction::Mount { target } => match self.confirm_mount(target, device_key)? {
                 Screen::Back => self.inspect_after_action(
                     device_key.to_string(),
                     selected.clone(),
@@ -437,6 +437,7 @@ impl<'a> App<'a> {
                 typed: String::new(),
                 action: ConfirmAction::Unmount {
                     target: target.to_string(),
+                    device_key: Some(device_key.to_string()),
                 },
             });
         }
@@ -670,6 +671,7 @@ impl<'a> App<'a> {
                 match doc.save_with_backup(&self.ctx.crypttab_path) {
                     Ok(backup) => {
                         *dirty = false;
+                        self.invalidate_inspect_cache(None);
                         let mut text = match backup {
                             Some(path) => format!(
                                 "Saved {}. Backup: {}",
@@ -1124,7 +1126,9 @@ impl<'a> App<'a> {
             Err(err) => return Ok(Some(self.message("unlock failed", err.to_string()))),
         };
         let output = self.run_plan("Unlocking...", &plan);
-        self.invalidate_inspect_cache(Some(&target));
+        if output.success {
+            self.invalidate_inspect_cache(Some(&target));
+        }
         self.refresh();
         Ok(Some(self.finish_command(
             format!("unlocked '{target}'"),
@@ -1144,7 +1148,6 @@ impl<'a> App<'a> {
             mapping_mounts(runner, fs, &mapping_for_mounts)
         });
         if mounts.is_empty() {
-            self.invalidate_inspect_cache(Some(&mapping));
             return self.confirm_force_close(mapping, false, "");
         }
         Ok(Screen::Confirm {
@@ -1166,6 +1169,7 @@ impl<'a> App<'a> {
         title: &str,
         done: &str,
         steps: &[PlanStep],
+        device_key: &str,
     ) -> Screen {
         let runner = self.ctx.runner;
         let progress_label = match title {
@@ -1179,6 +1183,7 @@ impl<'a> App<'a> {
         self.refresh();
         match result {
             Ok(results) => {
+                self.invalidate_inspect_cache(Some(device_key));
                 let text = results
                     .iter()
                     .map(|(label, output)| {

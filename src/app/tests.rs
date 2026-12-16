@@ -216,6 +216,7 @@ fn destructive_classification_covers_data_loss_actions_only() {
         title: "remove key".into(),
         plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
         token: Some("remove".into()),
+        device: None,
         secrets: Vec::new(),
     }
     .is_destructive());
@@ -243,6 +244,7 @@ fn destructive_classification_covers_data_loss_actions_only() {
         title: "change".into(),
         plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
         token: Some("change".into()),
+        device: None,
         secrets: Vec::new(),
     }
     .is_destructive());
@@ -251,6 +253,7 @@ fn destructive_classification_covers_data_loss_actions_only() {
         title: "unlock".into(),
         plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
         token: None,
+        device: None,
         secrets: Vec::new(),
     }
     .is_destructive());
@@ -258,6 +261,7 @@ fn destructive_classification_covers_data_loss_actions_only() {
         title: "unlock".into(),
         plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
         token: None,
+        device: None,
         secrets: Vec::new(),
     }
     .requires_token());
@@ -265,6 +269,7 @@ fn destructive_classification_covers_data_loss_actions_only() {
         title: "remove key".into(),
         plan: crate::actions::CommandPlan::new("cryptsetup", Vec::<String>::new()),
         token: Some("remove".into()),
+        device: None,
         secrets: Vec::new(),
     }
     .requires_token());
@@ -1409,7 +1414,7 @@ fn quick_unlock_then_upper_u_opens_the_dialog() {
     let mut app = App::new(&ctx);
     app.devices = vec![test_device(Some(entry))];
     assert_eq!(
-        app.action_items(),
+        action_items_for(&app.devices[0]),
         vec![
             ActionItem::Unlock,
             ActionItem::UnlockDialog,
@@ -1457,8 +1462,8 @@ fn standalone_device_only_offers_the_unlock_dialog() {
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.devices = vec![test_device(None)];
-    assert!(!app.action_items().contains(&ActionItem::Unlock));
-    assert!(app.action_items().contains(&ActionItem::UnlockDialog));
+    assert!(!action_items_for(&app.devices[0]).contains(&ActionItem::Unlock));
+    assert!(action_items_for(&app.devices[0]).contains(&ActionItem::UnlockDialog));
 
     app.handle_key(KeyEvent::new(
         KeyCode::Char('u'),
@@ -1487,7 +1492,7 @@ fn luks_only_actions_are_gated_by_volume_format() {
     bitlk.header = HeaderProbe::Bitlk(BitlkHeader::default());
     bitlk.format = VolumeFormat::Bitlk;
     app.devices = vec![bitlk];
-    let items = app.action_items();
+    let items = action_items_for(&app.devices[0]);
     for item in [
         ActionItem::Keys,
         ActionItem::BackupHeader,
@@ -1511,7 +1516,7 @@ fn luks_only_actions_are_gated_by_volume_format() {
         options: vec!["luks".into()],
     };
     app.devices = vec![test_device(Some(entry))];
-    let items = app.action_items();
+    let items = action_items_for(&app.devices[0]);
     assert!(items.contains(&ActionItem::RestoreHeader), "{items:?}");
 }
 
@@ -2468,38 +2473,38 @@ fn label_action_is_gated_to_luks2_headers() {
     luks2.header = HeaderProbe::Valid(luks_header(2, Some("data"), None));
     luks2.format = VolumeFormat::Luks2;
     app.devices = vec![luks2];
-    assert!(app.action_items().contains(&ActionItem::EditLabel));
+    assert!(action_items_for(&app.devices[0]).contains(&ActionItem::EditLabel));
 
     let mut luks1 = test_device(None);
     luks1.header = HeaderProbe::Valid(luks_header(1, None, None));
     luks1.format = VolumeFormat::Luks1;
     app.devices = vec![luks1];
-    assert!(!app.action_items().contains(&ActionItem::EditLabel));
+    assert!(!action_items_for(&app.devices[0]).contains(&ActionItem::EditLabel));
 
     let mut bitlk = test_device(None);
     bitlk.header = HeaderProbe::Bitlk(BitlkHeader::default());
     bitlk.format = VolumeFormat::Bitlk;
     app.devices = vec![bitlk];
-    assert!(!app.action_items().contains(&ActionItem::EditLabel));
+    assert!(!action_items_for(&app.devices[0]).contains(&ActionItem::EditLabel));
 
     let mut tcrypt = test_device(None);
     tcrypt.header = HeaderProbe::Tcrypt(TcryptHeader::default());
     tcrypt.format = VolumeFormat::Tcrypt;
     app.devices = vec![tcrypt];
-    assert!(!app.action_items().contains(&ActionItem::EditLabel));
+    assert!(!action_items_for(&app.devices[0]).contains(&ActionItem::EditLabel));
 
     let mut plain = test_device(None);
     plain.header = HeaderProbe::Plain;
     plain.format = VolumeFormat::Plain;
     app.devices = vec![plain];
-    assert!(!app.action_items().contains(&ActionItem::EditLabel));
+    assert!(!action_items_for(&app.devices[0]).contains(&ActionItem::EditLabel));
 
     // A damaged header stays disabled even when crypttab declares LUKS.
     let mut damaged = test_device(None);
     damaged.header = HeaderProbe::Invalid;
     damaged.format = VolumeFormat::Luks2;
     app.devices = vec![damaged];
-    assert!(!app.action_items().contains(&ActionItem::EditLabel));
+    assert!(!action_items_for(&app.devices[0]).contains(&ActionItem::EditLabel));
 }
 
 #[test]
@@ -2810,6 +2815,7 @@ fn failure_modal_clears_the_status_immediately() {
             title: "unlock".into(),
             plan: crate::actions::CommandPlan::new("cryptsetup", vec!["open".into()]),
             token: None,
+            device: None,
             secrets: Vec::new(),
         },
     };
@@ -3474,7 +3480,10 @@ fn inspect_f_does_nothing_and_actions_never_offer_format() {
         "f inside inspect changed the screen: {:?}",
         app.screen
     );
-    let labels: Vec<&str> = app.action_items().iter().map(|item| item.label()).collect();
+    let labels: Vec<&str> = action_items_for(&app.devices[0])
+        .iter()
+        .map(|item| item.label())
+        .collect();
     assert!(
         !labels.iter().any(|label| label.contains("Format")),
         "{labels:?}"
@@ -3821,14 +3830,15 @@ fn lazy_report(name: &str) -> crate::model::InspectReport {
     }
 }
 
-fn install_probe(app: &mut App<'_>) {
-    let (request_tx, _request_rx) = std::sync::mpsc::channel::<crate::app::InspectRequest>();
+fn install_probe<'a>(app: &mut App<'a>) -> std::sync::mpsc::Receiver<crate::app::InspectJob<'a>> {
+    let (request_tx, request_rx) = std::sync::mpsc::channel::<crate::app::InspectJob<'a>>();
     let (_result_tx, result_rx) = std::sync::mpsc::channel::<crate::app::InspectResult>();
     app.inspect_probe = Some(crate::app::InspectProbe {
         pending: None,
         request_tx,
         result_rx,
     });
+    request_rx
 }
 
 #[test]
@@ -3873,6 +3883,22 @@ fn cache_hit_open_queues_background_probe() {
     );
     let pending = app.inspect_probe.as_ref().unwrap().pending.clone().unwrap();
     assert_eq!(pending.device_key, "data");
+}
+
+#[test]
+fn probe_job_snapshots_the_context_at_queue_time() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let request_rx = install_probe(&mut app);
+    app.ctx.df_human = false;
+    app.ctx.workers = 9;
+    assert!(app.queue_inspect_probe("data"));
+    let job = request_rx.try_recv().expect("job queued");
+    assert_eq!(job.request.device_key, "data");
+    assert!(!job.ctx.df_human, "worker sees the settings at send time");
+    assert_eq!(job.ctx.workers, 9);
 }
 
 #[test]
@@ -4053,6 +4079,69 @@ fn inspect_cache_is_bounded_lru() {
     app.cache_insert("k17".into(), lazy_report("x"), 17);
     assert!(app.inspect_cache.contains_key("k1"));
     assert!(!app.inspect_cache.contains_key("k2"));
+}
+
+#[test]
+fn refresh_keeps_the_cache_and_quick_unlock_invalidates_it() {
+    use crate::model::CrypttabEntry;
+
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksOpen") {
+            crate::backend::CommandOutput::ok("")
+        } else {
+            crate::backend::CommandOutput::fail(1, "")
+        }
+    });
+    let fs = FakeFs::new().with_exists("/dev/sda1");
+    let dir = tempfile::tempdir().unwrap();
+    let crypttab_path = dir.path().join("crypttab");
+    std::fs::write(&crypttab_path, "data\t/dev/sda1\t/keys/data.key\tluks\n").unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab_path);
+    let entry = CrypttabEntry {
+        name: "data".into(),
+        device: "/dev/sda1".into(),
+        keyfile: "/keys/data.key".into(),
+        options: vec!["luks".into()],
+    };
+    let mut app = App::new(&ctx);
+    app.devices = vec![test_device(Some(entry))];
+    app.cache_insert("data".into(), lazy_report("data"), 1);
+    app.refresh();
+    assert!(
+        app.inspect_cache.contains_key("data"),
+        "refresh() must not clear the cache"
+    );
+    app.devices = vec![test_device(Some(CrypttabEntry {
+        name: "data".into(),
+        device: "/dev/sda1".into(),
+        keyfile: "/keys/data.key".into(),
+        options: vec!["luks".into()],
+    }))];
+    app.selected = 0;
+    press(&mut app, KeyCode::Char('u'));
+    assert!(
+        !app.inspect_cache.contains_key("data"),
+        "quick unlock invalidates the entry"
+    );
+}
+
+#[test]
+fn crypttab_save_clears_the_whole_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = tab_test_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    press(&mut app, KeyCode::Tab);
+    assert!(matches!(app.screen, Screen::Crypttab { .. }));
+    app.cache_insert("a".into(), lazy_report("a"), 1);
+    app.cache_insert("b".into(), lazy_report("b"), 2);
+    press(&mut app, KeyCode::Char('s'));
+    assert!(
+        app.inspect_cache.is_empty(),
+        "entries can be renamed, so a save clears all"
+    );
 }
 
 #[test]

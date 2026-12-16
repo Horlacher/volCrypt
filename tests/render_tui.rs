@@ -9,8 +9,8 @@ use ratatui::Terminal;
 use tempfile::TempDir;
 
 use volcrypt::app::{
-    ActionItem, App, CrypttabTabState, Form, FormField, FormPurpose, HelpView, Screen, SortColumn,
-    StatusKind,
+    action_items_for, ActionItem, App, CrypttabTabState, Form, FormField, FormPurpose, HelpView,
+    Screen, SortColumn, StatusKind,
 };
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
@@ -1305,7 +1305,7 @@ fn volume_action_items_keep_related_actions_together() {
     app.devices = vec![sample_device()];
 
     assert_eq!(
-        app.action_items(),
+        action_items_for(&app.devices[0]),
         vec![
             ActionItem::Lock,
             ActionItem::EditLabel,
@@ -1317,7 +1317,7 @@ fn volume_action_items_keep_related_actions_together() {
             ActionItem::RestoreHeader,
         ]
     );
-    assert!(app.action_items().contains(&ActionItem::Wipe));
+    assert!(action_items_for(&app.devices[0]).contains(&ActionItem::Wipe));
 }
 
 #[test]
