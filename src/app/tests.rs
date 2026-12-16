@@ -3929,7 +3929,7 @@ fn apply_stale_and_other_device_results_are_dropped() {
 fn probe_failure_keeps_cached_report() {
     use crate::inspect_view::{RowKey, SectionId};
     let runner = MockRunner::new();
-    let fs = FakeFs::new();
+    let fs = FakeFs::new().with_mapper("data");
     let (_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     install_probe(&mut app);
@@ -4674,6 +4674,8 @@ fn format_guard_change_between_summary_and_execution_aborts() {
 #[test]
 fn format_existing_file_target_runs_and_never_changes_the_file_size() {
     let runner = MockRunner::new();
+    runner.on("findmnt", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("lsblk", |_, _| crate::backend::CommandOutput::ok(""));
     format_targets_lsblk(&runner, "sda 32G disk\nsda1 32G part sda\n");
     runner.on_ok("cryptsetup", "");
     runner.on_ok("losetup", "");
@@ -4825,6 +4827,8 @@ fn format_file_attached_to_a_loop_device_is_guarded_in_probe_and_confirm() {
 #[test]
 fn format_file_guard_flags_a_file_deleted_after_it_was_picked() {
     let runner = MockRunner::new();
+    runner.on("findmnt", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("lsblk", |_, _| crate::backend::CommandOutput::ok(""));
     let fs = FakeFs::new();
     let dir = tempfile::tempdir().unwrap();
 
@@ -4975,6 +4979,8 @@ fn format_wizard_proposes_a_generated_keyfile_path() {
 #[test]
 fn format_passphrase_plan_uses_stdin_and_state_holds_no_secret() {
     let runner = MockRunner::new();
+    runner.on("findmnt", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("lsblk", |_, _| crate::backend::CommandOutput::ok(""));
     format_targets_lsblk(&runner, "sda 32G disk\nsda1 32G part sda\n");
     runner.on_ok("cryptsetup", "");
     let fs = FakeFs::new();
@@ -5880,6 +5886,8 @@ fn format_post_open_plan_uses_the_typed_name_as_the_mapping_name() {
 #[test]
 fn format_post_default_name_never_collides_with_an_existing_entry() {
     let runner = MockRunner::new();
+    runner.on("findmnt", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("lsblk", |_, _| crate::backend::CommandOutput::ok(""));
     runner.on_ok("cryptsetup", "");
     let fs = FakeFs::new();
     let (dir, ctx) = test_context(&runner, &fs);
@@ -6188,6 +6196,8 @@ fn format_secret_debug_output_is_redacted_and_sanitized() {
 #[test]
 fn format_create_keyfile_failure_shows_an_error_and_runs_no_command() {
     let runner = MockRunner::new();
+    runner.on("findmnt", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("lsblk", |_, _| crate::backend::CommandOutput::ok(""));
     runner.on_ok("cryptsetup", "");
     let fs = FakeFs::new();
     let (dir, ctx) = test_context(&runner, &fs);
@@ -6233,6 +6243,8 @@ fn format_create_keyfile_failure_shows_an_error_and_runs_no_command() {
 #[test]
 fn format_create_keyfile_exists_only_after_confirmation() {
     let runner = MockRunner::new();
+    runner.on("findmnt", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("lsblk", |_, _| crate::backend::CommandOutput::ok(""));
     runner.on_ok("cryptsetup", "");
     let fs = FakeFs::new();
     let (dir, ctx) = test_context(&runner, &fs);
@@ -6423,6 +6435,8 @@ fn format_new_file_too_small_size_is_a_form_error_and_creates_nothing() {
 #[test]
 fn format_new_file_appearing_before_confirm_fails_unmodified() {
     let runner = MockRunner::new();
+    runner.on("findmnt", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("lsblk", |_, _| crate::backend::CommandOutput::ok(""));
     runner.on_ok("cryptsetup", "");
     runner.on_ok("losetup", "");
     let fs = FakeFs::new();
@@ -6897,6 +6911,8 @@ fn add_file_without_header_offers_format_wizard_preselected() {
 #[test]
 fn format_post_key_file_field_starts_in_the_key_directory() {
     let runner = MockRunner::new();
+    runner.on("findmnt", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("lsblk", |_, _| crate::backend::CommandOutput::ok(""));
     runner.on_ok("cryptsetup", "");
     let fs = FakeFs::new();
     let (dir, ctx) = test_context(&runner, &fs);

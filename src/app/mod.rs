@@ -1002,7 +1002,7 @@ impl<'a> App<'a> {
                         }
                     }
                 }
-                false
+                pending_match
             }
         }
     }
