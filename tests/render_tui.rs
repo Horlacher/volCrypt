@@ -3097,6 +3097,8 @@ fn format_file_confirm_renders_the_file_target() {
     let file = dir.path().join("container.img");
     std::fs::write(&file, vec![0u8; 4096]).unwrap();
     let runner = MockRunner::new();
+    runner.on("findmnt", |_, _| volcrypt::backend::CommandOutput::ok(""));
+    runner.on("lsblk", |_, _| volcrypt::backend::CommandOutput::ok(""));
     format_lsblk(&runner);
     runner.on_ok("losetup", "");
     let fs = FakeFs::new();

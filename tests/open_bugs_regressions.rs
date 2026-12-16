@@ -1392,6 +1392,8 @@ fn bug36_cancel_post_format_form_does_not_reopen_completed_format_confirmation()
     let keyfile = dir.path().join("key");
     std::fs::write(&keyfile, b"key").unwrap();
     let runner = MockRunner::new();
+    runner.on("findmnt", |_, _| volcrypt::backend::CommandOutput::ok(""));
+    runner.on("lsblk", |_, _| volcrypt::backend::CommandOutput::ok(""));
     runner.on_ok("cryptsetup", "");
     let fs = FakeFs::new();
     let ctx =
