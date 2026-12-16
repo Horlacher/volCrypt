@@ -3596,6 +3596,415 @@ fn inspect_navigation_folds_jumps_and_survives_report_change() {
 }
 
 #[test]
+fn stale_worker_result_cannot_overwrite_a_newer_synchronous_report() {
+    use crate::inspect_view::{RowKey, SectionId};
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    install_probe(&mut app);
+    app.screen = Screen::Inspect {
+        report: Box::new(lazy_report("before")),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Overview),
+        collapsed: Default::default(),
+        loading: true,
+    };
+    app.inspect_probe.as_mut().unwrap().pending = Some(crate::app::InspectRequest {
+        device_key: "data".into(),
+        generation: 1,
+    });
+    // A synchronous probe finishes first and caches a newer generation.
+    app.cache_insert("data".into(), lazy_report("newer"), 5);
+    app.clear_pending_inspect_probe();
+    assert!(!app.apply_inspect_result("data", 1, Ok(lazy_report("stale"))));
+    assert_eq!(
+        app.inspect_cache.get("data").unwrap().report.device.name,
+        "newer"
+    );
+    // Defense in depth: the cache generation guard rejects the old result
+    // even when its request is pending again.
+    app.inspect_probe.as_mut().unwrap().pending = Some(crate::app::InspectRequest {
+        device_key: "data".into(),
+        generation: 1,
+    });
+    assert!(!app.apply_inspect_result("data", 1, Ok(lazy_report("stale-2"))));
+    assert_eq!(
+        app.inspect_cache.get("data").unwrap().report.device.name,
+        "newer"
+    );
+    match &app.screen {
+        Screen::Inspect {
+            report, loading, ..
+        } => {
+            assert_eq!(report.device.name, "before");
+            assert!(*loading, "a rejected result must not clear loading");
+        }
+        other => panic!("expected inspect, got {other:?}"),
+    }
+}
+
+#[test]
+fn probe_error_after_mapper_loss_returns_to_main_with_status() {
+    use crate::inspect_view::{RowKey, SectionId};
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    install_probe(&mut app);
+    app.inspect_probe.as_mut().unwrap().pending = Some(crate::app::InspectRequest {
+        device_key: "data".into(),
+        generation: 3,
+    });
+    app.screen = Screen::Inspect {
+        report: Box::new(lazy_report("cached")),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Overview),
+        collapsed: Default::default(),
+        loading: true,
+    };
+    app.back_stack = vec![Screen::Main];
+    app.set_status(StatusKind::Success, "locked 'data'", None);
+    assert!(app.apply_inspect_result("data", 3, Err(anyhow::anyhow!("mapper gone"))));
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+    assert!(app.back_stack.is_empty());
+    assert!(
+        app.status
+            .as_ref()
+            .is_some_and(|status| status.title == "locked 'data'"),
+        "{:?}",
+        app.status
+    );
+}
+
+#[test]
+fn duplicate_warning_codes_navigate_to_distinct_rows() {
+    use crate::inspect_view::{RowKey, SectionId};
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.warnings = vec![
+        crate::model::Warning {
+            code: "thin-pool-nearly-full".into(),
+            severity: crate::model::Severity::Warn,
+            message: "pool a is 92% full".into(),
+        },
+        crate::model::Warning {
+            code: "thin-pool-nearly-full".into(),
+            severity: crate::model::Severity::Warn,
+            message: "pool b is 94% full".into(),
+        },
+    ];
+    let report = crate::model::InspectReport {
+        device,
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        lvm: None,
+        available: Vec::new(),
+    };
+    let sections = crate::inspect_view::build_sections(&report, &[]);
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Findings),
+        collapsed: crate::inspect_view::default_collapsed(&sections),
+        loading: false,
+    };
+    let selected = |app: &App| match &app.screen {
+        Screen::Inspect { selected, .. } => selected.clone(),
+        other => panic!("expected inspect, got {other:?}"),
+    };
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(
+        selected(&app),
+        RowKey::Finding {
+            code: "thin-pool-nearly-full".into(),
+            ordinal: 0
+        }
+    );
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(
+        selected(&app),
+        RowKey::Finding {
+            code: "thin-pool-nearly-full".into(),
+            ordinal: 1
+        }
+    );
+}
+
+#[test]
+fn edit_crypttab_from_inspect_targets_the_inspected_device() {
+    use crate::inspect_view::{RowKey, SectionId};
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = tempfile::tempdir().unwrap();
+    let crypttab_path = dir.path().join("crypttab");
+    std::fs::write(
+        &crypttab_path,
+        "alpha /dev/sda1 - luks\nbeta /dev/sdb1 - luks\n",
+    )
+    .unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab_path);
+    let mut app = App::new(&ctx);
+    let entry = |name: &str, device: &str| crate::model::CrypttabEntry {
+        name: name.into(),
+        device: device.into(),
+        keyfile: "-".into(),
+        options: vec!["luks".into()],
+    };
+    let a = test_device(Some(entry("alpha", "/dev/sda1")));
+    let b = test_device(Some(entry("beta", "/dev/sdb1")));
+    app.devices = vec![a.clone(), b];
+    app.selected = 1; // the main table points at beta
+    let report = crate::model::InspectReport {
+        device: a,
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        lvm: None,
+        available: Vec::new(),
+    };
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "alpha".into(),
+        selected: RowKey::Section(SectionId::Crypttab),
+        collapsed: Default::default(),
+        loading: false,
+    };
+    press(&mut app, KeyCode::Char('c'));
+    match &app.screen {
+        Screen::Form(form) => assert_eq!(form.value_by_label("name"), "alpha"),
+        other => panic!("expected crypttab form, got {other:?}"),
+    }
+}
+
+#[test]
+fn newly_appeared_section_starts_collapsed() {
+    use crate::inspect_view::{RowKey, SectionId};
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    install_probe(&mut app);
+    let report = lazy_report("before");
+    let sections = crate::inspect_view::build_sections(&report, &[]);
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Overview),
+        collapsed: crate::inspect_view::default_collapsed(&sections),
+        loading: true,
+    };
+    app.inspect_probe.as_mut().unwrap().pending = Some(crate::app::InspectRequest {
+        device_key: "data".into(),
+        generation: 2,
+    });
+    let mut fresh = lazy_report("after");
+    fresh.lvm = Some(crate::model::LvmReport {
+        vgs: vec![crate::model::VgInfo {
+            name: "vg0".into(),
+            size: "100g".into(),
+            free: "20g".into(),
+            lv_count: 1,
+        }],
+        lvs: Vec::new(),
+        pools: Vec::new(),
+    });
+    assert!(app.apply_inspect_result("data", 2, Ok(fresh)));
+    match &app.screen {
+        Screen::Inspect { collapsed, .. } => {
+            assert!(collapsed.contains(&SectionId::Lvm), "{collapsed:?}");
+            assert!(!collapsed.contains(&SectionId::Overview), "{collapsed:?}");
+        }
+        other => panic!("expected inspect, got {other:?}"),
+    }
+}
+
+#[test]
+fn collapse_all_normalizes_the_selection() {
+    use crate::inspect_view::{RowKey, SectionId};
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.mapper = Some("data".into());
+    device.open = OpenState::Opened;
+    device.mounts = vec![crate::model::MountPoint {
+        target: "/data".into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: None,
+        label: None,
+        df: None,
+        capacity_key: Some("fs:8:1".into()),
+        fsroot: None,
+        stack: Vec::new(),
+    }];
+    let report = crate::model::InspectReport {
+        device,
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        lvm: None,
+        available: Vec::new(),
+    };
+    let sections = crate::inspect_view::build_sections(&report, &[]);
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Mount {
+            target: "/data".into(),
+        },
+        collapsed: crate::inspect_view::default_collapsed(&sections),
+        loading: false,
+    };
+    press(&mut app, KeyCode::Char('C'));
+    let selected = |app: &App| match &app.screen {
+        Screen::Inspect { selected, .. } => selected.clone(),
+        other => panic!("expected inspect, got {other:?}"),
+    };
+    assert_eq!(selected(&app), RowKey::Section(SectionId::Overview));
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(selected(&app), RowKey::Section(SectionId::Capacity));
+}
+
+#[test]
+fn busy_unmount_offers_lazy_or_force_confirmation() {
+    use crate::inspect_view::RowKey;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let runner = MockRunner::new();
+    let calls = AtomicUsize::new(0);
+    runner.on("umount", move |_, _| {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            crate::backend::CommandOutput::fail(32, "target is busy")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.mapper = Some("data".into());
+    device.open = OpenState::Opened;
+    device.mounts = vec![crate::model::MountPoint {
+        target: "/data".into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: None,
+        label: None,
+        df: None,
+        capacity_key: Some("fs:8:1".into()),
+        fsroot: None,
+        stack: Vec::new(),
+    }];
+    let report = crate::model::InspectReport {
+        device,
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        lvm: None,
+        available: Vec::new(),
+    };
+    let sections = crate::inspect_view::build_sections(&report, &[]);
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Mount {
+            target: "/data".into(),
+        },
+        collapsed: crate::inspect_view::default_collapsed(&sections),
+        loading: false,
+    };
+    press(&mut app, KeyCode::Char('u'));
+    assert!(
+        matches!(
+            &app.screen,
+            Screen::Confirm {
+                action: ConfirmAction::Unmount { .. },
+                ..
+            }
+        ),
+        "{:?}",
+        app.screen
+    );
+    for ch in "lazy".chars() {
+        press(&mut app, KeyCode::Char(ch));
+    }
+    press(&mut app, KeyCode::Enter);
+    let calls = runner.calls_for("umount");
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[1].args.contains(&"-l".to_string()), "{:?}", calls[1]);
+}
+
+#[test]
+fn browse_q_cancels_outside_filter_input() {
+    use crate::inspect_view::RowKey;
+    let runner = MockRunner::new();
+    let mut fs = FakeFs::new();
+    fs.dirs.insert("/data".into(), Vec::new());
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.mapper = Some("data".into());
+    device.open = OpenState::Opened;
+    device.mounts = vec![crate::model::MountPoint {
+        target: "/data".into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: None,
+        label: None,
+        df: None,
+        capacity_key: Some("fs:8:1".into()),
+        fsroot: None,
+        stack: Vec::new(),
+    }];
+    let report = crate::model::InspectReport {
+        device,
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        lvm: None,
+        available: Vec::new(),
+    };
+    let sections = crate::inspect_view::build_sections(&report, &[]);
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Mount {
+            target: "/data".into(),
+        },
+        collapsed: crate::inspect_view::default_collapsed(&sections),
+        loading: false,
+    };
+    press(&mut app, KeyCode::Enter); // browse
+    assert!(
+        matches!(app.screen, Screen::Browse { .. }),
+        "{:?}",
+        app.screen
+    );
+    // While the filter is being typed, `q` is text, not cancel.
+    press(&mut app, KeyCode::Char('/'));
+    press(&mut app, KeyCode::Char('q'));
+    assert!(
+        matches!(&app.screen, Screen::Browse { picker, .. } if picker.filter_input.as_deref() == Some("q")),
+        "{:?}",
+        app.screen
+    );
+    press(&mut app, KeyCode::Esc); // leave filter input
+    press(&mut app, KeyCode::Char('q')); // now cancel
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "{:?}",
+        app.screen
+    );
+}
+
+#[test]
 fn inspect_down_from_capacity_and_findings_headers_reaches_next_section() {
     use crate::inspect_view::{RowKey, SectionId};
     let runner = MockRunner::new();
@@ -3916,7 +4325,7 @@ fn apply_stale_and_other_device_results_are_dropped() {
     app.screen = Screen::Inspect {
         report: Box::new(lazy_report("before")),
         device_key: "data".into(),
-        selected: RowKey::Section(SectionId::Overview),
+        selected: RowKey::Section(SectionId::Capacity),
         collapsed: [SectionId::Filesystem].into_iter().collect(),
         loading: true,
     };
@@ -3939,11 +4348,17 @@ fn apply_stale_and_other_device_results_are_dropped() {
         Screen::Inspect {
             report,
             collapsed,
+            selected,
             loading,
             ..
         } => {
             assert_eq!(report.device.name, "fresh");
             assert!(collapsed.contains(&SectionId::Filesystem), "folds survive");
+            assert_eq!(
+                *selected,
+                RowKey::Section(SectionId::Capacity),
+                "selection survives"
+            );
             assert!(!loading);
         }
         other => panic!("expected inspect, got {other:?}"),
