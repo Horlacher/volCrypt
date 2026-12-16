@@ -21,9 +21,9 @@ while IFS= read -r file; do
     target=$(printf '%s\n' "$match" | sed -E 's/.*\(([^)]+)\).*/\1/')
     # strip optional title ("..." or '...')
     target=$(printf '%s\n' "$target" | sed -E "s/[[:space:]]+[\"'].*[\"'][[:space:]]*$//")
-    # ignore external links and pure anchors
+    # ignore external links, pure anchors, and absolute paths
     case "$target" in
-      http://*|https://*|mailto:*|\#*|"") continue ;;
+      http://*|https://*|mailto:*|\#*|/*|"") continue ;;
     esac
     # strip anchor fragment
     path_part=${target%%#*}
@@ -33,7 +33,7 @@ while IFS= read -r file; do
       echo "$file:$lineno: broken relative link '$target' (resolved: $resolved)" >&2
       link_errors=1
     fi
-  done < <(grep -nEo '!?\\[[^]]*\\]\\([^)]+\\)' "$file" || true)
+  done < <(grep -nEo '!?[[][^]]*[]][(][^)]*[)]' "$file" || true)
 done < <(printf '%s\n' README.md; find docs -type f -name '*.md' | sort)
 
 [ "$link_errors" -eq 0 ] || fail "broken relative markdown links found"
@@ -75,5 +75,7 @@ cargo run --quiet --example gen-man -- "$tmp" >/dev/null
 if ! diff -ru man/man1 "$tmp"; then
   fail "man/man1 is out of date; run: cargo run --example gen-man"
 fi
+
+./scripts/check-task-doc-links.sh
 
 echo "docs check: ok"
