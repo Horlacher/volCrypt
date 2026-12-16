@@ -767,6 +767,7 @@ fn main() {
             options: "defaults".into(),
         }],
         lvm: None,
+        available: Vec::new(),
     };
     app.screen = Screen::Inspect {
         report: Box::new(report),
@@ -812,6 +813,7 @@ fn main() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "backup".into(),
         selected: volcrypt::inspect_view::RowKey::Section(

@@ -827,8 +827,9 @@ fn help_sections(
             (
                 "Volume actions",
                 &[
-                    ("m", "mount (selected fstab row)"),
-                    ("o / u", "unlock"),
+                    ("⏎", "row action (unmount / mount / pick target)"),
+                    ("o", "browse mounted target"),
+                    ("u", "unlock"),
                     ("O / U", "unlock with options"),
                     ("l", "lock"),
                 ],

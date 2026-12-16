@@ -3179,6 +3179,7 @@ fn help_opens_per_view_and_returns_to_the_origin() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected: crate::inspect_view::RowKey::Section(crate::inspect_view::SectionId::Overview),
@@ -3459,6 +3460,7 @@ fn inspect_f_does_nothing_and_actions_never_offer_format() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected: crate::inspect_view::RowKey::Section(crate::inspect_view::SectionId::Overview),
@@ -3507,6 +3509,7 @@ fn inspect_navigation_folds_jumps_and_survives_report_change() {
         open_mode: None,
         fstab: Vec::new(),
         lvm: None,
+        available: Vec::new(),
     };
     let sections =
         crate::inspect_view::build_sections(&report, &crate::app::action_items_for(&report.device));
@@ -3613,6 +3616,7 @@ fn inspect_down_from_capacity_and_findings_headers_reaches_next_section() {
             options: "defaults".into(),
         }],
         lvm: None,
+        available: Vec::new(),
     };
     let sections =
         crate::inspect_view::build_sections(&report, &crate::app::action_items_for(&report.device));
@@ -3628,12 +3632,22 @@ fn inspect_down_from_capacity_and_findings_headers_reaches_next_section() {
         other => panic!("expected inspect, got {other:?}"),
     };
     // Down from the Capacity header must pass the "not mounted"
-    // placeholder and land on the Findings header, not loop in place.
+    // placeholder (here the unmounted fstab target is the first
+    // available row) and keep moving, not loop in place.
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(
+        selected(&app),
+        RowKey::Available {
+            source: "UUID=fs-1:/data".into()
+        },
+        "down from Capacity header: {:?}",
+        app.screen
+    );
     press(&mut app, KeyCode::Char('j'));
     assert_eq!(
         selected(&app),
         RowKey::Section(SectionId::Findings),
-        "down from Capacity header: {:?}",
+        "down past available row: {:?}",
         app.screen
     );
     // Down from the Findings header must pass "no findings" and land on
@@ -3708,6 +3722,7 @@ fn enter_on_mount_row_unmounts_and_fstab_row_mounts() {
                 options: "defaults".into(),
             }],
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected,
@@ -3789,6 +3804,7 @@ fn lazy_report(name: &str) -> crate::model::InspectReport {
         open_mode: None,
         fstab: Vec::new(),
         lvm: None,
+        available: Vec::new(),
     }
 }
 
@@ -3980,6 +3996,7 @@ fn action_invalidates_cache_and_queues_probe() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         };
         *selected = RowKey::Mount {
             target: "/data".into(),
@@ -4072,6 +4089,7 @@ fn browse_mount_opens_picker_navigates_and_returns() {
                 options: "defaults".into(),
             }],
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected: RowKey::Mount {
@@ -4140,6 +4158,83 @@ fn browse_mount_opens_picker_navigates_and_returns() {
 }
 
 #[test]
+fn available_row_opens_picker_and_mounts_chosen_dir() {
+    use crate::inspect_view::RowKey;
+    let runner = MockRunner::new();
+    runner.on("mount", |_, _| crate::backend::CommandOutput::ok(""));
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("status") {
+            crate::backend::CommandOutput::ok("  type: LUKS2\n  device: /dev/sda1\n")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new().with_mapper("data").with_block("/dev/sda1");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.mapper = Some("data".into());
+    device.open = OpenState::Opened;
+    app.devices = vec![device.clone()];
+    app.selected = 0;
+    app.screen = Screen::Inspect {
+        report: Box::new(crate::model::InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+            available: vec![crate::model::AvailableMount {
+                source: "/dev/vg0/home".into(),
+                fstype: Some("ext4".into()),
+                uuid: None,
+                label: None,
+                size: Some("50G".into()),
+            }],
+        }),
+        device_key: "data".into(),
+        selected: RowKey::Available {
+            source: "/dev/vg0/home".into(),
+        },
+        collapsed: Default::default(),
+        loading: false,
+    };
+    // Enter on the available row opens the mount-target picker.
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(&app.screen, Screen::Browse { title, mount_source, .. }
+            if title == "Mount /dev/vg0/home"
+                && mount_source.as_deref() == Some("/dev/vg0/home")),
+        "{:?}",
+        app.screen
+    );
+    // Choosing the current (/mnt) directory mounts the LV there.
+    press(&mut app, KeyCode::Char('x'));
+    let mount_calls = runner.calls_for("mount");
+    assert_eq!(mount_calls.len(), 1, "{mount_calls:?}");
+    assert_eq!(
+        mount_calls[0].args,
+        vec!["--", "/dev/vg0/home", "/mnt"],
+        "{mount_calls:?}"
+    );
+    // Success returns straight to Inspect (not back into the picker)
+    // with the mount result on the status line.
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "expected inspect after successful mount, got {:?}",
+        app.screen
+    );
+    assert!(
+        app.status
+            .as_ref()
+            .map(|s| s.title.as_str())
+            .is_some_and(|title| title.contains("mounted '/mnt' from /dev/vg0/home")),
+        "status: {:?}",
+        app.status.as_ref().map(|s| &s.title)
+    );
+}
+
+#[test]
 fn inspect_destructive_row_keys_open_typed_flows() {
     use crate::inspect_view::{RowKey, SectionId};
     let runner = MockRunner::new();
@@ -4159,6 +4254,7 @@ fn inspect_destructive_row_keys_open_typed_flows() {
         open_mode: None,
         fstab: Vec::new(),
         lvm: None,
+        available: Vec::new(),
     };
     let original_report = report.clone();
     app.screen = Screen::Inspect {

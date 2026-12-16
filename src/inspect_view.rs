@@ -6,7 +6,8 @@ use crossterm::event::KeyCode;
 
 use crate::app::ActionItem;
 use crate::model::{
-    DfUsage, HeaderProbe, InspectReport, MountPoint, OpenState, Severity, WarningIndicator,
+    AvailableMount, DfUsage, FstabRef, HeaderProbe, InspectReport, MountPoint, OpenState, Severity,
+    WarningIndicator,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -121,10 +122,22 @@ pub enum InspectAction {
     Fold(SectionId),
     Refresh,
     Volume(ActionItem),
-    Mount { target: String },
-    Unmount { target: String },
-    Browse { target: String },
-    Keys { device: String },
+    Mount {
+        target: String,
+    },
+    /// Pick a target directory, then mount `source` there explicitly.
+    MountPicker {
+        source: String,
+    },
+    Unmount {
+        target: String,
+    },
+    Browse {
+        target: String,
+    },
+    Keys {
+        device: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,14 +259,31 @@ impl InspectRow {
 pub enum RowKey {
     Section(SectionId),
     Field(SectionId, &'static str),
-    Mount { target: String },
-    CapacityGroup { key: String },
+    Mount {
+        target: String,
+    },
+    CapacityGroup {
+        key: String,
+    },
     KeySlot(u32),
-    Fstab { target: String },
+    Fstab {
+        target: String,
+    },
+    /// An unmounted filesystem (or fstab-only target) in Capacity.
+    Available {
+        source: String,
+    },
     Finding(String),
-    LvmVg { name: String },
-    LvmLv { path: String },
-    ThinPool { vg: String, name: String },
+    LvmVg {
+        name: String,
+    },
+    LvmLv {
+        path: String,
+    },
+    ThinPool {
+        vg: String,
+        name: String,
+    },
     Token(u32),
 }
 
@@ -265,6 +295,7 @@ impl RowKey {
             RowKey::Mount { .. } | RowKey::CapacityGroup { .. } => SectionId::Capacity,
             RowKey::KeySlot(_) => SectionId::KeySlots,
             RowKey::Fstab { .. } => SectionId::Fstab,
+            RowKey::Available { .. } => SectionId::Capacity,
             RowKey::Finding(_) => SectionId::Findings,
             RowKey::LvmVg { .. } | RowKey::LvmLv { .. } | RowKey::ThinPool { .. } => SectionId::Lvm,
             RowKey::Token(_) => SectionId::Tokens,
@@ -709,17 +740,142 @@ fn capacity_summary(groups: &[CapacityGroup], total: usize) -> String {
     }
 }
 
+fn source_variants(source: &str) -> Vec<String> {
+    let mut variants = vec![source.to_string()];
+    if let Some(name) = source.strip_prefix("/dev/mapper/") {
+        variants.push(name.to_string());
+    } else if let Some(rest) = source.strip_prefix("/dev/") {
+        if !rest.contains('/') {
+            // plain device (/dev/sda2): no alternate spelling needed
+        } else {
+            variants.push(format!("/dev/mapper/{}", rest.replace('/', "-")));
+        }
+    }
+    variants
+}
+
+fn fstab_entry_for<'a>(
+    report: &'a InspectReport,
+    available: &AvailableMount,
+) -> Option<&'a FstabRef> {
+    let variants = source_variants(&available.source);
+    report.fstab.iter().find(|entry| {
+        variants.contains(&entry.spec)
+            || match &available.uuid {
+                Some(uuid) => {
+                    entry.spec == format!("UUID={uuid}")
+                        || entry.spec == format!("/dev/disk/by-uuid/{uuid}")
+                }
+                None => false,
+            }
+            || match &available.label {
+                Some(label) => entry.spec == format!("LABEL={label}"),
+                None => false,
+            }
+    })
+}
+
+fn mount_row_action(action: InspectAction) -> RowAction {
+    row_action(KeyCode::Enter, "mount", action, false, true)
+}
+
+/// Capacity rows for everything mountable that is not currently mounted:
+/// available filesystems (matched to an fstab target when one exists,
+/// otherwise mounted via a target picker) plus fstab-only targets.
+fn available_capacity_rows(report: &InspectReport) -> Vec<InspectRow> {
+    let mounted_targets: BTreeSet<&str> = report
+        .device
+        .mounts
+        .iter()
+        .map(|mount| mount.target.as_str())
+        .collect();
+    let mut rows = Vec::new();
+    let mut matched_targets: BTreeSet<&str> = BTreeSet::new();
+    for available in &report.available {
+        let mounted = report.device.mounts.iter().any(|mount| {
+            let source = crate::backend::findmnt_df::strip_btrfs_subvol_suffix(&mount.source);
+            source_variants(&available.source).contains(&source)
+        });
+        if mounted {
+            continue;
+        }
+        let entry = fstab_entry_for(report, available)
+            .filter(|entry| !mounted_targets.contains(entry.target.as_str()));
+        if let Some(entry) = entry {
+            matched_targets.insert(entry.target.as_str());
+        }
+        let mut parts = vec![available.source.clone()];
+        if let Some(fstype) = &available.fstype {
+            parts.push(fstype.clone());
+        }
+        if let Some(size) = &available.size {
+            if !size.is_empty() {
+                parts.push(size.clone());
+            }
+        }
+        parts.push("not mounted".to_string());
+        let action = match entry {
+            Some(entry) => {
+                parts.push(format!("fstab {}", entry.target));
+                InspectAction::Mount {
+                    target: entry.target.clone(),
+                }
+            }
+            None => InspectAction::MountPicker {
+                source: available.source.clone(),
+            },
+        };
+        rows.push(InspectRow::Item {
+            key: RowKey::Available {
+                source: available.source.clone(),
+            },
+            glyph: Glyph::Bullet,
+            text: parts.join(" · "),
+            actions: vec![mount_row_action(action)],
+        });
+    }
+    for entry in &report.fstab {
+        if mounted_targets.contains(entry.target.as_str())
+            || matched_targets.contains(entry.target.as_str())
+        {
+            continue;
+        }
+        let text = format!(
+            "{} · {} · {} · not mounted",
+            entry.target, entry.spec, entry.fstype
+        );
+        rows.push(InspectRow::Item {
+            key: RowKey::Available {
+                source: format!("{}:{}", entry.spec, entry.target),
+            },
+            glyph: Glyph::Bullet,
+            text,
+            actions: vec![mount_row_action(InspectAction::Mount {
+                target: entry.target.clone(),
+            })],
+        });
+    }
+    rows
+}
+
 fn capacity_section(report: &InspectReport) -> InspectSection {
     let id = SectionId::Capacity;
     let groups = capacity_groups(&report.device.mounts);
+    let available_rows = available_capacity_rows(report);
     if groups.is_empty() {
-        return section(
-            id,
-            Some("not mounted".to_string()),
-            None,
-            vec![item_row(RowKey::Section(id), Glyph::None, "not mounted")],
-            Vec::new(),
-        );
+        let available_count = available_rows.len();
+        let mut rows = Vec::new();
+        if available_rows.is_empty() {
+            rows.push(item_row(RowKey::Section(id), Glyph::None, "not mounted"));
+        } else {
+            rows.extend(available_rows);
+        }
+        let summary = if available_count == 0 {
+            "not mounted".to_string()
+        } else {
+            format!("not mounted · {available_count} available")
+        };
+        return section(id, Some(summary), None, rows, Vec::new());
     }
     let total: usize = groups.iter().map(|g| g.mounts.len()).sum();
     let mut rows = Vec::new();
@@ -765,9 +921,15 @@ fn capacity_section(report: &InspectReport) -> InspectSection {
             }
         }
     }
+    let available_count = available_rows.len();
+    rows.extend(available_rows);
+    let mut summary = capacity_summary(&groups, total);
+    if available_count > 0 {
+        summary.push_str(&format!(" · {available_count} available"));
+    }
     section(
         id,
-        Some(capacity_summary(&groups, total)),
+        Some(summary),
         dim_badge(total.to_string()),
         rows,
         Vec::new(),
@@ -1545,6 +1707,7 @@ mod tests {
                 options: "defaults".into(),
             }],
             lvm: None,
+            available: Vec::new(),
         }
     }
 
@@ -1631,7 +1794,10 @@ mod tests {
             .iter()
             .find(|s| s.id == SectionId::Capacity)
             .unwrap();
-        assert_eq!(capacity.rows.len(), 3);
+        // One group gauge + one item per mount, plus the fixture's
+        // unmounted fstab target (/data) as an available row.
+        assert_eq!(capacity.rows.len(), 4);
+        assert!(matches!(capacity.rows[3].key(), RowKey::Available { .. }));
         match &capacity.rows[0] {
             InspectRow::Gauge {
                 key,
@@ -1883,6 +2049,69 @@ mod tests {
             overview.summary.as_deref().unwrap_or("").contains("500G"),
             "{:?}",
             overview.summary
+        );
+    }
+
+    #[test]
+    fn capacity_lists_available_filesystems_and_fstab_targets() {
+        use crate::model::AvailableMount;
+        let mut report = report();
+        // report() has one fstab entry: UUID=fs-1 -> /data (not mounted).
+        report.available = vec![AvailableMount {
+            source: "/dev/vg0/home".into(),
+            fstype: Some("ext4".into()),
+            uuid: Some("fs-1".into()),
+            label: None,
+            size: Some("50G".into()),
+        }];
+        let sections = build_sections(&report, &[]);
+        let capacity = sections
+            .iter()
+            .find(|s| s.id == SectionId::Capacity)
+            .unwrap();
+        assert_eq!(
+            capacity.summary.as_deref(),
+            Some("not mounted · 1 available")
+        );
+        // The available LV matched the fstab entry by UUID: it mounts via
+        // fstab, as a single row (no separate fstab-only row for /data).
+        assert_eq!(capacity.rows.len(), 1, "{:?}", capacity.rows);
+        let actions = capacity.rows[0].actions();
+        let primary = primary_action(actions).expect("primary action");
+        assert!(!primary.destructive);
+        assert!(
+            matches!(&primary.action, InspectAction::Mount { target } if target == "/data"),
+            "{:?}",
+            primary.action
+        );
+
+        // Without a matching fstab entry the LV mounts via the picker,
+        // and the fstab target appears as its own row.
+        report.available[0].uuid = None;
+        let sections = build_sections(&report, &[]);
+        let capacity = sections
+            .iter()
+            .find(|s| s.id == SectionId::Capacity)
+            .unwrap();
+        assert_eq!(capacity.rows.len(), 2, "{:?}", capacity.rows);
+        let picker_row = capacity
+            .rows
+            .iter()
+            .find(|row| matches!(row.key(), RowKey::Available { source } if source == "/dev/vg0/home"))
+            .expect("available LV row");
+        let primary = primary_action(picker_row.actions()).expect("primary action");
+        assert!(
+            matches!(&primary.action, InspectAction::MountPicker { source } if source == "/dev/vg0/home"),
+            "{:?}",
+            primary.action
+        );
+        assert!(
+            capacity.rows.iter().any(|row| matches!(
+                row.actions().first().map(|a| &a.action),
+                Some(InspectAction::Mount { target }) if target == "/data"
+            )),
+            "fstab-only row mounts via fstab: {:?}",
+            capacity.rows
         );
     }
 
