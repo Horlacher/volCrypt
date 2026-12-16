@@ -869,6 +869,19 @@ impl<'a> App<'a> {
         }
     }
 
+    pub fn invalidate_inspect_cache(&mut self, key: Option<&str>) {
+        match key {
+            Some(device_key) => self.cache_invalidate(device_key),
+            None => {
+                self.inspect_cache.clear();
+                self.inspect_cache_order.clear();
+                if let Some(probe) = &mut self.inspect_probe {
+                    probe.pending = None;
+                }
+            }
+        }
+    }
+
     /// Queue a background probe; coalesced while the same device is pending.
     fn queue_inspect_probe(&mut self, device_key: &str) -> bool {
         let generation = self.fresh_generation();
