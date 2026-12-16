@@ -893,7 +893,7 @@ fn render_inspect(
     let block = Block::default().title(" Inspect ").borders(Borders::ALL);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let mut summary = summary_strip(report);
+    let summary = summary_strip(report);
     let summary = truncate_end(&summary, inner.width as usize);
     let list_width = inner.width.saturating_sub(1) as usize;
     let mut footer_actions: Option<Vec<crate::inspect_view::RowAction>> = None;
