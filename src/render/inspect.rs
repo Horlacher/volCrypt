@@ -16,7 +16,7 @@ use crate::app::{App, Screen};
 use crate::inspect_view::{
     bar_filled, build_sections, capacity_groups, fill_capacity_pools, parse_df_percent,
     percent_cell, summary_strip, CapacityColumns, CapacityForm, Glyph, Group, InspectRow,
-    InspectSection, RowKey, SectionId,
+    InspectSection, RowKey, SectionId, MARKER_W, ROW_INDENT,
 };
 use crate::model::Severity;
 use crate::render::table::{pad_left, pad_right, sanitize_controls, truncate_end, truncate_middle};
@@ -53,9 +53,6 @@ pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
         _ => {}
     }
 }
-
-const ROW_INDENT: usize = 4;
-const MARKER_W: usize = 2;
 
 #[derive(Debug, Clone, Copy)]
 struct Grid {
@@ -143,7 +140,7 @@ fn wrap_text(text: &str, first_width: usize, rest_width: usize) -> Vec<String> {
 }
 
 fn pad(text: &str, width: usize) -> String {
-    let text = sanitize_controls(text);
+    let text = truncate_end(&sanitize_controls(text), width);
     let len = UnicodeWidthStr::width(text.as_str());
     if len < width {
         format!("{text}{}", " ".repeat(width - len))
@@ -361,6 +358,7 @@ fn gauge_spans(
     percent: Option<u8>,
     percent_label: Option<&str>,
     df: Option<&crate::model::DfUsage>,
+    detail_width: usize,
 ) -> Vec<Span<'static>> {
     let mut spans = bar_spans(app, percent, cols.bar as usize);
     spans.push(Span::raw(" "));
@@ -371,7 +369,10 @@ fn gauge_spans(
         }
         CapacityForm::Detail | CapacityForm::TwoLine => {
             spans.push(Span::raw("  "));
-            spans.push(Span::raw(sanitize_controls(&detail_text(df))));
+            spans.push(Span::raw(sanitize_controls(&truncate_end(
+                &detail_text(df),
+                detail_width,
+            ))));
         }
     }
     spans
@@ -392,7 +393,7 @@ fn render_capacity(
     fill_capacity_pools(&mut groups, report);
     if groups.is_empty() {
         for row in &section.rows {
-            let is_sel = row.key() == selected;
+            let is_sel = row.is_selectable() && row.key() == selected;
             let mut lines = row_lines(app, Grid { label: 22 }, row, width, is_sel);
             if is_sel {
                 bolden(&mut lines);
@@ -405,14 +406,17 @@ fn render_capacity(
         }
         return;
     }
-    let cols = CapacityColumns::for_width(width.saturating_sub(1) as u16);
-    let target_w = groups
+    let max_target = groups
         .iter()
         .filter(|g| g.mounts.len() == 1)
-        .map(|g| UnicodeWidthStr::width(g.mounts[0].target.as_str()))
+        .map(|g| UnicodeWidthStr::width(g.mounts[0].target.as_str()) as u16)
         .max()
-        .unwrap_or(8)
-        .clamp(8, 24);
+        .unwrap_or(8);
+    let cols = CapacityColumns::for_width(width as u16, max_target);
+    let target_w = cols.target as usize;
+    let fs_w = cols.fs as usize;
+    let bar_w = cols.bar as usize;
+    let percent_w = cols.percent as usize;
     for group in &groups {
         let percent = group
             .df
@@ -427,8 +431,8 @@ fn render_capacity(
             let is_sel = &key == selected;
             let target_text = pad_right(&truncate_middle(&mount.target, target_w), target_w);
             let fstype = pad_right(
-                &truncate_end(mount.fstype.as_deref().unwrap_or("?"), cols.fs as usize),
-                cols.fs as usize,
+                &truncate_end(mount.fstype.as_deref().unwrap_or("?"), fs_w),
+                fs_w,
             );
             let mut lines: Vec<Line<'static>> = Vec::new();
             match cols.form {
@@ -445,6 +449,8 @@ fn render_capacity(
                             colored(app, Color::DarkGray),
                         ),
                     ]));
+                    let detail_w =
+                        width.saturating_sub(ROW_INDENT + MARKER_W + bar_w + 1 + percent_w + 2);
                     let mut spans = vec![Span::raw(" ".repeat(ROW_INDENT + MARKER_W))];
                     spans.extend(gauge_spans(
                         app,
@@ -452,10 +458,14 @@ fn render_capacity(
                         percent,
                         percent_label,
                         group.df.as_ref(),
+                        detail_w,
                     ));
                     lines.push(Line::from(spans));
                 }
                 _ => {
+                    let detail_w = width.saturating_sub(
+                        ROW_INDENT + MARKER_W + target_w + 1 + fs_w + 1 + bar_w + 1 + percent_w + 2,
+                    );
                     let mut spans = vec![
                         Span::raw(" ".repeat(ROW_INDENT)),
                         sel_span(is_sel),
@@ -470,6 +480,7 @@ fn render_capacity(
                         percent,
                         percent_label,
                         group.df.as_ref(),
+                        detail_w,
                     ));
                     lines.push(Line::from(spans));
                 }
@@ -500,19 +511,21 @@ fn render_capacity(
                     ),
                 ]));
             } else {
+                let suffix = format!("  shared by {} mounts", group.mounts.len());
+                let prefix_w = ROW_INDENT + UnicodeWidthStr::width(fstype) + 3;
+                let source_w = (cols.source as usize)
+                    .min(width.saturating_sub(prefix_w + UnicodeWidthStr::width(suffix.as_str())))
+                    .max(4);
                 header_lines.push(Line::from(vec![
                     Span::raw(" ".repeat(ROW_INDENT)),
                     Span::styled(
                         format!(
                             "{fstype} · {}",
-                            truncate_middle(&group.source, cols.source as usize)
+                            pad_right(&truncate_middle(&group.source, source_w), source_w)
                         ),
                         colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(
-                        format!("  shared by {} mounts", group.mounts.len()),
-                        colored(app, Color::DarkGray),
-                    ),
+                    Span::styled(suffix, colored(app, Color::DarkGray)),
                 ]));
             }
             if let Some(first) = group.mounts.first() {
@@ -530,6 +543,7 @@ fn render_capacity(
                     )));
                 }
             }
+            let detail_w = width.saturating_sub(ROW_INDENT + MARKER_W + bar_w + 1 + percent_w + 2);
             let mut gauge_line = vec![Span::raw(" ".repeat(ROW_INDENT + MARKER_W))];
             gauge_line.extend(gauge_spans(
                 app,
@@ -537,6 +551,7 @@ fn render_capacity(
                 percent,
                 percent_label,
                 group.df.as_ref(),
+                detail_w,
             ));
             header_lines.push(Line::from(gauge_line));
             keys.push(None);
@@ -586,7 +601,7 @@ fn render_capacity(
             &header,
             pool.data_percent,
             pool.metadata_percent,
-            cols.bar as usize,
+            bar_w,
             false,
         )));
     }
@@ -664,7 +679,7 @@ fn render_lvm_rows(
                     None => (None, None, String::new()),
                 };
                 let header = format!("Thin pool {vg}/{name} {size}").trim().to_string();
-                let bar_w = CapacityColumns::for_width(width.saturating_sub(1) as u16).bar as usize;
+                let bar_w = CapacityColumns::for_width(width as u16, 8).bar as usize;
                 let mut lines = pool_lines(app, &header, data, metadata, bar_w, is_sel);
                 if is_sel {
                     bolden(&mut lines);
@@ -1033,11 +1048,12 @@ fn render_inspect(
         .unwrap_or(0);
     let list_chunks =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(1)]).split(chunks[1]);
-    let list = List::new(items.clone());
+    let item_count = items.len();
+    let list = List::new(items).highlight_style(Style::default().add_modifier(Modifier::BOLD));
     let mut state = ListState::default().with_selected(Some(selected_index));
     frame.render_stateful_widget(list, list_chunks[0], &mut state);
-    let offset = state.offset();
-    let mut scrollbar_state = ScrollbarState::new(items.len()).position(offset);
+    let mut scrollbar_state =
+        scrollbar_state(state.offset(), list_chunks[0].height as usize, item_count);
     let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
     frame.render_stateful_widget(scrollbar, list_chunks[1], &mut scrollbar_state);
 
@@ -1045,6 +1061,14 @@ fn render_inspect(
         Paragraph::new(footers).block(Block::default().borders(Borders::TOP)),
         chunks[2],
     );
+}
+
+/// Scrollbar thumb position from the list's scroll offset, viewport height and
+/// total item count.
+fn scrollbar_state(offset: usize, viewport: usize, len: usize) -> ScrollbarState {
+    ScrollbarState::new(len)
+        .position(offset)
+        .viewport_content_length(viewport)
 }
 
 fn render_keys(
@@ -1210,4 +1234,27 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
         Paragraph::new(lines).block(Block::default().title(" Settings ").borders(Borders::ALL)),
         area,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pad_truncates_an_over_long_label_before_padding() {
+        assert_eq!(pad("short", 8), "short   ");
+        let padded = pad(&"x".repeat(30), 22);
+        assert_eq!(UnicodeWidthStr::width(padded.as_str()), 22);
+        assert!(padded.ends_with('…'), "{padded}");
+    }
+
+    #[test]
+    fn scrollbar_state_tracks_offset_viewport_and_len() {
+        assert_eq!(
+            scrollbar_state(3, 10, 50),
+            ScrollbarState::new(50)
+                .position(3)
+                .viewport_content_length(10)
+        );
+    }
 }
