@@ -94,6 +94,12 @@ pub fn parse_percent(value: &str) -> Option<u8> {
     Some(parsed.round().clamp(0.0, 100.0) as u8)
 }
 
+/// Device-mapper name for an LV (`<vg>-<lv>` with hyphens doubled inside
+/// each component, matching LVM's /dev/mapper naming).
+pub fn dm_name(vg: &str, lv: &str) -> String {
+    format!("{}-{}", vg.replace('-', "--"), lv.replace('-', "--"))
+}
+
 /// Split on the explicit `|` separator (keeping empty fields); fall back to
 /// whitespace splitting for output without separators.
 fn rows(runner: &dyn CommandRunner, program: &str, args: &[&str]) -> Vec<Vec<String>> {
@@ -249,6 +255,12 @@ mod tests {
     use super::*;
     use crate::backend::CommandOutput;
     use crate::testkit::MockRunner;
+
+    #[test]
+    fn dm_name_doubles_hyphens_inside_components() {
+        assert_eq!(dm_name("my-vg", "data-1"), "my--vg-data--1");
+        assert_eq!(dm_name("vg0", "home"), "vg0-home");
+    }
 
     #[test]
     fn detects_luks_on_lvm() {

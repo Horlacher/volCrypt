@@ -210,10 +210,11 @@ fn build_inspect_report(
         } else {
             findmnt_df::DfRequest::Bytes
         };
-        let mounts = match findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping) {
+        let mut mounts = match findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping) {
             Some(devno) => inv.under(ctx.runner, &[devno], df),
             None => Vec::new(),
         };
+        prefix_mount_stacks(ctx, &inv, &mapping, probe_dev.as_deref(), &mut mounts);
         mount_inventory = Some(inv);
         mounts
     } else {
@@ -430,14 +431,77 @@ fn devno_of(graph: &lsblk::BlockGraph, fs: &dyn FsProbe, name: &str) -> Option<S
 
 fn lv_devno(graph: &lsblk::BlockGraph, fs: &dyn FsProbe, lv: &lvm::LvRow) -> Option<String> {
     devno_of(graph, fs, &lv.lv_path)
-        .or_else(|| devno_of(graph, fs, &format!("{}-{}", lv.vg_name, lv.lv_name)))
         .or_else(|| {
             devno_of(
                 graph,
                 fs,
-                &format!("/dev/mapper/{}-{}", lv.vg_name, lv.lv_name),
+                &format!("/dev/mapper/{}", lvm::dm_name(&lv.vg_name, &lv.lv_name)),
             )
         })
+        .or_else(|| devno_of(graph, fs, &format!("/dev/{}/{}", lv.vg_name, lv.lv_name)))
+}
+
+fn prefix_mount_stacks(
+    ctx: &Context,
+    inv: &findmnt_df::MountInventory,
+    mapping: &str,
+    container: Option<&str>,
+    mounts: &mut [MountPoint],
+) {
+    let Some(container) = container else {
+        return;
+    };
+    let Some(mapper_devno) = findmnt_df::mapper_devno(&inv.graph, ctx.fs, mapping) else {
+        return;
+    };
+    let loop_files = lsblk::loop_backing_files(ctx.runner);
+    let container_devno = inv
+        .graph
+        .devno_by_name(container)
+        .or_else(|| findmnt_df::device_devno(&inv.graph, ctx.fs, container))
+        .or_else(|| {
+            let resolved = ctx
+                .fs
+                .resolve_link(container)
+                .unwrap_or_else(|| container.to_string());
+            loop_files.iter().find_map(|(loop_dev, backing)| {
+                let backing_resolved = ctx
+                    .fs
+                    .resolve_link(backing)
+                    .unwrap_or_else(|| backing.to_string());
+                if backing == container || backing_resolved == resolved {
+                    inv.graph
+                        .devno_by_name(loop_dev)
+                        .or_else(|| findmnt_df::device_devno(&inv.graph, ctx.fs, loop_dev))
+                } else {
+                    None
+                }
+            })
+        });
+    let Some(container_devno) = container_devno else {
+        return;
+    };
+    if container_devno == mapper_devno {
+        return;
+    }
+    let mut prefix = inv
+        .graph
+        .path_display_names(&container_devno, &mapper_devno);
+    if prefix.last().is_some_and(|last| {
+        inv.graph
+            .node_by_devno(&mapper_devno)
+            .is_some_and(|n| &n.display == last)
+    }) {
+        prefix.pop();
+    }
+    if prefix.is_empty() {
+        return;
+    }
+    for mount in mounts {
+        let mut stack = prefix.clone();
+        stack.extend(mount.stack.clone());
+        mount.stack = stack;
+    }
 }
 
 /// Restrict the LVM inventory to VGs intersecting the inspected stack.
