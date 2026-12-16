@@ -3584,6 +3584,87 @@ fn inspect_navigation_folds_jumps_and_survives_report_change() {
 }
 
 #[test]
+fn inspect_down_from_capacity_and_findings_headers_reaches_next_section() {
+    use crate::inspect_view::{RowKey, SectionId};
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    // No mounts and no findings: Capacity renders "not mounted" and
+    // Findings renders "no findings" placeholder rows.
+    let mut device = test_device(None);
+    device.fs = Some(crate::model::FsInfo {
+        fstype: "ext4".into(),
+        uuid: None,
+        label: None,
+    });
+    device.backing = Some(crate::model::LsblkInfo {
+        model: Some("SSD".into()),
+        ..Default::default()
+    });
+    let report = crate::model::InspectReport {
+        device,
+        keyfile: None,
+        open_mode: None,
+        fstab: vec![crate::model::FstabRef {
+            spec: "UUID=fs-1".into(),
+            target: "/data".into(),
+            fstype: "ext4".into(),
+            options: "defaults".into(),
+        }],
+        lvm: None,
+    };
+    let sections =
+        crate::inspect_view::build_sections(&report, &crate::app::action_items_for(&report.device));
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Capacity),
+        collapsed: crate::inspect_view::default_collapsed(&sections),
+        loading: false,
+    };
+    let selected = |app: &App| match &app.screen {
+        Screen::Inspect { selected, .. } => selected.clone(),
+        other => panic!("expected inspect, got {other:?}"),
+    };
+    // Down from the Capacity header must pass the "not mounted"
+    // placeholder and land on the Findings header, not loop in place.
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(
+        selected(&app),
+        RowKey::Section(SectionId::Findings),
+        "down from Capacity header: {:?}",
+        app.screen
+    );
+    // Down from the Findings header must pass "no findings" and land on
+    // the next section header.
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(
+        selected(&app),
+        RowKey::Section(SectionId::VolumeHeader),
+        "down from Findings header: {:?}",
+        app.screen
+    );
+    // And j/k keep making progress through the rest of the page.
+    press(&mut app, KeyCode::Char('E'));
+    let mut visited = Vec::new();
+    for _ in 0..30 {
+        press(&mut app, KeyCode::Char('j'));
+        visited.push(selected(&app));
+    }
+    assert!(
+        visited
+            .iter()
+            .any(|k| matches!(k, RowKey::Section(SectionId::Filesystem))),
+        "walk should reach past VolumeHeader: {visited:?}"
+    );
+    assert!(
+        visited.windows(2).any(|w| w[0] != w[1]),
+        "selection must keep moving: {visited:?}"
+    );
+}
+
+#[test]
 fn enter_on_mount_row_unmounts_and_fstab_row_mounts() {
     use crate::inspect_view::RowKey;
     let runner = MockRunner::new();
