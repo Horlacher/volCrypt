@@ -35,6 +35,8 @@ pub enum SectionId {
     BackingDevice,
 }
 
+pub const INSPECT_PAGE_ROWS: usize = 10;
+
 pub const SECTION_ORDER: [SectionId; 13] = [
     SectionId::Overview,
     SectionId::Capacity,
@@ -123,8 +125,6 @@ pub enum Glyph {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InspectAction {
-    Fold(SectionId),
-    Refresh,
     Volume(ActionItem),
     Mount {
         target: String,

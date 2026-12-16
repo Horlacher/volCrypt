@@ -345,13 +345,6 @@ impl<'a> App<'a> {
         Ok(Some(self.crypttab_form_for_device(device)?))
     }
 
-    pub(in crate::app) fn edit_crypttab(&self) -> Result<Option<Screen>> {
-        match self.selected_device() {
-            Some(device) => self.edit_crypttab_for(device),
-            None => self.crypttab_screen(),
-        }
-    }
-
     pub(in crate::app) fn crypttab_screen(&self) -> Result<Option<Screen>> {
         let doc = if self.ctx.crypttab_path.exists() {
             CrypttabDocument::read(&self.ctx.crypttab_path)?
