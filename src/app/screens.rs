@@ -205,11 +205,13 @@ impl<'a> App<'a> {
                 return Ok(None);
             }
             KeyCode::PageDown if !visible.is_empty() => {
-                *selected = visible[(pos + 10).min(visible.len() - 1)].key.clone();
+                let step = crate::inspect_view::INSPECT_PAGE_ROWS;
+                *selected = visible[(pos + step).min(visible.len() - 1)].key.clone();
                 return Ok(None);
             }
             KeyCode::PageUp => {
-                *selected = visible[pos.saturating_sub(10)].key.clone();
+                let step = crate::inspect_view::INSPECT_PAGE_ROWS;
+                *selected = visible[pos.saturating_sub(step)].key.clone();
                 return Ok(None);
             }
             KeyCode::Tab | KeyCode::BackTab => {
@@ -291,15 +293,6 @@ impl<'a> App<'a> {
     ) -> Result<Option<Screen>> {
         use crate::inspect_view::InspectAction;
         Ok(Some(match action {
-            InspectAction::Fold(id) => {
-                if !collapsed.remove(&id) {
-                    collapsed.insert(id);
-                }
-                return Ok(None);
-            }
-            InspectAction::Refresh => {
-                self.reprobe_inspect(device_key.to_string(), selected.clone(), collapsed.clone())
-            }
             InspectAction::Volume(item) => {
                 let device = report.device.clone();
                 let result = self.activate_volume(item, &device)?;
@@ -374,6 +367,7 @@ impl<'a> App<'a> {
                 return screen;
             }
         }
+        self.clear_pending_inspect_probe();
         let ctx = self.ctx.clone();
         let target = device_key.clone();
         match self.run_animated("Inspecting...", move || {

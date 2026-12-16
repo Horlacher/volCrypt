@@ -903,6 +903,13 @@ impl<'a> App<'a> {
         }
     }
 
+    fn inspect_target_still_known(&self, device_key: &str) -> bool {
+        self.devices
+            .iter()
+            .any(|d| d.key == device_key || d.mapper.as_deref() == Some(device_key))
+            || self.ctx.fs.is_mapper_present(device_key)
+    }
+
     pub fn apply_inspect_result(
         &mut self,
         device_key: &str,
@@ -961,21 +968,26 @@ impl<'a> App<'a> {
             }
             Err(err) => {
                 if pending_match {
-                    if let Screen::Inspect {
-                        device_key: current_key,
-                        loading,
-                        ..
-                    } = &mut self.screen
-                    {
-                        if current_key == device_key {
+                    let on_inspect = matches!(
+                        &self.screen,
+                        Screen::Inspect { device_key: current_key, .. } if current_key == device_key
+                    );
+                    if on_inspect {
+                        if let Screen::Inspect { loading, .. } = &mut self.screen {
                             *loading = false;
                         }
+                        if !self.inspect_target_still_known(device_key) {
+                            self.screen = Screen::Main;
+                            self.back_stack.clear();
+                            // keep the action's success status
+                        } else {
+                            self.set_status(
+                                StatusKind::Info,
+                                format!("inspect refresh failed: {err}"),
+                                None,
+                            );
+                        }
                     }
-                    self.set_status(
-                        StatusKind::Info,
-                        format!("inspect refresh failed: {err}"),
-                        None,
-                    );
                 }
                 false
             }
