@@ -165,6 +165,15 @@ the pool's data/metadata usage is shown once per pool. The LVM section lists
 the volume groups, logical volumes and thin pools that intersect the
 inspected volume's stack; a thin pool at 90% or more also appears in Findings.
 
+Collapsed chapter previews carry the gist without expanding: Overview shows
+the backing (container) size and Capacity shows the filesystem size and free
+percentage — with several filesystems mounted it shows the worst (least-free)
+one, not an average, so a full partition cannot hide behind an empty one. A
+filesystem at 90% or more used also raises a finding (error at 98% or more).
+The Backing device section shows the disk model (`MODEL`, e.g. an NVMe model
+string with brand), taken from the parent disk when the volume sits on a
+partition or mapper.
+
 | Key              | Action                          |
 | ---------------- | ------------------------------- |
 | `Esc` / `q` / `⌫` | back                           |

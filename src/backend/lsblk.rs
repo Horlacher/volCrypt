@@ -247,22 +247,83 @@ fn blk_field(runner: &dyn CommandRunner, device: &str, field: &str) -> Option<St
     }
 }
 
-/// Backing-device attributes via `lsblk` (one field per call, like the script).
+/// One `lsblk -P` line for a single device (`-d`), for batched columns.
+fn lsblk_pair_line(runner: &dyn CommandRunner, device: &str, columns: &str) -> Option<String> {
+    let out = if device.starts_with('-') {
+        runner.run("lsblk", &["-n", "-P", "-o", columns, "-d", "--", device])
+    } else {
+        runner.run("lsblk", &["-n", "-P", "-o", columns, "-d", device])
+    };
+    if !out.success {
+        return None;
+    }
+    out.stdout
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(str::to_string)
+}
+
+fn pair_value(line: &str, key: &str) -> Option<String> {
+    let value = lsblk_pair_value(line, key);
+    (!value.is_empty()).then_some(value)
+}
+
+/// Backing-device attributes in one batched `lsblk` call.
+///
+/// `MODEL` (the full brand+model string, e.g. an NVMe model name) lives on
+/// the physical disk, not on a partition or mapper, so when the queried
+/// device reports none, walk up the `PKNAME` chain (partition -> disk,
+/// mapper -> partition -> disk) and fill model/serial/WWN from the first
+/// ancestor that has them. The device's own size/sectors are kept as-is.
 pub fn backing_info(runner: &dyn CommandRunner, fs: &dyn FsProbe, device: &str) -> LsblkInfo {
     if !fs.is_block_device(device) {
         return LsblkInfo::default();
     }
-    LsblkInfo {
-        model: blk_field(runner, device, "MODEL"),
-        size: blk_field(runner, device, "SIZE"),
-        logical_sector: blk_field(runner, device, "LOG-SEC").and_then(|v| v.parse().ok()),
-        physical_sector: blk_field(runner, device, "PHY-SEC").and_then(|v| v.parse().ok()),
-        read_only: blk_field(runner, device, "RO").as_deref() == Some("1"),
-        partname: blk_field(runner, device, "PARTNAME"),
-        pkname: blk_field(runner, device, "PKNAME"),
-        serial: blk_field(runner, device, "SERIAL"),
-        wwn: blk_field(runner, device, "WWN"),
+    let Some(line) = lsblk_pair_line(
+        runner,
+        device,
+        "MODEL,SIZE,LOG-SEC,PHY-SEC,RO,PARTNAME,PKNAME,SERIAL,WWN",
+    ) else {
+        return LsblkInfo::default();
+    };
+    let mut info = LsblkInfo {
+        model: pair_value(&line, "MODEL"),
+        size: pair_value(&line, "SIZE"),
+        logical_sector: pair_value(&line, "LOG-SEC").and_then(|v| v.parse().ok()),
+        physical_sector: pair_value(&line, "PHY-SEC").and_then(|v| v.parse().ok()),
+        read_only: pair_value(&line, "RO").as_deref() == Some("1"),
+        partname: pair_value(&line, "PARTNAME"),
+        pkname: pair_value(&line, "PKNAME"),
+        serial: pair_value(&line, "SERIAL"),
+        wwn: pair_value(&line, "WWN"),
+    };
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut parent = info.pkname.clone();
+    for _ in 0..4 {
+        if info.model.is_some() {
+            break;
+        }
+        let Some(pkname) = parent.take() else { break };
+        if pkname.is_empty() || !visited.insert(pkname.clone()) {
+            break;
+        }
+        let parent_path = format!("/dev/{pkname}");
+        let Some(parent_line) = lsblk_pair_line(runner, &parent_path, "MODEL,SERIAL,WWN,PKNAME")
+        else {
+            break;
+        };
+        if info.model.is_none() {
+            info.model = pair_value(&parent_line, "MODEL");
+        }
+        if info.serial.is_none() {
+            info.serial = pair_value(&parent_line, "SERIAL");
+        }
+        if info.wwn.is_none() {
+            info.wwn = pair_value(&parent_line, "WWN");
+        }
+        parent = pair_value(&parent_line, "PKNAME");
     }
+    info
 }
 
 /// Loop device -> backing file, from `losetup -n -O NAME,BACK-FILE`.
@@ -645,7 +706,21 @@ fn blkid_field(runner: &dyn CommandRunner, path: &str, field: &str) -> Option<St
 }
 
 /// Filesystem identity (`TYPE|UUID|LABEL` in the script) for a path.
+///
+/// One batched `lsblk -P` call in the common case; missing fields fall
+/// back to `blkid`, and a failed/empty `lsblk` keeps the per-field path.
 pub fn fs_identity(runner: &dyn CommandRunner, path: &str) -> Option<FsInfo> {
+    if let Some(line) = lsblk_pair_line(runner, path, "FSTYPE,UUID,LABEL") {
+        if let Some(fstype) = pair_value(&line, "FSTYPE") {
+            let uuid = pair_value(&line, "UUID").or_else(|| blkid_field(runner, path, "UUID"));
+            let label = pair_value(&line, "LABEL").or_else(|| blkid_field(runner, path, "LABEL"));
+            return Some(FsInfo {
+                fstype,
+                uuid,
+                label,
+            });
+        }
+    }
     let fstype = blk_field(runner, path, "FSTYPE").or_else(|| blkid_field(runner, path, "TYPE"))?;
     let uuid = blk_field(runner, path, "UUID").or_else(|| blkid_field(runner, path, "UUID"));
     let label = blk_field(runner, path, "LABEL").or_else(|| blkid_field(runner, path, "LABEL"));
@@ -753,30 +828,89 @@ mod tests {
     fn reads_backing_fields() {
         let runner = MockRunner::new();
         runner.on("lsblk", |args, _| {
-            let field = args.get(1).map(String::as_str).unwrap_or("");
-            let value = match field {
-                "MODEL" => "Samsung SSD",
-                "SIZE" => "500G",
-                "LOG-SEC" => "512",
-                "PHY-SEC" => "4096",
-                "RO" => "0",
-                "PARTNAME" => "root",
-                "SERIAL" => "S123",
-                "WWN" => "0x5000",
+            // Batched pair call: the partition (sda2) has no model/serial/
+            // WWN of its own; those live on the parent disk (sda).
+            let dev = args.last().map(String::as_str).unwrap_or("");
+            let line = match dev {
+                "/dev/sda2" => {
+                    "MODEL=\"\" SIZE=\"500G\" LOG-SEC=\"512\" PHY-SEC=\"4096\" \
+                                RO=\"0\" PARTNAME=\"root\" PKNAME=\"sda\" SERIAL=\"\" WWN=\"\""
+                }
+                "/dev/sda" => {
+                    "MODEL=\"Samsung SSD 870\" SERIAL=\"S123\" WWN=\"0x5000\" PKNAME=\"\""
+                }
                 _ => "",
             };
-            CommandOutput::ok(format!("{value}\n"))
+            CommandOutput::ok(format!("{line}\n"))
         });
         let fs = FakeFs::new().with_block("/dev/sda2");
         let info = backing_info(&runner, &fs, "/dev/sda2");
-        assert_eq!(info.model.as_deref(), Some("Samsung SSD"));
+        assert_eq!(info.model.as_deref(), Some("Samsung SSD 870"));
+        // The partition's own size is kept, not replaced by the disk size.
         assert_eq!(info.size.as_deref(), Some("500G"));
         assert_eq!(info.logical_sector, Some(512));
         assert_eq!(info.physical_sector, Some(4096));
         assert!(!info.read_only);
         assert_eq!(info.partname.as_deref(), Some("root"));
+        assert_eq!(info.pkname.as_deref(), Some("sda"));
         assert_eq!(info.serial.as_deref(), Some("S123"));
         assert_eq!(info.wwn.as_deref(), Some("0x5000"));
+        // One batched call for the partition plus one for its parent disk,
+        // instead of nine per-field calls.
+        assert_eq!(runner.calls_for("lsblk").len(), 2);
+    }
+
+    #[test]
+    fn backing_disk_with_model_needs_one_call() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |_, _| {
+            CommandOutput::ok(
+                "MODEL=\"WD_BLACK SN850X\" SIZE=\"1T\" LOG-SEC=\"512\" PHY-SEC=\"512\" \
+                 RO=\"0\" PARTNAME=\"\" PKNAME=\"\" SERIAL=\"W1\" WWN=\"\"\n",
+            )
+        });
+        let fs = FakeFs::new().with_block("/dev/nvme0n1");
+        let info = backing_info(&runner, &fs, "/dev/nvme0n1");
+        assert_eq!(info.model.as_deref(), Some("WD_BLACK SN850X"));
+        assert_eq!(runner.calls_for("lsblk").len(), 1);
+    }
+
+    #[test]
+    fn backing_mapper_walks_through_partition_to_disk_model() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            let dev = args.last().map(String::as_str).unwrap_or("");
+            let line = match dev {
+                "/dev/mapper/cryptroot" => {
+                    "MODEL=\"\" SIZE=\"500G\" PKNAME=\"sda2\" SERIAL=\"\" WWN=\"\""
+                }
+                "/dev/sda2" => "MODEL=\"\" SERIAL=\"\" WWN=\"\" PKNAME=\"sda\"",
+                "/dev/sda" => "MODEL=\"ST1000DM010\" SERIAL=\"Z9\" WWN=\"0x5000\" PKNAME=\"\"",
+                _ => "",
+            };
+            CommandOutput::ok(format!("{line}\n"))
+        });
+        let fs = FakeFs::new().with_block("/dev/mapper/cryptroot");
+        let info = backing_info(&runner, &fs, "/dev/mapper/cryptroot");
+        assert_eq!(info.model.as_deref(), Some("ST1000DM010"));
+        assert_eq!(info.serial.as_deref(), Some("Z9"));
+        assert_eq!(runner.calls_for("lsblk").len(), 3);
+    }
+
+    #[test]
+    fn filesystem_identity_uses_one_batched_pair_call() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |_, _| {
+            CommandOutput::ok("FSTYPE=\"ext4\" UUID=\"fs-uuid\" LABEL=\"data\"\n")
+        });
+        runner.on("blkid", |_, _| {
+            panic!("blkid must not be called when the batched lsblk call succeeds")
+        });
+        let fs = fs_identity(&runner, "/dev/mapper/data").unwrap();
+        assert_eq!(fs.fstype, "ext4");
+        assert_eq!(fs.uuid.as_deref(), Some("fs-uuid"));
+        assert_eq!(fs.label.as_deref(), Some("data"));
+        assert_eq!(runner.calls_for("lsblk").len(), 1);
     }
 
     #[test]

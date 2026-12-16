@@ -36,6 +36,15 @@ All notable changes to volCrypt are documented here. The format is based on
   data/metadata usage is shown once per pool in Capacity and in the new LVM
   section (relevant VGs, LV sizes/free space), with a finding at ≥90% pool
   usage (error at ≥98%).
+- Inspect chapter previews show size and free space: Overview includes the
+  backing (container) size and Capacity shows filesystem size and free %
+  (the worst — least-free — filesystem when several are mounted, never an
+  average). A filesystem at ≥90% used raises a finding (error at ≥98%),
+  mirroring the thin-pool thresholds.
+- The Backing device section now shows the disk model for partitions and
+  mappers too: `MODEL`/serial/WWN are fetched in one batched `lsblk` call
+  (down from nine per-field calls) and fall back to the parent disk, which
+  is where a partition's model actually lives.
 
 ### Changed
 

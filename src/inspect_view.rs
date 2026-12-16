@@ -639,7 +639,14 @@ fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
         };
         rows.push(field_row(id, "keyfile", "Keyfile", value));
     }
-    let summary = format!("{state} · {}", mountpoint_text(report));
+    let mut summary = format!("{state} · {}", mountpoint_text(report));
+    if let Some(size) = device
+        .backing
+        .as_ref()
+        .and_then(|backing| backing.size.as_ref())
+    {
+        summary.push_str(&format!(" · {size}"));
+    }
     let actions = volume_actions
         .iter()
         .map(|i| volume_row_action(*i))
@@ -651,6 +658,55 @@ fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
         rows,
         actions,
     )
+}
+
+/// Worst (least-free) mounted filesystem as `(free_percent, target, size)`.
+/// The chapter preview shows the worst filesystem, never an average: an
+/// average would hide one full partition behind an empty one.
+fn worst_free_percent(groups: &[CapacityGroup]) -> Option<(u8, String, String)> {
+    let mut worst: Option<(u8, String, String)> = None;
+    for group in groups {
+        let Some(df) = group.df.as_ref() else {
+            continue;
+        };
+        let Some(used) = parse_df_percent(&df.percent) else {
+            continue;
+        };
+        let free = 100 - used;
+        let target = group
+            .mounts
+            .first()
+            .map(|mount| mount.target.clone())
+            .unwrap_or_default();
+        let better = match &worst {
+            None => true,
+            Some((worst_free, _, _)) => free < *worst_free,
+        };
+        if better {
+            worst = Some((free, target, df.size.clone()));
+        }
+    }
+    worst
+}
+
+fn capacity_summary(groups: &[CapacityGroup], total: usize) -> String {
+    match worst_free_percent(groups) {
+        None => format!("{total} mount{}", if total == 1 { "" } else { "s" }),
+        Some((free, _target, size)) if groups.len() == 1 => {
+            if size.is_empty() {
+                format!("{free}% free")
+            } else {
+                format!("{size} · {free}% free")
+            }
+        }
+        Some((free, target, size)) => {
+            if size.is_empty() {
+                format!("worst {free}% free · {target}")
+            } else {
+                format!("worst {free}% free · {target} ({size})")
+            }
+        }
+    }
 }
 
 fn capacity_section(report: &InspectReport) -> InspectSection {
@@ -711,10 +767,7 @@ fn capacity_section(report: &InspectReport) -> InspectSection {
     }
     section(
         id,
-        Some(format!(
-            "{total} mount{}",
-            if total == 1 { "" } else { "s" }
-        )),
+        Some(capacity_summary(&groups, total)),
         dim_badge(total.to_string()),
         rows,
         Vec::new(),
@@ -1775,6 +1828,62 @@ mod tests {
     fn no_lvm_report_omits_lvm_section() {
         let sections = build_sections(&report(), &[]);
         assert!(!sections.iter().any(|s| s.id == SectionId::Lvm));
+    }
+
+    #[test]
+    fn capacity_preview_shows_worst_free_percent_not_average() {
+        fn sized_mount(target: &str, key: &str, size: &str, percent: &str) -> MountPoint {
+            let mut mount = mount(target, Some(key), Some(("1G", percent)));
+            mount.df = Some(DfUsage {
+                size: size.into(),
+                used: "1G".into(),
+                avail: "1G".into(),
+                percent: percent.into(),
+            });
+            mount
+        }
+        let mut multi = report();
+        multi.device.mounts = vec![
+            sized_mount("/data", "fs:8:2", "100G", "40%"),
+            sized_mount("/var", "fs:8:3", "20G", "95%"),
+        ];
+        let sections = build_sections(&multi, &[]);
+        let capacity = sections
+            .iter()
+            .find(|s| s.id == SectionId::Capacity)
+            .unwrap();
+        let summary = capacity.summary.as_deref().unwrap_or("");
+        assert_eq!(summary, "worst 5% free · /var (20G)", "{summary}");
+
+        // Single filesystem: plain "size · free%" preview.
+        let mut single = report();
+        single.device.mounts = vec![sized_mount("/data", "fs:8:2", "100G", "40%")];
+        let sections = build_sections(&single, &[]);
+        let capacity = sections
+            .iter()
+            .find(|s| s.id == SectionId::Capacity)
+            .unwrap();
+        assert_eq!(capacity.summary.as_deref(), Some("100G · 60% free"));
+    }
+
+    #[test]
+    fn overview_preview_includes_backing_size() {
+        let mut report = report();
+        report.device.backing = Some(crate::model::LsblkInfo {
+            model: Some("SSD".into()),
+            size: Some("500G".into()),
+            ..Default::default()
+        });
+        let sections = build_sections(&report, &[]);
+        let overview = sections
+            .iter()
+            .find(|s| s.id == SectionId::Overview)
+            .unwrap();
+        assert!(
+            overview.summary.as_deref().unwrap_or("").contains("500G"),
+            "{:?}",
+            overview.summary
+        );
     }
 
     #[test]
