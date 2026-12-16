@@ -897,13 +897,19 @@ impl<'a> App<'a> {
 
     /// Apply a background probe result; stale results are dropped without
     /// clearing a newer pending request. Unit-test seam (no threads needed).
+    pub fn clear_pending_inspect_probe(&mut self) {
+        if let Some(probe) = self.inspect_probe.as_mut() {
+            probe.pending = None;
+        }
+    }
+
     pub fn apply_inspect_result(
         &mut self,
         device_key: &str,
         generation: u64,
         result: Result<InspectReport>,
     ) -> bool {
-        let matched = {
+        let pending_match = {
             let Some(probe) = self.inspect_probe.as_mut() else {
                 return false;
             };
@@ -915,8 +921,10 @@ impl<'a> App<'a> {
             }
             matched
         };
-        if !matched {
-            return false;
+        if let Some(entry) = self.inspect_cache.get(device_key) {
+            if entry.generation > generation {
+                return false;
+            }
         }
         match result {
             Ok(report) => {
@@ -930,35 +938,46 @@ impl<'a> App<'a> {
                 } = &mut self.screen
                 {
                     if current_key == device_key {
+                        let old_sections = crate::inspect_view::build_sections(
+                            current,
+                            &action_items_for(&current.device),
+                        );
                         **current = report;
                         *loading = false;
                         let volume_actions = action_items_for(&current.device);
                         let sections =
                             crate::inspect_view::build_sections(current, &volume_actions);
+                        *collapsed = crate::inspect_view::reconcile_collapsed(
+                            &old_sections,
+                            &sections,
+                            collapsed.clone(),
+                        );
                         *selected = crate::inspect_view::normalize_selection(
                             &sections, collapsed, selected,
                         );
                     }
                 }
-                true
+                pending_match
             }
             Err(err) => {
-                if let Screen::Inspect {
-                    device_key: current_key,
-                    loading,
-                    ..
-                } = &mut self.screen
-                {
-                    if current_key == device_key {
-                        *loading = false;
+                if pending_match {
+                    if let Screen::Inspect {
+                        device_key: current_key,
+                        loading,
+                        ..
+                    } = &mut self.screen
+                    {
+                        if current_key == device_key {
+                            *loading = false;
+                        }
                     }
+                    self.set_status(
+                        StatusKind::Info,
+                        format!("inspect refresh failed: {err}"),
+                        None,
+                    );
                 }
-                self.set_status(
-                    StatusKind::Info,
-                    format!("inspect refresh failed: {err}"),
-                    None,
-                );
-                true
+                false
             }
         }
     }

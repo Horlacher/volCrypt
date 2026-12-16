@@ -241,6 +241,8 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('C') => {
                 *collapsed = sections.iter().map(|s| s.id).collect();
+                *selected =
+                    crate::inspect_view::normalize_selection(&sections, collapsed, selected);
                 return Ok(None);
             }
             _ => {}
@@ -491,6 +493,7 @@ impl<'a> App<'a> {
         selected: crate::inspect_view::RowKey,
         collapsed: std::collections::BTreeSet<crate::inspect_view::SectionId>,
     ) -> Screen {
+        self.clear_pending_inspect_probe();
         let ctx = self.ctx.clone();
         let target = device_key.clone();
         match self.run_animated("Inspecting...", move || {
@@ -1000,6 +1003,8 @@ impl<'a> App<'a> {
     }
 
     pub(super) fn open_inspect(&mut self) -> Result<Option<Screen>> {
+        // S2: a synchronous probe must not be overwritten by an older worker result.
+        self.clear_pending_inspect_probe();
         let Some(device) = self.selected_device() else {
             return Ok(None);
         };

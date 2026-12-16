@@ -277,7 +277,10 @@ pub enum RowKey {
     Available {
         source: String,
     },
-    Finding(String),
+    Finding {
+        code: String,
+        ordinal: usize,
+    },
     LvmVg {
         name: String,
     },
@@ -300,7 +303,7 @@ impl RowKey {
             RowKey::KeySlot(_) => SectionId::KeySlots,
             RowKey::Fstab { .. } => SectionId::Fstab,
             RowKey::Available { .. } => SectionId::Capacity,
-            RowKey::Finding(_) => SectionId::Findings,
+            RowKey::Finding { .. } => SectionId::Findings,
             RowKey::LvmVg { .. } | RowKey::LvmLv { .. } | RowKey::ThinPool { .. } => SectionId::Lvm,
             RowKey::Token(_) => SectionId::Tokens,
         }
@@ -1020,16 +1023,27 @@ fn findings_section(report: &InspectReport) -> InspectSection {
         );
     }
     let worst = device.warning_severity();
+    let mut seen_codes: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
     let rows = device
         .warnings
         .iter()
         .map(|warning| {
+            let ordinal = {
+                let entry = seen_codes.entry(warning.code.clone()).or_insert(0);
+                let n = *entry;
+                *entry += 1;
+                n
+            };
             let glyph = match warning.severity {
                 Severity::Ok => Glyph::Ok,
                 Severity::Warn | Severity::Error => Glyph::Warn,
             };
             item_row(
-                RowKey::Finding(warning.code.clone()),
+                RowKey::Finding {
+                    code: warning.code.clone(),
+                    ordinal,
+                },
                 glyph,
                 format!(
                     "{} [{}] {}",
@@ -1654,6 +1668,20 @@ pub fn visible_rows(
         }
     }
     out
+}
+
+pub fn reconcile_collapsed(
+    old_sections: &[InspectSection],
+    new_sections: &[InspectSection],
+    mut collapsed: BTreeSet<SectionId>,
+) -> BTreeSet<SectionId> {
+    let old_ids: BTreeSet<SectionId> = old_sections.iter().map(|section| section.id).collect();
+    for section in new_sections {
+        if !old_ids.contains(&section.id) && !section.default_open {
+            collapsed.insert(section.id);
+        }
+    }
+    collapsed
 }
 
 pub fn selectable_keys(
