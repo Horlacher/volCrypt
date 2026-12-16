@@ -933,6 +933,22 @@ impl<'a> App<'a> {
             || self.ctx.fs.is_mapper_present(device_key)
     }
 
+    pub(super) fn replace_inspect_report(
+        old: &crate::model::InspectReport,
+        new: &crate::model::InspectReport,
+        collapsed: &mut std::collections::BTreeSet<crate::inspect_view::SectionId>,
+        selected: &mut crate::inspect_view::RowKey,
+    ) {
+        let old_sections = crate::inspect_view::build_sections(old, &action_items_for(&old.device));
+        let new_sections = crate::inspect_view::build_sections(new, &action_items_for(&new.device));
+        *collapsed = crate::inspect_view::reconcile_collapsed(
+            &old_sections,
+            &new_sections,
+            std::mem::take(collapsed),
+        );
+        *selected = crate::inspect_view::normalize_selection(&new_sections, collapsed, selected);
+    }
+
     pub fn apply_inspect_result(
         &mut self,
         device_key: &str,
@@ -968,23 +984,9 @@ impl<'a> App<'a> {
                 } = &mut self.screen
                 {
                     if current_key == device_key {
-                        let old_sections = crate::inspect_view::build_sections(
-                            current,
-                            &action_items_for(&current.device),
-                        );
-                        **current = report;
+                        let old_report = std::mem::replace(current.as_mut(), report);
                         *loading = false;
-                        let volume_actions = action_items_for(&current.device);
-                        let sections =
-                            crate::inspect_view::build_sections(current, &volume_actions);
-                        *collapsed = crate::inspect_view::reconcile_collapsed(
-                            &old_sections,
-                            &sections,
-                            collapsed.clone(),
-                        );
-                        *selected = crate::inspect_view::normalize_selection(
-                            &sections, collapsed, selected,
-                        );
+                        Self::replace_inspect_report(&old_report, current, collapsed, selected);
                     }
                 }
                 pending_match
