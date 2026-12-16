@@ -479,16 +479,28 @@ impl BlockGraph {
     /// Connect missing parent edges using `lsblk -s` when PKNAME was empty
     /// (md/multipath/thin-pool). Best-effort.
     ///
-    /// Uses pair/raw output and PKNAME edges so only immediate parent
-    /// relationships are added (never "all ancestors as direct parents").
-    pub fn connect_parents_fallback(&mut self, runner: &dyn CommandRunner, child_devno: &str) {
-        if self.parents.get(child_devno).is_some_and(|p| !p.is_empty()) {
+    /// `lsblk -s` is inverse mode: each line reports a dependency (`NAME`) and
+    /// its tree parent/holder (`PKNAME`). The normal graph edge is therefore
+    /// dependency -> holder. Uses pair output so only immediate relationships
+    /// are added (never "all ancestors as direct parents").
+    pub fn connect_parents_fallback(&mut self, runner: &dyn CommandRunner, devno: &str) {
+        self.connect_parents_fallback_inner(runner, devno, false);
+    }
+
+    fn connect_parents_fallback_inner(
+        &mut self,
+        runner: &dyn CommandRunner,
+        devno: &str,
+        allow_existing_parents: bool,
+    ) {
+        let has_parents = self.parents.get(devno).is_some_and(|p| !p.is_empty());
+        if has_parents && !allow_existing_parents {
             return;
         }
-        if !self.fallback_attempted.insert(child_devno.to_string()) {
+        if !self.fallback_attempted.insert(devno.to_string()) {
             return;
         }
-        let Some(name) = self.nodes.get(child_devno).map(|n| n.kname.clone()) else {
+        let Some(name) = self.nodes.get(devno).map(|n| n.kname.clone()) else {
             return;
         };
         let out = runner.run(
@@ -506,7 +518,7 @@ impl BlockGraph {
             return;
         }
         for line in out.stdout.lines() {
-            let (child_name, pkname) = if line.contains("NAME=") {
+            let (dep_name, holder_name) = if line.contains("NAME=") {
                 (
                     lsblk_pair_value(line, "NAME"),
                     lsblk_pair_value(line, "PKNAME"),
@@ -518,22 +530,23 @@ impl BlockGraph {
                     parts.next().unwrap_or("").to_string(),
                 )
             };
-            if child_name.is_empty() || pkname.is_empty() || pkname == child_name {
+            if dep_name.is_empty() || holder_name.is_empty() || dep_name == holder_name {
                 continue;
             }
-            let Some(child_d) = self.name_to_devno.get(&child_name).cloned() else {
+            let Some(dep_devno) = self.name_to_devno.get(&dep_name).cloned() else {
                 continue;
             };
-            let Some(parent_d) = self.name_to_devno.get(&pkname).cloned() else {
+            let Some(holder_devno) = self.name_to_devno.get(&holder_name).cloned() else {
                 continue;
             };
-            self.add_edge(&parent_d, &child_d);
+            // Inverse tree: NAME is a dependency (slave) of PKNAME (holder).
+            self.add_edge(&dep_devno, &holder_devno);
         }
     }
 
-    /// For `devno` and any ancestor that has no parents, try `lsblk -s` to
-    /// connect multi-parent layouts (md/multipath/thin-pool) where PKNAME was
-    /// empty. Walks upward until no new parents are connected.
+    /// For `devno` and its ancestors, try `lsblk -s` to connect multi-parent
+    /// layouts (md/multipath/thin-pool) where PKNAME was empty or incomplete.
+    /// Walks upward until no new parents are connected.
     pub fn connect_unparented_ancestors_fallback(
         &mut self,
         runner: &dyn CommandRunner,
@@ -549,15 +562,16 @@ impl BlockGraph {
                 continue;
             };
             let is_disk = node.kind == "disk";
+            let is_multi_parent =
+                node.kind.starts_with("raid") || node.kind == "md" || node.kind == "mpath";
             let has_parents = self.parents.get(&cur).is_some_and(|p| !p.is_empty());
-            if !is_disk && !has_parents {
+            if !is_disk && (!has_parents || is_multi_parent) {
                 let before = self.parents.get(&cur).map(|p| p.len()).unwrap_or(0);
-                self.connect_parents_fallback(runner, &cur);
+                self.connect_parents_fallback_inner(runner, &cur, is_multi_parent);
                 let after_parents = self.parents.get(&cur).cloned().unwrap_or_default();
-                if after_parents.len() > before {
-                    for p in after_parents {
-                        stack.push(p);
-                    }
+                let _grew = after_parents.len() > before;
+                for p in after_parents {
+                    stack.push(p);
                 }
             } else if has_parents {
                 for p in self.parents.get(&cur).cloned().unwrap_or_default() {
@@ -1072,8 +1086,10 @@ NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"50G\" MAJ:MI
                 // The fallback must query the kernel device node, not
                 // /dev/cryptroot (which does not exist).
                 assert_eq!(args.last().map(String::as_str), Some("/dev/dm-0"));
+                // Real `lsblk -s` inverse output: NAME is a dependency (slave),
+                // PKNAME is its tree parent/holder.
                 CommandOutput::ok(
-                    "NAME=\"cryptroot\" PKNAME=\"sda2\"\nNAME=\"sda2\" PKNAME=\"sda\"\n",
+                    "NAME=\"cryptroot\" PKNAME=\"\"\nNAME=\"sda2\" PKNAME=\"cryptroot\"\nNAME=\"sda\" PKNAME=\"sda2\"\n",
                 )
             } else {
                 CommandOutput::ok("")
@@ -1085,6 +1101,49 @@ NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"50G\" MAJ:MI
         graph.connect_unparented_ancestors_fallback(&runner, &root);
         let ancestors = graph.ancestors_inclusive(&root);
         assert!(ancestors.contains(&graph.devno_by_name("sda2").unwrap()));
+    }
+
+    #[test]
+    fn parents_fallback_completes_partially_connected_multi_parent_md() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                // md0 already has one known parent (sda2) but is missing sdb2.
+                CommandOutput::ok(
+                    "NAME=\"sda\" KNAME=\"sda\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"50G\" MAJ:MIN=\"8:0\"\n\
+NAME=\"sda2\" KNAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"50G\" MAJ:MIN=\"8:2\"\n\
+NAME=\"sdb\" KNAME=\"sdb\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"50G\" MAJ:MIN=\"8:16\"\n\
+NAME=\"sdb2\" KNAME=\"sdb2\" TYPE=\"part\" PKNAME=\"sdb\" SIZE=\"50G\" MAJ:MIN=\"8:18\"\n\
+NAME=\"md0\" KNAME=\"md0\" TYPE=\"raid1\" PKNAME=\"sda2\" SIZE=\"50G\" MAJ:MIN=\"9:0\"\n\
+NAME=\"dm-0\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"md0\" SIZE=\"50G\" MAJ:MIN=\"253:0\"\n",
+                )
+            } else if args.iter().any(|a| a == "-s") {
+                let dev = args.last().map(String::as_str).unwrap_or("");
+                if dev == "/dev/md0" {
+                    CommandOutput::ok(
+                        "NAME=\"md0\" PKNAME=\"dm-0\"\n\
+NAME=\"sda2\" PKNAME=\"md0\"\n\
+NAME=\"sdb2\" PKNAME=\"md0\"\n\
+NAME=\"sda\" PKNAME=\"sda2\"\n\
+NAME=\"sdb\" PKNAME=\"sdb2\"\n",
+                    )
+                } else {
+                    CommandOutput::ok("")
+                }
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let mut graph = BlockGraph::scan(&runner, &FakeFs::new());
+        let leaf = graph.devno_by_name("dm-0").unwrap();
+        graph.connect_unparented_ancestors_fallback(&runner, &leaf);
+        let ancestors = graph.ancestors_inclusive(&leaf);
+        assert!(ancestors.contains(&graph.devno_by_name("sda2").unwrap()));
+        assert!(ancestors.contains(&graph.devno_by_name("sdb2").unwrap()));
+        assert!(ancestors.contains(&graph.devno_by_name("md0").unwrap()));
+        let descendants = graph.descendants_inclusive(&leaf);
+        assert!(!descendants.contains(&graph.devno_by_name("sda2").unwrap()));
+        assert!(!descendants.contains(&graph.devno_by_name("sdb2").unwrap()));
     }
 
     #[test]
