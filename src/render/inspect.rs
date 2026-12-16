@@ -627,6 +627,57 @@ fn render_capacity(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_keyslots_rows(
+    app: &App,
+    section: &InspectSection,
+    width: usize,
+    selected: &RowKey,
+    items: &mut Vec<ListItem<'static>>,
+    keys: &mut Vec<Option<RowKey>>,
+    footer_actions: &mut Option<Vec<crate::inspect_view::RowAction>>,
+) {
+    let text_col = ROW_INDENT + MARKER_W;
+    let avail = width.saturating_sub(text_col).max(1);
+    for row in &section.rows {
+        let InspectRow::Item {
+            glyph, text, key, ..
+        } = row
+        else {
+            continue;
+        };
+        let is_sel = row.is_selectable() && key == selected;
+        let marker = if is_sel { "▶" } else { glyph_char(*glyph) };
+        let content = truncate_end(&sanitize_controls(text), avail);
+        let mut spans = vec![
+            Span::raw(" ".repeat(ROW_INDENT)),
+            Span::styled(
+                format!("{marker} "),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if row.is_selectable() {
+            spans.push(Span::raw(content));
+        } else {
+            // Header row: dim, never selectable.
+            spans.push(Span::styled(content, colored(app, Color::DarkGray)));
+        }
+        let mut lines = vec![Line::from(spans)];
+        if is_sel {
+            bolden(&mut lines);
+            if !append_chips(app, &mut lines, row.actions(), width) {
+                *footer_actions = Some(row.actions().to_vec());
+            }
+        }
+        keys.push(if row.is_selectable() {
+            Some(key.clone())
+        } else {
+            None
+        });
+        items.push(ListItem::new(lines));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_lvm_rows(
     app: &App,
     report: &crate::model::InspectReport,
@@ -987,6 +1038,18 @@ fn render_inspect(
             render_lvm_rows(
                 app,
                 report,
+                section,
+                list_width,
+                selected,
+                &mut items,
+                &mut keys,
+                &mut footer_actions,
+            );
+            continue;
+        }
+        if section.id == SectionId::KeySlots {
+            render_keyslots_rows(
+                app,
                 section,
                 list_width,
                 selected,

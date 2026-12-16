@@ -186,6 +186,12 @@ is mounted at the chosen target with an explicit `mount <device> <target>`;
 inspect then refreshes. The CLI prints the same available rows (no action)
 and `inspect --json` carries them in the additive `available` field.
 
+The Key slots section shows enabled slots as an aligned grid (slot, kind,
+PBKDF, iterations, memory, threads; missing values as `--`). `Enter` on a
+slot row opens the edit-keyslot form prefilled with that slot; `r` opens the
+guarded remove form for that slot. The section header offers `c` to create a
+new key and `K` to open the full Keys screen.
+
 | Key              | Action                          |
 | ---------------- | ------------------------------- |
 | `Esc` / `q` / `⌫` | back                           |
@@ -195,14 +201,14 @@ and `inspect --json` carries them in the additive `available` field.
 | `Tab` / `⇧Tab`   | next / previous section header  |
 | `Space` / `Enter` | fold / unfold a section header |
 | `E` / `C`        | expand all / collapse all       |
-| `r`              | refresh                         |
-| `Enter`          | primary action of the selected row: browse a mount, mount an fstab/available row (picker when no fstab target matches), open key slots, or fold a section header — never destructive |
+| `r`              | refresh (or remove the selected key-slot row) |
+| `Enter`          | primary action of the selected row: browse a mount, mount an fstab/available row (picker when no fstab target matches), edit a key slot, or fold a section header — never destructive |
 | `u`              | unlock, or unmount on a mount row |
 | `U`              | unlock with options             |
 | `l`              | lock                            |
 | `K` / `p` / `b`  | manage keys / change passphrase / backup header |
 | `L` / `R` / `w`  | edit label / restore header / wipe keys (destructive flows keep their typed confirmations) |
-| `c`              | edit crypttab entry             |
+| `c`              | edit crypttab entry, or create a key on the Key slots header |
 | `M`              | last result details             |
 | `h` / `F1` / `?` | help for this screen            |
 

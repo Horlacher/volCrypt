@@ -144,8 +144,20 @@ pub enum InspectAction {
     Browse {
         target: String,
     },
-    Keys {
+    /// Open the change-key form for one slot, prefilled with its id.
+    EditKey {
         device: String,
+        slot: u32,
+    },
+    /// Open the add-key form (slot empty = next free slot).
+    CreateKey {
+        device: String,
+    },
+    /// Open the remove-key form for one slot (destructive chip; the
+    /// form + confirm flow still gates execution).
+    RemoveKey {
+        device: String,
+        slot: u32,
     },
 }
 
@@ -1244,40 +1256,120 @@ fn keyslots_section(
     if slots.is_empty() {
         return None;
     }
+
+    struct SlotCols {
+        slot: String,
+        kind: String,
+        pbkdf: String,
+        iterations: String,
+        memory: String,
+        threads: String,
+    }
+
+    let rows_data: Vec<SlotCols> = slots
+        .iter()
+        .map(|slot| SlotCols {
+            slot: slot.id.to_string(),
+            kind: slot.kind.clone(),
+            pbkdf: slot.pbkdf.clone().unwrap_or_else(|| "--".to_string()),
+            iterations: slot
+                .iterations
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "--".to_string()),
+            memory: slot
+                .memory_kib
+                .map(|v| format!("{v} KiB"))
+                .unwrap_or_else(|| "--".to_string()),
+            threads: slot
+                .threads
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "--".to_string()),
+        })
+        .collect();
+
+    let headers = ["Slot", "Kind", "PBKDF", "Iterations", "Memory", "Threads"];
+    let mut widths = headers.map(|h| h.chars().count());
+    for row in &rows_data {
+        widths[0] = widths[0].max(row.slot.chars().count());
+        widths[1] = widths[1].max(row.kind.chars().count());
+        widths[2] = widths[2].max(row.pbkdf.chars().count());
+        widths[3] = widths[3].max(row.iterations.chars().count());
+        widths[4] = widths[4].max(row.memory.chars().count());
+        widths[5] = widths[5].max(row.threads.chars().count());
+    }
+
+    let format_row = |cols: [&str; 6]| -> String {
+        // Right-align numeric-ish columns: Iterations, Memory, Threads.
+        format!(
+            "{:<sw$}  {:<kw$}  {:<pw$}  {:>iw$}  {:>mw$}  {:>tw$}",
+            cols[0],
+            cols[1],
+            cols[2],
+            cols[3],
+            cols[4],
+            cols[5],
+            sw = widths[0],
+            kw = widths[1],
+            pw = widths[2],
+            iw = widths[3],
+            mw = widths[4],
+            tw = widths[5],
+        )
+    };
+
     let mut rows = Vec::new();
-    for slot in &slots {
-        let mut parts = vec![format!("Slot {}", slot.id), slot.kind.clone()];
-        if let Some(pbkdf) = &slot.pbkdf {
-            parts.push(pbkdf.clone());
-        }
-        if let Some(iterations) = slot.iterations {
-            parts.push(format!("{iterations} iterations"));
-        }
-        if let Some(memory) = slot.memory_kib {
-            parts.push(format!("{memory} KiB"));
-        }
-        if let Some(threads) = slot.threads {
-            parts.push(format!("{threads} threads"));
-        }
+    rows.push(InspectRow::Item {
+        key: RowKey::Section(SectionId::KeySlots),
+        glyph: Glyph::None,
+        text: format_row(headers),
+        actions: Vec::new(),
+    });
+    for (slot, cols) in slots.iter().zip(rows_data.iter()) {
         rows.push(InspectRow::Item {
             key: RowKey::KeySlot(slot.id),
             glyph: Glyph::Bullet,
-            text: parts.join(" · "),
-            actions: vec![row_action(
-                KeyCode::Enter,
-                "keys",
-                InspectAction::Keys {
-                    device: report.device.key.clone(),
-                },
-                false,
-                true,
-            )],
+            text: format_row([
+                cols.slot.as_str(),
+                cols.kind.as_str(),
+                cols.pbkdf.as_str(),
+                cols.iterations.as_str(),
+                cols.memory.as_str(),
+                cols.threads.as_str(),
+            ]),
+            actions: vec![
+                row_action(
+                    KeyCode::Enter,
+                    "edit",
+                    InspectAction::EditKey {
+                        device: report.device.key.clone(),
+                        slot: slot.id,
+                    },
+                    false,
+                    true,
+                ),
+                row_action(
+                    KeyCode::Char('r'),
+                    "remove",
+                    InspectAction::RemoveKey {
+                        device: report.device.key.clone(),
+                        slot: slot.id,
+                    },
+                    true,
+                    false,
+                ),
+            ],
         });
     }
-    let actions = volume_actions_filtered(
-        volume_actions,
-        &[ActionItem::Keys, ActionItem::BackupHeader],
-    );
+    let mut actions = vec![row_action(
+        KeyCode::Char('c'),
+        "create",
+        InspectAction::CreateKey {
+            device: report.device.key.clone(),
+        },
+        false,
+        false,
+    )];
+    actions.extend(volume_actions_filtered(volume_actions, &[ActionItem::Keys]));
     Some(section(
         SectionId::KeySlots,
         Some(format!("{} enabled", slots.len())),
@@ -2384,13 +2476,161 @@ mod tests {
     }
 
     #[test]
-    fn keyslot_row_primary_opens_keys_and_is_not_destructive() {
+    fn keyslot_row_primary_opens_edit_form_and_is_not_destructive() {
         let sections = build_sections(&report(), &[ActionItem::Keys]);
         let key = RowKey::KeySlot(0);
         let actions = actions_for_key(&sections, &key);
         let primary = primary_action(&actions).expect("primary action");
         assert!(!primary.destructive);
-        assert!(matches!(primary.action, InspectAction::Keys { .. }));
+        assert!(matches!(
+            &primary.action,
+            InspectAction::EditKey { device, slot: 0 } if device == "cryptroot"
+        ));
+        assert_eq!(actions.len(), 2);
+        let remove = &actions[1];
+        assert!(remove.destructive);
+        assert!(!remove.primary);
+        assert_eq!(remove.key, crossterm::event::KeyCode::Char('r'));
+        assert!(matches!(
+            &remove.action,
+            InspectAction::RemoveKey { device, slot: 0 } if device == "cryptroot"
+        ));
+    }
+
+    #[test]
+    fn keyslots_section_has_aligned_grid_header_and_placeholders() {
+        let mut r = report();
+        if let HeaderProbe::Valid(ref mut h) = r.device.header {
+            h.keyslots = vec![
+                crate::model::KeySlot {
+                    id: 0,
+                    kind: "luks2".into(),
+                    enabled: true,
+                    pbkdf: Some("argon2id".into()),
+                    iterations: Some(1000),
+                    memory_kib: Some(1024),
+                    threads: Some(2),
+                },
+                crate::model::KeySlot {
+                    id: 7,
+                    kind: "luks1".into(),
+                    enabled: true,
+                    pbkdf: Some("pbkdf2".into()),
+                    iterations: Some(20000),
+                    memory_kib: None,
+                    threads: None,
+                },
+            ];
+        }
+        let sections = build_sections(&r, &[ActionItem::Keys]);
+        let ks = sections
+            .iter()
+            .find(|s| s.id == SectionId::KeySlots)
+            .unwrap();
+
+        // Header row is first, keyed Section(KeySlots), non-selectable.
+        match &ks.rows[0] {
+            InspectRow::Item {
+                key, glyph, text, ..
+            } => {
+                assert_eq!(key, &RowKey::Section(SectionId::KeySlots));
+                assert_eq!(*glyph, Glyph::None);
+                assert!(text.contains("Slot"));
+                assert!(text.contains("Iterations"));
+            }
+            other => panic!("expected header item row, got {other:?}"),
+        }
+        assert!(!ks.rows[0].is_selectable());
+
+        // Section header key still appears exactly once (the real section header);
+        // the grid header row must not make it selectable/duplicate.
+        let visible = visible_rows(std::slice::from_ref(ks), &std::collections::BTreeSet::new());
+        let section_key_rows: Vec<_> = visible
+            .iter()
+            .filter(|r| r.key == RowKey::Section(SectionId::KeySlots))
+            .collect();
+        assert_eq!(section_key_rows.len(), 1);
+        assert!(section_key_rows[0].header);
+        let selectable: Vec<_> = visible
+            .iter()
+            .filter(|r| !r.header)
+            .map(|r| r.key.clone())
+            .collect();
+        assert_eq!(selectable, vec![RowKey::KeySlot(0), RowKey::KeySlot(7)]);
+
+        let header_text = match &ks.rows[0] {
+            InspectRow::Item { text, .. } => text.as_str(),
+            _ => unreachable!(),
+        };
+        let row_texts: Vec<&str> = ks
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                InspectRow::Item {
+                    key: RowKey::KeySlot(_),
+                    text,
+                    ..
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(row_texts.len(), 2);
+
+        // Aligned columns: same total width and same column starts as header.
+        assert_eq!(row_texts[0].chars().count(), header_text.chars().count());
+        assert_eq!(row_texts[1].chars().count(), header_text.chars().count());
+        for label in ["Slot", "Kind", "PBKDF", "Iterations", "Memory", "Threads"] {
+            let pos = header_text.find(label).unwrap();
+            // the column field starts at the same offset in each row
+            // (numeric columns are right-aligned, so value may start later within the field)
+            assert!(row_texts[0].len() > pos);
+            assert!(row_texts[1].len() > pos);
+        }
+        let pbkdf_pos = header_text.find("PBKDF").unwrap();
+        assert!(row_texts[0][pbkdf_pos..].starts_with("argon2id"));
+        assert!(row_texts[1][pbkdf_pos..].starts_with("pbkdf2"));
+        // Missing values show -- without shifting other columns.
+        let mem_pos = header_text.find("Memory").unwrap();
+        let thr_pos = header_text.find("Threads").unwrap();
+        let mem_col_1: String = row_texts[1][mem_pos..thr_pos].chars().collect();
+        assert!(mem_col_1.contains("--"), "memory col: {mem_col_1:?}");
+        let thr_col_1: String = row_texts[1][thr_pos..].chars().collect();
+        assert!(thr_col_1.contains("--"), "threads col: {thr_col_1:?}");
+        let iter_pos = header_text.find("Iterations").unwrap();
+        let iter_col_1: String = row_texts[1][iter_pos..mem_pos].chars().collect();
+        assert!(iter_col_1.contains("20000"), "iter col: {iter_col_1:?}");
+        // Present values still render.
+        assert!(row_texts[0].contains("1000"));
+        assert!(row_texts[0].contains("1024 KiB"));
+        assert!(row_texts[0].contains("2"));
+    }
+
+    #[test]
+    fn keyslots_header_actions_are_create_then_keys_only() {
+        let sections = build_sections(&report(), &[ActionItem::Keys, ActionItem::BackupHeader]);
+        let ks = sections
+            .iter()
+            .find(|s| s.id == SectionId::KeySlots)
+            .unwrap();
+        assert_eq!(ks.actions.len(), 2);
+        assert_eq!(ks.actions[0].key, crossterm::event::KeyCode::Char('c'));
+        assert_eq!(ks.actions[0].label, "create");
+        assert!(!ks.actions[0].destructive);
+        assert!(matches!(
+            &ks.actions[0].action,
+            InspectAction::CreateKey { device } if device == "cryptroot"
+        ));
+        assert_eq!(ks.actions[1].key, crossterm::event::KeyCode::Char('K'));
+        assert_eq!(ks.actions[1].label, "keys");
+        assert!(matches!(
+            &ks.actions[1].action,
+            InspectAction::Volume(ActionItem::Keys)
+        ));
+        // b backup must not be on this header.
+        assert!(ks
+            .actions
+            .iter()
+            .all(|a| a.key != crossterm::event::KeyCode::Char('b')));
     }
 
     #[test]
