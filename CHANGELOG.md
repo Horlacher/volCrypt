@@ -61,6 +61,14 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ### Changed
 
+- Inspect title strip now leads with the volume label (falling back to
+  the mapper name, then the device key) and shows the complete mount
+  state; it no longer repeats the format or filesystem type shown below.
+- Collapsed Inspect section headers no longer repeat the same fact as
+  both badge and summary (each section shows its gist once; Overview,
+  Capacity and LVM still keep distinct badge and summary facts).
+- Inspect Findings starts collapsed when there are no findings (including
+  not-assessed) and expanded when warnings exist.
 - `Enter` on the Volumes table now opens Inspect directly (the `i` shortcut
   and the separate Actions popup are gone). Volume actions live on inspect
   rows: the Overview header carries unlock/lock/keys/passphrase/label (backup

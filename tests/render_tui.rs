@@ -754,7 +754,10 @@ fn inspect_fields_align_wrap_hanging_and_summary_stays_visible() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    assert!(text.contains("LUKS2"), "summary strip missing:\n{text}");
+    assert!(
+        text.contains("data · not mounted"),
+        "summary strip missing:\n{text}"
+    );
     assert!(
         text.contains("Volume header"),
         "selected section missing:\n{text}"
