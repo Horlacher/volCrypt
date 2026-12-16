@@ -827,9 +827,8 @@ fn help_sections(
             (
                 "Volume actions",
                 &[
-                    ("⏎", "row action (unmount / mount / pick target)"),
-                    ("o", "browse mounted target"),
-                    ("u", "unlock"),
+                    ("⏎", "row action (browse / mount / pick target)"),
+                    ("u", "unlock, or unmount on a mount row"),
                     ("O / U", "unlock with options"),
                     ("l", "lock"),
                 ],

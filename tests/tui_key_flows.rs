@@ -705,6 +705,10 @@ fn restore_header_success_closes_the_form() {
         "Enter must open inspect, got {:?}",
         app.screen
     );
+    // R (restore) lives on the Volume header section now.
+    press(&mut app, KeyCode::Tab); // Capacity
+    press(&mut app, KeyCode::Tab); // Findings
+    press(&mut app, KeyCode::Tab); // Volume header
     press(&mut app, KeyCode::Char('R'));
     type_text(&mut app, &backup.to_string_lossy());
     tab(&mut app);

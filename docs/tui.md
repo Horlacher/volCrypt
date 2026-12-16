@@ -150,6 +150,9 @@ file container in the list.
 Inspect is an accordion under a fixed summary strip (format, filesystem,
 mount state and the worst finding). Overview, Capacity and Findings start
 expanded; the other sections start collapsed with a one-line summary.
+Overview rows are Device/State/Mountpoint/Mapper/In-crypttab (the status
+row carries the keyfile basename or `passphrase`); crypttab details live
+in the collapsed `crypttab` section.
 
 Inspect opens instantly from the cached report when one is available and
 refreshes in the background (the summary strip shows `⟳ refreshing`); the
@@ -193,9 +196,9 @@ and `inspect --json` carries them in the additive `available` field.
 | `Space` / `Enter` | fold / unfold a section header |
 | `E` / `C`        | expand all / collapse all       |
 | `r`              | refresh                         |
-| `Enter`          | primary action of the selected row: unmount a mount, mount an fstab/available row (picker when no fstab target matches), open key slots, or fold a section header — never destructive |
-| `o`              | browse a mounted target read-only (mount rows only; `Esc` returns) |
-| `u` / `U`        | unlock / unlock with options    |
+| `Enter`          | primary action of the selected row: browse a mount, mount an fstab/available row (picker when no fstab target matches), open key slots, or fold a section header — never destructive |
+| `u`              | unlock, or unmount on a mount row |
+| `U`              | unlock with options             |
 | `l`              | lock                            |
 | `K` / `p` / `b`  | manage keys / change passphrase / backup header |
 | `L` / `R` / `w`  | edit label / restore header / wipe keys (destructive flows keep their typed confirmations) |

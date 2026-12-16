@@ -23,9 +23,9 @@ All notable changes to volCrypt are documented here. The format is based on
   (`Space`/`E`/`C`), a scrollbar, a fixed summary strip and page-wide aligned
   fields with hanging-indent wrapping. The CLI inspect output prints the same
   sections in the same order.
-- Mount rows in Inspect can be browsed read-only with `o`, opening the
-  built-in picker at the mountpoint; browsing never writes a path anywhere
-  and is not offered for unmounted fstab rows.
+- Mount rows in Inspect can be browsed read-only with `Enter` (`u` unmounts),
+  opening the built-in picker at the mountpoint; browsing never writes a path
+  anywhere. Mounted fstab rows also browse with `Enter`.
 - Inspect opens from a per-device cache and refreshes in the background
   (generation-guarded, folds and selection preserved); actions invalidate
   the cache and re-probe automatically, and a failed refresh keeps the last
@@ -57,11 +57,15 @@ All notable changes to volCrypt are documented here. The format is based on
 
 - `Enter` on the Volumes table now opens Inspect directly (the `i` shortcut
   and the separate Actions popup are gone). Volume actions live on inspect
-  rows: the Overview header carries unlock/lock, keys, passphrase, backup,
-  label, restore, wipe and crypttab; mount rows unmount on `Enter`, fstab
-  rows mount, and key-slot rows open the Keys screen. `Enter` never runs a
-  destructive action. After an action, inspect re-probes with folds and
-  selection preserved.
+  rows: the Overview header carries unlock/lock/keys/passphrase/label (backup
+  and restore stay on the Volume header, wipe on the Keys screen, crypttab on
+  its own section); mount rows browse on `Enter` (`u` unmounts), fstab rows
+  mount when unmounted and browse when mounted, and key-slot rows open the
+  Keys screen. `Enter` never runs a destructive action. After an action,
+  inspect re-probes with folds and selection preserved.
+- Inspect Overview keeps a compact crypttab status (`YES · keyfile` /
+  `passphrase` / `NO`); crypttab details (device, options, keyfile) moved to a
+  collapsed `crypttab` section in the Encryption group.
 - The settings screen promotes only the essential keys: `w`/`c`/`d`/`p` were
   removed (select a row and change it instead), the hint now fits the modal,
   and the picker is listed in the settings help. The footer shows

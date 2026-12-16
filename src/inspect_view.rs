@@ -28,13 +28,14 @@ pub enum SectionId {
     Tokens,
     HardwareSources,
     OpenMode,
+    Crypttab,
     Lvm,
     Filesystem,
     Fstab,
     BackingDevice,
 }
 
-pub const SECTION_ORDER: [SectionId; 12] = [
+pub const SECTION_ORDER: [SectionId; 13] = [
     SectionId::Overview,
     SectionId::Capacity,
     SectionId::Findings,
@@ -43,6 +44,7 @@ pub const SECTION_ORDER: [SectionId; 12] = [
     SectionId::Tokens,
     SectionId::HardwareSources,
     SectionId::OpenMode,
+    SectionId::Crypttab,
     SectionId::Lvm,
     SectionId::Filesystem,
     SectionId::Fstab,
@@ -60,6 +62,7 @@ impl SectionId {
             SectionId::Tokens => "Tokens",
             SectionId::HardwareSources => "Hardware sources",
             SectionId::OpenMode => "Open mode",
+            SectionId::Crypttab => "crypttab",
             SectionId::Lvm => "LVM",
             SectionId::Filesystem => "Filesystem",
             SectionId::Fstab => "fstab",
@@ -74,7 +77,8 @@ impl SectionId {
             | SectionId::KeySlots
             | SectionId::Tokens
             | SectionId::HardwareSources
-            | SectionId::OpenMode => Group::Encryption,
+            | SectionId::OpenMode
+            | SectionId::Crypttab => Group::Encryption,
             SectionId::Lvm
             | SectionId::Filesystem
             | SectionId::Fstab
@@ -519,17 +523,17 @@ fn mount_actions(target: &str) -> Vec<RowAction> {
     vec![
         row_action(
             KeyCode::Enter,
-            "unmount",
-            InspectAction::Unmount {
+            "browse",
+            InspectAction::Browse {
                 target: target.to_string(),
             },
             false,
             true,
         ),
         row_action(
-            KeyCode::Char('o'),
-            "browse",
-            InspectAction::Browse {
+            KeyCode::Char('u'),
+            "unmount",
+            InspectAction::Unmount {
                 target: target.to_string(),
             },
             false,
@@ -617,6 +621,29 @@ fn volume_actions_filtered(volume_actions: &[ActionItem], wanted: &[ActionItem])
         .collect()
 }
 
+fn keyfile_gist(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
+        .to_string()
+}
+
+fn keyfile_detail_value(keyfile: &crate::model::KeyfileInfo) -> String {
+    if keyfile.exists {
+        let mut value = keyfile.path.clone();
+        if let Some(perms) = &keyfile.perms {
+            value.push_str(&format!(" - {perms}"));
+        }
+        if keyfile.insecure {
+            value.push_str(" (group/other bits set; use 0600/0400)");
+        }
+        value
+    } else {
+        format!("{} (missing)", keyfile.path)
+    }
+}
+
 fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> InspectSection {
     let device = &report.device;
     let id = SectionId::Overview;
@@ -646,30 +673,14 @@ fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
             format!("/dev/mapper/{mapper}"),
         ));
     }
-    rows.push(field_row(
-        id,
-        "in_crypttab",
-        "In crypttab",
-        if device.in_crypttab() { "YES" } else { "NO" },
-    ));
-    if let Some(entry) = &device.crypttab {
-        rows.push(field_row(id, "options", "Options", entry.options.join(",")));
-    }
-    if let Some(keyfile) = &report.keyfile {
-        let value = if keyfile.exists {
-            let mut value = keyfile.path.clone();
-            if let Some(perms) = &keyfile.perms {
-                value.push_str(&format!(" - {perms}"));
-            }
-            if keyfile.insecure {
-                value.push_str(" (group/other bits set; use 0600/0400)");
-            }
-            value
-        } else {
-            format!("{} (missing)", keyfile.path)
-        };
-        rows.push(field_row(id, "keyfile", "Keyfile", value));
-    }
+    let in_crypttab = if !device.in_crypttab() {
+        "NO".to_string()
+    } else if let Some(keyfile) = &report.keyfile {
+        format!("YES · {}", keyfile_gist(&keyfile.path))
+    } else {
+        "YES · passphrase".to_string()
+    };
+    rows.push(field_row(id, "in_crypttab", "In crypttab", in_crypttab));
     let mut summary = format!("{state} · {}", mountpoint_text(report));
     if let Some(size) = device
         .backing
@@ -678,10 +689,17 @@ fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
     {
         summary.push_str(&format!(" · {size}"));
     }
-    let actions = volume_actions
-        .iter()
-        .map(|i| volume_row_action(*i))
-        .collect();
+    let actions = volume_actions_filtered(
+        volume_actions,
+        &[
+            ActionItem::Unlock,
+            ActionItem::UnlockDialog,
+            ActionItem::Lock,
+            ActionItem::Keys,
+            ActionItem::ChangePassphrase,
+            ActionItem::EditLabel,
+        ],
+    );
     section(
         id,
         Some(summary),
@@ -689,6 +707,52 @@ fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
         rows,
         actions,
     )
+}
+
+fn crypttab_section(report: &InspectReport, volume_actions: &[ActionItem]) -> InspectSection {
+    let id = SectionId::Crypttab;
+    let device = &report.device;
+    let mut rows: Vec<InspectRow> = Vec::new();
+
+    if let Some(entry) = &device.crypttab {
+        rows.push(field_row(id, "device", "Device", &entry.device));
+        let options = if entry.options.is_empty() {
+            "(none)".to_string()
+        } else {
+            entry.options.join(",")
+        };
+        rows.push(field_row(id, "options", "Options", options));
+        if let Some(keyfile) = &report.keyfile {
+            rows.push(field_row(
+                id,
+                "keyfile",
+                "Keyfile",
+                keyfile_detail_value(keyfile),
+            ));
+        }
+    } else if let Some(keyfile) = &report.keyfile {
+        rows.push(field_row(
+            id,
+            "keyfile",
+            "Keyfile",
+            keyfile_detail_value(keyfile),
+        ));
+    } else {
+        rows.push(InspectRow::Item {
+            key: RowKey::Section(id),
+            glyph: Glyph::Bullet,
+            text: "no entry — press c to create".to_string(),
+            actions: Vec::new(),
+        });
+    }
+
+    let summary = match &device.crypttab {
+        Some(entry) if entry.options.is_empty() => entry.device.clone(),
+        Some(entry) => format!("{} · {}", entry.device, entry.options.join(",")),
+        None => "not in crypttab".to_string(),
+    };
+    let actions = volume_actions_filtered(volume_actions, &[ActionItem::EditCrypttab]);
+    section(id, Some(summary), None, rows, actions)
 }
 
 /// Worst (least-free) mounted filesystem as `(free_percent, target, size)`.
@@ -1415,7 +1479,15 @@ fn fstab_section(report: &InspectReport) -> Option<InspectSection> {
                 .iter()
                 .any(|mount| mount.target == entry.target);
             let actions = if mounted {
-                Vec::new()
+                vec![row_action(
+                    KeyCode::Enter,
+                    "browse",
+                    InspectAction::Browse {
+                        target: entry.target.clone(),
+                    },
+                    false,
+                    true,
+                )]
             } else {
                 vec![row_action(
                     KeyCode::Enter,
@@ -1523,6 +1595,7 @@ pub fn build_sections(
     if let Some(s) = open_mode_section(report) {
         put(s);
     }
+    put(crypttab_section(report, volume_actions));
     if let Some(s) = lvm_section(report) {
         put(s);
     }
@@ -1725,6 +1798,7 @@ mod tests {
         assert_eq!(ids.first().copied(), Some(SectionId::Overview), "{ids:?}");
         assert!(ids.contains(&SectionId::Capacity));
         assert!(ids.contains(&SectionId::Findings));
+        assert!(ids.contains(&SectionId::Crypttab));
         assert!(!ids.contains(&SectionId::OpenMode));
         assert!(!ids.contains(&SectionId::Tokens));
         assert!(!ids.contains(&SectionId::HardwareSources));
@@ -2130,5 +2204,311 @@ mod tests {
         let primary = primary_action(&actions).expect("primary action");
         assert!(!primary.destructive);
         assert!(matches!(primary.action, InspectAction::Keys { .. }));
+    }
+
+    #[test]
+    fn overview_header_actions_are_lifecycle_only() {
+        let all = [
+            ActionItem::Unlock,
+            ActionItem::UnlockDialog,
+            ActionItem::Lock,
+            ActionItem::Keys,
+            ActionItem::ChangePassphrase,
+            ActionItem::BackupHeader,
+            ActionItem::EditLabel,
+            ActionItem::RestoreHeader,
+            ActionItem::Wipe,
+            ActionItem::EditCrypttab,
+        ];
+        let sections = build_sections(&report(), &all);
+        let overview = sections
+            .iter()
+            .find(|s| s.id == SectionId::Overview)
+            .unwrap();
+        let got: Vec<ActionItem> = overview
+            .actions
+            .iter()
+            .map(|a| match a.action {
+                InspectAction::Volume(item) => item,
+                ref other => panic!("unexpected action: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ActionItem::Unlock,
+                ActionItem::UnlockDialog,
+                ActionItem::Lock,
+                ActionItem::Keys,
+                ActionItem::ChangePassphrase,
+                ActionItem::EditLabel,
+            ]
+        );
+    }
+
+    fn row_value(section: &InspectSection, field: &'static str) -> Option<String> {
+        section.rows.iter().find_map(|row| match row {
+            InspectRow::Field {
+                key: RowKey::Field(_, name),
+                value,
+                ..
+            } if *name == field => Some(value.text().to_string()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn overview_in_crypttab_row_shows_status_gist() {
+        let mut r = report();
+        r.device.source = DeviceSource::Standalone;
+        r.device.crypttab = None;
+        let sections = build_sections(&r, &[]);
+        let overview = sections
+            .iter()
+            .find(|s| s.id == SectionId::Overview)
+            .unwrap();
+        assert_eq!(row_value(overview, "in_crypttab").as_deref(), Some("NO"));
+        assert!(row_value(overview, "options").is_none());
+        assert!(row_value(overview, "keyfile").is_none());
+
+        let mut r = report();
+        r.device.crypttab = Some(CrypttabEntry {
+            name: "cryptroot".into(),
+            device: "/dev/sda2".into(),
+            keyfile: "-".into(),
+            options: vec!["luks".into()],
+        });
+        r.keyfile = None;
+        let sections = build_sections(&r, &[]);
+        let overview = sections
+            .iter()
+            .find(|s| s.id == SectionId::Overview)
+            .unwrap();
+        assert_eq!(
+            row_value(overview, "in_crypttab").as_deref(),
+            Some("YES · passphrase")
+        );
+
+        let mut r = report();
+        r.keyfile = Some(crate::model::KeyfileInfo {
+            path: "/etc/volume-keys/cryptroot.key".into(),
+            exists: false,
+            mode: None,
+            perms: None,
+            insecure: false,
+        });
+        let sections = build_sections(&r, &[]);
+        let overview = sections
+            .iter()
+            .find(|s| s.id == SectionId::Overview)
+            .unwrap();
+        assert_eq!(
+            row_value(overview, "in_crypttab").as_deref(),
+            Some("YES · cryptroot.key")
+        );
+    }
+
+    #[test]
+    fn crypttab_section_present_after_open_mode() {
+        let sections = build_sections(&report(), &[]);
+        let ids: Vec<SectionId> = sections.iter().map(|s| s.id).collect();
+        assert!(ids.contains(&SectionId::Crypttab));
+        let open_mode = ids.iter().position(|id| *id == SectionId::OpenMode);
+        let crypttab = ids
+            .iter()
+            .position(|id| *id == SectionId::Crypttab)
+            .unwrap();
+        let lvm = ids.iter().position(|id| *id == SectionId::Lvm);
+        if let Some(open_mode) = open_mode {
+            assert!(open_mode < crypttab);
+        }
+        if let Some(lvm) = lvm {
+            assert!(crypttab < lvm);
+        } else {
+            // no LVM in report(); crypttab still before Filesystem/Fstab/Backing
+            let fs = ids
+                .iter()
+                .position(|id| *id == SectionId::Filesystem)
+                .unwrap();
+            assert!(crypttab < fs);
+        }
+        let section = sections
+            .iter()
+            .find(|s| s.id == SectionId::Crypttab)
+            .unwrap();
+        assert_eq!(section.group, Group::Encryption);
+        assert!(!section.default_open);
+    }
+
+    #[test]
+    fn crypttab_section_rows_and_summary() {
+        let mut r = report();
+        r.device.crypttab = Some(CrypttabEntry {
+            name: "cryptroot".into(),
+            device: "UUID=abc".into(),
+            keyfile: "-".into(),
+            options: vec!["luks".into(), "discard".into()],
+        });
+        r.keyfile = Some(crate::model::KeyfileInfo {
+            path: "/etc/volume-keys/cryptroot.key".into(),
+            exists: true,
+            mode: Some("0600".into()),
+            perms: Some("rw-------".into()),
+            insecure: false,
+        });
+        let sections = build_sections(&r, &[]);
+        let section = sections
+            .iter()
+            .find(|s| s.id == SectionId::Crypttab)
+            .unwrap();
+        assert_eq!(section.summary.as_deref(), Some("UUID=abc · luks,discard"));
+        assert_eq!(row_value(section, "device").as_deref(), Some("UUID=abc"));
+        assert_eq!(
+            row_value(section, "options").as_deref(),
+            Some("luks,discard")
+        );
+        assert_eq!(
+            row_value(section, "keyfile").as_deref(),
+            Some("/etc/volume-keys/cryptroot.key - rw-------")
+        );
+
+        // no options -> device only summary
+        r.device.crypttab.as_mut().unwrap().options.clear();
+        let sections = build_sections(&r, &[]);
+        let section = sections
+            .iter()
+            .find(|s| s.id == SectionId::Crypttab)
+            .unwrap();
+        assert_eq!(section.summary.as_deref(), Some("UUID=abc"));
+        assert_eq!(row_value(section, "options").as_deref(), Some("(none)"));
+
+        // no entry
+        r.device.crypttab = None;
+        r.keyfile = None;
+        let sections = build_sections(&r, &[]);
+        let section = sections
+            .iter()
+            .find(|s| s.id == SectionId::Crypttab)
+            .unwrap();
+        assert_eq!(section.summary.as_deref(), Some("not in crypttab"));
+        assert_eq!(section.rows.len(), 1);
+        match &section.rows[0] {
+            InspectRow::Item { key, text, .. } => {
+                assert_eq!(key, &RowKey::Section(SectionId::Crypttab));
+                assert_eq!(text, "no entry — press c to create");
+                assert!(!section.rows[0].is_selectable());
+            }
+            other => panic!("expected placeholder item, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn crypttab_placeholder_excluded_from_visible_rows() {
+        let mut r = report();
+        r.device.crypttab = None;
+        r.keyfile = None;
+        let sections = build_sections(&r, &[ActionItem::EditCrypttab]);
+        let collapsed = default_collapsed(&sections);
+        // collapsed by default: only header visible
+        let visible = visible_rows(&sections, &collapsed);
+        let crypttab_keys: Vec<_> = visible
+            .iter()
+            .filter(|row| row.section == SectionId::Crypttab)
+            .collect();
+        assert_eq!(crypttab_keys.len(), 1);
+        assert!(crypttab_keys[0].header);
+
+        // expanded: placeholder is not selectable so still only header
+        let mut expanded = collapsed.clone();
+        expanded.remove(&SectionId::Crypttab);
+        let visible = visible_rows(&sections, &expanded);
+        let crypttab_keys: Vec<_> = visible
+            .iter()
+            .filter(|row| row.section == SectionId::Crypttab)
+            .collect();
+        assert_eq!(crypttab_keys.len(), 1);
+        assert!(crypttab_keys[0].header);
+    }
+
+    #[test]
+    fn crypttab_header_actions_only_when_available() {
+        let sections = build_sections(&report(), &[ActionItem::EditCrypttab, ActionItem::Keys]);
+        let section = sections
+            .iter()
+            .find(|s| s.id == SectionId::Crypttab)
+            .unwrap();
+        let got: Vec<ActionItem> = section
+            .actions
+            .iter()
+            .map(|a| match a.action {
+                InspectAction::Volume(item) => item,
+                ref other => panic!("unexpected action: {other:?}"),
+            })
+            .collect();
+        assert_eq!(got, vec![ActionItem::EditCrypttab]);
+
+        let sections = build_sections(&report(), &[]);
+        let section = sections
+            .iter()
+            .find(|s| s.id == SectionId::Crypttab)
+            .unwrap();
+        assert!(section.actions.is_empty());
+    }
+
+    #[test]
+    fn mount_row_actions_browse_primary_unmount_secondary() {
+        let mut r = report();
+        r.device.mounts = vec![mount("/mnt/data", Some("fs:1"), Some(("40G", "40%")))];
+        let sections = build_sections(&r, &[]);
+        let capacity = sections
+            .iter()
+            .find(|s| s.id == SectionId::Capacity)
+            .unwrap();
+        let mount_row = capacity
+            .rows
+            .iter()
+            .find(|row| matches!(row.key(), RowKey::Mount { target } if target == "/mnt/data"))
+            .expect("mount row");
+        let actions = mount_row.actions();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].key, KeyCode::Enter);
+        assert_eq!(actions[0].label, "browse");
+        assert!(actions[0].primary);
+        assert!(
+            matches!(&actions[0].action, InspectAction::Browse { target } if target == "/mnt/data")
+        );
+        assert_eq!(actions[1].key, KeyCode::Char('u'));
+        assert_eq!(actions[1].label, "unmount");
+        assert!(!actions[1].primary);
+        assert!(
+            matches!(&actions[1].action, InspectAction::Unmount { target } if target == "/mnt/data")
+        );
+        assert!(actions.iter().all(|a| a.key != KeyCode::Char('o')));
+    }
+
+    #[test]
+    fn fstab_rows_offer_browse_when_mounted_mount_when_not() {
+        let mut r = report();
+        // default report: fstab has /data, not mounted
+        let sections = build_sections(&r, &[]);
+        let fstab = sections.iter().find(|s| s.id == SectionId::Fstab).unwrap();
+        assert_eq!(fstab.rows.len(), 1);
+        let actions = fstab.rows[0].actions();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].key, KeyCode::Enter);
+        assert_eq!(actions[0].label, "mount");
+        assert!(matches!(&actions[0].action, InspectAction::Mount { target } if target == "/data"));
+
+        r.device.mounts = vec![mount("/data", Some("fs:1"), Some(("40G", "40%")))];
+        let sections = build_sections(&r, &[]);
+        let fstab = sections.iter().find(|s| s.id == SectionId::Fstab).unwrap();
+        let actions = fstab.rows[0].actions();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].key, KeyCode::Enter);
+        assert_eq!(actions[0].label, "browse");
+        assert!(actions[0].primary);
+        assert!(
+            matches!(&actions[0].action, InspectAction::Browse { target } if target == "/data")
+        );
     }
 }
