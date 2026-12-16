@@ -61,6 +61,10 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ### Fixed
 
+- Inspect navigation no longer traps `j`/`↓` on the Capacity "not mounted"
+  or Findings "no findings" placeholder rows: those rows reused the
+  section-header key, so the cursor could never advance past them
+  (collapsing the section or `Tab` was the only way through).
 - Inspect/gather mount discovery: btrfs subvolumes (anonymous filesystem
   devno and `[/subvol]` source suffix) are now attributed to their block
   device, so LUKS->LVM+btrfs mounts appear in inspect; the block graph

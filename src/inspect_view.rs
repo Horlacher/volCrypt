@@ -229,9 +229,16 @@ impl InspectRow {
         }
     }
 
-    /// Capacity-group headers are visible but never selectable.
+    /// Capacity-group headers and placeholder rows that reuse the section
+    /// header key (`RowKey::Section`, e.g. "not mounted" / "no findings")
+    /// are visible but never selectable: a second row with the header's
+    /// key would make cursor lookup always find the header first and
+    /// trap `j`/`k` on that key.
     pub fn is_selectable(&self) -> bool {
-        !matches!(self.key(), RowKey::CapacityGroup { .. })
+        !matches!(
+            self.key(),
+            RowKey::CapacityGroup { .. } | RowKey::Section(_)
+        )
     }
 }
 
@@ -1646,6 +1653,33 @@ mod tests {
         assert!(strip.contains("LUKS2"), "{strip}");
         assert!(strip.contains("mounted /data"), "{strip}");
         assert!(strip.contains("WARN 1"), "{strip}");
+    }
+
+    #[test]
+    fn placeholder_rows_sharing_header_key_are_not_selectable() {
+        // report() has no mounts and no warnings, so Capacity renders
+        // "not mounted" and Findings renders "no findings" placeholder
+        // rows keyed by their section header. Those must not become
+        // selectable rows, or j/k loops on the duplicated header key.
+        let sections = build_sections(&report(), &[]);
+        let collapsed: BTreeSet<SectionId> = BTreeSet::new();
+        for row in visible_rows(&sections, &collapsed) {
+            if !row.header {
+                assert!(
+                    !matches!(row.key, RowKey::Section(_)),
+                    "placeholder row became selectable: {:?}",
+                    row.key
+                );
+            }
+        }
+        let keys = selectable_keys(&sections, &collapsed);
+        for id in [SectionId::Capacity, SectionId::Findings] {
+            assert_eq!(
+                keys.iter().filter(|k| **k == RowKey::Section(id)).count(),
+                1,
+                "{id:?} header key must appear exactly once"
+            );
+        }
     }
 
     #[test]

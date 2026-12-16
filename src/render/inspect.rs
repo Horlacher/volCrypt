@@ -389,7 +389,7 @@ fn render_capacity(
             if is_sel {
                 bolden(&mut lines);
             }
-            keys.push(Some(row.key().clone()));
+            keys.push(row.is_selectable().then(|| row.key().clone()));
             items.push(ListItem::new(lines));
         }
         return;
