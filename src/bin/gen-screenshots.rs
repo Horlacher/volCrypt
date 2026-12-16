@@ -983,6 +983,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
             title: "remove key".into(),
             plan: remove_plan,
             token: Some("remove".into()),
+            device: Some("/dev/sda1".into()),
             secrets: Vec::new(),
         },
     };

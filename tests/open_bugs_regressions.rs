@@ -477,6 +477,7 @@ fn bug25_tokenless_confirm_renders_no_typed_input() {
             title: "unlock".into(),
             plan,
             token: None,
+            device: None,
             secrets: Vec::new(),
         },
     });
@@ -545,6 +546,7 @@ fn bug29_debug_output_redacts_stdin_secrets() {
             title: "unlock".into(),
             plan: plan.clone(),
             token: None,
+            device: None,
             secrets: Vec::new(),
         }
     );
@@ -561,6 +563,7 @@ fn bug29_debug_output_redacts_stdin_secrets() {
                 title: "unlock".into(),
                 plan,
                 token: None,
+                device: None,
                 secrets: Vec::new(),
             },
         }

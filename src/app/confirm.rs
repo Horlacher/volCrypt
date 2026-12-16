@@ -14,6 +14,8 @@ pub enum ConfirmAction {
         plan: crate::actions::CommandPlan,
         /// Typed confirmation token; `None` confirms without typing (preview + Enter).
         token: Option<String>,
+        /// Device the plan mutates, for targeted inspect-cache invalidation.
+        device: Option<String>,
         secrets: Vec<std::sync::Arc<SecretFile>>,
     },
     CreateCrypttabKeyfile {
@@ -55,6 +57,8 @@ pub enum ConfirmAction {
     /// Busy-unmount fallback: type `lazy` or `force`.
     Unmount {
         target: String,
+        /// Device whose inspect report the unmount changes, when known.
+        device_key: Option<String>,
     },
 }
 

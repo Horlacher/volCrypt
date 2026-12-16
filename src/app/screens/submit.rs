@@ -68,6 +68,7 @@ impl<'a> App<'a> {
             plan,
             None,
             Vec::new(),
+            Some(&target),
             "",
         )?))
     }
@@ -154,7 +155,12 @@ impl<'a> App<'a> {
         let screen = match &new_key {
             KeyInput::File(new_key_path) => {
                 let steps = actions::add_key_steps(&device, &existing, new_key_path, &options);
-                self.run_steps_screen("create key", &format!("added key to '{device}'"), &steps)
+                self.run_steps_screen(
+                    "create key",
+                    &format!("added key to '{device}'"),
+                    &steps,
+                    &device,
+                )
             }
             KeyInput::Passphrase(new_pass) => {
                 let steps = actions::add_key_steps_with_new_secret(
@@ -163,7 +169,12 @@ impl<'a> App<'a> {
                     new_pass.as_bytes(),
                     &options,
                 );
-                self.run_steps_screen("create key", &format!("added key to '{device}'"), &steps)
+                self.run_steps_screen(
+                    "create key",
+                    &format!("added key to '{device}'"),
+                    &steps,
+                    &device,
+                )
             }
         };
         drop(new_key);
@@ -208,6 +219,7 @@ impl<'a> App<'a> {
                 title: "remove key".into(),
                 plan,
                 token: Some("remove".into()),
+                device: Some(device),
                 secrets,
             },
         }))
@@ -250,6 +262,7 @@ impl<'a> App<'a> {
             plan,
             None,
             secrets,
+            None,
             "",
         )?))
     }
@@ -299,6 +312,7 @@ impl<'a> App<'a> {
                 title: "edit keyslot".into(),
                 plan,
                 token: None,
+                device: Some(device),
                 secrets,
             },
         }))

@@ -27,8 +27,9 @@ impl<'a> App<'a> {
                 title,
                 plan,
                 token,
+                device,
                 secrets,
-            } => self.confirm_run_plan(title, plan, token, secrets, typed),
+            } => self.confirm_run_plan(title, plan, token, secrets, device.as_deref(), typed),
             ConfirmAction::CreateCrypttabKeyfile {
                 name,
                 device,
@@ -49,7 +50,9 @@ impl<'a> App<'a> {
                 secrets,
             ),
             ConfirmAction::EditLabel { plan, form } => self.confirm_edit_label(plan, form),
-            ConfirmAction::Unmount { target } => self.confirm_unmount(target, typed),
+            ConfirmAction::Unmount { target, device_key } => {
+                self.confirm_unmount(target, device_key.as_deref(), typed)
+            }
             ConfirmAction::Format {
                 options,
                 passphrase,
@@ -101,9 +104,12 @@ impl<'a> App<'a> {
             (false, false)
         };
         match actions::plan_close(&self.ctx, &mapping, force_close, lazy) {
-            Ok((steps, _)) => {
-                Ok(self.run_steps_screen("close", &format!("locked '{mapping}'"), &steps))
-            }
+            Ok((steps, _)) => Ok(self.run_steps_screen(
+                "close",
+                &format!("locked '{mapping}'"),
+                &steps,
+                &mapping,
+            )),
             Err(err) => {
                 self.refresh();
                 Ok(self.message("lock failed", err.to_string()))
@@ -119,6 +125,7 @@ impl<'a> App<'a> {
         let output = self.run_plan("Wiping keys...", &plan);
         self.refresh();
         if output.success {
+            self.invalidate_inspect_cache(Some(&device));
             self.discard_submitted_form();
         }
         Ok(self.message(
@@ -144,6 +151,7 @@ impl<'a> App<'a> {
         let output = self.run_plan("Restoring header...", &plan);
         self.refresh();
         if output.success {
+            self.invalidate_inspect_cache(Some(&device));
             self.discard_submitted_form();
         }
         Ok(self.message(
@@ -162,6 +170,7 @@ impl<'a> App<'a> {
         plan: actions::CommandPlan,
         token: Option<String>,
         secrets: Vec<std::sync::Arc<SecretFile>>,
+        device: Option<&str>,
         typed: &str,
     ) -> Result<Screen> {
         let _secrets = secrets;
@@ -190,6 +199,9 @@ impl<'a> App<'a> {
         let output = self.run_plan(progress_label.as_str(), &plan);
         self.refresh();
         if output.success {
+            if let Some(device) = device {
+                self.invalidate_inspect_cache(Some(device));
+            }
             self.discard_submitted_form();
         }
         Ok(self.finish_command(done, format!("{title} failed"), &plan.shell_line(), &output))
@@ -247,6 +259,7 @@ impl<'a> App<'a> {
             }
         }
 
+        self.invalidate_inspect_cache(Some(&keyslot_device));
         let mut doc = match self.crypttab_doc_for_edit() {
             Ok(doc) => doc,
             Err(err) => {
@@ -281,7 +294,11 @@ impl<'a> App<'a> {
         })
     }
 
-    pub(in crate::app) fn confirm_mount(&mut self, target: String) -> Result<Screen> {
+    pub(in crate::app) fn confirm_mount(
+        &mut self,
+        target: String,
+        device_key: &str,
+    ) -> Result<Screen> {
         if mount_path_refused(&target) {
             return Ok(Screen::Message {
                 title: "mount".into(),
@@ -294,6 +311,9 @@ impl<'a> App<'a> {
         let plan = actions::mount_plan(&target);
         let output = self.run_plan("Mounting...", &plan);
         self.refresh();
+        if output.success {
+            self.invalidate_inspect_cache(Some(device_key));
+        }
         Ok(self.finish_command(
             format!("mounted '{target}'"),
             format!("mount '{target}' failed"),
@@ -317,6 +337,12 @@ impl<'a> App<'a> {
         let plan = actions::mount_device_plan(source, target);
         let output = self.run_plan("Mounting...", &plan);
         self.refresh();
+        if output.success {
+            match self.inspected_device_key().map(str::to_string) {
+                Some(device_key) => self.invalidate_inspect_cache(Some(&device_key)),
+                None => self.invalidate_inspect_cache(None),
+            }
+        }
         self.finish_command(
             format!("mounted '{target}' from {source}"),
             format!("mount '{target}' failed"),
@@ -328,6 +354,7 @@ impl<'a> App<'a> {
     pub(in crate::app) fn confirm_unmount(
         &mut self,
         target: String,
+        device_key: Option<&str>,
         typed: &str,
     ) -> Result<Screen> {
         let (lazy, force) = match typed.trim() {
@@ -343,6 +370,12 @@ impl<'a> App<'a> {
         let plan = actions::plan_umount(&target, lazy, force);
         let output = self.run_plan("Unmounting...", &plan);
         self.refresh();
+        if output.success {
+            match device_key {
+                Some(device_key) => self.invalidate_inspect_cache(Some(device_key)),
+                None => self.invalidate_inspect_cache(None),
+            }
+        }
         Ok(self.finish_command(
             format!("unmounted '{target}'"),
             format!("unmount '{target}' failed"),
@@ -356,6 +389,10 @@ impl<'a> App<'a> {
         plan: actions::CommandPlan,
         form: Box<Form>,
     ) -> Result<Screen> {
+        let device = match &form.purpose {
+            FormPurpose::EditLabel { device } => Some(device.clone()),
+            _ => None,
+        };
         let output = self.run_plan("Editing label...", &plan);
         if !output.success {
             let mut form = *form;
@@ -367,6 +404,9 @@ impl<'a> App<'a> {
             return Ok(Screen::Form(form));
         }
         self.refresh();
+        if let Some(device) = device {
+            self.invalidate_inspect_cache(Some(&device));
+        }
         self.discard_submitted_form();
         Ok(self.finish_command(
             "updated label",
@@ -515,6 +555,9 @@ impl<'a> App<'a> {
             }
             return Ok(self.message("format failed", msg));
         }
+        // A format rewrites the device's identity, so no cached report keyed
+        // by the old one is trustworthy.
+        self.invalidate_inspect_cache(None);
 
         // Post-format form
         let default_name = options

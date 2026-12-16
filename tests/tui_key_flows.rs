@@ -125,6 +125,7 @@ fn run_plan(app: &App<'_>) -> (String, CommandPlan, Option<String>, Vec<Arc<Secr
                     plan,
                     token,
                     secrets,
+                    ..
                 },
             ..
         } => (title.clone(), plan.clone(), token.clone(), secrets.clone()),
