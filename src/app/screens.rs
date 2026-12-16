@@ -598,14 +598,14 @@ impl<'a> App<'a> {
                 next = Some(self.test_key_form(device.to_string(), slot));
             }
             KeyCode::Char('r') | KeyCode::Delete => {
-                let enabled = header
-                    .as_ref()
-                    .map(|header| header.enabled_slots().len())
-                    .unwrap_or(0);
-                let slot = header
-                    .as_ref()
-                    .and_then(|h| h.keyslots.get(*selected))
-                    .map(|slot| slot.id);
+                let Some(luks) = header.as_ref() else {
+                    return Ok(next);
+                };
+                if luks.keyslots.is_empty() {
+                    return Ok(next);
+                }
+                let enabled = luks.enabled_slots().len();
+                let slot = luks.keyslots.get(*selected).map(|slot| slot.id);
                 if enabled <= 1 {
                     next = Some(Screen::Message {
                         title: "refusing to remove the last key".into(),
@@ -1215,10 +1215,6 @@ impl<'a> App<'a> {
     }
 
     pub(super) fn keys_screen(&mut self, device: String) -> Screen {
-        self.keys_screen_with_selection(device, 0)
-    }
-
-    pub(super) fn keys_screen_with_selection(&mut self, device: String, selected: usize) -> Screen {
         let ctx = self.ctx.clone();
         let device_for_probe = device.clone();
         let header = match self.run_animated("Reading keys...", move || {
@@ -1232,7 +1228,7 @@ impl<'a> App<'a> {
         Screen::Keys {
             device,
             header,
-            selected,
+            selected: 0,
             backup_exists,
         }
     }

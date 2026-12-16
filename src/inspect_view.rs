@@ -1289,34 +1289,73 @@ fn keyslots_section(
         })
         .collect();
 
+    use unicode_width::UnicodeWidthStr;
+
+    #[derive(Clone, Copy)]
+    enum Align {
+        Left,
+        Right,
+    }
+
+    fn pad_cell(text: &str, width: usize, align: Align) -> String {
+        let mut out = String::new();
+        let mut used = 0usize;
+        let text_width = UnicodeWidthStr::width(text);
+        if text_width > width {
+            for ch in text.chars() {
+                let w = UnicodeWidthStr::width(ch.to_string().as_str());
+                if used + w + 1 > width {
+                    break;
+                }
+                out.push(ch);
+                used += w;
+            }
+            if width > used {
+                out.push('…');
+                used += UnicodeWidthStr::width("…");
+            }
+            while used < width {
+                out.push(' ');
+                used += 1;
+            }
+            return out;
+        }
+        let pad = width.saturating_sub(text_width);
+        match align {
+            Align::Left => {
+                out.push_str(text);
+                out.push_str(&" ".repeat(pad));
+            }
+            Align::Right => {
+                out.push_str(&" ".repeat(pad));
+                out.push_str(text);
+            }
+        }
+        out
+    }
+
     let headers = ["Slot", "Kind", "PBKDF", "Iterations", "Memory", "Threads"];
-    let mut widths = headers.map(|h| h.chars().count());
+    let mut widths = headers.map(UnicodeWidthStr::width);
     for row in &rows_data {
-        widths[0] = widths[0].max(row.slot.chars().count());
-        widths[1] = widths[1].max(row.kind.chars().count());
-        widths[2] = widths[2].max(row.pbkdf.chars().count());
-        widths[3] = widths[3].max(row.iterations.chars().count());
-        widths[4] = widths[4].max(row.memory.chars().count());
-        widths[5] = widths[5].max(row.threads.chars().count());
+        widths[0] = widths[0].max(UnicodeWidthStr::width(row.slot.as_str()));
+        widths[1] = widths[1].max(UnicodeWidthStr::width(row.kind.as_str()));
+        widths[2] = widths[2].max(UnicodeWidthStr::width(row.pbkdf.as_str()));
+        widths[3] = widths[3].max(UnicodeWidthStr::width(row.iterations.as_str()));
+        widths[4] = widths[4].max(UnicodeWidthStr::width(row.memory.as_str()));
+        widths[5] = widths[5].max(UnicodeWidthStr::width(row.threads.as_str()));
     }
 
     let format_row = |cols: [&str; 6]| -> String {
         // Right-align numeric-ish columns: Iterations, Memory, Threads.
-        format!(
-            "{:<sw$}  {:<kw$}  {:<pw$}  {:>iw$}  {:>mw$}  {:>tw$}",
-            cols[0],
-            cols[1],
-            cols[2],
-            cols[3],
-            cols[4],
-            cols[5],
-            sw = widths[0],
-            kw = widths[1],
-            pw = widths[2],
-            iw = widths[3],
-            mw = widths[4],
-            tw = widths[5],
-        )
+        [
+            pad_cell(cols[0], widths[0], Align::Left),
+            pad_cell(cols[1], widths[1], Align::Left),
+            pad_cell(cols[2], widths[2], Align::Left),
+            pad_cell(cols[3], widths[3], Align::Right),
+            pad_cell(cols[4], widths[4], Align::Right),
+            pad_cell(cols[5], widths[5], Align::Right),
+        ]
+        .join("  ")
     };
 
     let mut rows = Vec::new();
@@ -2713,6 +2752,85 @@ mod tests {
         assert!(row_texts[0].contains("1000"));
         assert!(row_texts[0].contains("1024 KiB"));
         assert!(row_texts[0].contains("2"));
+    }
+
+    #[test]
+    fn keyslots_section_aligns_columns_by_display_width() {
+        use unicode_width::UnicodeWidthStr;
+        let mut r = report();
+        if let HeaderProbe::Valid(ref mut h) = r.device.header {
+            h.keyslots = vec![
+                crate::model::KeySlot {
+                    id: 0,
+                    kind: "漢字kind".into(), // includes wide chars
+                    enabled: true,
+                    pbkdf: Some("argon2id".into()),
+                    iterations: Some(1000),
+                    memory_kib: Some(1024),
+                    threads: Some(2),
+                },
+                crate::model::KeySlot {
+                    id: 1,
+                    kind: "luks2".into(),
+                    enabled: true,
+                    pbkdf: Some("漢".into()),
+                    iterations: Some(20000),
+                    memory_kib: None,
+                    threads: None,
+                },
+            ];
+        }
+        let sections = build_sections(&r, &[ActionItem::Keys]);
+        let ks = sections
+            .iter()
+            .find(|s| s.id == SectionId::KeySlots)
+            .unwrap();
+        let header_text = match &ks.rows[0] {
+            InspectRow::Item { text, .. } => text.as_str(),
+            _ => unreachable!(),
+        };
+        let row_texts: Vec<&str> = ks
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                InspectRow::Item {
+                    key: RowKey::KeySlot(_),
+                    text,
+                    ..
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(row_texts.len(), 2);
+        for label in ["Slot", "Kind", "PBKDF", "Iterations", "Memory", "Threads"] {
+            let byte_pos = header_text.find(label).unwrap();
+            let col_display = UnicodeWidthStr::width(&header_text[..byte_pos]);
+            for row in &row_texts {
+                let mut w = 0usize;
+                let mut boundary = row.len();
+                for (i, ch) in row.char_indices() {
+                    if w == col_display {
+                        boundary = i;
+                        break;
+                    }
+                    w += UnicodeWidthStr::width(ch.to_string().as_str());
+                    if w > col_display {
+                        boundary = i;
+                        break;
+                    }
+                }
+                if w < col_display {
+                    boundary = row.len();
+                }
+                assert_eq!(
+                    UnicodeWidthStr::width(&row[..boundary]),
+                    col_display,
+                    "column {label} shifted by display width in {row:?}"
+                );
+            }
+        }
+        assert!(row_texts[0].contains("漢字kind"));
+        assert!(row_texts[1].contains("漢"));
     }
 
     #[test]
