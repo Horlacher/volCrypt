@@ -3711,3 +3711,226 @@ fn display_slice(s: &str, start: usize, end: usize) -> String {
 fn display_slice_from(s: &str, start: usize) -> String {
     display_slice(s, start, usize::MAX / 2)
 }
+
+#[test]
+fn capacity_lines_fit_width_at_narrow_edges() {
+    use unicode_width::UnicodeWidthStr;
+    use volcrypt::inspect_view::{RowKey, SectionId};
+
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut device = sample_device();
+    let target = format!("/mnt/{}", "t".repeat(26));
+    let source = format!("/dev/mapper/{}", "s".repeat(28));
+    let df = Some(DfUsage {
+        size: "100G".into(),
+        used: "42G".into(),
+        avail: "58G".into(),
+        percent: "42%".into(),
+    });
+    device.mounts = vec![
+        MountPoint {
+            target,
+            source,
+            fstype: Some("ext4".into()),
+            options: None,
+            label: None,
+            df: df.clone(),
+            capacity_key: Some("fs:8:1".into()),
+            fsroot: None,
+            stack: Vec::new(),
+        },
+        MountPoint {
+            target: "/short".into(),
+            source: "/dev/sda3".into(),
+            fstype: Some("ext4".into()),
+            options: None,
+            label: None,
+            df,
+            capacity_key: Some("fs:8:2".into()),
+            fsroot: None,
+            stack: Vec::new(),
+        },
+    ];
+
+    for width in [20u16, 24, 30, 36, 40, 60] {
+        let mut app = App::new(&ctx);
+        app.screen = Screen::Inspect {
+            report: Box::new(InspectReport {
+                device: device.clone(),
+                keyfile: None,
+                open_mode: None,
+                fstab: Vec::new(),
+                lvm: None,
+                available: Vec::new(),
+            }),
+            device_key: "data".into(),
+            selected: RowKey::Section(SectionId::Capacity),
+            collapsed: Default::default(),
+            loading: false,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
+        terminal
+            .draw(|frame| volcrypt::render::render(frame, &app))
+            .unwrap();
+        let text = render_to_text(&terminal);
+        for line in text.lines() {
+            assert!(
+                UnicodeWidthStr::width(line) <= width as usize,
+                "width {width}: line overflows ({} cells): {line:?}\n{text}",
+                UnicodeWidthStr::width(line)
+            );
+        }
+    }
+}
+
+#[test]
+fn capacity_multimount_long_fstype_header_fits() {
+    use unicode_width::UnicodeWidthStr;
+    use volcrypt::inspect_view::{RowKey, SectionId};
+
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut device = sample_device();
+    let long_fstype = "verylongfilesystemtype32chars!!".to_string();
+    let df = Some(DfUsage {
+        size: "10G".into(),
+        used: "1G".into(),
+        avail: "9G".into(),
+        percent: "10%".into(),
+    });
+    device.mounts = vec![
+        MountPoint {
+            target: "/a".into(),
+            source: "/dev/sda1".into(),
+            fstype: Some(long_fstype.clone()),
+            options: None,
+            label: None,
+            df: df.clone(),
+            capacity_key: Some("fs:8:1".into()),
+            fsroot: None,
+            stack: Vec::new(),
+        },
+        MountPoint {
+            target: "/b".into(),
+            source: "/dev/sda1".into(),
+            fstype: Some(long_fstype),
+            options: None,
+            label: None,
+            df,
+            capacity_key: Some("fs:8:1".into()),
+            fsroot: None,
+            stack: Vec::new(),
+        },
+    ];
+
+    for width in [70u16, 80u16] {
+        let mut app = App::new(&ctx);
+        app.screen = Screen::Inspect {
+            report: Box::new(InspectReport {
+                device: device.clone(),
+                keyfile: None,
+                open_mode: None,
+                fstab: Vec::new(),
+                lvm: None,
+                available: Vec::new(),
+            }),
+            device_key: "data".into(),
+            selected: RowKey::Section(SectionId::Capacity),
+            collapsed: Default::default(),
+            loading: false,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
+        terminal
+            .draw(|frame| volcrypt::render::render(frame, &app))
+            .unwrap();
+        let text = render_to_text(&terminal);
+        for line in text.lines() {
+            assert!(
+                UnicodeWidthStr::width(line) <= width as usize,
+                "width {width}: line overflows ({}): {line:?}\n{text}",
+                UnicodeWidthStr::width(line)
+            );
+        }
+        assert!(
+            text.contains("shared") || text.contains("×2"),
+            "missing multi-mount header:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn capacity_thin_pool_long_header_truncates() {
+    use unicode_width::UnicodeWidthStr;
+    use volcrypt::inspect_view::{RowKey, SectionId};
+    use volcrypt::model::{LvmReport, ThinPoolInfo};
+
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut device = sample_device();
+    device.mounts = vec![MountPoint {
+        target: "/data".into(),
+        source: "/dev/mapper/vg0-data".into(),
+        fstype: Some("ext4".into()),
+        options: None,
+        label: None,
+        df: Some(DfUsage {
+            size: "10G".into(),
+            used: "1G".into(),
+            avail: "9G".into(),
+            percent: "10%".into(),
+        }),
+        capacity_key: Some("fs:8:1".into()),
+        fsroot: None,
+        stack: Vec::new(),
+    }];
+
+    let report = InspectReport {
+        lvm: Some(LvmReport {
+            vgs: Vec::new(),
+            lvs: Vec::new(),
+            pools: vec![ThinPoolInfo {
+                vg: "verylongvolumegroupname".into(),
+                name: "verylongthinpoolname".into(),
+                size: "999.99G".into(),
+                data_percent: Some(50),
+                metadata_percent: Some(10),
+            }],
+        }),
+        device,
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        available: Vec::new(),
+    };
+
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Capacity),
+        collapsed: Default::default(),
+        loading: false,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(40, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    for line in text.lines() {
+        assert!(
+            UnicodeWidthStr::width(line) <= 40,
+            "line overflows: {line:?}\n{text}"
+        );
+    }
+    assert!(
+        text.contains('…'),
+        "long pool header should be truncated:\n{text}"
+    );
+}
