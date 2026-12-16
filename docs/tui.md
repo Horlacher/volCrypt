@@ -147,12 +147,14 @@ file container in the list.
 
 ## Inspect
 
-Inspect is an accordion under a fixed summary strip (format, filesystem,
-mount state and the worst finding). Overview, Capacity and Findings start
-expanded; the other sections start collapsed with a one-line summary.
-Overview rows are Device/State/Mountpoint/Mapper/In-crypttab (the status
-row carries the keyfile basename or `passphrase`); crypttab details live
-in the collapsed `crypttab` section.
+Inspect is an accordion under a fixed summary strip (volume label, or
+mapper/device key when unlabelled; full mount state; and the worst
+finding). Overview and Capacity start expanded; Findings starts expanded
+when there are findings and collapsed when empty. The other sections
+start collapsed with a one-line summary. Overview rows are
+Device/State/Mountpoint/Mapper/In-crypttab (the status row carries the
+keyfile basename or `passphrase`); crypttab details live in the
+collapsed `crypttab` section.
 
 Inspect opens instantly from the cached report when one is available and
 refreshes in the background (the summary strip shows `⟳ refreshing`); the

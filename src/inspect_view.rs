@@ -599,16 +599,18 @@ fn mountpoint_text(report: &InspectReport) -> String {
 /// One-line gist shown directly under the inspect title.
 pub fn summary_strip(report: &InspectReport) -> String {
     let device = &report.device;
-    let mut parts = vec![device.volume_format().label().to_string()];
-    if let Some(fs) = &device.fs {
-        if !fs.fstype.is_empty() {
-            parts.push(fs.fstype.clone());
-        }
-    }
-    match device.mounts.first() {
-        Some(mount) => parts.push(format!("mounted {}", mount.target)),
-        None => parts.push("not mounted".to_string()),
-    }
+    let identity = device
+        .luks_label()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(str::to_string)
+        .or_else(|| device.mapper.clone())
+        .unwrap_or_else(|| device.key.clone());
+    let mut parts = vec![identity];
+    parts.push(match device.mounts.first() {
+        Some(_) => format!("mounted {}", mountpoint_text(report)),
+        None => "not mounted".to_string(),
+    });
     if !device.warnings.is_empty() {
         parts.push(format!(
             "{} {}",
@@ -1043,13 +1045,15 @@ fn findings_section(report: &InspectReport) -> InspectSection {
             WarningIndicator::NotAssessed => (Glyph::None, "not assessed", "not assessed"),
             WarningIndicator::Assessed(_) => (Glyph::Ok, "no findings", "no findings"),
         };
-        return section(
+        let mut section = section(
             id,
             Some(summary.to_string()),
             None,
             vec![item_row(RowKey::Section(id), glyph, text)],
             Vec::new(),
         );
+        section.default_open = false;
+        return section;
     }
     let worst = device.warning_severity();
     let mut seen_codes: std::collections::BTreeMap<String, usize> =
@@ -1083,20 +1087,18 @@ fn findings_section(report: &InspectReport) -> InspectSection {
             )
         })
         .collect();
-    section(
+    let mut section = section(
         id,
-        Some(format!(
-            "{} finding{}",
-            device.warnings.len(),
-            if device.warnings.len() == 1 { "" } else { "s" }
-        )),
+        None,
         Some(Badge {
             text: format!("{} {}", worst.label(), device.warnings.len()),
             severity: Some(worst),
         }),
         rows,
         Vec::new(),
-    )
+    );
+    section.default_open = !device.warnings.is_empty();
+    section
 }
 
 fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) -> InspectSection {
@@ -1106,7 +1108,7 @@ fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) 
     let summary: String;
     match &device.header {
         HeaderProbe::Valid(header) => {
-            summary = device.volume_format().label().to_string();
+            summary = "VALID".to_string();
             rows.push(field_row(id, "header", "Header", "VALID"));
             rows.push(field_row(
                 id,
@@ -1373,7 +1375,7 @@ fn keyslots_section(
     Some(section(
         SectionId::KeySlots,
         Some(format!("{} enabled", slots.len())),
-        dim_badge(slots.len().to_string()),
+        None,
         rows,
         actions,
     ))
@@ -1584,7 +1586,7 @@ fn filesystem_section(report: &InspectReport) -> Option<InspectSection> {
     }
     Some(section(
         id,
-        Some(fs.fstype.clone()),
+        None,
         dim_badge(fs.fstype.clone()),
         rows,
         Vec::new(),
@@ -1645,11 +1647,7 @@ fn fstab_section(report: &InspectReport) -> Option<InspectSection> {
         .collect();
     Some(section(
         id,
-        Some(format!(
-            "{} entr{}",
-            entries.len(),
-            if entries.len() == 1 { "y" } else { "ies" }
-        )),
+        None,
         dim_badge(entries.len().to_string()),
         rows,
         Vec::new(),
@@ -1940,6 +1938,49 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_section_headers_do_not_repeat_gist() {
+        let mut report = report();
+        report.device.mounts = vec![mount("/data", Some("fs:8:2"), Some(("40G", "40%")))];
+        report.device.warnings = vec![Warning {
+            code: "x".into(),
+            severity: Severity::Warn,
+            message: "x".into(),
+        }];
+        let sections = build_sections(&report, &[]);
+        let section = |id: SectionId| sections.iter().find(|s| s.id == id).unwrap();
+
+        let fs = section(SectionId::Filesystem);
+        assert_eq!(fs.badge.as_ref().map(|b| b.text.as_str()), Some("ext4"));
+        assert_eq!(fs.summary, None);
+
+        let slots = section(SectionId::KeySlots);
+        assert_eq!(slots.summary.as_deref(), Some("1 enabled"));
+        assert_eq!(slots.badge, None);
+
+        let findings = section(SectionId::Findings);
+        assert_eq!(
+            findings.badge.as_ref().map(|b| b.text.as_str()),
+            Some("WARN 1")
+        );
+        assert_eq!(findings.summary, None);
+
+        let fstab = section(SectionId::Fstab);
+        assert_eq!(fstab.badge.as_ref().map(|b| b.text.as_str()), Some("1"));
+        assert_eq!(fstab.summary, None);
+
+        let header = section(SectionId::VolumeHeader);
+        assert_eq!(header.summary.as_deref(), Some("VALID"));
+
+        // These keep different facts in badge and summary.
+        let overview = section(SectionId::Overview);
+        assert!(overview.badge.is_some());
+        assert!(overview.summary.is_some());
+        let capacity = section(SectionId::Capacity);
+        assert!(capacity.badge.is_some());
+        assert!(capacity.summary.is_some());
+    }
+
+    #[test]
     fn empty_optional_sections_omitted_always_present() {
         let sections = build_sections(&report(), &[]);
         let ids: Vec<SectionId> = sections.iter().map(|s| s.id).collect();
@@ -1963,23 +2004,49 @@ mod tests {
 
     #[test]
     fn default_open_only_overview_capacity_findings() {
-        for section in build_sections(&report(), &[]) {
-            assert_eq!(
-                section.default_open,
-                section.id.default_open(),
-                "{:?}",
-                section.id
-            );
-            assert!(
-                !section.default_open
-                    || matches!(
-                        section.id,
-                        SectionId::Overview | SectionId::Capacity | SectionId::Findings
-                    ),
-                "{:?}",
-                section.id
-            );
+        let sections = build_sections(&report(), &[]);
+        for section in &sections {
+            match section.id {
+                SectionId::Overview | SectionId::Capacity => assert!(section.default_open),
+                SectionId::Findings => assert!(
+                    !section.default_open,
+                    "findings should start collapsed when empty"
+                ),
+                _ => assert!(
+                    !section.default_open,
+                    "{:?} should not default open",
+                    section.id
+                ),
+            }
         }
+        let collapsed = default_collapsed(&sections);
+        assert!(collapsed.contains(&SectionId::Findings));
+        assert!(!collapsed.contains(&SectionId::Overview));
+        assert!(!collapsed.contains(&SectionId::Capacity));
+
+        let mut with_warnings = report();
+        with_warnings.device.warnings = vec![Warning {
+            code: "x".into(),
+            severity: Severity::Warn,
+            message: "x".into(),
+        }];
+        let sections = build_sections(&with_warnings, &[]);
+        let findings = sections
+            .iter()
+            .find(|s| s.id == SectionId::Findings)
+            .unwrap();
+        assert!(findings.default_open);
+        assert!(!default_collapsed(&sections).contains(&SectionId::Findings));
+
+        let mut not_assessed = report();
+        not_assessed.device.header = HeaderProbe::Na;
+        let sections = build_sections(&not_assessed, &[]);
+        let findings = sections
+            .iter()
+            .find(|s| s.id == SectionId::Findings)
+            .unwrap();
+        assert!(!findings.default_open);
+        assert!(default_collapsed(&sections).contains(&SectionId::Findings));
     }
 
     #[test]
@@ -2098,9 +2165,51 @@ mod tests {
             Some(Severity::Warn)
         );
         let strip = summary_strip(&report);
-        assert!(strip.contains("LUKS2"), "{strip}");
+        assert!(strip.starts_with("cryptroot · "), "{strip}");
         assert!(strip.contains("mounted /data"), "{strip}");
         assert!(strip.contains("WARN 1"), "{strip}");
+        assert!(!strip.contains("LUKS2"), "{strip}");
+        assert!(!strip.contains("ext4"), "{strip}");
+    }
+
+    #[test]
+    fn summary_strip_identity_fallback_and_mount_forms() {
+        let mut report = report();
+        // LUKS2 label wins over mapper.
+        if let HeaderProbe::Valid(header) = &mut report.device.header {
+            header.label = Some("mylabel".into());
+        }
+        report.device.mapper = Some("mappername".into());
+        report.device.mounts = vec![mount("/home", Some("fs:8:2"), None)];
+        let strip = summary_strip(&report);
+        assert_eq!(strip, "mylabel · mounted /home");
+
+        // Whitespace-only label falls through to mapper.
+        if let HeaderProbe::Valid(header) = &mut report.device.header {
+            header.label = Some("   ".into());
+        }
+        assert_eq!(summary_strip(&report), "mappername · mounted /home");
+
+        // Mapper absent falls through to device key.
+        report.device.mapper = None;
+        assert_eq!(summary_strip(&report), "cryptroot · mounted /home");
+
+        // Multi-mount shows complete mount state.
+        report.device.mounts = vec![
+            mount("/", Some("fs:8:2"), None),
+            mount("/home", Some("fs:8:2"), None),
+            mount("/var/log", Some("fs:8:2"), None),
+        ];
+        assert_eq!(summary_strip(&report), "cryptroot · mounted / (and 2 more)");
+
+        // Not mounted, with warnings suffix.
+        report.device.mounts.clear();
+        report.device.warnings = vec![Warning {
+            code: "x".into(),
+            severity: Severity::Warn,
+            message: "x".into(),
+        }];
+        assert_eq!(summary_strip(&report), "cryptroot · not mounted · WARN 1");
     }
 
     #[test]
@@ -2277,7 +2386,8 @@ mod tests {
             .find(|section| section.id == SectionId::Fstab)
             .expect("fstab section");
         assert_eq!(fstab.rows.len(), 1, "duplicate target was not collapsed");
-        assert_eq!(fstab.summary.as_deref(), Some("1 entry"));
+        assert_eq!(fstab.badge.as_ref().map(|b| b.text.as_str()), Some("1"));
+        assert_eq!(fstab.summary, None);
     }
 
     #[test]
