@@ -414,46 +414,146 @@ impl CapacityColumns {
     ///
     /// Every column comes from the same width budget, so a long target or
     /// source shrinks instead of pushing the bar and sizes past the edge.
+    /// Form thresholds (100/85/70) stay fixed; below a form's minimum the
+    /// layout degrades to a narrower form. Within a form, source is dropped
+    /// before fs, and fs before the target. For every chosen form,
+    /// `before_target + target + <fixed rest> <= width`.
     pub fn for_width(width: u16, max_target: u16) -> Self {
-        // Keep at least this much room for the `used · free` detail text.
         const DETAIL_MIN: u16 = 20;
-        let (bar, used, free, total, form) = match width {
-            100.. => (20, 8, 8, 8, CapacityForm::Full),
-            85..=99 => (18, 8, 8, 0, CapacityForm::NoTotal),
-            70..=84 => (16, 0, 0, 0, CapacityForm::Detail),
-            _ => (12, 0, 0, 0, CapacityForm::TwoLine),
-        };
-        let fs = 8;
-        let percent = 4;
+        const MIN_TARGET: u16 = 4;
         let before_target = (ROW_INDENT + MARKER_W) as u16;
-        let (target, source) = if form == CapacityForm::Detail {
-            // target + " " + fs + " " + bar + " " + pct + "  " + detail
-            let fixed = before_target + 1 + fs + 1 + bar + 1 + percent + 2;
-            let target = max_target
-                .max(8)
-                .min(width.saturating_sub(fixed + DETAIL_MIN).max(8));
-            (target, width.saturating_sub(fixed + target))
-        } else {
-            let sizes = match form {
-                CapacityForm::Full => 1 + used + 1 + free + 1 + total,
-                CapacityForm::NoTotal => 1 + used + 1 + free,
-                _ => 0, // two-line rows keep the detail on line two
-            };
-            let after_target = 1 + fs + 1 + bar + 1 + percent + sizes;
-            let target = max_target
-                .max(8)
-                .min(width.saturating_sub(before_target + after_target).max(8));
-            let source = match form {
-                // Two-line rows spend line 1 on marker + target + fstype + source.
-                CapacityForm::TwoLine => width
-                    .saturating_sub(before_target + target + 2 + fs + 2)
-                    .max(10),
-                _ => width
-                    .saturating_sub(before_target + target + after_target)
-                    .max(10),
-            };
-            (target, source)
+        let percent: u16 = 4;
+
+        let wanted = match width {
+            100.. => CapacityForm::Full,
+            85..=99 => CapacityForm::NoTotal,
+            70..=84 => CapacityForm::Detail,
+            _ => CapacityForm::TwoLine,
         };
+        let order = [
+            CapacityForm::Full,
+            CapacityForm::NoTotal,
+            CapacityForm::Detail,
+            CapacityForm::TwoLine,
+        ];
+        let start = order.iter().position(|f| *f == wanted).unwrap_or(3);
+
+        let mut form = CapacityForm::TwoLine;
+        let mut bar: u16 = 12;
+        let mut used: u16 = 0;
+        let mut free: u16 = 0;
+        let mut total: u16 = 0;
+        for candidate in &order[start..] {
+            let (b, u, fr, t) = match candidate {
+                CapacityForm::Full => (20u16, 8u16, 8u16, 8u16),
+                CapacityForm::NoTotal => (18, 8, 8, 0),
+                CapacityForm::Detail => (16, 0, 0, 0),
+                CapacityForm::TwoLine => (12, 0, 0, 0),
+            };
+            let min_ok = match candidate {
+                CapacityForm::Full | CapacityForm::NoTotal => {
+                    let sizes = if *candidate == CapacityForm::Full {
+                        1 + u + 1 + fr + 1 + t
+                    } else {
+                        1 + u + 1 + fr
+                    };
+                    before_target + MIN_TARGET + 1 + b + 1 + percent + sizes <= width
+                }
+                CapacityForm::Detail => {
+                    before_target + MIN_TARGET + 1 + b + 1 + percent + 2 + DETAIL_MIN <= width
+                }
+                CapacityForm::TwoLine => before_target + b + 1 + percent + 2 < width,
+            };
+            if min_ok || *candidate == CapacityForm::TwoLine {
+                form = *candidate;
+                bar = b;
+                used = u;
+                free = fr;
+                total = t;
+                break;
+            }
+        }
+
+        let mut fs: u16 = 8;
+        let mut target: u16 = max_target.max(MIN_TARGET);
+        let mut source: u16 = 0;
+
+        match form {
+            CapacityForm::Full | CapacityForm::NoTotal => {
+                let sizes = if form == CapacityForm::Full {
+                    1 + used + 1 + free + 1 + total
+                } else {
+                    1 + used + 1 + free
+                };
+                while fs > 0 {
+                    let fixed = before_target + 1 + fs + 1 + bar + 1 + percent + sizes;
+                    if width >= fixed + MIN_TARGET {
+                        break;
+                    }
+                    fs -= 1;
+                }
+                let fs_cost = if fs > 0 { 1 + fs } else { 0 };
+                let fixed = before_target + fs_cost + 1 + bar + 1 + percent + sizes;
+                target = max_target.max(MIN_TARGET).min(width.saturating_sub(fixed));
+                if fixed + target > width {
+                    target = width.saturating_sub(fixed);
+                }
+            }
+            CapacityForm::Detail => {
+                while fs > 0 {
+                    let fixed = before_target + 1 + fs + 1 + bar + 1 + percent + 2 + DETAIL_MIN;
+                    if width >= fixed + MIN_TARGET {
+                        break;
+                    }
+                    fs -= 1;
+                }
+                let fs_cost = if fs > 0 { 1 + fs } else { 0 };
+                let fixed = before_target + fs_cost + 1 + bar + 1 + percent + 2 + DETAIL_MIN;
+                target = max_target.max(MIN_TARGET).min(width.saturating_sub(fixed));
+                if fixed + target > width {
+                    target = width.saturating_sub(fixed);
+                }
+            }
+            CapacityForm::TwoLine => {
+                // Shrink bar if needed so line 2 fits very narrow widths.
+                let line2_fixed = before_target + 1 + percent + 2 + 1;
+                if width < line2_fixed + bar {
+                    bar = width.saturating_sub(line2_fixed).max(1);
+                }
+                // Line 1: keep target, drop source, then drop fs, then shrink target.
+                loop {
+                    let fs_cost = if fs > 0 { 2 + fs } else { 0 };
+                    let fixed_no_source = before_target + target + fs_cost;
+                    if fixed_no_source <= width {
+                        break;
+                    }
+                    if fs > 0 {
+                        fs -= 1;
+                        continue;
+                    }
+                    target = width.saturating_sub(before_target).max(1);
+                    fs = 0;
+                    break;
+                }
+                let preferred = max_target.max(MIN_TARGET);
+                if target > preferred {
+                    target = preferred;
+                }
+                let fs_cost = if fs > 0 { 2 + fs } else { 0 };
+                let mut fixed_no_source = before_target + target + fs_cost;
+                if fixed_no_source > width {
+                    target = width.saturating_sub(before_target + fs_cost).max(1);
+                    fixed_no_source = before_target + target + fs_cost;
+                    if fixed_no_source > width && fs > 0 {
+                        fs = 0;
+                        target = width.saturating_sub(before_target).max(1);
+                        fixed_no_source = before_target + target;
+                    }
+                }
+                source = width.saturating_sub(fixed_no_source + 2);
+            }
+        }
+
         Self {
             target,
             fs,
@@ -2345,6 +2445,52 @@ mod tests {
                 }
             }
             assert!(cols.target >= 8, "width {width}");
+        }
+    }
+
+    #[test]
+    fn capacity_columns_fit_budget_at_narrow_widths() {
+        let before = (ROW_INDENT + MARKER_W) as u16;
+        for width in [20u16, 24, 30, 36, 40, 60, 70, 84, 100] {
+            let cols = CapacityColumns::for_width(width, 60);
+            let fs_cost = if cols.fs > 0 { 1 + cols.fs } else { 0 };
+            match cols.form {
+                CapacityForm::Full => {
+                    let sizes = 1 + cols.used + 1 + cols.free + 1 + cols.total;
+                    let fixed = before + fs_cost + 1 + cols.bar + 1 + cols.percent + sizes;
+                    assert!(
+                        fixed + cols.target <= width,
+                        "width {width}: {cols:?} fixed={fixed}"
+                    );
+                }
+                CapacityForm::NoTotal => {
+                    let sizes = 1 + cols.used + 1 + cols.free;
+                    let fixed = before + fs_cost + 1 + cols.bar + 1 + cols.percent + sizes;
+                    assert!(
+                        fixed + cols.target <= width,
+                        "width {width}: {cols:?} fixed={fixed}"
+                    );
+                }
+                CapacityForm::Detail => {
+                    let fixed = before + fs_cost + 1 + cols.bar + 1 + cols.percent + 2 + 20;
+                    assert!(
+                        fixed + cols.target <= width,
+                        "width {width}: {cols:?} fixed={fixed}"
+                    );
+                }
+                CapacityForm::TwoLine => {
+                    let line1_fs = if cols.fs > 0 { 2 + cols.fs } else { 0 };
+                    let line1_source = if cols.source > 0 { 2 + cols.source } else { 0 };
+                    let line1 = before + cols.target + line1_fs + line1_source;
+                    let line2_min = before + cols.bar + 1 + cols.percent + 2 + 1;
+                    assert!(line1 <= width, "width {width} line1={line1}: {cols:?}");
+                    assert!(
+                        line2_min <= width,
+                        "width {width} line2_min={line2_min}: {cols:?}"
+                    );
+                }
+            }
+            assert!(cols.target >= 1, "width {width}: {cols:?}");
         }
     }
 
