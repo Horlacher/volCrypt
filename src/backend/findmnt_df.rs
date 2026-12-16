@@ -989,14 +989,15 @@ NAME=\"md0\" TYPE=\"raid1\" PKNAME=\"\" SIZE=\"50G\" MAJ:MIN=\"9:0\"\n\
 NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"md0\" SIZE=\"50G\" MAJ:MIN=\"253:0\"\n",
                 )
             } else if args.iter().any(|a| a == "-s") {
+                // Real inverse output: NAME is a dependency (slave), PKNAME is
+                // its tree parent/holder.
                 CommandOutput::ok(
-                    "NAME=\"dm-0\" PKNAME=\"md0\"\n\
-NAME=\"md0\" PKNAME=\"sda2\"\n\
-NAME=\"md0\" PKNAME=\"sdb2\"\n\
-NAME=\"sda2\" PKNAME=\"sda\"\n\
-NAME=\"sdb2\" PKNAME=\"sdb\"\n\
-NAME=\"sda\" PKNAME=\"\"\n\
-NAME=\"sdb\" PKNAME=\"\"\n",
+                    "NAME=\"dm-0\" PKNAME=\"\"\n\
+NAME=\"md0\" PKNAME=\"dm-0\"\n\
+NAME=\"sda2\" PKNAME=\"md0\"\n\
+NAME=\"sdb2\" PKNAME=\"md0\"\n\
+NAME=\"sda\" PKNAME=\"sda2\"\n\
+NAME=\"sdb\" PKNAME=\"sdb2\"\n",
                 )
             } else {
                 CommandOutput::ok("")
@@ -1025,6 +1026,10 @@ NAME=\"sdb\" PKNAME=\"\"\n",
         assert!(ancestors.contains(&root));
         assert!(ancestors.contains(&inv.graph.devno_by_name("sda2").unwrap()));
         assert!(ancestors.contains(&inv.graph.devno_by_name("sdb2").unwrap()));
+        // Inverse -s parsing must not add false descendants.
+        let descendants = inv.graph.descendants_inclusive(&leaf);
+        assert!(!descendants.contains(&inv.graph.devno_by_name("sda2").unwrap()));
+        assert!(!descendants.contains(&inv.graph.devno_by_name("sdb2").unwrap()));
 
         // No flattened shortcut: stack from sda2 must go through md0.
         let sda2 = inv.graph.devno_by_name("sda2").unwrap();
@@ -1048,23 +1053,23 @@ NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"md0\" SIZE=\"50G\" MAJ:MIN=\"253:0\"\n",
             } else if args.iter().any(|a| a == "-s") {
                 let dev = args.last().map(String::as_str).unwrap_or("");
                 if dev == "/dev/md0" {
+                    // Real inverse output for the raid array: its component
+                    // partitions are slaves whose holder is md0.
                     CommandOutput::ok(
-                        "NAME=\"md0\" PKNAME=\"sda2\"\n\
-NAME=\"md0\" PKNAME=\"sdb2\"\n\
-NAME=\"sda2\" PKNAME=\"sda\"\n\
-NAME=\"sdb2\" PKNAME=\"sdb\"\n\
-NAME=\"sda\" PKNAME=\"\"\n\
-NAME=\"sdb\" PKNAME=\"\"\n",
+                        "NAME=\"md0\" PKNAME=\"dm-0\"\n\
+NAME=\"sda2\" PKNAME=\"md0\"\n\
+NAME=\"sdb2\" PKNAME=\"md0\"\n\
+NAME=\"sda\" PKNAME=\"sda2\"\n\
+NAME=\"sdb\" PKNAME=\"sdb2\"\n",
                     )
                 } else if dev == "/dev/dm-0" {
                     CommandOutput::ok(
-                        "NAME=\"dm-0\" PKNAME=\"md0\"\n\
-NAME=\"md0\" PKNAME=\"sda2\"\n\
-NAME=\"md0\" PKNAME=\"sdb2\"\n\
-NAME=\"sda2\" PKNAME=\"sda\"\n\
-NAME=\"sdb2\" PKNAME=\"sdb\"\n\
-NAME=\"sda\" PKNAME=\"\"\n\
-NAME=\"sdb\" PKNAME=\"\"\n",
+                        "NAME=\"dm-0\" PKNAME=\"\"\n\
+NAME=\"md0\" PKNAME=\"dm-0\"\n\
+NAME=\"sda2\" PKNAME=\"md0\"\n\
+NAME=\"sdb2\" PKNAME=\"md0\"\n\
+NAME=\"sda\" PKNAME=\"sda2\"\n\
+NAME=\"sdb\" PKNAME=\"sdb2\"\n",
                     )
                 } else {
                     CommandOutput::ok("")

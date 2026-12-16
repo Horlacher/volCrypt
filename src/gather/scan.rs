@@ -57,10 +57,7 @@ pub fn build_device_index(
         }
     }
 
-    let out = runner.run(
-        "lsblk",
-        &["-r", "-n", "-P", "-o", "NAME,TYPE,FSTYPE,UUID,PKNAME"],
-    );
+    let out = runner.run("lsblk", &["-n", "-P", "-o", "NAME,TYPE,FSTYPE,UUID,PKNAME"]);
     if !out.success {
         return index;
     }
@@ -516,4 +513,26 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
         devices.push(row);
     }
     Ok(devices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::CommandOutput;
+    use crate::testkit::{FakeFs, MockRunner};
+
+    #[test]
+    fn build_device_index_uses_lsblk_pairs_without_raw_flag() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+        runner.on("lsblk", |args, _| {
+            assert!(!args.iter().any(|a| a == "-r"));
+            assert!(args.windows(2).any(|w| w == ["-n", "-P"]));
+            CommandOutput::ok("")
+        });
+        let _ = build_device_index(&runner, &fs, &[]);
+        let calls = runner.calls_for("lsblk");
+        assert_eq!(calls.len(), 1);
+    }
 }
