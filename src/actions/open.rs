@@ -377,9 +377,7 @@ fn plan_open_typed_inner(
         kind,
     );
     if wants_token && !matches!(kind, OpenKind::Luks) {
-        warnings.push(
-            "token options are ignored for non-LUKS volumes; using cryptsetup".into(),
-        );
+        warnings.push("token options are ignored for non-LUKS volumes; using cryptsetup".into());
     }
     let mut plan = CommandPlan::new("cryptsetup", args);
     if !warnings.is_empty() {

@@ -26,8 +26,10 @@ pub(super) fn plan_open_or_manual(
         // devices should not ask for a passphrase.
         actions::ensure_open_target(ctx, &entry.name, &entry.device)?;
         let token_opts = crate::crypttab::parse_token_options(&entry.options);
-        let may_token_unlock =
-            token_opts.has_any() && key_file.is_none() && !passphrase_stdin && kind_override.is_none();
+        let may_token_unlock = token_opts.has_any()
+            && key_file.is_none()
+            && !passphrase_stdin
+            && kind_override.is_none();
         if key_file.is_none() && (!entry.has_keyfile() || passphrase_stdin) && !may_token_unlock {
             let mut passphrase = if dry_run {
                 Vec::new()

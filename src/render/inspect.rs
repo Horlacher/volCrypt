@@ -326,9 +326,18 @@ fn detail_text(df: Option<&crate::model::DfUsage>) -> String {
 fn size_spans(cols: CapacityColumns, df: Option<&crate::model::DfUsage>) -> Vec<Span<'static>> {
     let (used, free, total) = match df {
         Some(df) => (
-            pad_left(&df.used, cols.used as usize),
-            pad_left(&df.avail, cols.free as usize),
-            pad_left(&df.size, cols.total as usize),
+            pad_left(
+                &truncate_end(&df.used, cols.used as usize),
+                cols.used as usize,
+            ),
+            pad_left(
+                &truncate_end(&df.avail, cols.free as usize),
+                cols.free as usize,
+            ),
+            pad_left(
+                &truncate_end(&df.size, cols.total as usize),
+                cols.total as usize,
+            ),
         ),
         None => (
             pad_left("", cols.used as usize),

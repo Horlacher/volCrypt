@@ -128,9 +128,8 @@ pub fn parse_token_options(options: &[String]) -> TokenOptions {
                 .strip_prefix("tpm2-device=")
                 .map(str::to_string)
                 .filter(|v| !v.is_empty());
-            out.tpm2
-                .get_or_insert_with(Tpm2Options::default)
-                .device = device.or(Some("auto".into()));
+            out.tpm2.get_or_insert_with(Tpm2Options::default).device =
+                device.or(Some("auto".into()));
         } else if opt.starts_with("tpm2-pcrs=") || opt.starts_with("tpm2-pcrbank=") {
             // keep in raw; pcrs recorded when explicitly named
             if let Some(v) = opt.strip_prefix("tpm2-pcrs=") {
@@ -145,9 +144,8 @@ pub fn parse_token_options(options: &[String]) -> TokenOptions {
                 .strip_prefix("fido2-device=")
                 .map(str::to_string)
                 .filter(|v| !v.is_empty());
-            out.fido2
-                .get_or_insert_with(Fido2Options::default)
-                .device = device.or(Some("auto".into()));
+            out.fido2.get_or_insert_with(Fido2Options::default).device =
+                device.or(Some("auto".into()));
         } else if opt.starts_with("fido2-") {
             out.fido2.get_or_insert_with(Fido2Options::default);
         } else if opt == "pkcs11-uri" || opt.starts_with("pkcs11-uri=") {

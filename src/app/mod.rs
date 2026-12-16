@@ -975,18 +975,20 @@ impl<'a> App<'a> {
         match result {
             Ok(report) => {
                 self.cache_insert(device_key.to_string(), report.clone(), generation);
-                if let Screen::Inspect {
-                    report: current,
-                    device_key: current_key,
-                    selected,
-                    collapsed,
-                    loading,
-                } = &mut self.screen
-                {
-                    if current_key == device_key {
-                        let old_report = std::mem::replace(current.as_mut(), report);
-                        *loading = false;
-                        Self::replace_inspect_report(&old_report, current, collapsed, selected);
+                if pending_match {
+                    if let Screen::Inspect {
+                        report: current,
+                        device_key: current_key,
+                        selected,
+                        collapsed,
+                        loading,
+                    } = &mut self.screen
+                    {
+                        if current_key == device_key {
+                            let old_report = std::mem::replace(current.as_mut(), report);
+                            *loading = false;
+                            Self::replace_inspect_report(&old_report, current, collapsed, selected);
+                        }
                     }
                 }
                 pending_match

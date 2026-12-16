@@ -188,7 +188,7 @@ impl<'a> App<'a> {
                 *selected = visible[(pos + 1).min(visible.len() - 1)].key.clone();
                 return Ok(None);
             }
-            KeyCode::Up | KeyCode::Char('k') => {
+            KeyCode::Up | KeyCode::Char('k') if !visible.is_empty() => {
                 *selected = visible[pos.saturating_sub(1)].key.clone();
                 return Ok(None);
             }
