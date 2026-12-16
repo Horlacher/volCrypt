@@ -1035,10 +1035,10 @@ fn available_capacity_rows(report: &InspectReport) -> Vec<InspectRow> {
             actions: vec![mount_row_action(action)],
         });
     }
+    let mut claimed: BTreeSet<&str> = mounted_targets.clone();
+    claimed.extend(matched_targets.iter().copied());
     for entry in &report.fstab {
-        if mounted_targets.contains(entry.target.as_str())
-            || matched_targets.contains(entry.target.as_str())
-        {
+        if !claimed.insert(entry.target.as_str()) {
             continue;
         }
         let text = format!(
@@ -2495,6 +2495,55 @@ mod tests {
     }
 
     #[test]
+    fn reconcile_collapsed_preserves_user_folds_and_new_section_defaults() {
+        let base = report();
+        let old_sections = build_sections(&base, &[]);
+
+        let mut new = report();
+        new.device.warnings.push(Warning {
+            code: "thin-pool-nearly-full".into(),
+            severity: Severity::Warn,
+            message: "pool nearly full".into(),
+        });
+        new.lvm = Some(crate::model::LvmReport {
+            vgs: vec![crate::model::VgInfo {
+                name: "vg0".into(),
+                size: "10G".into(),
+                free: "1G".into(),
+                lv_count: 1,
+            }],
+            lvs: vec![],
+            pools: vec![],
+        });
+        let new_sections = build_sections(&new, &[]);
+
+        let old_ids: std::collections::BTreeSet<SectionId> =
+            old_sections.iter().map(|s| s.id).collect();
+        let new_ids: std::collections::BTreeSet<SectionId> =
+            new_sections.iter().map(|s| s.id).collect();
+        assert!(old_ids.contains(&SectionId::Overview));
+        assert!(new_ids.contains(&SectionId::Lvm));
+        assert!(new_ids.contains(&SectionId::Findings));
+
+        let mut previous = std::collections::BTreeSet::new();
+        previous.insert(SectionId::Overview);
+
+        let reconciled = reconcile_collapsed(&old_sections, &new_sections, previous);
+        assert!(
+            reconciled.contains(&SectionId::Overview),
+            "user-collapsed stays collapsed"
+        );
+        assert!(
+            reconciled.contains(&SectionId::Lvm),
+            "new default-closed section starts collapsed"
+        );
+        assert!(
+            !reconciled.contains(&SectionId::Findings),
+            "new default-open findings stays expanded"
+        );
+    }
+
+    #[test]
     fn selectable_keys_are_unique_in_a_rich_report() {
         let mut report = report();
         report.device.warnings = vec![
@@ -2524,6 +2573,20 @@ mod tests {
             spec: "UUID=dup".into(),
             target: "/data".into(),
             fstype: "ext4".into(),
+            options: "defaults".into(),
+        });
+        // Two identical fstab lines (same spec and target) must not produce
+        // duplicate Available rows.
+        report.fstab.push(crate::model::FstabRef {
+            spec: "UUID=dup2".into(),
+            target: "/srv".into(),
+            fstype: "xfs".into(),
+            options: "defaults".into(),
+        });
+        report.fstab.push(crate::model::FstabRef {
+            spec: "UUID=dup2".into(),
+            target: "/srv".into(),
+            fstype: "xfs".into(),
             options: "defaults".into(),
         });
         report.available = vec![crate::model::AvailableMount {
@@ -2565,13 +2628,32 @@ mod tests {
             keys.len(),
             "duplicate selectable keys: {keys:?}"
         );
+        let available_srv = keys
+            .iter()
+            .filter(|k| matches!(k, RowKey::Available { source } if source == "UUID=dup2:/srv"))
+            .count();
+        assert_eq!(
+            available_srv, 1,
+            "duplicate fstab lines must produce one Available row: {keys:?}"
+        );
 
         let fstab = sections
             .iter()
             .find(|section| section.id == SectionId::Fstab)
             .expect("fstab section");
-        assert_eq!(fstab.rows.len(), 1, "duplicate target was not collapsed");
-        assert_eq!(fstab.badge.as_ref().map(|b| b.text.as_str()), Some("1"));
+        assert_eq!(
+            fstab.rows.len(),
+            2,
+            "expected /data + /srv: {:?}",
+            fstab.rows
+        );
+        assert_eq!(fstab.badge.as_ref().map(|b| b.text.as_str()), Some("2"));
+        let data_rows = fstab
+            .rows
+            .iter()
+            .filter(|r| matches!(r.key(), RowKey::Fstab { target } if target == "/data"))
+            .count();
+        assert_eq!(data_rows, 1, "duplicate /data target was not collapsed");
         assert_eq!(fstab.summary, None);
     }
 
