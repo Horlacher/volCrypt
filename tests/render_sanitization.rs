@@ -302,3 +302,92 @@ fn bug50_sanitizer_escapes_all_c0_c1_and_del_controls() {
     assert!(output.contains("\\x7f"), "{output:?}");
     assert!(output.contains("\\x9b"), "{output:?}");
 }
+
+#[test]
+fn cli_inspect_renders_keyslot_grid_header_and_placeholders() {
+    const CHILD_ENV: &str = "VOLCRYPT_RENDER_KEYGRID_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let mut device = base_device("data");
+        if let HeaderProbe::Valid(header) = &mut device.header {
+            header.keyslots = vec![
+                volcrypt::model::KeySlot {
+                    id: 0,
+                    kind: "luks2".into(),
+                    enabled: true,
+                    pbkdf: Some("argon2id".into()),
+                    iterations: Some(1000),
+                    memory_kib: Some(1024),
+                    threads: Some(4),
+                },
+                volcrypt::model::KeySlot {
+                    id: 1,
+                    kind: "luks2".into(),
+                    enabled: true,
+                    pbkdf: None,
+                    iterations: None,
+                    memory_kib: None,
+                    threads: None,
+                },
+            ];
+        }
+        let report = InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+            available: Vec::new(),
+        };
+        volcrypt::cli::print_inspect(&report, false);
+        return;
+    }
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "cli_inspect_renders_keyslot_grid_header_and_placeholders",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, "1")
+        .output()
+        .unwrap();
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{combined}");
+    for needle in [
+        "Key slots",
+        "Slot",
+        "Kind",
+        "PBKDF",
+        "Iterations",
+        "Memory",
+        "Threads",
+        "argon2id",
+    ] {
+        assert!(combined.contains(needle), "missing {needle}:\n{combined}");
+    }
+    // A slot row with missing fields renders -- placeholders.
+    let slot1_line = combined
+        .lines()
+        .find(|line| line.contains(" 1 ") && line.contains("luks2") && line.contains("--"))
+        .unwrap_or_else(|| panic!("missing slot 1 row with placeholders:\n{combined}"));
+    let header_line = combined
+        .lines()
+        .find(|line| line.contains("Slot") && line.contains("PBKDF"))
+        .unwrap_or_else(|| panic!("missing grid header line:\n{combined}"));
+    let mem_pos = header_line.find("Memory").unwrap();
+    let thr_pos = header_line.find("Threads").unwrap();
+    let slot_mem = &slot1_line[mem_pos.min(slot1_line.len())..thr_pos.min(slot1_line.len())];
+    assert!(
+        slot_mem.contains("--"),
+        "memory placeholder misaligned: {slot_mem:?}\n{combined}"
+    );
+    let slot_thr = &slot1_line[thr_pos.min(slot1_line.len())..];
+    assert!(
+        slot_thr.contains("--"),
+        "threads placeholder misaligned: {slot_thr:?}\n{combined}"
+    );
+}

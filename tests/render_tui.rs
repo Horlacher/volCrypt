@@ -3484,3 +3484,224 @@ fn format_file_confirm_renders_the_file_target() {
         assert!(text.contains(expected), "missing {expected:?}:\n{text}");
     }
 }
+
+#[test]
+fn inspect_keyslot_grid_renders_aligned_columns_and_chips() {
+    use unicode_width::UnicodeWidthStr;
+    use volcrypt::inspect_view::RowKey;
+    use volcrypt::model::KeySlot;
+
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+
+    // Length tuned so the full grid row (47 fixed + kind chars = 75) truncates
+    // at 80 columns (avail 74) but fits at 100 (avail 94) with inline chips.
+    let long_kind = "luks2-abcdefghijklmnopqrstuv".to_string();
+    assert_eq!(UnicodeWidthStr::width(long_kind.as_str()), 28);
+
+    let mut device = sample_device();
+    if let HeaderProbe::Valid(ref mut header) = device.header {
+        header.keyslots = vec![
+            KeySlot {
+                id: 0,
+                kind: long_kind.clone(),
+                enabled: true,
+                pbkdf: Some("argon2id".into()),
+                iterations: Some(1000),
+                memory_kib: Some(1024),
+                threads: Some(4),
+            },
+            KeySlot {
+                id: 7,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: None,
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            },
+        ];
+    }
+    let report = InspectReport {
+        device,
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        lvm: None,
+        available: Vec::new(),
+    };
+
+    for width in [80u16, 100u16] {
+        let mut app = App::new(&ctx);
+        app.screen = Screen::Inspect {
+            report: Box::new(report.clone()),
+            device_key: "data".into(),
+            selected: RowKey::KeySlot(0),
+            collapsed: Default::default(),
+            loading: false,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(width, 60)).unwrap();
+        terminal
+            .draw(|frame| volcrypt::render::render(frame, &app))
+            .unwrap();
+        let text = render_to_text(&terminal);
+
+        let lines: Vec<&str> = text.lines().collect();
+        let header_line = lines
+            .iter()
+            .find(|line| {
+                line.contains("Slot")
+                    && line.contains("Kind")
+                    && line.contains("PBKDF")
+                    && line.contains("Iterations")
+            })
+            .unwrap_or_else(|| panic!("missing keyslot header at width {width}:\n{text}"));
+        // Grid header labels present (some may be truncated at narrow widths).
+        for label in ["Slot", "Kind", "PBKDF", "Iterations"] {
+            assert!(
+                header_line.contains(label),
+                "missing {label} in header at width {width}:\n{header_line}"
+            );
+        }
+        let slot0_line = lines
+            .iter()
+            .find(|line| line.contains('▶') && line.contains("luks2-"))
+            .unwrap_or_else(|| panic!("missing selected slot 0 row at width {width}:\n{text}"));
+        let slot7_line = lines
+            .iter()
+            .find(|line| line.contains("• 7") && line.contains("luks2") && line.contains("--"))
+            .unwrap_or_else(|| panic!("missing slot 7 row at width {width}:\n{text}"));
+
+        let labels: Vec<&str> = ["Slot", "Kind", "PBKDF", "Iterations", "Memory", "Threads"]
+            .into_iter()
+            .filter(|l| header_line.contains(l))
+            .collect();
+        for label in &labels {
+            let byte_pos = header_line.find(label).unwrap();
+            let col_display = UnicodeWidthStr::width(&header_line[..byte_pos]);
+            for row in [*slot0_line, *slot7_line] {
+                let mut w = 0usize;
+                let mut boundary = row.len();
+                for (i, ch) in row.char_indices() {
+                    if w >= col_display {
+                        boundary = i;
+                        break;
+                    }
+                    w += UnicodeWidthStr::width(ch.to_string().as_str());
+                }
+                assert_eq!(
+                    UnicodeWidthStr::width(&row[..boundary]),
+                    col_display,
+                    "column {label} misaligned at width {width}:\nheader: {header_line}\nrow:    {row}"
+                );
+            }
+        }
+
+        // Slot 7 shows -- in missing columns without shifting others.
+        let col_start = |label: &str| {
+            header_line
+                .find(label)
+                .map(|byte_pos| UnicodeWidthStr::width(&header_line[..byte_pos]))
+        };
+        if let (Some(p), Some(i)) = (col_start("PBKDF"), col_start("Iterations")) {
+            let slot7_pbkdf = display_slice(slot7_line, p, i);
+            assert!(
+                slot7_pbkdf.contains("--"),
+                "pbkdf placeholder missing: {slot7_pbkdf:?}\n{text}"
+            );
+        }
+        if let (Some(i), Some(m)) = (col_start("Iterations"), col_start("Memory")) {
+            let slot7_iter = display_slice(slot7_line, i, m);
+            assert!(
+                slot7_iter.contains("--"),
+                "iterations placeholder missing: {slot7_iter:?}\n{text}"
+            );
+        }
+        if let (Some(m), Some(t)) = (col_start("Memory"), col_start("Threads")) {
+            let slot7_mem = display_slice(slot7_line, m, t);
+            assert!(
+                slot7_mem.contains("--"),
+                "memory placeholder missing: {slot7_mem:?}\n{text}"
+            );
+        }
+        if let Some(t) = col_start("Threads") {
+            let slot7_thr = display_slice_from(slot7_line, t);
+            assert!(
+                slot7_thr.contains("--"),
+                "threads placeholder missing: {slot7_thr:?}\n{text}"
+            );
+        }
+
+        // Selected row shows chips (inline at 100, footer fallback at 80).
+        assert!(
+            text.contains("⏎ edit"),
+            "missing edit chip at width {width}:\n{text}"
+        );
+        if width == 100 {
+            // Full labels fit only when there is enough room; compact chips are acceptable.
+            assert!(
+                slot0_line.contains("⏎ edit") || slot0_line.contains("⏎ ·"),
+                "edit chip should be inline at width {width}:\n{slot0_line}"
+            );
+            assert!(
+                slot0_line.contains("r remove") || slot0_line.contains("· r"),
+                "remove chip should be inline at width {width}:\n{slot0_line}"
+            );
+        }
+
+        // Header row never shows the selection marker.
+        assert!(
+            !header_line.contains('▶'),
+            "header row must not be selectable:\n{header_line}"
+        );
+
+        // Every rendered line is within the terminal width.
+        for line in &lines {
+            assert!(
+                UnicodeWidthStr::width(*line) <= width as usize,
+                "line exceeds width {width}: {line:?}"
+            );
+        }
+
+        if width == 80 {
+            assert!(
+                slot0_line.contains('…'),
+                "long kind should be truncated at width {width}:\n{slot0_line}"
+            );
+            // Marker stays at the indent; truncation must not wrap onto the marker column.
+            assert!(
+                slot0_line.contains("    ▶ "),
+                "selected marker not at expected column: {slot0_line:?}"
+            );
+        } else {
+            assert!(
+                slot0_line.contains(&long_kind),
+                "kind should fit at width {width}:\n{slot0_line}"
+            );
+        }
+    }
+}
+
+fn display_slice(s: &str, start: usize, end: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+    let mut out = String::new();
+    let mut w = 0usize;
+    for ch in s.chars() {
+        let cw = UnicodeWidthStr::width(ch.to_string().as_str());
+        let next = w + cw;
+        if next > start && w < end {
+            out.push(ch);
+        }
+        w = next;
+        if w >= end {
+            break;
+        }
+    }
+    out
+}
+
+fn display_slice_from(s: &str, start: usize) -> String {
+    display_slice(s, start, usize::MAX / 2)
+}

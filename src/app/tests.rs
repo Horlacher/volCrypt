@@ -4814,6 +4814,251 @@ fn inspect_destructive_row_keys_open_typed_flows() {
     assert!(matches!(app.screen, Screen::Form(_)), "R: {:?}", app.screen);
 }
 
+fn luks_inspect_report(name: &str, slots: &[u32]) -> crate::model::InspectReport {
+    let mut device = test_device(None);
+    device.key = name.into();
+    device.name = name.into();
+    device.mapper = Some(name.into());
+    device.open = OpenState::Opened;
+    device.format = crate::model::VolumeFormat::Luks2;
+    let mut header = luks_header(2, Some(name), None);
+    header.keyslots = slots
+        .iter()
+        .map(|id| crate::model::KeySlot {
+            id: *id,
+            kind: "luks2".into(),
+            enabled: true,
+            pbkdf: Some("argon2id".into()),
+            iterations: Some(1000),
+            memory_kib: Some(1024),
+            threads: Some(4),
+        })
+        .collect();
+    device.header = HeaderProbe::Valid(header);
+    crate::model::InspectReport {
+        device,
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        lvm: None,
+        available: Vec::new(),
+    }
+}
+
+#[test]
+fn inspect_enter_on_keyslot_row_opens_prefilled_change_key_form() {
+    use crate::inspect_view::RowKey;
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_mapper("data");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let report = luks_inspect_report("data", &[0, 1]);
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::KeySlot(1),
+        collapsed: Default::default(),
+        loading: false,
+    };
+    app.back_stack = vec![Screen::Main];
+
+    press(&mut app, KeyCode::Enter);
+
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected Form, got {:?}", app.screen);
+    };
+    assert!(matches!(
+        &form.purpose,
+        FormPurpose::ChangeKey { device } if device == "data"
+    ));
+    assert_eq!(form.value_by_label("slot (empty = auto)"), "1");
+}
+
+#[test]
+fn inspect_escape_from_keyslot_edit_returns_to_inspect() {
+    use crate::inspect_view::RowKey;
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_mapper("data");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let report = luks_inspect_report("data", &[0, 1]);
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::KeySlot(1),
+        collapsed: Default::default(),
+        loading: false,
+    };
+    app.back_stack = vec![Screen::Main];
+
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.screen, Screen::Form(_)), "{:?}", app.screen);
+    press(&mut app, KeyCode::Esc);
+
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "{:?}",
+        app.screen
+    );
+    assert!(matches!(app.back_stack.as_slice(), [Screen::Main]));
+}
+
+#[test]
+fn inspect_c_on_keyslots_header_opens_add_key_form() {
+    use crate::inspect_view::{RowKey, SectionId};
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_mapper("data");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let report = luks_inspect_report("data", &[0, 1]);
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::KeySlots),
+        collapsed: Default::default(),
+        loading: false,
+    };
+
+    press(&mut app, KeyCode::Char('c'));
+
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected Form, got {:?}", app.screen);
+    };
+    assert!(matches!(
+        &form.purpose,
+        FormPurpose::AddKey { device } if device == "data"
+    ));
+}
+
+#[test]
+fn inspect_r_on_keyslot_row_opens_remove_key_form() {
+    use crate::inspect_view::RowKey;
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_mapper("data");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let report = luks_inspect_report("data", &[0, 1]);
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::KeySlot(1),
+        collapsed: Default::default(),
+        loading: false,
+    };
+
+    press(&mut app, KeyCode::Char('r'));
+
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected Form, got {:?}", app.screen);
+    };
+    assert!(matches!(
+        &form.purpose,
+        FormPurpose::RemoveKey { device, slot: 1 } if device == "data"
+    ));
+}
+
+#[test]
+fn inspect_r_on_last_keyslot_row_refuses_without_form() {
+    use crate::inspect_view::RowKey;
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_mapper("data");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let report = luks_inspect_report("data", &[0]);
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::KeySlot(0),
+        collapsed: Default::default(),
+        loading: false,
+    };
+
+    press(&mut app, KeyCode::Char('r'));
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected Message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "refusing to remove the last key");
+    assert_eq!(
+        text,
+        "This is the only usable key slot. Create another key first."
+    );
+}
+
+#[test]
+fn keys_screen_r_with_empty_keyslots_is_noop() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Keys {
+        device: "data".into(),
+        header: Some(luks_header(2, Some("data"), None)),
+        selected: 0,
+        backup_exists: false,
+    };
+
+    press(&mut app, KeyCode::Char('r'));
+
+    assert!(
+        matches!(app.screen, Screen::Keys { .. }),
+        "r with no slots should be a no-op, got {:?}",
+        app.screen
+    );
+}
+
+#[test]
+fn keys_screen_r_with_no_header_is_noop() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Keys {
+        device: "data".into(),
+        header: None,
+        selected: 0,
+        backup_exists: false,
+    };
+
+    press(&mut app, KeyCode::Char('r'));
+
+    assert!(
+        matches!(app.screen, Screen::Keys { ref header, .. } if header.is_none()),
+        "r with no header should be a no-op, got {:?}",
+        app.screen
+    );
+}
+
+#[test]
+fn inspect_r_on_non_slot_row_still_refreshes() {
+    use crate::inspect_view::{RowKey, SectionId};
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_mapper("data");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let report = luks_inspect_report("data", &[0, 1]);
+    install_probe(&mut app);
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Overview),
+        collapsed: Default::default(),
+        loading: false,
+    };
+
+    press(&mut app, KeyCode::Char('r'));
+
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "{:?}",
+        app.screen
+    );
+    assert!(
+        app.inspect_probe.as_ref().unwrap().pending.is_some(),
+        "r on a non-slot row should queue a refresh"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Format wizard
 // ---------------------------------------------------------------------------
