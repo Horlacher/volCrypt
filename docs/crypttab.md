@@ -55,6 +55,16 @@ keyscripts. Supply a key file or a passphrase instead.
 `swap` and `tmp=` entries normally use an ephemeral random key at boot. volCrypt
 reports this and still requires a supplied key.
 
+## Key sources (display)
+
+Inspect labels the crypttab keyfile field by source when the path follows a
+well-known convention: SOPS (`/run/secrets/<name>`), agenix (`/run/agenix/<name>`),
+systemd credentials (`/run/credentials/<name>`), random sources (`/dev/urandom`,
+`/dev/random`, `/dev/hwrng`), block-device keys, `keyscript=` arguments and the
+NixOS initrd key (`/crypto_keyfile.bin`). This is a display heuristic only:
+volCrypt does not read secret-manager configuration and does not decrypt secrets.
+Custom paths outside these roots are shown as regular file paths.
+
 ## Limitations
 
 - volCrypt does not run `keyscript=`, filesystem checks or other boot hooks.

@@ -284,9 +284,12 @@ fn build_inspect_report(
 
     let keyfile = keyfile
         .filter(|path| !crate::model::is_disabled_keyfile(path))
-        .map(|path| keyfile_info(ctx.runner, ctx.fs, &path));
-    let keyfile_missing = keyfile.as_ref().map(|keyfile| !keyfile.exists);
-    let keyfile_insecure = keyfile.as_ref().map(|keyfile| keyfile.insecure);
+        .map(|path| {
+            let options = entry
+                .map(|e| e.options.as_slice())
+                .unwrap_or(&[] as &[String]);
+            keyfile_info(ctx.runner, ctx.fs, &path, options)
+        });
 
     let device_model = Device {
         key: mapping.clone(),
@@ -330,7 +333,7 @@ fn build_inspect_report(
     }
     .filter(|uuid| !uuid.is_empty());
     report.device.warnings =
-        compute_warnings_with_keyfile_status(&report.device, keyfile_missing, keyfile_insecure);
+        crate::model::compute_warnings_with_keyfile_source(&report.device, report.keyfile.as_ref());
     if let Some(lvm_report) = &report.lvm {
         report
             .device
@@ -371,11 +374,56 @@ fn build_inspect_report(
     report
 }
 
+pub(super) fn classify_keyfile(
+    fs: &dyn FsProbe,
+    path: &str,
+    options: &[String],
+) -> (crate::model::KeyfileKind, Option<String>) {
+    use crate::model::KeyfileKind;
+
+    if let Some(script) = options
+        .iter()
+        .find_map(|opt| opt.strip_prefix("keyscript="))
+    {
+        let name = std::path::Path::new(script)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(script)
+            .to_string();
+        return (KeyfileKind::Keyscript, Some(name));
+    }
+    if let Some(rest) = path.strip_prefix("/run/secrets/") {
+        return (KeyfileKind::Sops, Some(rest.to_string()));
+    }
+    if let Some(rest) = path.strip_prefix("/run/agenix/") {
+        return (KeyfileKind::Agenix, Some(rest.to_string()));
+    }
+    if let Some(rest) = path.strip_prefix("/run/credentials/") {
+        return (KeyfileKind::SystemdCredential, Some(rest.to_string()));
+    }
+    if matches!(path, "/dev/urandom" | "/dev/random" | "/dev/hwrng") {
+        return (KeyfileKind::Random, None);
+    }
+    let is_block = fs.is_block_device(path)
+        || fs
+            .resolve_link(path)
+            .is_some_and(|target| fs.is_block_device(&target));
+    if is_block {
+        return (KeyfileKind::BlockDevice, None);
+    }
+    if path == "/crypto_keyfile.bin" {
+        return (KeyfileKind::Initrd, None);
+    }
+    (KeyfileKind::File, None)
+}
+
 pub(super) fn keyfile_info(
     runner: &dyn CommandRunner,
     fs: &dyn FsProbe,
     path: &str,
+    options: &[String],
 ) -> KeyfileInfo {
+    let (kind, secret_name) = classify_keyfile(fs, path, options);
     let exists = fs.path_exists(path);
     let mode = runner
         .run("stat", &["-c", "%a", "--", path])
@@ -389,17 +437,28 @@ pub(super) fn keyfile_info(
         .to_string();
     let mode = (!mode.is_empty()).then_some(mode);
     let perms = (!perms.is_empty()).then_some(perms);
-    let insecure = mode
-        .as_deref()
-        .and_then(|mode| u32::from_str_radix(mode, 8).ok())
-        .map(|mode| mode & 0o077 != 0)
-        .unwrap_or(exists);
+    let mode_sensitive = matches!(
+        kind,
+        crate::model::KeyfileKind::File
+            | crate::model::KeyfileKind::Sops
+            | crate::model::KeyfileKind::Agenix
+            | crate::model::KeyfileKind::SystemdCredential
+            | crate::model::KeyfileKind::Initrd
+    );
+    let insecure = mode_sensitive
+        && mode
+            .as_deref()
+            .and_then(|mode| u32::from_str_radix(mode, 8).ok())
+            .map(|mode| mode & 0o077 != 0)
+            .unwrap_or(exists);
     KeyfileInfo {
         path: path.to_string(),
         exists,
         mode,
         perms,
         insecure,
+        kind,
+        secret_name,
     }
 }
 
@@ -916,5 +975,60 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].code, "thin-pool-full");
         assert_eq!(warnings[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn classify_keyfile_sources() {
+        use crate::model::KeyfileKind;
+
+        let fs = FakeFs::new();
+        let (kind, name) = classify_keyfile(&fs, "/run/secrets/luks/ophion-shared-key", &[]);
+        assert_eq!(kind, KeyfileKind::Sops);
+        assert_eq!(name.as_deref(), Some("luks/ophion-shared-key"));
+
+        let (kind, name) = classify_keyfile(&fs, "/run/agenix/db-key", &[]);
+        assert_eq!(kind, KeyfileKind::Agenix);
+        assert_eq!(name.as_deref(), Some("db-key"));
+
+        let (kind, name) = classify_keyfile(
+            &fs,
+            "/run/credentials/cryptsetup@root.service/luks.key",
+            &[],
+        );
+        assert_eq!(kind, KeyfileKind::SystemdCredential);
+        assert_eq!(name.as_deref(), Some("cryptsetup@root.service/luks.key"));
+
+        let (kind, name) = classify_keyfile(&fs, "/dev/urandom", &[]);
+        assert_eq!(kind, KeyfileKind::Random);
+        assert_eq!(name, None);
+
+        let (kind, name) = classify_keyfile(
+            &fs,
+            "/run/secrets/ignored",
+            &["keyscript=decrypt_keyctl".to_string()],
+        );
+        assert_eq!(kind, KeyfileKind::Keyscript);
+        assert_eq!(name.as_deref(), Some("decrypt_keyctl"));
+
+        let (kind, name) = classify_keyfile(&fs, "/crypto_keyfile.bin", &[]);
+        assert_eq!(kind, KeyfileKind::Initrd);
+        assert_eq!(name, None);
+
+        let fs = FakeFs::new().with_block("/dev/disk/by-id/usb-key");
+        let (kind, name) = classify_keyfile(&fs, "/dev/disk/by-id/usb-key", &[]);
+        assert_eq!(kind, KeyfileKind::BlockDevice);
+        assert_eq!(name, None);
+
+        let fs = FakeFs::new()
+            .with_link("/dev/disk/by-id/usb-key", "/dev/sdb1")
+            .with_block("/dev/sdb1");
+        let (kind, name) = classify_keyfile(&fs, "/dev/disk/by-id/usb-key", &[]);
+        assert_eq!(kind, KeyfileKind::BlockDevice);
+        assert_eq!(name, None);
+
+        let fs = FakeFs::new();
+        let (kind, name) = classify_keyfile(&fs, "/srv/custom/sops-secret", &[]);
+        assert_eq!(kind, KeyfileKind::File);
+        assert_eq!(name, None);
     }
 }

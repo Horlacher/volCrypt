@@ -688,6 +688,27 @@ pub fn compute_warnings_with_keyfile_status(
     keyfile_missing: Option<bool>,
     keyfile_insecure: Option<bool>,
 ) -> Vec<Warning> {
+    let keyfile = keyfile_missing.map(|missing| KeyfileInfo {
+        path: device
+            .crypttab
+            .as_ref()
+            .map(|entry| entry.keyfile.clone())
+            .unwrap_or_default(),
+        exists: !missing,
+        mode: None,
+        perms: None,
+        insecure: keyfile_insecure.unwrap_or(false),
+        kind: KeyfileKind::File,
+        secret_name: None,
+    });
+    compute_warnings_with_keyfile_source(device, keyfile.as_ref())
+}
+
+/// [`compute_warnings`], plus a gathered keyfile source/status.
+pub fn compute_warnings_with_keyfile_source(
+    device: &Device,
+    keyfile: Option<&KeyfileInfo>,
+) -> Vec<Warning> {
     let mut warnings = Vec::new();
     let in_crypttab = device.in_crypttab();
 
@@ -701,35 +722,90 @@ pub fn compute_warnings_with_keyfile_status(
         });
     }
 
-    if in_crypttab && keyfile_insecure == Some(true) {
-        let keyfile = device
-            .crypttab
-            .as_ref()
-            .map(|entry| entry.keyfile.as_str())
-            .unwrap_or("");
-        warnings.push(Warning {
-            code: "insecure-keyfile-mode".into(),
-            severity: Severity::Warn,
-            message: format!("keyfile permissions are too broad; use 0600 or 0400: {keyfile}"),
-        });
-    }
+    if in_crypttab {
+        if let Some(keyfile) = keyfile {
+            let kind = keyfile.kind;
+            let secret = keyfile.secret_name.as_deref();
+            let label = match (kind, secret) {
+                (KeyfileKind::Sops, Some(name)) => format!("sops secret {name}"),
+                (KeyfileKind::Agenix, Some(name)) => format!("agenix secret {name}"),
+                (KeyfileKind::SystemdCredential, Some(name)) => {
+                    format!("systemd credential {name}")
+                }
+                _ => format!("keyfile {}", keyfile.path),
+            };
 
-    if in_crypttab && keyfile_missing == Some(true) {
-        let keyfile = device
-            .crypttab
-            .as_ref()
-            .map(|entry| entry.keyfile.as_str())
-            .unwrap_or("");
-        let message = if keyfile.is_empty() {
-            "crypttab keyfile is missing".into()
-        } else {
-            format!("keyfile not found: {keyfile}")
-        };
-        warnings.push(Warning {
-            code: "missing-keyfile".into(),
-            severity: Severity::Error,
-            message,
-        });
+            let mode_check_applies = matches!(
+                kind,
+                KeyfileKind::File
+                    | KeyfileKind::Sops
+                    | KeyfileKind::Agenix
+                    | KeyfileKind::SystemdCredential
+                    | KeyfileKind::Initrd
+            );
+            if mode_check_applies && keyfile.insecure {
+                let message = match (kind, secret) {
+                    (KeyfileKind::Sops, Some(name)) => format!(
+                        "sops secret permissions are too broad; use 0400: {name} ({})",
+                        keyfile.path
+                    ),
+                    (KeyfileKind::Agenix, Some(name)) => format!(
+                        "agenix secret permissions are too broad; use 0400: {name} ({})",
+                        keyfile.path
+                    ),
+                    (KeyfileKind::SystemdCredential, Some(name)) => format!(
+                        "systemd credential permissions are too broad; use 0400: {name} ({})",
+                        keyfile.path
+                    ),
+                    _ => format!(
+                        "keyfile permissions are too broad; use 0600 or 0400: {}",
+                        keyfile.path
+                    ),
+                };
+                warnings.push(Warning {
+                    code: "insecure-keyfile-mode".into(),
+                    severity: Severity::Warn,
+                    message,
+                });
+            }
+
+            let missing_check_applies = matches!(
+                kind,
+                KeyfileKind::File
+                    | KeyfileKind::Sops
+                    | KeyfileKind::Agenix
+                    | KeyfileKind::SystemdCredential
+            );
+            if missing_check_applies && !keyfile.exists {
+                let message = match (kind, secret) {
+                    (KeyfileKind::Sops, Some(name)) => format!(
+                        "sops secret not materialized: {name} ({}); is sops-nix running?",
+                        keyfile.path
+                    ),
+                    (KeyfileKind::Agenix, Some(name)) => format!(
+                        "agenix secret not materialized: {name} ({}); is agenix running?",
+                        keyfile.path
+                    ),
+                    (KeyfileKind::SystemdCredential, Some(name)) => format!(
+                        "systemd credential not available: {name} ({})",
+                        keyfile.path
+                    ),
+                    _ => {
+                        if keyfile.path.is_empty() {
+                            "crypttab keyfile is missing".into()
+                        } else {
+                            format!("keyfile not found: {}", keyfile.path)
+                        }
+                    }
+                };
+                let _ = label; // label computed for clarity; messages are explicit per kind.
+                warnings.push(Warning {
+                    code: "missing-keyfile".into(),
+                    severity: Severity::Error,
+                    message,
+                });
+            }
+        }
     }
 
     if let Some(header) = device.header.header() {
@@ -844,6 +920,21 @@ fn key_size_bits(value: &str) -> Option<u32> {
     value.split_whitespace().next()?.parse().ok()
 }
 
+/// How the crypttab keyfile field is supplied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyfileKind {
+    #[default]
+    File,
+    Sops,
+    Agenix,
+    SystemdCredential,
+    Random,
+    BlockDevice,
+    Keyscript,
+    Initrd,
+}
+
 /// Keyfile permission audit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyfileInfo {
@@ -854,6 +945,10 @@ pub struct KeyfileInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub perms: Option<String>,
     pub insecure: bool,
+    #[serde(default)]
+    pub kind: KeyfileKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_name: Option<String>,
 }
 
 /// Live parameters of an open mapping (`cryptsetup status`).

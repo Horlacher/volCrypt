@@ -755,27 +755,86 @@ fn volume_actions_filtered(volume_actions: &[ActionItem], wanted: &[ActionItem])
         .collect()
 }
 
-fn keyfile_gist(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(path)
-        .to_string()
+fn keyfile_gist(keyfile: &crate::model::KeyfileInfo) -> String {
+    match (keyfile.kind, keyfile.secret_name.as_deref()) {
+        (crate::model::KeyfileKind::Sops, Some(name)) => format!("sops:{name}"),
+        (crate::model::KeyfileKind::Agenix, Some(name)) => format!("agenix:{name}"),
+        (crate::model::KeyfileKind::SystemdCredential, Some(name)) => format!("cred:{name}"),
+        (crate::model::KeyfileKind::Random, _) => "random".to_string(),
+        (crate::model::KeyfileKind::BlockDevice, _) => keyfile.path.clone(),
+        (crate::model::KeyfileKind::Keyscript, Some(name)) => format!("keyscript:{name}"),
+        (crate::model::KeyfileKind::Initrd, _) => "initrd".to_string(),
+        _ => std::path::Path::new(&keyfile.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&keyfile.path)
+            .to_string(),
+    }
 }
 
 fn keyfile_detail_value(keyfile: &crate::model::KeyfileInfo) -> String {
-    if keyfile.exists {
-        let mut value = keyfile.path.clone();
-        if let Some(perms) = &keyfile.perms {
-            value.push_str(&format!(" - {perms}"));
+    let kind_label = match (keyfile.kind, keyfile.secret_name.as_deref()) {
+        (crate::model::KeyfileKind::Sops, Some(name)) => Some(format!("SOPS {name}")),
+        (crate::model::KeyfileKind::Agenix, Some(name)) => Some(format!("agenix {name}")),
+        (crate::model::KeyfileKind::SystemdCredential, Some(name)) => {
+            Some(format!("credential {name}"))
         }
-        if keyfile.insecure {
-            value.push_str(" (group/other bits set; use 0600/0400)");
-        }
-        value
+        (crate::model::KeyfileKind::Random, _) => Some("random".to_string()),
+        (crate::model::KeyfileKind::BlockDevice, _) => Some("block device".to_string()),
+        (crate::model::KeyfileKind::Keyscript, Some(name)) => Some(format!("keyscript {name}")),
+        (crate::model::KeyfileKind::Initrd, _) => Some("initrd".to_string()),
+        _ => None,
+    };
+
+    let mut value = if let Some(label) = kind_label {
+        format!("{label} · {}", keyfile.path)
     } else {
-        format!("{} (missing)", keyfile.path)
+        keyfile.path.clone()
+    };
+
+    if keyfile.exists {
+        if let Some(perms) = &keyfile.perms {
+            value.push_str(&format!(" · {perms}"));
+        }
+        match keyfile.kind {
+            crate::model::KeyfileKind::Random => {
+                value.push_str(" (ephemeral random key)");
+            }
+            crate::model::KeyfileKind::BlockDevice => {
+                value.push_str(" (block device)");
+            }
+            crate::model::KeyfileKind::Keyscript => {
+                value.push_str(" (script argument)");
+            }
+            crate::model::KeyfileKind::Initrd => {
+                value.push_str(" (initrd key)");
+            }
+            _ => {
+                if keyfile.insecure {
+                    value.push_str(" (group/other bits set; use 0600/0400)");
+                }
+            }
+        }
+    } else {
+        match keyfile.kind {
+            crate::model::KeyfileKind::Sops => {
+                value.push_str(" (not materialized)");
+            }
+            crate::model::KeyfileKind::Agenix => {
+                value.push_str(" (not materialized)");
+            }
+            crate::model::KeyfileKind::SystemdCredential => {
+                value.push_str(" (not available)");
+            }
+            crate::model::KeyfileKind::Initrd => {
+                value.push_str(" (expected in initrd)");
+            }
+            _ => {
+                value.push_str(" (missing)");
+            }
+        }
     }
+    value
 }
 
 fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> InspectSection {
@@ -810,7 +869,7 @@ fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
     let in_crypttab = if !device.in_crypttab() {
         "NO".to_string()
     } else if let Some(keyfile) = &report.keyfile {
-        format!("YES · {}", keyfile_gist(&keyfile.path))
+        format!("YES · {}", keyfile_gist(keyfile))
     } else {
         "YES · passphrase".to_string()
     };
@@ -3179,6 +3238,8 @@ mod tests {
             mode: None,
             perms: None,
             insecure: false,
+            kind: crate::model::KeyfileKind::File,
+            secret_name: None,
         });
         let sections = build_sections(&r, &[]);
         let overview = sections
@@ -3238,6 +3299,8 @@ mod tests {
             mode: Some("0600".into()),
             perms: Some("rw-------".into()),
             insecure: false,
+            kind: crate::model::KeyfileKind::File,
+            secret_name: None,
         });
         let sections = build_sections(&r, &[]);
         let section = sections
@@ -3252,7 +3315,7 @@ mod tests {
         );
         assert_eq!(
             row_value(section, "keyfile").as_deref(),
-            Some("/etc/volume-keys/cryptroot.key - rw-------")
+            Some("/etc/volume-keys/cryptroot.key · rw-------")
         );
 
         // no options -> device only summary

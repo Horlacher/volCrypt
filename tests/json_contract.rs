@@ -204,7 +204,15 @@ fn format_field_is_additive_and_old_payloads_deserialize() {
 fn inspect_report_round_trips_and_has_fstab_field() {
     let report = InspectReport {
         device: device(),
-        keyfile: None,
+        keyfile: Some(volcrypt::model::KeyfileInfo {
+            path: "/run/secrets/luks/ophion-shared-key".into(),
+            exists: true,
+            mode: Some("400".into()),
+            perms: Some("-r--------".into()),
+            insecure: false,
+            kind: volcrypt::model::KeyfileKind::Sops,
+            secret_name: Some("luks/ophion-shared-key".into()),
+        }),
         open_mode: None,
         fstab: vec![volcrypt::model::FstabRef {
             spec: "UUID=uuid-1".into(),
@@ -219,4 +227,18 @@ fn inspect_report_round_trips_and_has_fstab_field() {
     let parsed: InspectReport = serde_json::from_str(&text).unwrap();
     assert_eq!(parsed, report);
     assert!(text.contains("fstab"));
+    assert!(text.contains("\"kind\":\"sops\""));
+    assert!(text.contains("\"secret_name\":\"luks/ophion-shared-key\""));
+
+    // Legacy payload without kind/secret_name defaults to file.
+    let legacy = r#"{
+        "path": "/etc/keys/data.key",
+        "exists": true,
+        "mode": "600",
+        "perms": "-rw-------",
+        "insecure": false
+    }"#;
+    let parsed: volcrypt::model::KeyfileInfo = serde_json::from_str(legacy).unwrap();
+    assert_eq!(parsed.kind, volcrypt::model::KeyfileKind::File);
+    assert_eq!(parsed.secret_name, None);
 }

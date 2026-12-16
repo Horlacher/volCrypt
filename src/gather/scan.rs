@@ -477,12 +477,10 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             None
         };
         let keyfile_checked = crypttab.as_ref().and_then(|entry| {
-            entry
-                .has_keyfile()
-                .then(|| keyfile_info(ctx.runner, ctx.fs, &entry.keyfile))
+            entry.has_keyfile().then(|| {
+                super::inspect::keyfile_info(ctx.runner, ctx.fs, &entry.keyfile, &entry.options)
+            })
         });
-        let keyfile_missing = keyfile_checked.as_ref().map(|keyfile| !keyfile.exists);
-        let keyfile_insecure = keyfile_checked.as_ref().map(|keyfile| keyfile.insecure);
         let device_path = (device_path != "-").then_some(device_path);
         let backing_size = device_path.as_deref().and_then(|device| {
             let resolved = ctx
@@ -525,7 +523,7 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             warnings: Vec::new(),
         };
         row.warnings =
-            compute_warnings_with_keyfile_status(&row, keyfile_missing, keyfile_insecure);
+            crate::model::compute_warnings_with_keyfile_source(&row, keyfile_checked.as_ref());
         devices.push(row);
     }
     Ok(devices)
