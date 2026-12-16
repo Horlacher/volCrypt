@@ -3824,6 +3824,97 @@ fn newly_appeared_section_starts_collapsed() {
 }
 
 #[test]
+fn sync_inspect_replacement_reconciles_new_sections() {
+    use crate::inspect_view::{RowKey, SectionId};
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    install_probe(&mut app);
+    let old_report = lazy_report("before");
+    let old_sections = crate::inspect_view::build_sections(&old_report, &[]);
+    let collapsed = crate::inspect_view::default_collapsed(&old_sections);
+    let mut fresh = lazy_report("after");
+    fresh.lvm = Some(crate::model::LvmReport {
+        vgs: vec![crate::model::VgInfo {
+            name: "vg0".into(),
+            size: "100g".into(),
+            free: "20g".into(),
+            lv_count: 1,
+        }],
+        lvs: Vec::new(),
+        pools: Vec::new(),
+    });
+    app.inspect_cache.insert(
+        "data".into(),
+        crate::app::InspectCacheEntry {
+            report: fresh,
+            generation: 1,
+        },
+    );
+    let screen = app.inspect_after_action(
+        "data".into(),
+        RowKey::Section(SectionId::Overview),
+        collapsed,
+        &old_report,
+    );
+    match screen {
+        Screen::Inspect { collapsed, .. } => {
+            assert!(collapsed.contains(&SectionId::Lvm), "{collapsed:?}");
+            assert!(!collapsed.contains(&SectionId::Overview), "{collapsed:?}");
+        }
+        other => panic!("expected inspect, got {other:?}"),
+    }
+}
+
+#[test]
+fn findings_section_folds_at_open_unless_warnings_exist() {
+    use crate::inspect_view::SectionId;
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    install_probe(&mut app);
+    let mut device = test_device(None);
+    device.mapper = Some("data".into());
+    device.open = OpenState::Opened;
+    app.devices = vec![device];
+    app.selected = 0;
+
+    let mut open_inspect_with = |report: crate::model::InspectReport| {
+        app.inspect_cache.insert(
+            "data".into(),
+            crate::app::InspectCacheEntry {
+                report,
+                generation: 1,
+            },
+        );
+        press(&mut app, KeyCode::Enter);
+        let folded = match &app.screen {
+            Screen::Inspect { collapsed, .. } => collapsed.contains(&SectionId::Findings),
+            other => panic!("expected inspect, got {other:?}"),
+        };
+        app.screen = Screen::Main;
+        folded
+    };
+
+    assert!(
+        open_inspect_with(lazy_report("data")),
+        "a finding-free report must start with Findings folded"
+    );
+    let mut warned = lazy_report("data");
+    warned.device.warnings = vec![crate::model::Warning {
+        code: "missing-keyfile".into(),
+        severity: crate::model::Severity::Warn,
+        message: "keyfile is missing".into(),
+    }];
+    assert!(
+        !open_inspect_with(warned),
+        "a report with warnings must start with Findings open"
+    );
+}
+
+#[test]
 fn collapse_all_normalizes_the_selection() {
     use crate::inspect_view::{RowKey, SectionId};
     let runner = MockRunner::new();
