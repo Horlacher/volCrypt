@@ -986,6 +986,82 @@ fn open_file_container_reports_mapper_size_when_file_size_unavailable() {
 }
 
 #[test]
+fn one_mount_inventory_scan_per_inspect_pass() {
+    let world = World {
+        crypttab: "data\t/dev/sda1\t-\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda1".into(), "DATA-UUID".into())]),
+        dump: Some(LUKS2.replace("ROOT-UUID-7", "DATA-UUID")),
+        open: vec!["data".into()],
+        block: vec!["/dev/sda1".into()],
+        mappers: vec!["data".into()],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(&built.crypttab);
+    inspect_target(&ctx, "data").unwrap();
+    let scans = built
+        .runner
+        .calls_for("findmnt")
+        .iter()
+        .filter(|call| call.args.iter().any(|arg| arg.contains("MAJ:MIN")))
+        .count();
+    assert_eq!(scans, 1, "the mount inventory must be scanned once");
+}
+
+#[test]
+fn closed_volume_without_lvm_scans_no_mount_inventory() {
+    let world = World {
+        crypttab: "data\t/dev/sda1\t-\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda1".into(), "DATA-UUID".into())]),
+        dump: Some(LUKS2.replace("ROOT-UUID-7", "DATA-UUID")),
+        block: vec!["/dev/sda1".into()],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(&built.crypttab);
+    inspect_target(&ctx, "data").unwrap();
+    let scans = built
+        .runner
+        .calls_for("findmnt")
+        .iter()
+        .filter(|call| call.args.iter().any(|arg| arg.contains("MAJ:MIN")))
+        .count();
+    assert_eq!(scans, 0, "nothing is open, so no inventory is needed");
+}
+
+#[test]
+fn closed_volume_with_a_mounted_descendant_has_no_mounts() {
+    let world = World {
+        crypttab: "data\t/dev/sda1\t-\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda1".into(), "DATA-UUID".into())]),
+        dump: Some(LUKS2.replace("ROOT-UUID-7", "DATA-UUID")),
+        block: vec!["/dev/sda1".into()],
+        // Forces the fallback mount inventory scan even though nothing is open.
+        pvs: "/dev/sda1|vg0\n".into(),
+        ..World::default()
+    };
+    let built = world.build();
+    // The container itself (or something under it) is mounted, but the
+    // volume is closed: mounts must only be attributed to an open mapper.
+    built.runner.on("findmnt", |args, _| {
+        if args.iter().any(|arg| arg.contains("MAJ:MIN")) {
+            return CommandOutput::ok(
+                "TARGET=\"/mnt/raw\" SOURCE=\"/dev/sda1\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u\" LABEL=\"\" MAJ:MIN=\"8:1\"\n",
+            );
+        }
+        CommandOutput::ok("")
+    });
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(&built.crypttab);
+    let report = inspect_target(&ctx, "data").unwrap();
+    assert_eq!(report.device.open, OpenState::Closed);
+    assert!(
+        report.device.mounts.is_empty(),
+        "closed volume got mounts: {:?}",
+        report.device.mounts
+    );
+}
+
+#[test]
 fn btrfs_subvolumes_on_luks_lvm_discovered_with_real_findmnt_fields() {
     // LUKS -> LVM -> btrfs, with real-world findmnt fields: anonymous fs devno
     // (0:33) and a btrfs subvolume suffix in SOURCE.
