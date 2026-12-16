@@ -919,6 +919,160 @@ fn capacity_groups_bars_align_and_thin_pool_shows_once() {
 }
 
 #[test]
+fn capacity_lines_fit_the_list_width_at_every_ladder_step() {
+    use volcrypt::inspect_view::{RowKey, SectionId};
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    let target = format!("/mnt/{}", "t".repeat(26));
+    let source = format!("/dev/mapper/{}", "s".repeat(28));
+    let df = || {
+        Some(DfUsage {
+            size: "100G".into(),
+            used: "42G".into(),
+            avail: "58G".into(),
+            percent: "42%".into(),
+        })
+    };
+    let mount = |target: String, source: String, key: &str| MountPoint {
+        target,
+        source,
+        fstype: Some("ext4".into()),
+        options: None,
+        label: None,
+        df: df(),
+        capacity_key: Some(key.into()),
+        fsroot: None,
+        stack: Vec::new(),
+    };
+    device.mounts = vec![
+        mount(target, source, "fs:8:1"),
+        mount("/short".into(), "/dev/sda3".into(), "fs:8:2"),
+    ];
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+            available: Vec::new(),
+        }),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Capacity),
+        collapsed: Default::default(),
+        loading: false,
+    };
+    for width in [60u16, 70, 80, 84, 100] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 60)).unwrap();
+        terminal
+            .draw(|frame| volcrypt::render::render(frame, &app))
+            .unwrap();
+        let text = render_to_text(&terminal);
+        let limit = width as usize - 3; // borders + scrollbar column
+        let mut bar_runs = Vec::new();
+        for line in text.lines() {
+            let chars: Vec<char> = line.chars().collect();
+            if chars.len() < 2 {
+                continue;
+            }
+            let inner: String = chars[1..chars.len() - 1].iter().collect();
+            let inner = inner.trim_end_matches(['█', '║', '▲', '▼']).trim_end();
+            let mut run = 0usize;
+            for ch in inner.chars() {
+                if ch == '█' || ch == '░' {
+                    run += 1;
+                } else if run > 0 {
+                    bar_runs.push(run);
+                    run = 0;
+                }
+            }
+            if run > 0 {
+                bar_runs.push(run);
+            }
+            if inner.contains('█') || inner.contains('░') {
+                assert!(
+                    inner.chars().count() <= limit,
+                    "width {width}: {} cells > {limit}: {inner:?}",
+                    inner.chars().count()
+                );
+            }
+        }
+        assert!(!bar_runs.is_empty(), "width {width}: no bars\n{text}");
+        assert!(
+            bar_runs.windows(2).all(|pair| pair[0] == pair[1]),
+            "width {width}: bar widths differ {bar_runs:?}"
+        );
+        assert!(
+            text.contains("42%"),
+            "width {width} missing percent:\n{text}"
+        );
+        assert!(text.contains("42G"), "width {width} missing used:\n{text}");
+        assert!(text.contains("58G"), "width {width} missing free:\n{text}");
+        if width < 85 {
+            assert!(
+                text.contains("free"),
+                "width {width} clipped detail:\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn footer_keeps_every_action_label_at_40_columns() {
+    use volcrypt::inspect_view::RowKey;
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.mounts = vec![MountPoint {
+        target: "/data".into(),
+        source: "/dev/mapper/a-very-long-source-name".into(),
+        fstype: Some("ext4".into()),
+        options: None,
+        label: None,
+        df: Some(DfUsage {
+            size: "100G".into(),
+            used: "42G".into(),
+            avail: "58G".into(),
+            percent: "42%".into(),
+        }),
+        capacity_key: Some("fs:8:1".into()),
+        fsroot: None,
+        stack: Vec::new(),
+    }];
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+            available: Vec::new(),
+        }),
+        device_key: "data".into(),
+        selected: RowKey::Mount {
+            target: "/data".into(),
+        },
+        collapsed: Default::default(),
+        loading: false,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(40, 60)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    for label in ["unmount", "browse"] {
+        assert!(text.contains(label), "missing {label} at 40 cols:\n{text}");
+    }
+}
+
+#[test]
 fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
     use volcrypt::inspect_view::{RowKey, SectionId};
     let dir = TempDir::new().unwrap();

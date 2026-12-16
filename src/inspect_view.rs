@@ -37,6 +37,11 @@ pub enum SectionId {
 
 pub const INSPECT_PAGE_ROWS: usize = 10;
 
+/// Indent before a row's selection marker (shared by the renderer).
+pub const ROW_INDENT: usize = 4;
+/// Width of the selection marker column.
+pub const MARKER_W: usize = 2;
+
 pub const SECTION_ORDER: [SectionId; 13] = [
     SectionId::Overview,
     SectionId::Capacity,
@@ -376,9 +381,11 @@ pub enum CapacityForm {
     TwoLine,
 }
 
-/// Fixed column widths for the capacity section, chosen once per render.
+/// Fixed column widths for the capacity section, chosen once per render from
+/// the content width and the widest target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CapacityColumns {
+    pub target: u16,
     pub fs: u16,
     pub source: u16,
     pub bar: u16,
@@ -390,51 +397,50 @@ pub struct CapacityColumns {
 }
 
 impl CapacityColumns {
-    pub fn for_width(width: u16) -> Self {
-        match width {
-            100.. => {
-                let source = width.saturating_sub(62).clamp(12, 28);
-                Self {
-                    fs: 8,
-                    source,
-                    bar: 20,
-                    percent: 4,
-                    used: 8,
-                    free: 8,
-                    total: 8,
-                    form: CapacityForm::Full,
-                }
-            }
-            85..=99 => Self {
-                fs: 8,
-                source: width.saturating_sub(50).clamp(12, 24),
-                bar: 18,
-                percent: 4,
-                used: 8,
-                free: 8,
-                total: 0,
-                form: CapacityForm::NoTotal,
-            },
-            70..=84 => Self {
-                fs: 8,
-                source: width.saturating_sub(32).clamp(10, 20),
-                bar: 16,
-                percent: 4,
-                used: 0,
-                free: 0,
-                total: 0,
-                form: CapacityForm::Detail,
-            },
-            _ => Self {
-                fs: 8,
-                source: width.saturating_sub(10).max(10),
-                bar: 12,
-                percent: 4,
-                used: 0,
-                free: 0,
-                total: 0,
-                form: CapacityForm::TwoLine,
-            },
+    /// Lay out the capacity section for a content width of `width` cells and
+    /// the widest target among single-mount groups.
+    ///
+    /// Every column comes from the same width budget, so a long target or
+    /// source shrinks instead of pushing the bar and sizes past the edge.
+    pub fn for_width(width: u16, max_target: u16) -> Self {
+        let (bar, used, free, total, form, detail) = match width {
+            100.. => (20, 8, 8, 8, CapacityForm::Full, 0),
+            85..=99 => (18, 8, 8, 0, CapacityForm::NoTotal, 0),
+            70..=84 => (16, 0, 0, 0, CapacityForm::Detail, 24),
+            _ => (12, 0, 0, 0, CapacityForm::TwoLine, 0),
+        };
+        let fs = 8;
+        let percent = 4;
+        let before_target = (ROW_INDENT + MARKER_W) as u16;
+        let sizes = match form {
+            CapacityForm::Full => 1 + used + 1 + free + 1 + total,
+            CapacityForm::NoTotal => 1 + used + 1 + free,
+            CapacityForm::Detail => 1 + detail,
+            CapacityForm::TwoLine => 0, // detail lives on the second line
+        };
+        let after_target = 1 + fs + 1 + bar + 1 + percent + sizes;
+        let target = max_target
+            .max(8)
+            .min(width.saturating_sub(before_target + after_target).max(8));
+        let source = match form {
+            // Two-line rows spend line 1 on marker + target + fstype + source.
+            CapacityForm::TwoLine => width
+                .saturating_sub(before_target + target + 2 + fs + 2)
+                .max(10),
+            _ => width
+                .saturating_sub(before_target + target + after_target)
+                .max(10),
+        };
+        Self {
+            target,
+            fs,
+            source,
+            bar,
+            percent,
+            used,
+            free,
+            total,
+            form,
         }
     }
 }
@@ -2026,10 +2032,60 @@ mod tests {
             (69, CapacityForm::TwoLine, 0),
             (60, CapacityForm::TwoLine, 0),
         ] {
-            let cols = CapacityColumns::for_width(width);
+            let cols = CapacityColumns::for_width(width, 24);
             assert_eq!(cols.form, form, "width {width}");
             assert_eq!(cols.total, total, "width {width}");
             assert!((12..=30).contains(&cols.bar), "width {width}: {}", cols.bar);
+        }
+    }
+
+    #[test]
+    fn capacity_columns_fit_the_width_budget_with_long_targets() {
+        for width in [60u16, 70, 80, 84, 100] {
+            let cols = CapacityColumns::for_width(width, 30);
+            let before = (ROW_INDENT + MARKER_W) as u16;
+            match cols.form {
+                CapacityForm::Full => {
+                    let rest = 1
+                        + cols.fs
+                        + 1
+                        + cols.bar
+                        + 1
+                        + cols.percent
+                        + 1
+                        + cols.used
+                        + 1
+                        + cols.free
+                        + 1
+                        + cols.total;
+                    assert!(before + cols.target + rest <= width, "width {width}");
+                }
+                CapacityForm::NoTotal => {
+                    let rest = 1
+                        + cols.fs
+                        + 1
+                        + cols.bar
+                        + 1
+                        + cols.percent
+                        + 1
+                        + cols.used
+                        + 1
+                        + cols.free;
+                    assert!(before + cols.target + rest <= width, "width {width}");
+                }
+                CapacityForm::Detail => {
+                    // 24 cells are reserved for the detail text.
+                    let rest = 1 + cols.fs + 1 + cols.bar + 1 + cols.percent + 1 + 24;
+                    assert!(before + cols.target + rest <= width, "width {width}");
+                }
+                CapacityForm::TwoLine => {
+                    assert!(
+                        before + cols.target + 2 + cols.fs + 2 + cols.source <= width,
+                        "width {width}"
+                    );
+                }
+            }
+            assert!(cols.target >= 8, "width {width}");
         }
     }
 

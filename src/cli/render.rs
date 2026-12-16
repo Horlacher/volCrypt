@@ -314,7 +314,7 @@ fn print_capacity(
         bar_string, capacity_groups, fill_capacity_pools, parse_df_percent, percent_cell,
         CapacityColumns,
     };
-    let cols = CapacityColumns::for_width(100);
+    let cols = CapacityColumns::for_width(100, 8);
     let mut groups = capacity_groups(&report.device.mounts);
     fill_capacity_pools(&mut groups, report);
     let detail = |group: &crate::inspect_view::CapacityGroup| match &group.df {
@@ -435,7 +435,7 @@ fn print_lvm(report: &InspectReport) {
             println!("      {}", sanitize_controls(&text));
         }
         for pool in lvm.pools.iter().filter(|pool| pool.vg == vg.name) {
-            let bar = crate::inspect_view::CapacityColumns::for_width(100).bar as usize;
+            let bar = crate::inspect_view::CapacityColumns::for_width(100, 8).bar as usize;
             print_pool_lines(
                 "    ",
                 &format!("Thin pool {}/{}  {}", pool.vg, pool.name, pool.size),
