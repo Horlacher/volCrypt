@@ -191,7 +191,7 @@ and `inspect --json` carries them in the additive `available` field.
 | `Esc` / `q` / `⌫` | back                           |
 | `↑`/`↓`, `j`/`k` | move between rows               |
 | `Home` / `End`   | first / last row                |
-| `PgUp` / `PgDn`  | move by page                    |
+| `PgUp` / `PgDn`  | move by 10 rows                 |
 | `Tab` / `⇧Tab`   | next / previous section header  |
 | `Space` / `Enter` | fold / unfold a section header |
 | `E` / `C`        | expand all / collapse all       |
@@ -202,6 +202,7 @@ and `inspect --json` carries them in the additive `available` field.
 | `l`              | lock                            |
 | `K` / `p` / `b`  | manage keys / change passphrase / backup header |
 | `L` / `R` / `w`  | edit label / restore header / wipe keys (destructive flows keep their typed confirmations) |
+| `c`              | edit crypttab entry             |
 | `M`              | last result details             |
 | `h` / `F1` / `?` | help for this screen            |
 

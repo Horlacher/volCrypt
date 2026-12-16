@@ -769,22 +769,21 @@ fn main() {
         lvm: None,
         available: Vec::new(),
     };
+    let sections = volcrypt::inspect_view::build_sections(
+        &report,
+        &volcrypt::app::action_items_for(&report.device),
+    );
+    let collapsed = volcrypt::inspect_view::default_collapsed(&sections);
     app.screen = Screen::Inspect {
         report: Box::new(report),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
             volcrypt::inspect_view::SectionId::Overview,
         ),
-        collapsed: Default::default(),
+        collapsed,
         loading: false,
     };
     shot(&out_dir, &app, "inspect");
-    let inspect_screen = app.screen.clone();
-
-    // 3. Inspect again (the Actions popup is gone; Enter opens inspect).
-    app.back_stack = vec![Screen::Main];
-    app.screen = inspect_screen;
-    shot(&out_dir, &app, "actions");
 
     // 4. Key slots for the opened data volume.
     let keys_header = match &device_by_key(&app.devices, "data").header {
