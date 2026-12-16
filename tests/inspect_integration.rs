@@ -545,7 +545,7 @@ fn detects_luks_on_lvm_and_lvm_on_luks() {
         open: vec!["cryptroot".into()],
         block: vec!["/dev/sda2".into()],
         mappers: vec!["cryptroot".into()],
-        pvs: "  /dev/mapper/cryptroot   vg0\n".into(),
+        pvs: "/dev/mapper/cryptroot|vg0\n".into(),
         ..World::default()
     };
     let built = world.build();
@@ -563,7 +563,7 @@ fn detects_luks_on_lvm_and_lvm_on_luks() {
         luks: HashMap::from([("/dev/vg0/data".into(), "ROOT-UUID-7".into())]),
         dump: Some(LUKS2.into()),
         block: vec!["/dev/vg0/data".into()],
-        lvs: "  /dev/vg0/data  vg0  data\n".into(),
+        lvs: "/dev/vg0/data|vg0|data|||||\n".into(),
         ..World::default()
     };
     let built = world.build();
