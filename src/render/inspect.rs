@@ -279,6 +279,7 @@ fn pool_lines(
     data: Option<u8>,
     metadata: Option<u8>,
     bar_width: usize,
+    width: usize,
     selected: bool,
 ) -> Vec<Line<'static>> {
     let indent = " ".repeat(ROW_INDENT);
@@ -287,11 +288,12 @@ fn pool_lines(
     } else {
         Span::raw("  ")
     };
+    let header_budget = width.saturating_sub(ROW_INDENT + MARKER_W).max(1);
     let mut lines = vec![Line::from(vec![
         Span::raw(indent.clone()),
         marker,
         Span::styled(
-            sanitize_controls(header),
+            truncate_end(&sanitize_controls(header), header_budget),
             colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
         ),
     ])];
@@ -321,12 +323,7 @@ fn detail_text(df: Option<&crate::model::DfUsage>) -> String {
     }
 }
 
-fn size_spans(
-    app: &App,
-    cols: CapacityColumns,
-    df: Option<&crate::model::DfUsage>,
-) -> Vec<Span<'static>> {
-    let _ = app;
+fn size_spans(cols: CapacityColumns, df: Option<&crate::model::DfUsage>) -> Vec<Span<'static>> {
     let (used, free, total) = match df {
         Some(df) => (
             pad_left(&df.used, cols.used as usize),
@@ -365,7 +362,7 @@ fn gauge_spans(
     spans.push(pct_span(app, percent, percent_label));
     match cols.form {
         CapacityForm::Full | CapacityForm::NoTotal => {
-            spans.extend(size_spans(app, cols, df));
+            spans.extend(size_spans(cols, df));
         }
         CapacityForm::Detail | CapacityForm::TwoLine => {
             spans.push(Span::raw("  "));
@@ -437,18 +434,23 @@ fn render_capacity(
             let mut lines: Vec<Line<'static>> = Vec::new();
             match cols.form {
                 CapacityForm::TwoLine => {
-                    lines.push(Line::from(vec![
+                    let mut line1 = vec![
                         Span::raw(" ".repeat(ROW_INDENT)),
                         sel_span(is_sel),
                         Span::raw(target_text),
-                        Span::raw("  "),
-                        Span::styled(fstype, colored(app, Color::DarkGray)),
-                        Span::raw("  "),
-                        Span::styled(
+                    ];
+                    if cols.fs > 0 {
+                        line1.push(Span::raw("  "));
+                        line1.push(Span::styled(fstype.clone(), colored(app, Color::DarkGray)));
+                    }
+                    if cols.source > 0 {
+                        line1.push(Span::raw("  "));
+                        line1.push(Span::styled(
                             truncate_middle(&mount.source, cols.source as usize),
                             colored(app, Color::DarkGray),
-                        ),
-                    ]));
+                        ));
+                    }
+                    lines.push(Line::from(line1));
                     let detail_w =
                         width.saturating_sub(ROW_INDENT + MARKER_W + bar_w + 1 + percent_w + 2);
                     let mut spans = vec![Span::raw(" ".repeat(ROW_INDENT + MARKER_W))];
@@ -463,17 +465,20 @@ fn render_capacity(
                     lines.push(Line::from(spans));
                 }
                 _ => {
+                    let fs_cost = if cols.fs > 0 { 1 + fs_w } else { 0 };
                     let detail_w = width.saturating_sub(
-                        ROW_INDENT + MARKER_W + target_w + 1 + fs_w + 1 + bar_w + 1 + percent_w + 2,
+                        ROW_INDENT + MARKER_W + target_w + fs_cost + 1 + bar_w + 1 + percent_w + 2,
                     );
                     let mut spans = vec![
                         Span::raw(" ".repeat(ROW_INDENT)),
                         sel_span(is_sel),
                         Span::raw(target_text),
-                        Span::raw(" "),
-                        Span::styled(fstype.clone(), colored(app, Color::DarkGray)),
-                        Span::raw(" "),
                     ];
+                    if cols.fs > 0 {
+                        spans.push(Span::raw(" "));
+                        spans.push(Span::styled(fstype.clone(), colored(app, Color::DarkGray)));
+                    }
+                    spans.push(Span::raw(" "));
                     spans.extend(gauge_spans(
                         app,
                         cols,
@@ -502,31 +507,50 @@ fn render_capacity(
         } else {
             let fstype = group.fstype.as_deref().unwrap_or("?");
             let mut header_lines: Vec<Line<'static>> = Vec::new();
+            let short_suffix = format!(" ×{}", group.mounts.len());
+            let long_suffix = format!("  shared by {} mounts", group.mounts.len());
             if cols.form == CapacityForm::TwoLine {
+                let avail = width
+                    .saturating_sub(ROW_INDENT + UnicodeWidthStr::width(short_suffix.as_str()));
+                let fstype_text = truncate_end(fstype, avail.max(1));
                 header_lines.push(Line::from(vec![
                     Span::raw(" ".repeat(ROW_INDENT)),
                     Span::styled(
-                        format!("{fstype} ×{}", group.mounts.len()),
+                        format!("{fstype_text}{short_suffix}"),
                         colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
                     ),
                 ]));
             } else {
-                let suffix = format!("  shared by {} mounts", group.mounts.len());
-                let prefix_w = ROW_INDENT + UnicodeWidthStr::width(fstype) + 3;
-                let source_w = (cols.source as usize)
-                    .min(width.saturating_sub(prefix_w + UnicodeWidthStr::width(suffix.as_str())))
-                    .max(4);
-                header_lines.push(Line::from(vec![
-                    Span::raw(" ".repeat(ROW_INDENT)),
-                    Span::styled(
-                        format!(
-                            "{fstype} · {}",
-                            pad_right(&truncate_middle(&group.source, source_w), source_w)
+                let avail = width.saturating_sub(ROW_INDENT);
+                let full_fixed = UnicodeWidthStr::width(fstype)
+                    + 3
+                    + UnicodeWidthStr::width(long_suffix.as_str()); // "fstype · " + suffix, source fills rest
+                if avail > full_fixed {
+                    let source_w = avail.saturating_sub(full_fixed);
+                    header_lines.push(Line::from(vec![
+                        Span::raw(" ".repeat(ROW_INDENT)),
+                        Span::styled(
+                            format!(
+                                "{fstype} · {}",
+                                pad_right(&truncate_middle(&group.source, source_w), source_w)
+                            ),
+                            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
                         ),
-                        colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(suffix, colored(app, Color::DarkGray)),
-                ]));
+                        Span::styled(long_suffix, colored(app, Color::DarkGray)),
+                    ]));
+                } else {
+                    // Fall back to short form; truncate fstype to fit.
+                    let fstype_avail =
+                        avail.saturating_sub(UnicodeWidthStr::width(short_suffix.as_str()));
+                    let fstype_text = truncate_end(fstype, fstype_avail.max(1));
+                    header_lines.push(Line::from(vec![
+                        Span::raw(" ".repeat(ROW_INDENT)),
+                        Span::styled(
+                            format!("{fstype_text}{short_suffix}"),
+                            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+                        ),
+                    ]));
+                }
             }
             if let Some(first) = group.mounts.first() {
                 if !first.stack.is_empty() {
@@ -602,6 +626,7 @@ fn render_capacity(
             pool.data_percent,
             pool.metadata_percent,
             bar_w,
+            width,
             false,
         )));
     }
@@ -731,7 +756,7 @@ fn render_lvm_rows(
                 };
                 let header = format!("Thin pool {vg}/{name} {size}").trim().to_string();
                 let bar_w = CapacityColumns::for_width(width as u16, 8).bar as usize;
-                let mut lines = pool_lines(app, &header, data, metadata, bar_w, is_sel);
+                let mut lines = pool_lines(app, &header, data, metadata, bar_w, width, is_sel);
                 if is_sel {
                     bolden(&mut lines);
                 }
