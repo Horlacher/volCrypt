@@ -1282,6 +1282,8 @@ fn format_lsblk(runner: &MockRunner) {
 fn format_flow_reaches_confirm_and_the_post_format_form() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
+    runner.on("findmnt", |_, _| volcrypt::backend::CommandOutput::ok(""));
+    runner.on("lsblk", |_, _| volcrypt::backend::CommandOutput::ok(""));
     format_lsblk(&runner);
     runner.on_ok("cryptsetup", "");
     let fs = FakeFs::new();
