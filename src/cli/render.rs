@@ -327,7 +327,7 @@ fn print_capacity(
             .as_ref()
             .and_then(|df| parse_df_percent(&df.percent));
         let bar = bar_string(percent, cols.bar as usize);
-        let pct = percent_cell(group.df.as_ref().map(|df| df.percent.as_str()));
+        let pct = percent_cell(percent.and(group.df.as_ref().map(|df| df.percent.as_str())));
         let usage = format!("{bar} {pct}  {}", detail(group));
         if group.mounts.len() == 1 {
             let mount = &group.mounts[0];
@@ -413,7 +413,11 @@ fn print_lvm(report: &InspectReport) {
             sanitize_controls(&vg.name),
             sanitize_controls(&parts.join(" · "))
         );
-        for lv in lvm.lvs.iter().filter(|lv| lv.vg == vg.name) {
+        for lv in lvm
+            .lvs
+            .iter()
+            .filter(|lv| lv.vg == vg.name && !lv.attr.starts_with('t'))
+        {
             let mut text = format!("{}  {}", lv.name, lv.size);
             let mounts: Vec<&crate::model::MountPoint> = report
                 .device
@@ -431,12 +435,13 @@ fn print_lvm(report: &InspectReport) {
             println!("      {}", sanitize_controls(&text));
         }
         for pool in lvm.pools.iter().filter(|pool| pool.vg == vg.name) {
+            let bar = crate::inspect_view::CapacityColumns::for_width(100).bar as usize;
             print_pool_lines(
                 "    ",
                 &format!("Thin pool {}/{}  {}", pool.vg, pool.name, pool.size),
                 pool.data_percent,
                 pool.metadata_percent,
-                18,
+                bar,
             );
         }
     }
