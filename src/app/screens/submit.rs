@@ -1164,7 +1164,6 @@ impl<'a> App<'a> {
         }
 
         let key_source = form.value_by_label("key source").to_string();
-        let passphrase: Option<SecretBytes>;
         match key_source.as_str() {
             FORMAT_KEY_SOURCE_CREATE => {
                 let path = form.value_by_label("new keyfile").trim();
@@ -1225,7 +1224,7 @@ impl<'a> App<'a> {
 
         let advanced = form.value_by_label("advanced options") == ADVANCED_OPTIONS_YES;
         let pbkdf_mode = form.value_by_label("pbkdf").to_string();
-        if advanced {
+        let passphrase: Option<SecretBytes> = if advanced {
             // The visible advanced fields are authoritative: they win over a
             // "recommended" benchmark selection.
             if version == LuksVersion::Luks2 {
@@ -1290,7 +1289,7 @@ impl<'a> App<'a> {
                 }
                 state.options.subsystem = (!subsystem.is_empty()).then_some(subsystem);
             }
-            passphrase = extract_format_passphrase(&mut form, &key_source);
+            extract_format_passphrase(&mut form, &key_source)
         } else if pbkdf_mode == FORMAT_PBKDF_RECOMMENDED {
             // The benchmark needs no secret, so it runs before extraction:
             // a benchmark failure returns the live form with the typed
@@ -1324,11 +1323,11 @@ impl<'a> App<'a> {
                 }
             }
             self.sync_format_options_from_recommendation(&mut state);
-            passphrase = extract_format_passphrase(&mut form, &key_source);
+            extract_format_passphrase(&mut form, &key_source)
         } else {
             // manual defaults already set by defaults()
-            passphrase = extract_format_passphrase(&mut form, &key_source);
-        }
+            extract_format_passphrase(&mut form, &key_source)
+        };
 
         self.finish_format_to_confirm(*state, passphrase, create_file_size)
     }
