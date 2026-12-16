@@ -765,7 +765,53 @@ pub fn compute_warnings_with_keyfile_status(
         }
     }
 
+    // Filesystem usage (inspect mounts carry df; main-list mounts do not).
+    // One finding per filesystem instance, mirroring the thin-pool
+    // thresholds, so a critical partition surfaces in Findings and the
+    // summary strip even with the Capacity section collapsed.
+    let mut seen_groups: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for mount in &device.mounts {
+        let Some(df) = &mount.df else { continue };
+        let Some(percent) = df_percent_value(&df.percent) else {
+            continue;
+        };
+        if percent < 90 {
+            continue;
+        }
+        let group = mount
+            .capacity_key
+            .clone()
+            .unwrap_or_else(|| mount.source.clone());
+        if !seen_groups.insert(group) {
+            continue;
+        }
+        let (severity, code) = if percent >= 98 {
+            (Severity::Error, "filesystem-full")
+        } else {
+            (Severity::Warn, "filesystem-nearly-full")
+        };
+        let space = if df.size.is_empty() {
+            String::new()
+        } else {
+            format!(" ({} free of {})", df.avail, df.size)
+        };
+        warnings.push(Warning {
+            code: code.into(),
+            severity,
+            message: format!("{} is {}% full{space}", mount.target, percent),
+        });
+    }
+
     warnings
+}
+
+/// Parse a raw `df` percent (`"42%"`, `"105%"`) clamped to `0..=100`.
+fn df_percent_value(raw: &str) -> Option<u8> {
+    let value: f32 = raw.trim().trim_end_matches('%').trim().parse().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    Some(value.round().clamp(0.0, 100.0) as u8)
 }
 
 /// Minimum explicitly recommended key size for LUKS2 AES-XTS volumes.
@@ -899,6 +945,56 @@ mod tests {
             "data [backup]"
         );
         assert_eq!(device_with(None, None).label_text(), "-");
+    }
+
+    #[test]
+    fn filesystem_full_warnings_dedupe_by_capacity_group() {
+        fn mount(target: &str, key: &str, percent: &str) -> MountPoint {
+            MountPoint {
+                target: target.into(),
+                source: "/dev/mapper/data".into(),
+                fstype: Some("ext4".into()),
+                options: None,
+                label: None,
+                df: Some(DfUsage {
+                    size: "100G".into(),
+                    used: "95G".into(),
+                    avail: "5G".into(),
+                    percent: percent.into(),
+                }),
+                capacity_key: Some(key.into()),
+                fsroot: None,
+                stack: Vec::new(),
+            }
+        }
+        let mut device = device_with(None, None);
+        device.mounts = vec![
+            mount("/home", "fs:8:2", "95%"),
+            // Same filesystem instance as /home: no second finding.
+            mount("/var/log", "fs:8:2", "95%"),
+            mount("/data", "fs:8:3", "40%"),
+            mount("/srv", "fs:8:4", "99%"),
+            // No df data: skipped, never a finding.
+            MountPoint {
+                df: None,
+                ..mount("/opt", "fs:8:5", "100%")
+            },
+        ];
+        let warnings = compute_warnings(&device);
+        let fs_warnings: Vec<&Warning> = warnings
+            .iter()
+            .filter(|w| w.code.starts_with("filesystem-"))
+            .collect();
+        assert_eq!(fs_warnings.len(), 2, "{warnings:?}");
+        assert_eq!(fs_warnings[0].code, "filesystem-nearly-full");
+        assert_eq!(fs_warnings[0].severity, Severity::Warn);
+        assert!(
+            fs_warnings[0].message.contains("/home"),
+            "{:?}",
+            fs_warnings[0]
+        );
+        assert_eq!(fs_warnings[1].code, "filesystem-full");
+        assert_eq!(fs_warnings[1].severity, Severity::Error);
     }
 
     #[test]

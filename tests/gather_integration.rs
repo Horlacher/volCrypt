@@ -164,6 +164,25 @@ impl Fixture {
                 let text: String = parts.iter().map(|name| format!("{name} part\n")).collect();
                 return CommandOutput::ok(text);
             }
+            if args.iter().any(|arg| arg == "-P") {
+                if let Some(pos) = args.iter().position(|arg| arg == "-o") {
+                    let cols = args.get(pos + 1).map(String::as_str).unwrap_or("");
+                    if cols == "FSTYPE,UUID,LABEL" || cols.contains("MODEL") {
+                        let dev = args.last().map(String::as_str).unwrap_or("");
+                        let line: Vec<String> = cols
+                            .split(',')
+                            .map(|col| {
+                                let value = fields
+                                    .get(&(dev.to_string(), col.to_string()))
+                                    .cloned()
+                                    .unwrap_or_default();
+                                format!("{col}=\"{value}\"")
+                            })
+                            .collect();
+                        return CommandOutput::ok(format!("{}\n", line.join(" ")));
+                    }
+                }
+            }
             let field = args.get(1).map(String::as_str).unwrap_or("");
             let dev = args.get(3).map(String::as_str).unwrap_or("");
             match fields.get(&(dev.to_string(), field.to_string())) {
