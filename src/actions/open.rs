@@ -67,11 +67,18 @@ pub fn cryptsetup_args_for_mode(mode: &CrypttabMode) -> (Vec<String>, Vec<String
                 || opt.starts_with("headless=")
                 || opt.starts_with("token-timeout=")
                 || opt.starts_with("keyfile-timeout=")
-                || opt.starts_with("tpm2-")
-                || opt.starts_with("fido2-")
-                || opt.starts_with("pkcs11-")
                 || opt.starts_with("link-volume-key=")
                 || opt.starts_with("fixate-volume-key=") => {}
+            _ if opt.starts_with("tpm2-")
+                || opt.starts_with("fido2-")
+                || opt.starts_with("pkcs11-")
+                || opt == "token-timeout"
+                || opt.starts_with("token-timeout=") =>
+            {
+                warnings.push(format!(
+                    "ignoring token option '{opt}': unlocking with a token is not available here; use 'volcrypt open'"
+                ));
+            }
             _ if opt.starts_with("keyscript=") => warnings.push(format!(
                 "ignoring Debian boot keyscript option '{opt}': volCrypt cannot run keyscripts; use a keyfile or passphrase"
             )),
@@ -202,6 +209,22 @@ pub fn mapping_name(device: &str) -> String {
 
 const MAX_MAPPING_NAME_LEN: usize = 127;
 
+/// Resolve the systemd-cryptsetup binary (PATH/libdir candidates).
+pub fn resolve_systemd_cryptsetup(fs: &dyn crate::backend::FsProbe) -> Option<String> {
+    for path in [
+        "/usr/lib/systemd/systemd-cryptsetup",
+        "/lib/systemd/systemd-cryptsetup",
+        "/run/current-system/systemd/lib/systemd/systemd-cryptsetup",
+        "/run/current-system/sw/bin/systemd-cryptsetup",
+        "/usr/bin/systemd-cryptsetup",
+    ] {
+        if fs.path_exists(path) {
+            return Some(path.to_string());
+        }
+    }
+    None
+}
+
 fn validate_mapping_name(name: &str) -> Result<()> {
     if name.is_empty() {
         bail!("mapping name must not be empty");
@@ -283,6 +306,17 @@ pub fn plan_open_typed(
     key_file: Option<&Path>,
     kind_override: Option<OpenKind>,
 ) -> Result<CommandPlan> {
+    // Explicit --key-file means do not auto-select token unlock.
+    plan_open_typed_inner(ctx, name, key_file, kind_override, key_file.is_none())
+}
+
+fn plan_open_typed_inner(
+    ctx: &Context<'_>,
+    name: &str,
+    key_file: Option<&Path>,
+    kind_override: Option<OpenKind>,
+    allow_token_unlock: bool,
+) -> Result<CommandPlan> {
     let entries = ctx.entries()?;
     let entry = crypttab::find_by_name(&entries, name).with_context(|| {
         format!(
@@ -295,7 +329,46 @@ pub fn plan_open_typed(
     let mode = parse_crypttab_mode(&entry.options);
     let probe = cryptsetup::detect_format(ctx.runner, ctx.fs, &device, Some(mode.format_hint()));
     let kind = kind_override.unwrap_or_else(|| resolve_open_kind(&mode, &probe));
-    let (args, warnings) = open_args(
+
+    let token_opts = crypttab::parse_token_options(&entry.options);
+    let wants_token = allow_token_unlock && token_opts.has_any() && kind_override.is_none();
+    if wants_token {
+        let is_luks2 = matches!(kind, OpenKind::Luks)
+            && !matches!(probe, HeaderProbe::Valid(ref h) if h.version != 2);
+        if is_luks2 {
+            if let Some(path) = resolve_systemd_cryptsetup(ctx.fs) {
+                let mut args = vec![
+                    "attach".to_string(),
+                    entry.name.clone(),
+                    device.clone(),
+                    if entry.has_keyfile() {
+                        entry.keyfile.clone()
+                    } else {
+                        "none".to_string()
+                    },
+                ];
+                let options = if entry.options.is_empty() {
+                    "none".to_string()
+                } else {
+                    entry.options.join(",")
+                };
+                args.push(options);
+                let mut plan = CommandPlan::new(path, args);
+                plan.interactive = true;
+                plan.note = Some(
+                    "opening via systemd-cryptsetup token handler (PIN/touch prompt may follow)"
+                        .into(),
+                );
+                return Ok(plan);
+            }
+            bail!(
+                "crypttab entry '{name}' requests a systemd token but systemd-cryptsetup was not found; install systemd-cryptsetup or unlock with --passphrase-stdin / --key-file"
+            );
+        }
+        // Non-LUKS2 / explicit non-luks: fall through to cryptsetup path with warning.
+    }
+
+    let (args, mut warnings) = open_args(
         Some(entry),
         &device,
         &entry.name,
@@ -303,6 +376,11 @@ pub fn plan_open_typed(
         &entry.options,
         kind,
     );
+    if wants_token && !matches!(kind, OpenKind::Luks) {
+        warnings.push(
+            "token options are ignored for non-LUKS volumes; using cryptsetup".into(),
+        );
+    }
     let mut plan = CommandPlan::new("cryptsetup", args);
     if !warnings.is_empty() {
         plan.note = Some(warnings.join("\n"));
@@ -335,7 +413,8 @@ pub fn plan_open_with_secret_typed(
     passphrase: Option<&[u8]>,
     kind_override: Option<OpenKind>,
 ) -> Result<CommandPlan> {
-    let mut plan = plan_open_typed(ctx, name, key_file, kind_override)?;
+    // Explicit passphrase/key source path: never auto-select token unlock.
+    let mut plan = plan_open_typed_inner(ctx, name, key_file, kind_override, false)?;
     let has_key = plan.args.iter().any(|arg| arg.starts_with("--key-file"));
     if plan_is_plain(&plan) && !has_key && passphrase.is_none() {
         bail!("plain volume '{name}' requires a key (passphrase or key file)");

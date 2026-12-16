@@ -60,6 +60,110 @@ pub struct CrypttabMode {
     pub extra_args: Vec<String>,
 }
 
+/// systemd token options parsed from a crypttab entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TokenOptions {
+    pub tpm2: Option<Tpm2Options>,
+    pub fido2: Option<Fido2Options>,
+    pub pkcs11: Option<Pkcs11Options>,
+    /// Every token-related option, kept for passthrough to systemd-cryptsetup.
+    pub raw: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tpm2Options {
+    pub device: Option<String>,
+    pub pcrs: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fido2Options {
+    pub device: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pkcs11Options {
+    pub uri: Option<String>,
+}
+
+impl TokenOptions {
+    pub fn has_any(&self) -> bool {
+        !self.raw.is_empty()
+    }
+
+    pub fn requested_types(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.tpm2.is_some() {
+            out.push("tpm2");
+        }
+        if self.fido2.is_some() {
+            out.push("fido2");
+        }
+        if self.pkcs11.is_some() {
+            out.push("pkcs11");
+        }
+        out
+    }
+}
+
+fn is_token_option(opt: &str) -> bool {
+    opt.starts_with("tpm2-")
+        || opt.starts_with("fido2-")
+        || opt.starts_with("pkcs11-")
+        || opt == "token-timeout"
+        || opt.starts_with("token-timeout=")
+}
+
+/// Parse systemd token-related options from a crypttab options field.
+pub fn parse_token_options(options: &[String]) -> TokenOptions {
+    let mut out = TokenOptions::default();
+    for option in options {
+        let opt = option.as_str();
+        if !is_token_option(opt) {
+            continue;
+        }
+        out.raw.push(option.clone());
+        if opt == "tpm2-device" || opt.starts_with("tpm2-device=") {
+            let device = opt
+                .strip_prefix("tpm2-device=")
+                .map(str::to_string)
+                .filter(|v| !v.is_empty());
+            out.tpm2
+                .get_or_insert_with(Tpm2Options::default)
+                .device = device.or(Some("auto".into()));
+        } else if opt.starts_with("tpm2-pcrs=") || opt.starts_with("tpm2-pcrbank=") {
+            // keep in raw; pcrs recorded when explicitly named
+            if let Some(v) = opt.strip_prefix("tpm2-pcrs=") {
+                out.tpm2.get_or_insert_with(Tpm2Options::default).pcrs = Some(v.to_string());
+            } else {
+                out.tpm2.get_or_insert_with(Tpm2Options::default);
+            }
+        } else if opt.starts_with("tpm2-") {
+            out.tpm2.get_or_insert_with(Tpm2Options::default);
+        } else if opt == "fido2-device" || opt.starts_with("fido2-device=") {
+            let device = opt
+                .strip_prefix("fido2-device=")
+                .map(str::to_string)
+                .filter(|v| !v.is_empty());
+            out.fido2
+                .get_or_insert_with(Fido2Options::default)
+                .device = device.or(Some("auto".into()));
+        } else if opt.starts_with("fido2-") {
+            out.fido2.get_or_insert_with(Fido2Options::default);
+        } else if opt == "pkcs11-uri" || opt.starts_with("pkcs11-uri=") {
+            let uri = opt
+                .strip_prefix("pkcs11-uri=")
+                .map(str::to_string)
+                .filter(|v| !v.is_empty());
+            out.pkcs11.get_or_insert_with(Pkcs11Options::default).uri = uri;
+        } else if opt.starts_with("pkcs11-") {
+            out.pkcs11.get_or_insert_with(Pkcs11Options::default);
+        }
+        // token-timeout is raw-only (no typed field needed for MVP)
+    }
+    out
+}
+
 impl CrypttabMode {
     pub fn format_hint(&self) -> VolumeFormat {
         self.kind.format_hint()
@@ -1235,5 +1339,38 @@ mod tests {
             resolve_uuid_prefix(&runner, "deadbeef"),
             UuidLookup::Unique("/dev/sda1".into())
         );
+    }
+
+    #[test]
+    fn parse_token_options_extracts_known_types_and_keeps_raw() {
+        let opts = parse_token_options(&[
+            "luks".into(),
+            "tpm2-device=auto".into(),
+            "tpm2-pcrs=7".into(),
+            "token-timeout=30".into(),
+            "discard".into(),
+        ]);
+        assert!(opts.tpm2.is_some());
+        assert_eq!(opts.tpm2.as_ref().unwrap().device.as_deref(), Some("auto"));
+        assert_eq!(opts.tpm2.as_ref().unwrap().pcrs.as_deref(), Some("7"));
+        assert!(opts.fido2.is_none());
+        assert!(opts.pkcs11.is_none());
+        assert!(opts.has_any());
+        assert_eq!(opts.requested_types(), vec!["tpm2"]);
+        assert!(opts.raw.iter().any(|o| o == "tpm2-device=auto"));
+        assert!(opts.raw.iter().any(|o| o == "token-timeout=30"));
+
+        let opts = parse_token_options(&["fido2-device=auto".into()]);
+        assert_eq!(opts.requested_types(), vec!["fido2"]);
+
+        let opts = parse_token_options(&["pkcs11-uri=pkcs11:token=foo".into()]);
+        assert_eq!(
+            opts.pkcs11.as_ref().and_then(|p| p.uri.as_deref()),
+            Some("pkcs11:token=foo")
+        );
+
+        let opts = parse_token_options(&["discard".into(), "luks".into()]);
+        assert!(!opts.has_any());
+        assert!(opts.requested_types().is_empty());
     }
 }

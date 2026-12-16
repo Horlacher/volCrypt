@@ -33,6 +33,8 @@ pub struct CommandPlan {
     pub args: Vec<String>,
     pub stdin: Option<Vec<u8>>,
     pub note: Option<String>,
+    /// Run with inherited stdio (for token handlers that prompt on the terminal).
+    pub interactive: bool,
 }
 
 impl std::fmt::Debug for CommandPlan {
@@ -42,6 +44,7 @@ impl std::fmt::Debug for CommandPlan {
             .field("args", &self.args)
             .field("stdin", &self.stdin.as_ref().map(|_| "<redacted>"))
             .field("note", &self.note)
+            .field("interactive", &self.interactive)
             .finish()
     }
 }
@@ -62,6 +65,7 @@ impl CommandPlan {
             args,
             stdin: None,
             note: None,
+            interactive: false,
         }
     }
 
@@ -106,6 +110,9 @@ impl CommandPlan {
 
     pub fn run(&self, runner: &dyn CommandRunner) -> CommandOutput {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        if self.interactive {
+            return runner.run_interactive(&self.program, &args);
+        }
         match &self.stdin {
             Some(stdin) => runner.run_with_stdin(&self.program, &args, stdin),
             None => runner.run(&self.program, &args),
@@ -330,8 +337,9 @@ mod tests {
         .map(str::to_string);
         let (args, warnings) = cryptsetup_args_for_options(&options);
         assert_eq!(args, ["--allow-discards", "--key-slot=1", "--readonly"]);
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("bogus"));
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings.iter().any(|w| w.contains("tpm2-device=auto")));
+        assert!(warnings.iter().any(|w| w.contains("bogus")));
     }
 
     #[test]

@@ -82,6 +82,11 @@ pub trait CommandRunner: Send + Sync {
         let _ = stdin;
         self.run(program, args)
     }
+
+    /// Run with inherited stdio (for handlers that prompt on the terminal).
+    fn run_interactive(&self, program: &str, args: &[&str]) -> CommandOutput {
+        self.run(program, args)
+    }
 }
 
 /// Metadata for one path, from `symlink_metadata` (links are not followed).

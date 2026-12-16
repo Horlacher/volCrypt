@@ -340,6 +340,47 @@ fn build_inspect_report(
             .warnings
             .extend(thin_pool_warnings(lvm_report));
     }
+    if let Some(entry) = entry {
+        let token_opts = crate::crypttab::parse_token_options(&entry.options);
+        let (header_tokens, header_version) = match &report.device.header {
+            crate::model::HeaderProbe::Valid(h) => (h.tokens.clone(), Some(h.version)),
+            _ => (Vec::new(), None),
+        };
+        let header_is_luks1 = header_version == Some(1);
+        let header_is_luks2 = header_version == Some(2);
+        if token_opts.has_any() && header_is_luks1 {
+            report.device.warnings.push(crate::model::Warning {
+                code: "token-luks1".into(),
+                severity: crate::model::Severity::Warn,
+                message: "crypttab requests a systemd token but the volume is LUKS1 (tokens require LUKS2)".into(),
+            });
+        }
+        if header_is_luks2 {
+            for requested in token_opts.requested_types() {
+                let present = header_tokens
+                    .iter()
+                    .any(|t| t.to_ascii_lowercase().contains(requested));
+                if !present {
+                    report.device.warnings.push(crate::model::Warning {
+                        code: "token-not-enrolled".into(),
+                        severity: crate::model::Severity::Warn,
+                        message: format!(
+                            "crypttab requests {requested} token but no {requested} token is enrolled in the LUKS2 header"
+                        ),
+                    });
+                }
+            }
+            if !header_tokens.is_empty() && !token_opts.has_any() {
+                report.device.warnings.push(crate::model::Warning {
+                    code: "token-not-referenced".into(),
+                    severity: crate::model::Severity::Warn,
+                    message:
+                        "LUKS2 header has enrolled token(s) but crypttab references no token option"
+                            .into(),
+                });
+            }
+        }
+    }
     let fstab_entries = findmnt_df::read_fstab(&ctx.fstab_path.to_string_lossy());
     let mut related_fstab = findmnt_df::related_fstab(
         &fstab_entries,

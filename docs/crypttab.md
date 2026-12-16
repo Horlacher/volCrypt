@@ -46,11 +46,17 @@ Options fall into three groups:
 | Group | Examples | Behavior |
 | ----- | -------- | -------- |
 | Passed to `cryptsetup` | `discard`, `read-only`, `key-slot=`, `header=`, `keyfile-size=`, `sector-size=`, plain-mode `cipher=`/`size=`/`offset=`/`hash=` | Translated to cryptsetup arguments |
-| Ignored (boot, scheduling or UI) | `luks`, `noauto`, `nofail`, `noearly`, `late`, `_netdev`, `initramfs`, `loud`, `x-systemd.*`, `password-cache*`, `tpm2-*`, `fido2-*`, `pkcs11-*`, `token-timeout=`, `headless=` | No effect; volCrypt does its own scheduling and UI |
+| Ignored (boot, scheduling or UI) | `luks`, `noauto`, `nofail`, `noearly`, `late`, `_netdev`, `initramfs`, `loud`, `x-systemd.*`, `password-cache*`, `headless=` | No effect; volCrypt does its own scheduling and UI |
+| Token options (CLI open, MVP) | `tpm2-*`, `fido2-*`, `pkcs11-*`, `token-timeout=` | Recognized and passed to `systemd-cryptsetup attach` for `volcrypt open` when no explicit `--key-file`/`--passphrase-stdin` is used; not used by the TUI unlock flow |
 | Reported and ignored | `keyscript=`, `check=`, `checkargs=`, `try=`, `precheck`, `keyfile-erase`, unknown options | A warning is shown; the option is not executed |
 
 `keyscript=` is a Debian boot-script feature: volCrypt cannot execute arbitrary
 keyscripts. Supply a key file or a passphrase instead.
+
+Token unlock uses `systemd-cryptsetup attach` (not `cryptsetup luksOpen`) and is
+available from the CLI only; the TUI shows enrolled tokens but still unlocks via
+passphrase/keyfile. If `systemd-cryptsetup` is missing, `volcrypt open` reports
+an actionable error and you can fall back to `--passphrase-stdin` or a keyfile.
 
 `swap` and `tmp=` entries normally use an ephemeral random key at boot. volCrypt
 reports this and still requires a supplied key.
