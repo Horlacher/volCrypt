@@ -796,6 +796,8 @@ fn change_key_flow_works_for_both_sources() {
     assert_eq!(plan.args.last().map(String::as_str), Some("-"));
     assert!(plan.args.contains(&"--".to_string()));
     assert_eq!(plan.stdin.as_deref(), Some(b"new-pass".as_slice()));
+    // Prefilled from the selected key slot (keys screen selected=0 -> slot id 0).
+    assert_eq!(value_after(&plan.args, "--key-slot"), "0");
     let old_key = value_after(&plan.args, "--key-file").to_string();
     assert!(is_secret_path(&old_key), "{old_key}");
     assert_eq!(secrets.len(), 1);
@@ -820,6 +822,7 @@ fn change_key_flow_works_for_both_sources() {
     assert!(secrets.is_empty(), "stale passphrase leaked into secrets");
     assert_eq!(plan.args[2], "/tmp/new.key");
     assert_eq!(value_after(&plan.args, "--key-file"), "/tmp/current.key");
+    assert_eq!(value_after(&plan.args, "--key-slot"), "0");
 }
 
 fn form_labels(app: &App<'_>) -> Vec<String> {
@@ -1350,4 +1353,32 @@ fn format_picker_submit_then_esc_returns_to_volumes_without_a_stale_picker() {
         "Esc after picking a file should return to Volumes, got {:?}",
         app.screen
     );
+}
+
+#[test]
+fn keys_screen_edit_prefills_selected_slot() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    // Select slot index 1 (slot id 1 in our fixture).
+    app.screen = Screen::Keys {
+        device: "/dev/sda1".into(),
+        header: Some(header()),
+        selected: 1,
+        backup_exists: false,
+    };
+    press(&mut app, KeyCode::Char('e'));
+    match &app.screen {
+        Screen::Form(form) => {
+            assert!(matches!(
+                &form.purpose,
+                volcrypt::app::FormPurpose::ChangeKey { device } if device == "/dev/sda1"
+            ));
+            assert_eq!(form.value_by_label("slot (empty = auto)"), "1");
+        }
+        other => panic!("expected change-key form, got {other:?}"),
+    }
 }

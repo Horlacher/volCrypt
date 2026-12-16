@@ -326,17 +326,24 @@ impl<'a> App<'a> {
                 title: format!("Browse {target}"),
                 mount_source: None,
             },
-            InspectAction::Keys { device } => {
-                let index = match selected {
-                    crate::inspect_view::RowKey::KeySlot(id) => report
-                        .device
-                        .header
-                        .header()
-                        .and_then(|header| header.keyslots.iter().position(|slot| slot.id == *id))
-                        .unwrap_or(0),
-                    _ => 0,
-                };
-                self.keys_screen_with_selection(device, index)
+            InspectAction::EditKey { device, slot } => self.change_key_form(device, Some(slot)),
+            InspectAction::CreateKey { device } => self.add_key_form(device),
+            InspectAction::RemoveKey { device, slot } => {
+                // Reuse the Keys screen guard verbatim: refuse when this is the
+                // only enabled slot, with the same message screen.
+                if report
+                    .device
+                    .header
+                    .header()
+                    .is_some_and(|h| h.enabled_slots().len() <= 1)
+                {
+                    self.message(
+                        "refusing to remove the last key",
+                        "This is the only usable key slot. Create another key first.",
+                    )
+                } else {
+                    self.remove_key_form(device, slot)
+                }
             }
         }))
     }
@@ -577,7 +584,11 @@ impl<'a> App<'a> {
                 next = Some(self.add_key_form(device.to_string()));
             }
             KeyCode::Char('e') | KeyCode::Enter => {
-                next = Some(self.change_key_form(device.to_string()));
+                let slot = header
+                    .as_ref()
+                    .and_then(|h| h.keyslots.get(*selected))
+                    .map(|slot| slot.id);
+                next = Some(self.change_key_form(device.to_string(), slot));
             }
             KeyCode::Char('t') => {
                 let slot = header
@@ -956,7 +967,7 @@ impl<'a> App<'a> {
                 if let Some(device) = self.selected_device() {
                     if device.luks_capable() {
                         let key = device.key.clone();
-                        return Ok(Some(self.change_key_form(key)));
+                        return Ok(Some(self.change_key_form(key, None)));
                     }
                 }
             }
@@ -1093,7 +1104,7 @@ impl<'a> App<'a> {
                 Some(self.lock_volume(device.mapper.clone().unwrap_or_else(|| device.key.clone()))?)
             }
             ActionItem::Keys => Some(self.keys_screen(device.key.clone())),
-            ActionItem::ChangePassphrase => Some(self.change_key_form(device.key.clone())),
+            ActionItem::ChangePassphrase => Some(self.change_key_form(device.key.clone(), None)),
             ActionItem::BackupHeader => Some(self.header_backup_form(device.key.clone())),
             ActionItem::EditLabel => Some(self.edit_label_form(device.key.clone())),
             ActionItem::RestoreHeader => Some(self.header_restore_form(device.key.clone())),

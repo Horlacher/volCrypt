@@ -36,6 +36,12 @@ All notable changes to volCrypt are documented here. The format is based on
   data/metadata usage is shown once per pool in Capacity and in the new LVM
   section (relevant VGs, LV sizes/free space), with a finding at ≥90% pool
   usage (error at ≥98%).
+- Inspect Key slots: `Enter` on a slot row opens the edit-keyslot form
+  prefilled with that slot (Keys-screen `e` also prefills the selected
+  slot); the Key slots section renders as an aligned grid with missing
+  values shown as `--`. The section header offers `c` create and `K` keys,
+  and slot rows offer a guarded `r` remove (refused when only one slot is
+  enabled).
 - Inspect chapter previews show size and free space: Overview includes the
   backing (container) size and Capacity shows filesystem size and free %
   (the worst — least-free — filesystem when several are mounted, never an

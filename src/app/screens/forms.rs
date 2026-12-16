@@ -50,13 +50,21 @@ impl<'a> App<'a> {
         Screen::Form(form)
     }
 
-    pub(in crate::app) fn change_key_form(&self, device: String) -> Screen {
+    pub(in crate::app) fn change_key_form(&self, device: String, slot: Option<u32>) -> Screen {
         let mut form = Form::new(
             format!("Edit keyslot in {device}"),
             FormPurpose::ChangeKey { device },
             Vec::new(),
         );
+        if let Some(slot) = slot {
+            form.fields
+                .push(FormField::text("slot (empty = auto)", slot.to_string()));
+        }
         sync_key_form(&mut form, &self.settings.keyfile_dir);
+        // Fresh form: keep focus at the first field (the slot pre-seed above
+        // would otherwise make sync_key_form restore focus to the slot field).
+        form.focus = 0;
+        form.cursor = 0;
         Screen::Form(form)
     }
 

@@ -389,7 +389,7 @@ fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
     app.devices = vec![device_row];
 
     // Changing a key is tokenless but still targets the container.
-    let mut form = match app.change_key_form("cryptroot".into()) {
+    let mut form = match app.change_key_form("cryptroot".into(), None) {
         Screen::Form(form) => form,
         other => panic!("expected change form, got {other:?}"),
     };
@@ -1596,7 +1596,7 @@ fn key_forms_expose_explicit_source_selection() {
     assert!(!form.fields.iter().any(|f| f.label == "key file path"));
     assert!(!form.fields.iter().any(|f| f.label == "repeat passphrase"));
 
-    let Screen::Form(mut form) = app.change_key_form("/dev/sda1".into()) else {
+    let Screen::Form(mut form) = app.change_key_form("/dev/sda1".into(), None) else {
         panic!("expected form");
     };
     assert_eq!(form.value_by_label("current source"), "passphrase");
