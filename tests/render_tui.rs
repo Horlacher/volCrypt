@@ -996,23 +996,24 @@ fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
         mount_lines.join("\n")
     );
     assert!(text.contains("unmount"), "footer missing label:\n{text}");
-    // Overview header (selected) overflows into the footer; the destructive
-    // wipe key there is red.
-    app.screen = make_screen(device, RowKey::Section(SectionId::Overview));
+    // Volume header (selected) overflows into the footer; the destructive
+    // restore key there is red. (Overview no longer carries destructive
+    // actions after the header-slimming change.)
+    app.screen = make_screen(device, RowKey::Section(SectionId::VolumeHeader));
     let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
     terminal
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    assert!(text.contains("wipe"), "footer missing wipe:\n{text}");
+    assert!(text.contains("restore"), "footer missing restore:\n{text}");
     let buffer = terminal.backend().buffer();
     let (row_idx, line) = text
         .lines()
         .enumerate()
-        .find(|(_, line)| line.contains("wipe"))
+        .find(|(_, line)| line.contains("restore"))
         .unwrap();
-    let wipe_byte = line.find("wipe").unwrap();
-    let column = line[..wipe_byte - 2].chars().count();
+    let restore_byte = line.find("restore").unwrap();
+    let column = line[..restore_byte - 2].chars().count();
     assert_eq!(
         buffer.cell((column as u16, row_idx as u16)).unwrap().fg,
         Color::Red,

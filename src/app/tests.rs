@@ -3729,14 +3729,14 @@ fn enter_on_mount_row_unmounts_and_fstab_row_mounts() {
         collapsed: Default::default(),
         loading: false,
     };
-    // Enter on the mount row unmounts (primary, non-destructive).
+    // `u` on the mount row unmounts (non-destructive, context action).
     app.screen = make_screen(
         device.clone(),
         RowKey::Mount {
             target: "/data".into(),
         },
     );
-    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('u'));
     let umount_calls = runner.calls_for("umount");
     assert_eq!(umount_calls.len(), 1, "{umount_calls:?}");
     assert_eq!(umount_calls[0].args, vec!["--", "/data"]);
@@ -3748,6 +3748,19 @@ fn enter_on_mount_row_unmounts_and_fstab_row_mounts() {
     assert_eq!(
         app.status.as_ref().map(|s| s.title.as_str()),
         Some("unmounted '/data'")
+    );
+    // Enter on the mount row browses (primary, read-only).
+    app.screen = make_screen(
+        device.clone(),
+        RowKey::Mount {
+            target: "/data".into(),
+        },
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(&app.screen, Screen::Browse { title, .. } if title == "Browse /data"),
+        "expected browse on Enter, got {:?}",
+        app.screen
     );
     // Enter on the fstab row mounts.
     app.screen = make_screen(
@@ -4002,7 +4015,7 @@ fn action_invalidates_cache_and_queues_probe() {
             target: "/data".into(),
         };
     }
-    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('u'));
     assert_eq!(runner.calls_for("umount").len(), 1);
     assert!(
         !app.inspect_cache.contains_key("data"),
@@ -4098,7 +4111,7 @@ fn browse_mount_opens_picker_navigates_and_returns() {
         collapsed: Default::default(),
         loading: false,
     };
-    // `o` is not offered on an fstab row that is not mounted.
+    // `o` is no longer bound; it does nothing on a mount row.
     if let Screen::Inspect { selected, .. } = &mut app.screen {
         *selected = RowKey::Fstab {
             target: "/mnt/other".into(),
@@ -4116,6 +4129,12 @@ fn browse_mount_opens_picker_navigates_and_returns() {
         };
     }
     press(&mut app, KeyCode::Char('o'));
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "o on mount row should be a no-op: {:?}",
+        app.screen
+    );
+    press(&mut app, KeyCode::Enter);
     let browse_cwd = |app: &App| match &app.screen {
         Screen::Browse { picker, .. } => picker.cwd.clone(),
         other => panic!("expected browse, got {other:?}"),
@@ -4272,21 +4291,18 @@ fn inspect_destructive_row_keys_open_typed_flows() {
         app.screen
     );
     press(&mut app, KeyCode::Enter);
-    // w / R open their existing (typed-confirmation) forms.
+    // w is no longer on the Overview header (wipe lives on the Keys screen).
     press(&mut app, KeyCode::Char('w'));
-    assert!(matches!(app.screen, Screen::Form(_)), "w: {:?}", app.screen);
-    press(&mut app, KeyCode::Esc);
     assert!(
         matches!(app.screen, Screen::Inspect { .. }),
-        "{:?}",
+        "w should be no-op on Overview: {:?}",
         app.screen
     );
-    // Returning re-probes inspect (the mock probe yields a minimal report);
-    // rebuild the fixture screen before checking the next row key.
+    // R opens its existing (typed-confirmation) form from the Volume header.
     app.screen = Screen::Inspect {
         report: Box::new(original_report),
         device_key: "data".into(),
-        selected: RowKey::Section(SectionId::Overview),
+        selected: RowKey::Section(SectionId::VolumeHeader),
         collapsed: Default::default(),
         loading: false,
     };
