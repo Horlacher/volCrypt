@@ -745,10 +745,13 @@ fn source_variants(source: &str) -> Vec<String> {
     if let Some(name) = source.strip_prefix("/dev/mapper/") {
         variants.push(name.to_string());
     } else if let Some(rest) = source.strip_prefix("/dev/") {
-        if !rest.contains('/') {
-            // plain device (/dev/sda2): no alternate spelling needed
-        } else {
-            variants.push(format!("/dev/mapper/{}", rest.replace('/', "-")));
+        if let Some((vg, lv)) = rest.split_once('/') {
+            if !lv.contains('/') {
+                variants.push(format!(
+                    "/dev/mapper/{}",
+                    crate::backend::lvm::dm_name(vg, lv)
+                ));
+            }
         }
     }
     variants
@@ -1203,7 +1206,11 @@ fn strip_subvol_suffix(source: &str) -> &str {
 pub(crate) fn lv_matches_source(lv: &crate::model::LvInfo, source: &str) -> bool {
     let source = strip_subvol_suffix(source);
     lv.path == source
-        || source == format!("/dev/mapper/{}-{}", lv.vg, lv.name)
+        || source
+            == format!(
+                "/dev/mapper/{}",
+                crate::backend::lvm::dm_name(&lv.vg, &lv.name)
+            )
         || source == format!("/dev/{}/{}", lv.vg, lv.name)
 }
 

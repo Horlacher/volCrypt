@@ -631,22 +631,28 @@ impl BlockGraph {
     /// Display-name stack from `root_devno` down to `target_devno`.
     /// Picks the shortest path when multiple exist.
     pub fn stack_display_names(&self, root_devno: &str, target_devno: &str) -> Vec<String> {
-        if root_devno == target_devno {
+        self.path_display_names(root_devno, target_devno)
+    }
+
+    /// Display-name path from `from_devno` down to `to_devno`.
+    /// Shortest path; ties broken deterministically by sorted child devno.
+    pub fn path_display_names(&self, from_devno: &str, to_devno: &str) -> Vec<String> {
+        if from_devno == to_devno {
             return self
-                .node_by_devno(target_devno)
+                .node_by_devno(to_devno)
                 .map(|n| vec![n.display.clone()])
                 .unwrap_or_default();
         }
         use std::collections::VecDeque;
         let mut q: VecDeque<Vec<String>> = VecDeque::new();
-        q.push_back(vec![root_devno.to_string()]);
+        q.push_back(vec![from_devno.to_string()]);
         let mut seen: BTreeSet<String> = BTreeSet::new();
         while let Some(path) = q.pop_front() {
             let Some(last) = path.last() else { continue };
-            if !seen.insert(last.clone()) && last != target_devno {
+            if !seen.insert(last.clone()) && last != to_devno {
                 continue;
             }
-            if last == target_devno {
+            if last == to_devno {
                 return path
                     .iter()
                     .map(|d| {
@@ -657,17 +663,19 @@ impl BlockGraph {
                     .collect();
             }
             if let Some(children) = self.children.get(last) {
+                let mut children = children.clone();
+                children.sort();
                 for c in children {
-                    if path.iter().any(|p| p == c) {
+                    if path.iter().any(|p| p == &c) {
                         continue;
                     }
                     let mut next = path.clone();
-                    next.push(c.clone());
+                    next.push(c);
                     q.push_back(next);
                 }
             }
         }
-        self.node_by_devno(target_devno)
+        self.node_by_devno(to_devno)
             .map(|n| vec![n.display.clone()])
             .unwrap_or_default()
     }
