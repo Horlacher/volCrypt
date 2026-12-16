@@ -30,6 +30,13 @@ All notable changes to volCrypt are documented here. The format is based on
   and missing/insecure-keyfile warnings are suppressed or reworded for sources
   where POSIX mode or local existence is not meaningful. JSON `inspect` adds the
   additive `keyfile.kind`/`keyfile.secret_name` fields.
+- systemd LUKS2 token options in crypttab (`tpm2-*`, `fido2-*`, `pkcs11-*`,
+  `token-timeout=`) are recognized: `volcrypt open` uses
+  `systemd-cryptsetup attach` for token-configured LUKS2 entries (no volCrypt
+  passphrase prompt), while explicit `--key-file`/`--passphrase-stdin` and
+  non-LUKS types keep the cryptsetup path. Inspect shows enrolled tokens and
+  warns on crypttab/header token mismatches. Token unlock is CLI-only in the
+  MVP.
 - Mount rows in Inspect can be browsed read-only with `Enter` (`u` unmounts),
   opening the built-in picker at the mountpoint; browsing never writes a path
   anywhere. Mounted fstab rows also browse with `Enter`.

@@ -1906,6 +1906,35 @@ fn backing_section(report: &InspectReport) -> Option<InspectSection> {
 
 /// Pure section builder: the only place that decides order, empty-section
 /// omission and default expansion.
+fn tokens_section(report: &InspectReport) -> Option<InspectSection> {
+    let header = match &report.device.header {
+        crate::model::HeaderProbe::Valid(h) => h,
+        _ => return None,
+    };
+    if header.tokens.is_empty() {
+        return None;
+    }
+    let id = SectionId::Tokens;
+    let rows: Vec<InspectRow> = header
+        .tokens
+        .iter()
+        .enumerate()
+        .map(|(i, token)| InspectRow::Item {
+            key: RowKey::Token(i as u32),
+            glyph: Glyph::Bullet,
+            text: format!("Token {i}: {token}"),
+            actions: Vec::new(),
+        })
+        .collect();
+    Some(section(
+        id,
+        Some(header.tokens.join(" · ")),
+        dim_badge(format!("{}", header.tokens.len())),
+        rows,
+        Vec::new(),
+    ))
+}
+
 pub fn build_sections(
     report: &InspectReport,
     volume_actions: &[ActionItem],
@@ -1920,6 +1949,9 @@ pub fn build_sections(
     put(findings_section(report));
     put(volume_header_section(report, volume_actions));
     if let Some(s) = keyslots_section(report, volume_actions) {
+        put(s);
+    }
+    if let Some(s) = tokens_section(report) {
         put(s);
     }
     if let Some(s) = open_mode_section(report) {

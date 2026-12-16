@@ -16,6 +16,24 @@ impl CommandRunner for SystemRunner {
     fn run_with_stdin(&self, program: &str, args: &[&str], stdin: &[u8]) -> CommandOutput {
         run_command(program, args, Some(stdin))
     }
+
+    fn run_interactive(&self, program: &str, args: &[&str]) -> CommandOutput {
+        let status = Command::new(program)
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status();
+        match status {
+            Ok(status) => CommandOutput {
+                success: status.success(),
+                code: status.code(),
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            Err(_) => CommandOutput::not_found(program),
+        }
+    }
 }
 
 fn run_command(program: &str, args: &[&str], stdin: Option<&[u8]>) -> CommandOutput {
