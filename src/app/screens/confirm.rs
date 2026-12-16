@@ -1,5 +1,14 @@
 use super::*;
 
+/// Whether a mount source/target path must be refused: anything that is
+/// not an absolute path, or that could be read as a flag or carry
+/// control characters into the mount invocation.
+fn mount_path_refused(path: &str) -> bool {
+    !path.starts_with('/')
+        || path.starts_with('-')
+        || path.chars().any(|c| c == '\0' || c.is_control())
+}
+
 impl<'a> App<'a> {
     pub(in crate::app) fn run_confirmed(
         &mut self,
@@ -273,10 +282,7 @@ impl<'a> App<'a> {
     }
 
     pub(in crate::app) fn confirm_mount(&mut self, target: String) -> Result<Screen> {
-        if !target.starts_with('/')
-            || target.starts_with('-')
-            || target.chars().any(|c| c == '\0' || c.is_control())
-        {
+        if mount_path_refused(&target) {
             return Ok(Screen::Message {
                 title: "mount".into(),
                 text: format!(
@@ -294,6 +300,29 @@ impl<'a> App<'a> {
             &plan.shell_line(),
             &output,
         ))
+    }
+
+    /// Mount `source` at the picker-chosen `target` (no fstab entry).
+    pub(in crate::app) fn run_mount_device(&mut self, source: &str, target: &str) -> Screen {
+        if mount_path_refused(source) || mount_path_refused(target) {
+            return Screen::Message {
+                title: "mount".into(),
+                text: format!(
+                    "refusing to mount unsafe source '{}' at target '{}'",
+                    crate::render::table::sanitize_controls(source),
+                    crate::render::table::sanitize_controls(target)
+                ),
+            };
+        }
+        let plan = actions::mount_device_plan(source, target);
+        let output = self.run_plan("Mounting...", &plan);
+        self.refresh();
+        self.finish_command(
+            format!("mounted '{target}' from {source}"),
+            format!("mount '{target}' failed"),
+            &plan.shell_line(),
+            &output,
+        )
     }
 
     pub(in crate::app) fn confirm_unmount(

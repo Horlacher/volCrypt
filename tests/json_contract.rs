@@ -213,6 +213,7 @@ fn inspect_report_round_trips_and_has_fstab_field() {
             options: "defaults".into(),
         }],
         lvm: None,
+        available: Vec::new(),
     };
     let text = serde_json::to_string(&report).unwrap();
     let parsed: InspectReport = serde_json::from_str(&text).unwrap();

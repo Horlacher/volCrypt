@@ -388,6 +388,9 @@ fn render_capacity(
             let mut lines = row_lines(app, Grid { label: 22 }, row, width, is_sel);
             if is_sel {
                 bolden(&mut lines);
+                if !append_chips(app, &mut lines, row.actions(), width) {
+                    *footer_actions = Some(row.actions().to_vec());
+                }
             }
             keys.push(row.is_selectable().then(|| row.key().clone()));
             items.push(ListItem::new(lines));
@@ -577,6 +580,25 @@ fn render_capacity(
             pool.metadata_percent,
             cols.bar as usize,
         )));
+    }
+    // Unmounted, mountable filesystems and fstab-only targets.
+    for row in &section.rows {
+        if !matches!(row.key(), RowKey::Available { .. }) {
+            continue;
+        }
+        let is_sel = row.key() == selected;
+        let mut lines = match row {
+            InspectRow::Item { glyph, text, .. } => item_lines(width, *glyph, text, is_sel),
+            other => row_lines(app, Grid { label: 22 }, other, width, is_sel),
+        };
+        if is_sel {
+            bolden(&mut lines);
+            if !append_chips(app, &mut lines, row.actions(), width) {
+                *footer_actions = Some(row.actions().to_vec());
+            }
+        }
+        keys.push(Some(row.key().clone()));
+        items.push(ListItem::new(lines));
     }
 }
 

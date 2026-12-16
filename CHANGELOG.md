@@ -45,6 +45,13 @@ All notable changes to volCrypt are documented here. The format is based on
   mappers too: `MODEL`/serial/WWN are fetched in one batched `lsblk` call
   (down from nine per-field calls) and fall back to the parent disk, which
   is where a partition's model actually lives.
+- Inspect Capacity lists unmounted filesystems that can be mounted — LVs
+  (and the opened mapper's own filesystem) with a known filesystem, plus
+  unmounted fstab targets — instead of only what is currently mounted.
+  `Enter` mounts via the matching fstab target when there is one, and
+  otherwise opens the directory picker and mounts the device at the chosen
+  target (`mount <device> <target>`). The CLI prints the same rows and
+  `inspect --json` gains the additive `available` field.
 
 ### Changed
 

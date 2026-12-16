@@ -169,6 +169,14 @@ pub fn mount_plan(target: &str) -> CommandPlan {
     CommandPlan::new("mount", vec!["--".into(), target.to_string()])
 }
 
+/// Mount a device at an explicit target (no fstab entry required).
+pub fn mount_device_plan(source: &str, target: &str) -> CommandPlan {
+    CommandPlan::new(
+        "mount",
+        vec!["--".into(), source.to_string(), target.to_string()],
+    )
+}
+
 /// Unmount a target, optionally lazy (`-l`) or forced (`-f`).
 pub fn plan_umount(target: &str, lazy: bool, force: bool) -> CommandPlan {
     let mut args = Vec::new();
@@ -188,6 +196,13 @@ mod tests {
     use super::*;
     use crate::backend::CommandOutput;
     use crate::testkit::{FakeFs, MockRunner};
+
+    #[test]
+    fn plan_mount_device_explicit_source_and_target() {
+        let plan = mount_device_plan("/dev/vg0/home", "/srv/home");
+        assert_eq!(plan.program, "mount");
+        assert_eq!(plan.args, vec!["--", "/dev/vg0/home", "/srv/home"]);
+    }
 
     #[test]
     fn plan_umount_modes() {

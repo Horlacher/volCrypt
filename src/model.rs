@@ -882,6 +882,25 @@ pub struct FstabRef {
     pub options: String,
 }
 
+/// A filesystem on this volume's stack that is not currently mounted:
+/// an unmounted LV (or the opened mapper's own filesystem) with a known
+/// filesystem, offered in Capacity so it can be mounted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvailableMount {
+    /// Mount source device path (`/dev/vg0/home` or `/dev/mapper/<name>`).
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fstype: Option<String>,
+    /// Filesystem UUID, when probed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Device/LV size as reported by lsblk/LVM, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+}
+
 /// Full inspect payload for one volume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InspectReport {
@@ -894,6 +913,9 @@ pub struct InspectReport {
     pub fstab: Vec<FstabRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lvm: Option<LvmReport>,
+    /// Unmounted filesystems on this volume's stack that can be mounted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available: Vec<AvailableMount>,
 }
 
 #[cfg(test)]
@@ -1014,6 +1036,7 @@ mod tests {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         };
         let text = serde_json::to_string(&report).unwrap();
         assert!(!text.contains("\"vgs\""), "{text}");

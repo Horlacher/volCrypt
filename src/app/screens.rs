@@ -96,9 +96,26 @@ impl<'a> App<'a> {
                     screen = new_screen;
                 }
             }
-            Screen::Browse { picker, .. } => match picker.handle_key(key, self.ctx.fs) {
+            Screen::Browse {
+                picker,
+                mount_source,
+                ..
+            } => match picker.handle_key(key, self.ctx.fs) {
                 PickerOutcome::Cancel => screen = Screen::Back,
-                PickerOutcome::Selected(_) | PickerOutcome::None => {}
+                PickerOutcome::Selected(path) => {
+                    if let Some(source) = mount_source.clone() {
+                        let target = path.to_string_lossy().into_owned();
+                        let result = self.run_mount_device(&source, &target);
+                        // Success is Screen::Back (handled by navigate);
+                        // a failure message replaces the picker so that
+                        // dismissing it lands on Inspect, not the picker.
+                        screen = match result {
+                            Screen::Message { .. } => Screen::Replace(Box::new(result)),
+                            other => other,
+                        };
+                    }
+                }
+                PickerOutcome::None => {}
             },
             Screen::Help { scroll, .. } => {
                 if let Some(new_screen) = self.handle_help(scroll, key) {
@@ -304,9 +321,15 @@ impl<'a> App<'a> {
             InspectAction::Unmount { target } => {
                 self.run_unmount(&target, device_key, selected, collapsed)?
             }
+            InspectAction::MountPicker { source } => Screen::Browse {
+                picker: Picker::open("/mnt", Browse::SelectDir, None, self.ctx.fs),
+                title: format!("Mount {source}"),
+                mount_source: Some(source),
+            },
             InspectAction::Browse { target } => Screen::Browse {
                 picker: Picker::open(&target, Browse::ReadOnly, None, self.ctx.fs),
                 title: format!("Browse {target}"),
+                mount_source: None,
             },
             InspectAction::Keys { device } => {
                 let index = match selected {

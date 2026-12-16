@@ -234,6 +234,7 @@ fn inspect_offline_device_reports_findings_as_not_assessed() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -640,6 +641,7 @@ fn inspect_panel_renders_all_sections() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -697,6 +699,7 @@ fn inspect_fields_align_wrap_hanging_and_summary_stays_visible() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected,
@@ -836,6 +839,7 @@ fn capacity_groups_bars_align_and_thin_pool_shows_once() {
                 metadata_percent: Some(40),
             }],
         }),
+        available: Vec::new(),
     };
     let _ = &mut report;
     app.screen = Screen::Inspect {
@@ -947,6 +951,7 @@ fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected,
@@ -1032,6 +1037,7 @@ fn browse_popup_renders_over_inspect() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected: RowKey::Section(SectionId::Overview),
@@ -1050,6 +1056,7 @@ fn browse_popup_renders_over_inspect() {
     app.screen = Screen::Browse {
         picker,
         title: "Browse /data".into(),
+        mount_source: None,
     };
     let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
     terminal
@@ -1095,6 +1102,7 @@ fn inspect_renders_bitlocker_and_plain_sections() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -1135,6 +1143,7 @@ fn inspect_renders_bitlocker_and_plain_sections() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -1178,6 +1187,7 @@ fn inspect_lists_warning_messages_with_severity() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -2342,6 +2352,7 @@ fn inspect_shows_luks2_label_and_subsystem() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -2388,6 +2399,7 @@ fn inspect_omits_label_fields_for_luks1() {
             open_mode: None,
             fstab: Vec::new(),
             lvm: None,
+            available: Vec::new(),
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(

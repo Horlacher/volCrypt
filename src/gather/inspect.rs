@@ -251,6 +251,22 @@ fn build_inspect_report(
         &lvm,
     );
 
+    let mapper_size = mount_inventory.as_ref().and_then(|inv| {
+        findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping)
+            .and_then(|devno| inv.graph.node_by_devno(&devno))
+            .and_then(|node| node.size.clone())
+    });
+    let available = build_available(
+        ctx.runner,
+        &mapping,
+        open,
+        fs.as_ref(),
+        &mounts,
+        lvm_report.as_ref(),
+        probe_dev.as_deref(),
+        mapper_size,
+    );
+
     let keyfile = keyfile
         .filter(|path| !crate::model::is_disabled_keyfile(path))
         .map(|path| keyfile_info(ctx.runner, ctx.fs, &path));
@@ -290,6 +306,7 @@ fn build_inspect_report(
         open_mode,
         fstab: Vec::new(),
         lvm: lvm_report,
+        available,
     };
     report.device.uid = match &report.device.header {
         HeaderProbe::Valid(header) => Some(header.uuid.clone()),
@@ -570,6 +587,88 @@ fn build_lvm_report(
     Some(LvmReport { vgs, lvs, pools })
 }
 
+/// Filesystem types that carry no mountable filesystem.
+fn mountable_fstype(fstype: &str) -> bool {
+    !matches!(
+        fstype,
+        "crypto_LUKS" | "swap" | "LVM2_member" | "multipath_member"
+    ) && !fstype.ends_with("_raid_member")
+}
+
+/// Unmounted filesystems on this volume's stack that Capacity can offer
+/// for mounting: the opened mapper's own filesystem (when it is a real
+/// filesystem, not an LVM PV) and relevant LVs with a mountable
+/// filesystem. Thin pools themselves, the LUKS-container LV, mounted
+/// LVs and LVs without a filesystem are excluded.
+#[allow(clippy::too_many_arguments)]
+fn build_available(
+    runner: &dyn CommandRunner,
+    mapping: &str,
+    open: OpenState,
+    fs: Option<&FsInfo>,
+    mounts: &[MountPoint],
+    lvm_report: Option<&LvmReport>,
+    container: Option<&str>,
+    mapper_size: Option<String>,
+) -> Vec<AvailableMount> {
+    let mut available: Vec<AvailableMount> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    if open == OpenState::Opened {
+        if let Some(fs) = fs.filter(|fs| mountable_fstype(&fs.fstype)) {
+            let source = format!("/dev/mapper/{mapping}");
+            let mounted = mounts
+                .iter()
+                .any(|mount| findmnt_df::strip_btrfs_subvol_suffix(&mount.source) == source);
+            if !mounted && seen.insert(source.clone()) {
+                available.push(AvailableMount {
+                    source,
+                    fstype: Some(fs.fstype.clone()),
+                    uuid: fs.uuid.clone(),
+                    label: fs.label.clone(),
+                    size: mapper_size,
+                });
+            }
+        }
+    }
+    if let Some(lvm) = lvm_report {
+        for lv in &lvm.lvs {
+            // Thin pools are containers, not filesystems.
+            if lv.attr.starts_with('t') {
+                continue;
+            }
+            if mounts
+                .iter()
+                .any(|mount| crate::inspect_view::lv_matches_source(lv, &mount.source))
+            {
+                continue;
+            }
+            if let Some(container) = container {
+                if crate::inspect_view::lv_matches_source(lv, container) {
+                    continue;
+                }
+            }
+            let Some(fs) = lsblk::fs_identity(runner, &lv.path) else {
+                continue;
+            };
+            if !mountable_fstype(&fs.fstype) {
+                continue;
+            }
+            if !seen.insert(lv.path.clone()) {
+                continue;
+            }
+            available.push(AvailableMount {
+                source: lv.path.clone(),
+                fstype: Some(fs.fstype),
+                uuid: fs.uuid,
+                label: fs.label,
+                size: (!lv.size.is_empty()).then(|| lv.size.clone()),
+            });
+        }
+    }
+    available.sort_by(|a, b| a.source.cmp(&b.source));
+    available
+}
+
 /// Thin-pool findings owned by the LVM report (appended after main warnings).
 fn thin_pool_warnings(report: &LvmReport) -> Vec<Warning> {
     let mut warnings = Vec::new();
@@ -700,6 +799,74 @@ mod tests {
         assert_eq!(vg_names, vec!["vg0", "vg1"]);
         let lv_paths: Vec<&str> = report.lvs.iter().map(|lv| lv.path.as_str()).collect();
         assert_eq!(lv_paths, vec!["/dev/vg0/inner", "/dev/vg1/data"]);
+    }
+
+    #[test]
+    fn available_lists_unmounted_mountable_lvs_only() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            let dev = args.last().map(String::as_str).unwrap_or("");
+            let line = match dev {
+                "/dev/vg0/home" => "FSTYPE=\"ext4\" UUID=\"fs-home\" LABEL=\"home\"",
+                "/dev/vg0/swap" => "FSTYPE=\"swap\" UUID=\"\" LABEL=\"\"",
+                "/dev/vg0/inner" => "FSTYPE=\"crypto_LUKS\" UUID=\"\" LABEL=\"\"",
+                _ => "",
+            };
+            CommandOutput::ok(format!("{line}\n"))
+        });
+        let lv_info = |path: &str, vg: &str, name: &str| LvInfo {
+            path: path.into(),
+            vg: vg.into(),
+            name: name.into(),
+            size: "10g".into(),
+            pool: None,
+            attr: "-wi-ao----".into(),
+        };
+        let mut thin_pool = lv_info("/dev/vg0/pool", "vg0", "pool");
+        thin_pool.attr = "twiaotz---".into();
+        let lvm = LvmReport {
+            vgs: Vec::new(),
+            lvs: vec![
+                lv_info("/dev/vg0/home", "vg0", "home"),
+                lv_info("/dev/vg0/root", "vg0", "root"),
+                thin_pool,
+                lv_info("/dev/vg0/swap", "vg0", "swap"),
+                // Container LV for a nested LUKS volume: not mountable.
+                lv_info("/dev/vg0/inner", "vg0", "inner"),
+            ],
+            pools: Vec::new(),
+        };
+        let mounts = vec![MountPoint {
+            target: "/".into(),
+            source: "/dev/mapper/vg0-root".into(),
+            fstype: Some("ext4".into()),
+            options: None,
+            label: None,
+            df: None,
+            capacity_key: Some("fs:253:1".into()),
+            fsroot: None,
+            stack: Vec::new(),
+        }];
+        let available = build_available(
+            &runner,
+            "cryptroot",
+            OpenState::Opened,
+            Some(&FsInfo {
+                fstype: "LVM2_member".into(),
+                uuid: None,
+                label: None,
+            }),
+            &mounts,
+            Some(&lvm),
+            Some("/dev/vg0/inner"),
+            None,
+        );
+        // cryptroot is an LVM PV (not a filesystem), root is mounted,
+        // pool/swap/inner are not mountable: only home remains.
+        assert_eq!(available.len(), 1, "{available:?}");
+        assert_eq!(available[0].source, "/dev/vg0/home");
+        assert_eq!(available[0].fstype.as_deref(), Some("ext4"));
+        assert_eq!(available[0].uuid.as_deref(), Some("fs-home"));
     }
 
     #[test]

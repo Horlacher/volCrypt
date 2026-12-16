@@ -527,10 +527,12 @@ pub enum Screen {
         selected: usize,
         picker: Option<crate::picker::Picker>,
     },
-    /// Read-only mount browser (picker as a standalone screen).
+    /// Picker as a standalone screen: read-only mount browsing, or a
+    /// directory picker for mounting `mount_source` when set.
     Browse {
         picker: crate::picker::Picker,
         title: String,
+        mount_source: Option<String>,
     },
     Help {
         scroll: u16,

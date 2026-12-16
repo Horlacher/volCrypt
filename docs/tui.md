@@ -174,6 +174,15 @@ The Backing device section shows the disk model (`MODEL`, e.g. an NVMe model
 string with brand), taken from the parent disk when the volume sits on a
 partition or mapper.
 
+Capacity also lists what is not mounted yet: unmounted LVs (and the opened
+mapper's own filesystem) with a known filesystem, plus unmounted fstab
+targets for this volume. `Enter` on such a row mounts it — via its fstab
+target when one matches, otherwise the directory picker opens (starting at
+`/mnt`, `Space`/`x`/`s` choose a directory, `O` creates one) and the device
+is mounted at the chosen target with an explicit `mount <device> <target>`;
+inspect then refreshes. The CLI prints the same available rows (no action)
+and `inspect --json` carries them in the additive `available` field.
+
 | Key              | Action                          |
 | ---------------- | ------------------------------- |
 | `Esc` / `q` / `⌫` | back                           |
@@ -184,7 +193,7 @@ partition or mapper.
 | `Space` / `Enter` | fold / unfold a section header |
 | `E` / `C`        | expand all / collapse all       |
 | `r`              | refresh                         |
-| `Enter`          | primary action of the selected row: unmount a mount, mount an fstab row, open key slots, or fold a section header — never destructive |
+| `Enter`          | primary action of the selected row: unmount a mount, mount an fstab/available row (picker when no fstab target matches), open key slots, or fold a section header — never destructive |
 | `o`              | browse a mounted target read-only (mount rows only; `Esc` returns) |
 | `u` / `U`        | unlock / unlock with options    |
 | `l`              | lock                            |

@@ -238,7 +238,7 @@ pub fn print_inspect(report: &InspectReport, color: bool) {
     for sec in &sections {
         println!("{}", section(color, sec.title));
         if sec.id == SectionId::Capacity {
-            print_capacity(color, report);
+            print_capacity(color, report, &sec.rows);
             continue;
         }
         if sec.id == SectionId::Lvm {
@@ -305,7 +305,11 @@ fn print_pool_lines(
     }
 }
 
-fn print_capacity(color: bool, report: &InspectReport) {
+fn print_capacity(
+    color: bool,
+    report: &InspectReport,
+    capacity_rows: &[crate::inspect_view::InspectRow],
+) {
     use crate::inspect_view::{
         bar_string, capacity_groups, fill_capacity_pools, parse_df_percent, percent_cell,
         CapacityColumns,
@@ -366,7 +370,11 @@ fn print_capacity(color: bool, report: &InspectReport) {
             }
         }
     }
-    if groups.is_empty() {
+    let available_rows: Vec<&crate::inspect_view::InspectRow> = capacity_rows
+        .iter()
+        .filter(|row| matches!(row.key(), crate::inspect_view::RowKey::Available { .. }))
+        .collect();
+    if groups.is_empty() && available_rows.is_empty() {
         println!("    not mounted");
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -380,6 +388,11 @@ fn print_capacity(color: bool, report: &InspectReport) {
                 pool.metadata_percent,
                 cols.bar as usize,
             );
+        }
+    }
+    for row in &available_rows {
+        if let crate::inspect_view::InspectRow::Item { text, .. } = row {
+            println!("    {}", sanitize_controls(text));
         }
     }
 }
