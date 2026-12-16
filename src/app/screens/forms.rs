@@ -341,9 +341,13 @@ impl<'a> App<'a> {
         ))
     }
 
+    pub(in crate::app) fn edit_crypttab_for(&self, device: &Device) -> Result<Option<Screen>> {
+        Ok(Some(self.crypttab_form_for_device(device)?))
+    }
+
     pub(in crate::app) fn edit_crypttab(&self) -> Result<Option<Screen>> {
         match self.selected_device() {
-            Some(device) => Ok(Some(self.crypttab_form_for_device(device)?)),
+            Some(device) => self.edit_crypttab_for(device),
             None => self.crypttab_screen(),
         }
     }

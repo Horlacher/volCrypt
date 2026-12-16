@@ -1087,7 +1087,7 @@ impl<'a> App<'a> {
         device: &Device,
     ) -> Result<Option<Screen>> {
         Ok(match item {
-            ActionItem::EditCrypttab => match self.edit_crypttab() {
+            ActionItem::EditCrypttab => match self.edit_crypttab_for(device) {
                 Ok(screen) => screen,
                 Err(err) => Some(self.message("crypttab read failed", err.to_string())),
             },
