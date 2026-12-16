@@ -282,18 +282,26 @@ fn pool_lines(
     data: Option<u8>,
     metadata: Option<u8>,
     bar_width: usize,
+    selected: bool,
 ) -> Vec<Line<'static>> {
-    let indent = " ".repeat(ROW_INDENT + MARKER_W);
+    let indent = " ".repeat(ROW_INDENT);
+    let marker = if selected {
+        Span::styled("▶ ", Style::default().add_modifier(Modifier::BOLD))
+    } else {
+        Span::raw("  ")
+    };
     let mut lines = vec![Line::from(vec![
         Span::raw(indent.clone()),
+        marker,
         Span::styled(
             sanitize_controls(header),
             colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
         ),
     ])];
+    let inner_indent = " ".repeat(ROW_INDENT + MARKER_W);
     for (label, percent) in [("data", data), ("metadata", metadata)] {
         let mut spans = vec![
-            Span::raw(indent.clone()),
+            Span::raw(inner_indent.clone()),
             Span::raw("  "),
             Span::styled(format!("{label:<8} "), colored(app, Color::DarkGray)),
         ];
@@ -410,7 +418,7 @@ fn render_capacity(
             .df
             .as_ref()
             .and_then(|df| parse_df_percent(&df.percent));
-        let percent_label = group.df.as_ref().map(|df| df.percent.as_str());
+        let percent_label = percent.and(group.df.as_ref().map(|df| df.percent.as_str()));
         if group.mounts.len() == 1 {
             let mount = &group.mounts[0];
             let key = RowKey::Mount {
@@ -515,7 +523,7 @@ fn render_capacity(
                             " ".repeat(ROW_INDENT + MARKER_W),
                             truncate_middle(
                                 &first.stack.join(" → "),
-                                width.saturating_sub(ROW_INDENT)
+                                width.saturating_sub(ROW_INDENT + MARKER_W)
                             )
                         ),
                         colored(app, Color::DarkGray),
@@ -579,6 +587,7 @@ fn render_capacity(
             pool.data_percent,
             pool.metadata_percent,
             cols.bar as usize,
+            false,
         )));
     }
     // Unmounted, mountable filesystems and fstab-only targets.
@@ -656,7 +665,7 @@ fn render_lvm_rows(
                 };
                 let header = format!("Thin pool {vg}/{name} {size}").trim().to_string();
                 let bar_w = CapacityColumns::for_width(width.saturating_sub(1) as u16).bar as usize;
-                let mut lines = pool_lines(app, &header, data, metadata, bar_w);
+                let mut lines = pool_lines(app, &header, data, metadata, bar_w, is_sel);
                 if is_sel {
                     bolden(&mut lines);
                 }
@@ -846,20 +855,14 @@ fn footer_lines(
             spans.push(Span::styled(" · ", colored(app, Color::DarkGray)));
             cur_w += 3;
         }
-        let key_color = if destructive {
-            Color::Red
-        } else {
-            Color::White
-        };
         spans.push(Span::styled(
             key.clone(),
             if destructive {
                 colored(app, Color::Red).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().add_modifier(Modifier::BOLD)
+                colored(app, Color::Cyan).add_modifier(Modifier::BOLD)
             },
         ));
-        let _ = key_color;
         spans.push(Span::styled(
             format!(" {label}"),
             if destructive {
@@ -891,9 +894,6 @@ fn render_inspect(
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut summary = summary_strip(report);
-    if loading {
-        summary.push_str(" · ⟳ refreshing");
-    }
     let summary = truncate_end(&summary, inner.width as usize);
     let list_width = inner.width.saturating_sub(1) as usize;
     let mut footer_actions: Option<Vec<crate::inspect_view::RowAction>> = None;
@@ -919,7 +919,7 @@ fn render_inspect(
         let header_key = RowKey::Section(section.id);
         let is_sel = &header_key == selected;
         let mut header_spans: Vec<Span<'static>> = vec![
-            Span::raw(" "),
+            Span::raw("  "),
             if is_sel {
                 Span::styled("▶ ", Style::default().add_modifier(Modifier::BOLD))
             } else {
@@ -982,7 +982,7 @@ fn render_inspect(
             continue;
         }
         for row in &section.rows {
-            let row_selected = row.key() == selected;
+            let row_selected = row.is_selectable() && row.key() == selected;
             let lines = match row {
                 InspectRow::Field { label, value, .. } => {
                     field_lines(app, grid, list_width, label, value.text(), row_selected)
@@ -1016,13 +1016,17 @@ fn render_inspect(
         Constraint::Length(footers.len().max(1) as u16 + 1),
     ])
     .split(inner);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            summary,
-            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
-        ))),
-        chunks[0],
-    );
+    let mut summary_spans = vec![Span::styled(
+        summary,
+        colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+    )];
+    if loading {
+        summary_spans.push(Span::styled(
+            " · ⟳ refreshing",
+            colored(app, Color::DarkGray),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(summary_spans)), chunks[0]);
     let selected_index = keys
         .iter()
         .position(|key| key.as_ref() == Some(selected))
@@ -1032,7 +1036,8 @@ fn render_inspect(
     let list = List::new(items.clone());
     let mut state = ListState::default().with_selected(Some(selected_index));
     frame.render_stateful_widget(list, list_chunks[0], &mut state);
-    let mut scrollbar_state = ScrollbarState::new(items.len()).position(selected_index);
+    let offset = state.offset();
+    let mut scrollbar_state = ScrollbarState::new(items.len()).position(offset);
     let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
     frame.render_stateful_widget(scrollbar, list_chunks[1], &mut scrollbar_state);
 

@@ -1347,7 +1347,11 @@ fn lvm_section(report: &InspectReport) -> Option<InspectSection> {
                 vg.name, vg.size, vg.free, vg.lv_count
             ),
         ));
-        for lv in lvm.lvs.iter().filter(|lv| lv.vg == vg.name) {
+        for lv in lvm
+            .lvs
+            .iter()
+            .filter(|lv| lv.vg == vg.name && !lv.attr.starts_with('t'))
+        {
             let mut text = format!("{}  {}", lv.name, lv.size);
             let mounts: Vec<&MountPoint> = report
                 .device
