@@ -1124,6 +1124,7 @@ impl<'a> App<'a> {
             Err(err) => return Ok(Some(self.message("unlock failed", err.to_string()))),
         };
         let output = self.run_plan("Unlocking...", &plan);
+        self.invalidate_inspect_cache(Some(&target));
         self.refresh();
         Ok(Some(self.finish_command(
             format!("unlocked '{target}'"),
@@ -1143,6 +1144,7 @@ impl<'a> App<'a> {
             mapping_mounts(runner, fs, &mapping_for_mounts)
         });
         if mounts.is_empty() {
+            self.invalidate_inspect_cache(Some(&mapping));
             return self.confirm_force_close(mapping, false, "");
         }
         Ok(Screen::Confirm {
