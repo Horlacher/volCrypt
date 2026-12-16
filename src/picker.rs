@@ -400,6 +400,9 @@ impl Picker {
             KeyCode::Home => self.name_cursor = 0,
             KeyCode::End => self.name_cursor = self.name.chars().count(),
             KeyCode::Char(c) => {
+                if c == '/' || c == '\0' {
+                    return PickerOutcome::None;
+                }
                 let mut chars: Vec<char> = self.name.chars().collect();
                 let cursor = self.name_cursor.min(chars.len());
                 chars.insert(cursor, c);

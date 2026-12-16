@@ -594,10 +594,14 @@ pub fn percent_cell(percent_label: Option<&str>) -> String {
         .map(str::trim)
         .filter(|label| !label.is_empty())
     {
-        Some(label) if label.chars().count() <= 4 => {
-            format!("{:>4}", label)
+        Some(label) => {
+            let w = unicode_width::UnicodeWidthStr::width(label);
+            if w <= 4 {
+                format!("{}{}", " ".repeat(4 - w), label)
+            } else {
+                label.to_string()
+            }
         }
-        Some(label) => label.chars().take(4).collect(),
         None => " --%".to_string(),
     }
 }
@@ -1017,21 +1021,29 @@ fn source_variants(source: &str) -> Vec<String> {
 fn fstab_entry_for<'a>(
     report: &'a InspectReport,
     available: &AvailableMount,
-) -> Option<&'a FstabRef> {
+) -> Option<(&'a FstabRef, bool)> {
     let variants = source_variants(&available.source);
-    report.fstab.iter().find(|entry| {
-        variants.contains(&entry.spec)
+    report.fstab.iter().find_map(|entry| {
+        let direct = variants.contains(&entry.spec)
             || match &available.uuid {
                 Some(uuid) => {
                     entry.spec == format!("UUID={uuid}")
                         || entry.spec == format!("/dev/disk/by-uuid/{uuid}")
                 }
                 None => false,
-            }
-            || match &available.label {
-                Some(label) => entry.spec == format!("LABEL={label}"),
-                None => false,
-            }
+            };
+        if direct {
+            return Some((entry, false));
+        }
+        let label_match = match &available.label {
+            Some(label) => entry.spec == format!("LABEL={label}"),
+            None => false,
+        };
+        if label_match {
+            Some((entry, true))
+        } else {
+            None
+        }
     })
 }
 
@@ -1060,8 +1072,8 @@ fn available_capacity_rows(report: &InspectReport) -> Vec<InspectRow> {
             continue;
         }
         let entry = fstab_entry_for(report, available)
-            .filter(|entry| !mounted_targets.contains(entry.target.as_str()));
-        if let Some(entry) = entry {
+            .filter(|(entry, _)| !mounted_targets.contains(entry.target.as_str()));
+        if let Some((entry, _)) = entry {
             matched_targets.insert(entry.target.as_str());
         }
         let mut parts = vec![available.source.clone()];
@@ -1075,10 +1087,18 @@ fn available_capacity_rows(report: &InspectReport) -> Vec<InspectRow> {
         }
         parts.push("not mounted".to_string());
         let action = match entry {
-            Some(entry) => {
+            Some((entry, label_only)) => {
                 parts.push(format!("fstab {}", entry.target));
-                InspectAction::Mount {
-                    target: entry.target.clone(),
+                if label_only {
+                    // Label-only match is ambiguous (labels are not unique): do not
+                    // mount by target implicitly; require an explicit target.
+                    InspectAction::MountPicker {
+                        source: available.source.clone(),
+                    }
+                } else {
+                    InspectAction::Mount {
+                        target: entry.target.clone(),
+                    }
                 }
             }
             None => InspectAction::MountPicker {

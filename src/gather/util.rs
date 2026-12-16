@@ -75,17 +75,20 @@ pub(super) fn resolve_container_devno_with_loops(
             let resolved = fs
                 .resolve_link(container)
                 .unwrap_or_else(|| container.to_string());
-            loop_files.iter().find_map(|(loop_dev, backing)| {
-                let backing_resolved = fs
-                    .resolve_link(backing)
-                    .unwrap_or_else(|| backing.to_string());
-                if backing == container || backing_resolved == resolved {
-                    graph
-                        .devno_by_name(loop_dev)
-                        .or_else(|| findmnt_df::device_devno(graph, fs, loop_dev))
-                } else {
-                    None
-                }
+            let mut matches: Vec<(&String, &String)> = loop_files
+                .iter()
+                .filter(|(_, backing)| {
+                    let backing_resolved = fs
+                        .resolve_link(backing)
+                        .unwrap_or_else(|| (*backing).clone());
+                    *backing == container || backing_resolved == resolved
+                })
+                .collect();
+            matches.sort_by(|a, b| crate::render::table::natural_cmp(a.0, b.0));
+            matches.into_iter().find_map(|(loop_dev, _)| {
+                graph
+                    .devno_by_name(loop_dev)
+                    .or_else(|| findmnt_df::device_devno(graph, fs, loop_dev))
             })
         })
 }
