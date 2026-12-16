@@ -276,6 +276,7 @@ impl<'a> App<'a> {
                     device_key.to_string(),
                     selected.clone(),
                     collapsed.clone(),
+                    report,
                 )));
             }
             _ => {}
@@ -301,6 +302,7 @@ impl<'a> App<'a> {
                         device_key.to_string(),
                         selected.clone(),
                         collapsed.clone(),
+                        report,
                     ),
                     Some(screen) => screen,
                 }
@@ -310,11 +312,12 @@ impl<'a> App<'a> {
                     device_key.to_string(),
                     selected.clone(),
                     collapsed.clone(),
+                    report,
                 ),
                 screen => screen,
             },
             InspectAction::Unmount { target } => {
-                self.run_unmount(&target, device_key, selected, collapsed)?
+                self.run_unmount(&target, device_key, selected, collapsed, report)?
             }
             InspectAction::MountPicker { source } => Screen::Browse {
                 picker: Picker::open("/mnt", Browse::SelectDir, None, self.ctx.fs),
@@ -353,21 +356,20 @@ impl<'a> App<'a> {
     pub(super) fn inspect_after_action(
         &mut self,
         device_key: String,
-        selected: crate::inspect_view::RowKey,
-        collapsed: std::collections::BTreeSet<crate::inspect_view::SectionId>,
+        mut selected: crate::inspect_view::RowKey,
+        mut collapsed: std::collections::BTreeSet<crate::inspect_view::SectionId>,
+        old_report: &crate::model::InspectReport,
     ) -> Screen {
         if self.inspect_probe.is_some() {
             if let Some(entry) = self.inspect_cache.get(&device_key).cloned() {
                 self.cache_invalidate(&device_key);
-                let volume_actions = crate::app::action_items_for(&entry.report.device);
-                let sections = crate::inspect_view::build_sections(&entry.report, &volume_actions);
-                let selected =
-                    crate::inspect_view::normalize_selection(&sections, &collapsed, &selected);
+                let report = entry.report;
+                Self::replace_inspect_report(old_report, &report, &mut collapsed, &mut selected);
                 let screen = Screen::Inspect {
-                    report: Box::new(entry.report),
+                    report: Box::new(report),
                     device_key: device_key.clone(),
                     selected,
-                    collapsed: collapsed.clone(),
+                    collapsed,
                     loading: true,
                 };
                 self.queue_inspect_probe(&device_key);
@@ -383,10 +385,7 @@ impl<'a> App<'a> {
             Ok(report) => {
                 let generation = self.fresh_generation();
                 self.cache_insert(device_key.clone(), report.clone(), generation);
-                let volume_actions = crate::app::action_items_for(&report.device);
-                let sections = crate::inspect_view::build_sections(&report, &volume_actions);
-                let selected =
-                    crate::inspect_view::normalize_selection(&sections, &collapsed, &selected);
+                Self::replace_inspect_report(old_report, &report, &mut collapsed, &mut selected);
                 Screen::Inspect {
                     report: Box::new(report),
                     device_key,
@@ -405,6 +404,7 @@ impl<'a> App<'a> {
         device_key: &str,
         selected: &crate::inspect_view::RowKey,
         collapsed: &std::collections::BTreeSet<crate::inspect_view::SectionId>,
+        old_report: &crate::model::InspectReport,
     ) -> Result<Screen> {
         if !target.starts_with('/')
             || target.starts_with('-')
@@ -431,6 +431,7 @@ impl<'a> App<'a> {
                 device_key.to_string(),
                 selected.clone(),
                 collapsed.clone(),
+                old_report,
             ));
         }
         let combined = format!("{} {}", output.stdout, output.stderr).to_lowercase();
@@ -480,11 +481,9 @@ impl<'a> App<'a> {
         }) {
             let generation = self.fresh_generation();
             self.cache_insert(device_key.clone(), fresh.clone(), generation);
-            **report = fresh;
+            let old_report = std::mem::replace(report.as_mut(), fresh);
             *loading = false;
-            let volume_actions = crate::app::action_items_for(&report.device);
-            let sections = crate::inspect_view::build_sections(report, &volume_actions);
-            *selected = crate::inspect_view::normalize_selection(&sections, collapsed, selected);
+            Self::replace_inspect_report(&old_report, report, collapsed, selected);
         }
     }
 
@@ -492,8 +491,9 @@ impl<'a> App<'a> {
     pub(super) fn reprobe_inspect(
         &mut self,
         device_key: String,
-        selected: crate::inspect_view::RowKey,
-        collapsed: std::collections::BTreeSet<crate::inspect_view::SectionId>,
+        mut selected: crate::inspect_view::RowKey,
+        mut collapsed: std::collections::BTreeSet<crate::inspect_view::SectionId>,
+        old_report: &crate::model::InspectReport,
     ) -> Screen {
         self.clear_pending_inspect_probe();
         let ctx = self.ctx.clone();
@@ -504,10 +504,7 @@ impl<'a> App<'a> {
             Ok(report) => {
                 let generation = self.fresh_generation();
                 self.cache_insert(device_key.clone(), report.clone(), generation);
-                let volume_actions = crate::app::action_items_for(&report.device);
-                let sections = crate::inspect_view::build_sections(&report, &volume_actions);
-                let selected =
-                    crate::inspect_view::normalize_selection(&sections, &collapsed, &selected);
+                Self::replace_inspect_report(old_report, &report, &mut collapsed, &mut selected);
                 Screen::Inspect {
                     report: Box::new(report),
                     device_key,
