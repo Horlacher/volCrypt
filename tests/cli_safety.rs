@@ -2,6 +2,15 @@
 
 use std::process::Command;
 
+/// `TempDir::new` inherits the process umask, but the format guard intentionally
+/// refuses to write key material into a directory that is not private.
+fn private_tempdir() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
 #[test]
 fn restore_without_i_know_this_device_is_refused() {
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
@@ -348,7 +357,7 @@ fn format_with_size_creates_0600_sparse_file_when_executing() {
     if unsafe { libc::geteuid() } != 0 {
         return; // executing a format requires root
     }
-    let dir = tempfile::TempDir::new().unwrap();
+    let dir = private_tempdir();
     let device = dir.path().join("created.img");
     let keyfile = dir.path().join("created.key");
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
