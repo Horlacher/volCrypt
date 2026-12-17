@@ -286,7 +286,6 @@ pub fn format_plan_with_passphrase(options: &FormatOptions, passphrase: &[u8]) -
     plan
 }
 
-/// Reasons a format target should not be reformatted without an explicit override.
 /// Reasons a device must not be modified in place (mounted/active/root).
 pub fn device_in_use_reasons(
     runner: &dyn crate::backend::CommandRunner,
@@ -302,7 +301,19 @@ pub fn format_device_guard_reasons(
     device: &str,
 ) -> Vec<String> {
     let inv = crate::backend::findmnt_df::MountInventory::scan(runner, fs);
-    format_device_guard_reasons_scanned(runner, fs, device, &inv)
+    format_device_guard_reasons_scanned(runner, fs, device, &inv, true)
+}
+
+/// In-use reasons for an in-place operation on an existing volume (e.g.
+/// reencryption): like the format guard, but an existing LUKS header is
+/// expected rather than a reason to refuse.
+pub fn volume_in_use_reasons(
+    runner: &dyn crate::backend::CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    device: &str,
+) -> Vec<String> {
+    let inv = crate::backend::findmnt_df::MountInventory::scan(runner, fs);
+    format_device_guard_reasons_scanned(runner, fs, device, &inv, false)
 }
 
 fn format_device_guard_reasons_scanned(
@@ -310,6 +321,7 @@ fn format_device_guard_reasons_scanned(
     fs: &dyn crate::backend::FsProbe,
     device: &str,
     inv: &crate::backend::findmnt_df::MountInventory,
+    reject_existing_header: bool,
 ) -> Vec<String> {
     let mut reasons = Vec::new();
     let resolved = fs
@@ -413,13 +425,16 @@ fn format_device_guard_reasons_scanned(
         }
     }
 
-    if is_file {
-        if matches!(
+    if is_file
+        && reject_existing_header
+        && matches!(
             crate::backend::cryptsetup::detect_format(runner, fs, device, None),
             crate::model::HeaderProbe::Valid(_)
-        ) {
-            reasons.push("already contains a LUKS header".into());
-        }
+        )
+    {
+        reasons.push("already contains a LUKS header".into());
+    }
+    if is_file {
         let out = runner.run("losetup", &["-j", &resolved]);
         if !out.success {
             reasons.push("cannot check loop attachment (losetup failed)".into());
@@ -479,9 +494,9 @@ pub fn format_disk_guard_reasons(
     child_paths: &[String],
 ) -> Vec<String> {
     let inv = crate::backend::findmnt_df::MountInventory::scan(runner, fs);
-    let mut reasons = format_device_guard_reasons_scanned(runner, fs, device, &inv);
+    let mut reasons = format_device_guard_reasons_scanned(runner, fs, device, &inv, true);
     for child in child_paths {
-        for reason in format_device_guard_reasons_scanned(runner, fs, child, &inv) {
+        for reason in format_device_guard_reasons_scanned(runner, fs, child, &inv, true) {
             reasons.push(format!("{child}: {reason}"));
         }
     }
