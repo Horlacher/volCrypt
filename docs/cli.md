@@ -24,6 +24,14 @@ sudo volcrypt convert-key /dev/sda1 --key-slot 0 --key-file old.key --benchmark 
 # header backup (default /var/backups/disk-headers/<name>.bak, root-only)
 sudo volcrypt backup-header cryptroot
 
+# verify the backup against the live header (--strict fails on stale)
+sudo volcrypt verify-header cryptroot
+sudo volcrypt verify-header cryptroot --input /root/cryptroot.bak --json
+
+# repair unreadable LUKS2 metadata (backs up and verifies first; needs --yes)
+sudo volcrypt --dry-run repair-header /dev/sda2
+sudo volcrypt repair-header /dev/sda2 --yes
+
 # LUKS1 -> LUKS2 header upgrade (backup + convert + verify; needs --yes)
 sudo volcrypt convert cryptroot --key-file /etc/volume-keys/cryptroot.key --yes
 sudo volcrypt --dry-run convert cryptroot --no-verify
@@ -75,6 +83,17 @@ includes `header=<file>`.
 
 `--crypttab <path>` (or `$CRYPTTAB`) points every command at an alternate file
 for chroots and tests.
+
+`verify-header <device>` compares the default (or `--input`) header backup
+against the live header without writing anything, and reports `match`,
+`stale`, `invalid`, `unreadable` or `missing`. `stale` exits 0 unless
+`--strict` is passed; `--json` emits the stable check object.
+
+`repair-header` handles unreadable LUKS2 metadata: it takes a fresh unique
+header backup (never overwriting an existing file), verifies it, runs
+`cryptsetup repair`, and re-reads the result. LUKS1 and in-use devices are
+refused, `--yes` is required to execute, and `--dry-run`/`--json` print the
+backup path and repair plan without writing.
 
 `convert` upgrades a closed LUKS1 header to LUKS2 in place. It always takes a
 fresh unique header backup, verifies it, converts, and then checks the UUID,
