@@ -964,6 +964,14 @@ impl<'a> App<'a> {
             }
             return Ok(None);
         }
+        // Ctrl/Alt chords are not list shortcuts; without this, Ctrl+O would
+        // match the plain `o` unlock action.
+        let plain = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if !plain && matches!(key.code, KeyCode::Char(_)) {
+            return Ok(None);
+        }
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => {
                 let len = self.visible_indices().len();

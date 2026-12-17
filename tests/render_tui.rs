@@ -2312,6 +2312,48 @@ fn browsable_field_shows_the_picker_hint() {
 }
 
 #[test]
+fn form_hint_omits_browse_segment_on_non_browsable_field() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Form(Form {
+        title: "Unlock".into(),
+        fields: vec![
+            FormField::text("label", ""),
+            FormField::text("key file path", "").with_browse(Browse::OpenFile),
+        ],
+        focus: 0,
+        purpose: FormPurpose::Unlock {
+            target: "data".into(),
+        },
+        error: None,
+        note: None,
+        cursor: 0,
+        picker: None,
+        warning_confirmed: false,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(!text.contains("F2 browse"), "{text}");
+    assert!(text.contains("⇥/↑↓ field"), "{text}");
+
+    let Screen::Form(form) = &mut app.screen else {
+        unreachable!()
+    };
+    form.focus = 1;
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("F2 browse"), "{text}");
+}
+
+#[test]
 fn crypttab_keyfile_and_create_keyfile_have_yellow_per_field_hints() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

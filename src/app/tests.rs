@@ -1503,6 +1503,42 @@ fn quick_unlock_then_upper_u_opens_the_dialog() {
 }
 
 #[test]
+fn ctrl_chords_do_not_trigger_plain_volume_actions() {
+    use crate::model::CrypttabEntry;
+
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_exists("/dev/sda1");
+    let dir = tempfile::tempdir().unwrap();
+    let crypttab_path = dir.path().join("crypttab");
+    std::fs::write(&crypttab_path, "data\t/dev/sda1\t/keys/data.key\tluks\n").unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab_path);
+    let entry = CrypttabEntry {
+        name: "data".into(),
+        device: "/dev/sda1".into(),
+        keyfile: "/keys/data.key".into(),
+        options: vec!["luks".into()],
+    };
+    let mut app = App::new(&ctx);
+    app.devices = vec![test_device(Some(entry))];
+    let before = runner.calls_for("cryptsetup").len();
+
+    for chord in ['o', 'u'] {
+        app.handle_key(KeyEvent::new(KeyCode::Char(chord), KeyModifiers::CONTROL))
+            .unwrap();
+        assert!(
+            matches!(app.screen, Screen::Main),
+            "Ctrl+{chord}: {:?}",
+            app.screen
+        );
+    }
+    assert_eq!(
+        runner.calls_for("cryptsetup").len(),
+        before,
+        "ctrl chords ran volume actions"
+    );
+}
+
+#[test]
 fn standalone_device_only_offers_the_unlock_dialog() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
