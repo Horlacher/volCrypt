@@ -151,6 +151,24 @@ impl<'a> App<'a> {
         )
     }
 
+    pub(in crate::app) fn header_convert_form(&self, device: String) -> Screen {
+        let mut form = Form::new(
+            format!("Convert header of {device} to LUKS2"),
+            FormPurpose::ConvertToLuks2 {
+                device: device.clone(),
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        form.note = Some(
+            "Close the volume first. Update initramfs and test boot before rebooting. \
+             This is irreversible: LUKS2 does not downgrade cleanly, and the pre-convert \
+             header backup is the only rollback."
+                .into(),
+        );
+        Screen::Form(form)
+    }
+
     pub(in crate::app) fn wipe_form(&self, device: String) -> Screen {
         Screen::Form(
             Form::new(

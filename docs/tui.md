@@ -212,6 +212,7 @@ new key and `K` to open the full Keys screen.
 | `l`              | lock                            |
 | `K` / `p` / `b`  | manage keys / change passphrase / backup header |
 | `L` / `R`        | edit label / restore header (destructive flows keep their typed confirmations) |
+| `X`              | upgrade a LUKS1 header to LUKS2 (destructive; backup + convert + verify) |
 | `c`              | edit crypttab entry, or create a key on the Key slots header |
 | `M`              | last result details             |
 | `h` / `F1` / `?` | help for this screen            |

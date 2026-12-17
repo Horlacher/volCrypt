@@ -23,6 +23,13 @@ impl<'a> App<'a> {
             ConfirmAction::RestoreHeader { device, input } => {
                 self.confirm_restore_header(device, input, typed)
             }
+            ConfirmAction::ConvertToLuks2 {
+                device,
+                backup,
+                key_file,
+                secrets,
+                entry,
+            } => self.confirm_convert_to_luks2(device, backup, key_file, secrets, entry, typed),
             ConfirmAction::RunPlan {
                 title,
                 plan,
@@ -162,6 +169,83 @@ impl<'a> App<'a> {
             },
             command_message_text(&plan.shell_line(), &output),
         ))
+    }
+
+    pub(in crate::app) fn confirm_convert_to_luks2(
+        &mut self,
+        device: String,
+        backup: PathBuf,
+        key_file: PathBuf,
+        secrets: Vec<std::sync::Arc<SecretFile>>,
+        entry: Option<crate::model::CrypttabEntry>,
+        typed: &str,
+    ) -> Result<Screen> {
+        let _secrets = secrets;
+        if typed.trim() != "CONVERT" {
+            return Ok(self.message("not converted", "confirmation text did not match"));
+        }
+        let runner = self.ctx.runner;
+        let fs = self.ctx.fs;
+        let run_device = device.clone();
+        let run_backup = backup.clone();
+        let result = self.run_animated("Converting header to LUKS2...", move || {
+            actions::run_luks2_conversion(
+                runner,
+                fs,
+                &run_device,
+                entry.as_ref(),
+                &run_backup,
+                Some(&key_file),
+            )
+        });
+        self.refresh();
+        self.invalidate_inspect_cache(Some(&device));
+        match result {
+            Ok(outcome) => {
+                self.discard_submitted_form();
+                let after = &outcome.verification;
+                let mut text = format!(
+                    "backup : {}\nafter  : LUKS{}, UUID {}\nslots  : {}\nkey    : {}",
+                    outcome.backup.display(),
+                    after.version.unwrap_or(0),
+                    after.uuid.as_deref().unwrap_or("-"),
+                    if after.keyslots_after.is_empty() {
+                        "-".to_string()
+                    } else {
+                        after
+                            .keyslots_after
+                            .iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    },
+                    match after.key_test {
+                        Some(true) => "unlocks the converted volume",
+                        Some(false) => "FAILED to unlock the converted volume",
+                        None => "not tested",
+                    }
+                );
+                if let (Some(before), Some(after_offset)) =
+                    (after.payload_offset_before, after.payload_offset_after)
+                {
+                    text.push_str(&format!("\npayload: {before} -> {after_offset} sectors"));
+                }
+                if !outcome.problems.is_empty() {
+                    return Ok(self.message(
+                        "converted with problems",
+                        format!(
+                            "{text}\n\nproblems: {}\n\nRestore the backup with restore-header if the volume no longer opens.",
+                            outcome.problems.join("; ")
+                        ),
+                    ));
+                }
+                Ok(self.message("header converted to LUKS2", text))
+            }
+            Err(err) => Ok(self.message(
+                "conversion failed",
+                format!("{err}\n\nbackup: {}", backup.display()),
+            )),
+        }
     }
 
     pub(in crate::app) fn confirm_run_plan(

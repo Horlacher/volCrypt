@@ -552,6 +552,7 @@ pub enum ActionItem {
     Keys,
     ChangePassphrase,
     BackupHeader,
+    ConvertToLuks2,
     EditLabel,
     RestoreHeader,
     Wipe,
@@ -567,6 +568,7 @@ impl ActionItem {
             ActionItem::Keys => "Manage keys",
             ActionItem::ChangePassphrase => "Change passphrase",
             ActionItem::BackupHeader => "Backup header",
+            ActionItem::ConvertToLuks2 => "Upgrade header to LUKS2 (destructive)",
             ActionItem::EditLabel => "Edit label",
             ActionItem::RestoreHeader => "Restore header (destructive)",
             ActionItem::Wipe => "Wipe keys (destructive)",
@@ -580,7 +582,10 @@ impl ActionItem {
     /// actions-menu entry, so its destructive marking lives on
     /// [`ConfirmAction`].
     pub fn is_destructive(self) -> bool {
-        matches!(self, ActionItem::RestoreHeader | ActionItem::Wipe)
+        matches!(
+            self,
+            ActionItem::RestoreHeader | ActionItem::Wipe | ActionItem::ConvertToLuks2
+        )
     }
 }
 
@@ -751,6 +756,9 @@ pub fn action_items_for(device: &Device) -> Vec<ActionItem> {
         if header_valid {
             items.push(ActionItem::BackupHeader);
             items.push(ActionItem::ChangePassphrase);
+            if matches!(&device.header, HeaderProbe::Valid(header) if header.version == 1) {
+                items.push(ActionItem::ConvertToLuks2);
+            }
             items.push(ActionItem::Wipe);
         }
         items.push(ActionItem::RestoreHeader);

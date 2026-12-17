@@ -1103,6 +1103,7 @@ impl<'a> App<'a> {
             ActionItem::Keys => Some(self.keys_screen(device.key.clone())),
             ActionItem::ChangePassphrase => Some(self.change_key_form(device.key.clone(), None)),
             ActionItem::BackupHeader => Some(self.header_backup_form(device.key.clone())),
+            ActionItem::ConvertToLuks2 => Some(self.header_convert_form(device.key.clone())),
             ActionItem::EditLabel => Some(self.edit_label_form(device.key.clone())),
             ActionItem::RestoreHeader => Some(self.header_restore_form(device.key.clone())),
             ActionItem::Wipe => Some(self.wipe_form(device.key.clone())),

@@ -1566,6 +1566,43 @@ fn luks_only_actions_are_gated_by_volume_format() {
 }
 
 #[test]
+fn convert_action_is_offered_only_for_a_valid_luks1_header() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    assert!(!action_items_for(&device).contains(&ActionItem::ConvertToLuks2));
+
+    let luks1 = crate::model::LuksHeader {
+        version: 1,
+        uuid: "uuid-1".into(),
+        label: None,
+        subsystem: None,
+        cipher: None,
+        key_size: None,
+        pbkdf: None,
+        keyslots: Vec::new(),
+        tokens: Vec::new(),
+        requirements: Vec::new(),
+    };
+    device.header = HeaderProbe::Valid(luks1.clone());
+    assert!(action_items_for(&device).contains(&ActionItem::ConvertToLuks2));
+    assert!(ActionItem::ConvertToLuks2.is_destructive());
+    assert_eq!(
+        ActionItem::ConvertToLuks2.label(),
+        "Upgrade header to LUKS2 (destructive)"
+    );
+
+    device.header = HeaderProbe::Valid(crate::model::LuksHeader {
+        version: 2,
+        ..luks1
+    });
+    assert!(!action_items_for(&device).contains(&ActionItem::ConvertToLuks2));
+    app.devices = vec![device];
+}
+
+#[test]
 fn crypttab_editor_delete_key_removes_selected_entry() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();

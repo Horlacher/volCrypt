@@ -194,6 +194,9 @@ pub enum FormPurpose {
     HeaderRestore {
         device: String,
     },
+    ConvertToLuks2 {
+        device: String,
+    },
     Wipe {
         device: String,
     },
@@ -705,6 +708,35 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
             );
             let slot = preserved_value(&old, "slot (empty = auto)").unwrap_or_default();
             fields.push(FormField::text("slot (empty = auto)", slot));
+        }
+        FormPurpose::ConvertToLuks2 { device } => {
+            let backup = preserved_value(&old, "header backup path").unwrap_or_else(|| {
+                let name = device.rsplit('/').next().unwrap_or(device);
+                crate::actions::available_header_backup_path(
+                    &crate::actions::default_header_backup_path(name)
+                        .with_extension("pre-convert.bak"),
+                )
+                .to_string_lossy()
+                .into_owned()
+            });
+            fields
+                .push(FormField::text("header backup path", backup).with_browse(Browse::SaveFile));
+            let source = old
+                .iter()
+                .find(|field| field.label == "source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            push_source_fields(
+                &mut fields,
+                "source",
+                source,
+                "passphrase",
+                "key file path",
+                Browse::OpenFile,
+                Some(keyfile_dir.to_path_buf()),
+                false,
+                "",
+            );
         }
         FormPurpose::TestKey { .. } => {
             let source = old

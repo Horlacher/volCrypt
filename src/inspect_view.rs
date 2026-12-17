@@ -195,6 +195,7 @@ pub fn volume_row_action(item: ActionItem) -> RowAction {
         ActionItem::Keys => (KeyCode::Char('K'), "keys"),
         ActionItem::ChangePassphrase => (KeyCode::Char('p'), "passphrase"),
         ActionItem::BackupHeader => (KeyCode::Char('b'), "backup"),
+        ActionItem::ConvertToLuks2 => (KeyCode::Char('X'), "convert"),
         ActionItem::EditLabel => (KeyCode::Char('L'), "label"),
         ActionItem::RestoreHeader => (KeyCode::Char('R'), "restore"),
         ActionItem::Wipe => (KeyCode::Char('w'), "wipe"),

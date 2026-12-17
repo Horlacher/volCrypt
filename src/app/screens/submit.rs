@@ -11,6 +11,7 @@ impl<'a> App<'a> {
             FormPurpose::ChangeKey { device } => self.submit_change_key(form, device),
             FormPurpose::HeaderBackup { device } => self.submit_header_backup(form, device),
             FormPurpose::HeaderRestore { device } => self.submit_header_restore(form, device),
+            FormPurpose::ConvertToLuks2 { device } => self.submit_convert_to_luks2(form, device),
             FormPurpose::Wipe { device } => self.submit_wipe(form, device),
             FormPurpose::EditLabel { device } => self.submit_edit_label(form, device),
             FormPurpose::CrypttabEntry { original } => self.submit_crypttab_entry(form, original),
@@ -449,6 +450,77 @@ impl<'a> App<'a> {
             action: ConfirmAction::RestoreHeader {
                 device: target_device,
                 input,
+            },
+        }))
+    }
+
+    pub(in crate::app) fn submit_convert_to_luks2(
+        &mut self,
+        form: Form,
+        device: String,
+    ) -> Result<Option<Screen>> {
+        let backup = PathBuf::from(form.value_by_label("header backup path").trim());
+        if backup.as_os_str().is_empty() {
+            return Ok(Some(form_error(form, "header backup path is required")));
+        }
+        let source = form.value_by_label("source");
+        let input = match key_input(&form, source, "") {
+            Ok(input) => input,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
+        let target_device = self.resolve_header_device(&device);
+        let entry = self.ctx.entries().ok().and_then(|entries| {
+            entries
+                .into_iter()
+                .find(|entry| entry.name == device || entry.device == target_device)
+        });
+        let preflight = match actions::preflight_luks2_conversion(
+            self.ctx.runner,
+            self.ctx.fs,
+            &target_device,
+            entry.as_ref(),
+        ) {
+            Ok(preflight) => preflight,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
+        };
+        let (key_file, secret) = match input.into_key_file() {
+            Ok(value) => value,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
+        let secrets: Vec<std::sync::Arc<SecretFile>> = secret.into_iter().collect();
+        let backup_plan = actions::header_backup_plan(&target_device, &backup);
+        let convert_plan = actions::convert_to_luks2_plan(&target_device);
+        let verify_plan = actions::verify_key_plan(&target_device, &key_file);
+        let slots = preflight
+            .keyslots
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let text = format!(
+            "Convert {target_device} to LUKS2?\n\
+             UUID: {}\n\
+             Key slots: {}\n\
+             Backup: {}\n\n\
+             {}\n{}\n{}\n\n\
+             Type 'CONVERT' to confirm.",
+            preflight.uuid,
+            if slots.is_empty() { "-" } else { &slots },
+            backup.display(),
+            backup_plan.shell_line(),
+            convert_plan.shell_line(),
+            verify_plan.shell_line(),
+        );
+        Ok(Some(Screen::Confirm {
+            title: "Convert header to LUKS2".into(),
+            text,
+            typed: String::new(),
+            action: ConfirmAction::ConvertToLuks2 {
+                device: target_device,
+                backup,
+                key_file,
+                secrets,
+                entry,
             },
         }))
     }

@@ -35,6 +35,13 @@ pub enum ConfirmAction {
         device: String,
         input: PathBuf,
     },
+    ConvertToLuks2 {
+        device: String,
+        backup: PathBuf,
+        key_file: PathBuf,
+        secrets: Vec<std::sync::Arc<SecretFile>>,
+        entry: Option<crate::model::CrypttabEntry>,
+    },
     Format {
         options: FormatOptions,
         passphrase: Option<SecretBytes>,
@@ -67,6 +74,7 @@ impl ConfirmAction {
     pub fn is_destructive(&self) -> bool {
         match self {
             ConfirmAction::Wipe { .. } | ConfirmAction::RestoreHeader { .. } => true,
+            ConfirmAction::ConvertToLuks2 { .. } => true,
             // Formatting an existing target destroys it; creating a new
             // container file (no token) overwrites nothing.
             ConfirmAction::Format { expected_token, .. } => expected_token.is_some(),
