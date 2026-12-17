@@ -858,3 +858,56 @@ fn duplicate_crypttab_name_uses_first_entry_consistently() {
     let entry = data.crypttab.as_ref().expect("crypttab entry attached");
     assert_eq!(entry.device, "/dev/sda1");
 }
+
+#[test]
+fn detached_header_is_probed_instead_of_the_data_device() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "data\t/dev/sda1\t-\tluks,header=/mnt/usb/hdr.img\n".into();
+    fx.block = vec!["/dev/sda1".into()];
+    fx.regular = vec!["/mnt/usb/hdr.img".into()];
+    // Only the header file answers luksDump; the data device has no header.
+    fx.luks = HashMap::from([("/mnt/usb/hdr.img".to_string(), "DETACHED-UUID".to_string())]);
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1);
+    let device = &devices[0];
+    match &device.header {
+        HeaderProbe::Valid(header) => assert_eq!(header.uuid, "DETACHED-UUID"),
+        other => panic!("expected the detached header probe, got {other:?}"),
+    }
+    assert_eq!(device.uid.as_deref(), Some("DETACHED-UUID"));
+    assert_eq!(device.container.as_deref(), Some("/dev/sda1"));
+    assert_eq!(device.device_path.as_deref(), Some("/dev/sda1"));
+    assert!(
+        !device
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "missing-header-file"),
+        "{:?}",
+        device.warnings
+    );
+    assert!(
+        !device
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "invalid-header"),
+        "{:?}",
+        device.warnings
+    );
+}
+
+#[test]
+fn missing_detached_header_file_is_an_error_in_the_list() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "data\t/dev/sda1\t-\tluks,header=/mnt/usb/hdr.img\n".into();
+    fx.block = vec!["/dev/sda1".into()];
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1);
+    let device = &devices[0];
+    assert_eq!(device.header, HeaderProbe::Na);
+    let warning = device
+        .warnings
+        .iter()
+        .find(|warning| warning.code == "missing-header-file")
+        .expect("missing-header-file warning");
+    assert!(warning.message.contains("/mnt/usb/hdr.img"), "{warning:?}");
+}

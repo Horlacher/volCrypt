@@ -437,10 +437,9 @@ fn build_inspect_report(
     }
     // A3: verify default header backup when present (read-only; extra luksDump calls).
     if report.device.luks_capable() {
-        if let Some(probe_dev_path) = report
-            .device
-            .container
+        if let Some(probe_dev_path) = header_probe_dev
             .as_deref()
+            .or(report.device.container.as_deref())
             .or(report.device.device_path.as_deref())
         {
             let backup_path = crate::actions::default_header_backup_path(&report.device.name);

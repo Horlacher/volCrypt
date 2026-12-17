@@ -389,10 +389,13 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             device_path = file.clone();
         }
 
-        let entry_hint = entries
-            .iter()
-            .find(|entry| entry.name == mapping)
-            .and_then(|entry| crypttab_format_hint(Some(entry)));
+        let crypttab_entry = entries.iter().find(|entry| entry.name == mapping);
+        let entry_hint = crypttab_entry.and_then(|entry| crypttab_format_hint(Some(entry)));
+        let detached_header = crypttab_entry
+            .and_then(|entry| entry.header_path())
+            .map(str::to_string);
+        let has_invalid_header_option = crypttab_entry
+            .is_some_and(|entry| entry.header_option().is_some() && entry.header_path().is_none());
         let scanned_match = scanned
             .get(&inspect)
             .cloned()
@@ -402,20 +405,29 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
                     .find_map(|alternate| scanned.get(alternate).cloned())
             })
             .or_else(|| scanned.get(&device_path).cloned());
-        let (header, mut uid) = if let Some((header, uid)) = scanned_match {
-            (header, uid)
-        } else {
-            let mut result = probe_volume(ctx.runner, ctx.fs, &inspect, entry_hint);
-            if result.0 == HeaderProbe::Na {
-                for alternate in &probe_alternates {
-                    let alternate_result = probe_volume(ctx.runner, ctx.fs, alternate, entry_hint);
-                    if alternate_result.0 != HeaderProbe::Na {
-                        result = alternate_result;
-                        break;
+        let (header, mut uid) = match (&detached_header, has_invalid_header_option) {
+            (Some(path), _) if ctx.fs.path_exists(path) => {
+                probe_volume(ctx.runner, ctx.fs, path, entry_hint)
+            }
+            (Some(_), _) | (_, true) => (HeaderProbe::Na, None),
+            _ => {
+                if let Some((header, uid)) = scanned_match {
+                    (header, uid)
+                } else {
+                    let mut result = probe_volume(ctx.runner, ctx.fs, &inspect, entry_hint);
+                    if result.0 == HeaderProbe::Na {
+                        for alternate in &probe_alternates {
+                            let alternate_result =
+                                probe_volume(ctx.runner, ctx.fs, alternate, entry_hint);
+                            if alternate_result.0 != HeaderProbe::Na {
+                                result = alternate_result;
+                                break;
+                            }
+                        }
                     }
+                    result
                 }
             }
-            result
         };
         let format = device_format(entry_hint, &header);
         if uid.is_none() {
@@ -524,6 +536,49 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
         };
         row.warnings =
             crate::model::compute_warnings_with_keyfile_source(&row, keyfile_checked.as_ref());
+        if let Some(entry) = crypttab_entry {
+            if let Some(raw) = entry.header_option() {
+                match entry.header_path() {
+                    Some(path) => {
+                        if !ctx.fs.path_exists(path) {
+                            row.warnings.push(crate::model::Warning {
+                                code: "missing-header-file".into(),
+                                severity: crate::model::Severity::Error,
+                                message: format!(
+                                    "detached header {path} is missing; header actions are refused"
+                                ),
+                            });
+                        } else if let Some(meta) = ctx.fs.path_metadata(path) {
+                            if meta.is_symlink {
+                                row.warnings.push(crate::model::Warning {
+                                    code: "header-file-symlink".into(),
+                                    severity: crate::model::Severity::Warn,
+                                    message: format!(
+                                        "detached header {path} is a symlink; it is resolved for probing but displayed as configured"
+                                    ),
+                                });
+                            } else if meta.mode & 0o077 != 0 {
+                                row.warnings.push(crate::model::Warning {
+                                    code: "insecure-header-file".into(),
+                                    severity: crate::model::Severity::Warn,
+                                    message: format!(
+                                        "detached header {path} is readable by group/others (mode {:04o}); it contains key material",
+                                        meta.mode & 0o777
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                    None => row.warnings.push(crate::model::Warning {
+                        code: "missing-header-file".into(),
+                        severity: crate::model::Severity::Error,
+                        message: format!(
+                            "crypttab header= option '{raw}' is not a usable path (absolute, no control characters)"
+                        ),
+                    }),
+                }
+            }
+        }
         devices.push(row);
     }
     Ok(devices)
