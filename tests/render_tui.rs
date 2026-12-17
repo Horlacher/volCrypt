@@ -730,6 +730,34 @@ fn inspect_screen_for(device: Device, loading: bool) -> Screen {
     }
 }
 #[test]
+fn info_only_device_shows_ok_in_the_warn_column() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.warnings = vec![Warning {
+        code: "luks1-header".into(),
+        severity: Severity::Info,
+        message: "x".into(),
+    }];
+    app.devices = vec![device];
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let row = text
+        .lines()
+        .find(|line| line.contains("/dev/sda1"))
+        .unwrap_or_else(|| panic!("no device row:\n{text}"));
+    assert!(row.contains("OK"), "info-only row not OK:\n{row}");
+    assert!(!row.contains("INFO"), "{row}");
+    assert!(!row.contains("WARN"), "{row}");
+}
+
+#[test]
 fn inspect_fields_align_wrap_hanging_and_summary_stays_visible() {
     use volcrypt::inspect_view::{RowKey, SectionId};
     let dir = TempDir::new().unwrap();

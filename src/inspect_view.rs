@@ -749,7 +749,7 @@ fn mountpoint_text(report: &InspectReport) -> String {
     }
 }
 
-/// One-line gist shown directly under the inspect title.
+/// One-line identity and mount gist used as the inspect title.
 pub fn summary_strip(report: &InspectReport) -> String {
     let device = &report.device;
     let identity = device
@@ -1277,10 +1277,15 @@ fn findings_section(report: &InspectReport) -> InspectSection {
         return section;
     }
     let worst = device.warning_severity();
+    let error_count = device
+        .warnings
+        .iter()
+        .filter(|w| w.severity == Severity::Error)
+        .count();
     let warn_count = device
         .warnings
         .iter()
-        .filter(|w| w.severity >= Severity::Warn)
+        .filter(|w| w.severity == Severity::Warn)
         .count();
     let info_count = device
         .warnings
@@ -1324,27 +1329,21 @@ fn findings_section(report: &InspectReport) -> InspectSection {
             row
         })
         .collect();
-    let (badge_text, badge_severity) = if warn_count > 0 {
-        let mut text = format!(
-            "{} {}",
-            if worst >= Severity::Error {
-                "ERROR"
-            } else {
-                "WARN"
-            },
-            warn_count
-        );
+    let (badge_text, badge_severity) = if error_count > 0 {
+        let mut text = format!("ERROR {error_count}");
+        if warn_count > 0 {
+            text.push_str(&format!(" · WARN {warn_count}"));
+        }
         if info_count > 0 {
             text.push_str(&format!(" · INFO {info_count}"));
         }
-        (
-            text,
-            Some(if worst >= Severity::Error {
-                Severity::Error
-            } else {
-                Severity::Warn
-            }),
-        )
+        (text, Some(Severity::Error))
+    } else if warn_count > 0 {
+        let mut text = format!("WARN {warn_count}");
+        if info_count > 0 {
+            text.push_str(&format!(" · INFO {info_count}"));
+        }
+        (text, Some(Severity::Warn))
     } else {
         (format!("INFO {info_count}"), Some(Severity::Info))
     };
@@ -2800,6 +2799,92 @@ mod tests {
         assert!(strip.contains("mounted /data"), "{strip}");
         assert!(!strip.contains("LUKS2"), "{strip}");
         assert!(!strip.contains("ext4"), "{strip}");
+    }
+
+    #[test]
+    fn findings_badge_counts_each_severity_at_its_own_level() {
+        let mut report = report();
+        report.device.warnings = vec![
+            Warning {
+                code: "e".into(),
+                severity: Severity::Error,
+                message: "e".into(),
+            },
+            Warning {
+                code: "w".into(),
+                severity: Severity::Warn,
+                message: "w".into(),
+            },
+            Warning {
+                code: "i1".into(),
+                severity: Severity::Info,
+                message: "i".into(),
+            },
+            Warning {
+                code: "i2".into(),
+                severity: Severity::Info,
+                message: "i".into(),
+            },
+        ];
+        let sections = build_sections(&report, &[]);
+        let findings = sections
+            .iter()
+            .find(|s| s.id == SectionId::Findings)
+            .unwrap();
+        assert_eq!(
+            findings.badge.as_ref().map(|b| b.text.as_str()),
+            Some("ERROR 1 · WARN 1 · INFO 2")
+        );
+        assert_eq!(
+            findings.badge.as_ref().unwrap().severity,
+            Some(Severity::Error)
+        );
+        assert!(findings.default_open);
+
+        // A warn + info device keeps the warn badge and still auto-opens.
+        report.device.warnings = vec![
+            Warning {
+                code: "w".into(),
+                severity: Severity::Warn,
+                message: "w".into(),
+            },
+            Warning {
+                code: "i".into(),
+                severity: Severity::Info,
+                message: "i".into(),
+            },
+        ];
+        let sections = build_sections(&report, &[]);
+        let findings = sections
+            .iter()
+            .find(|s| s.id == SectionId::Findings)
+            .unwrap();
+        assert_eq!(
+            findings.badge.as_ref().map(|b| b.text.as_str()),
+            Some("WARN 1 · INFO 1")
+        );
+        assert!(findings.default_open);
+
+        // Info alone is badged but stays collapsed.
+        report.device.warnings = vec![Warning {
+            code: "i".into(),
+            severity: Severity::Info,
+            message: "i".into(),
+        }];
+        let sections = build_sections(&report, &[]);
+        let findings = sections
+            .iter()
+            .find(|s| s.id == SectionId::Findings)
+            .unwrap();
+        assert_eq!(
+            findings.badge.as_ref().map(|b| b.text.as_str()),
+            Some("INFO 1")
+        );
+        assert_eq!(
+            findings.badge.as_ref().unwrap().severity,
+            Some(Severity::Info)
+        );
+        assert!(!findings.default_open);
     }
 
     #[test]

@@ -90,19 +90,28 @@ fn size_and_warnings_are_additive_and_luks_payload_is_unchanged() {
         size: Some("499.8G".into()),
         ..Default::default()
     });
-    with_new_fields.warnings = vec![Warning {
-        code: "luks2-pbkdf2".into(),
-        severity: Severity::Warn,
-        message: "LUKS2 uses pbkdf2; prefer argon2id".into(),
-    }];
+    with_new_fields.warnings = vec![
+        Warning {
+            code: "keyslot-pbkdf2".into(),
+            severity: Severity::Warn,
+            message: "key slot 0 uses pbkdf2; prefer argon2id (re-derive it from the slot row)"
+                .into(),
+        },
+        Warning {
+            code: "luks1-header".into(),
+            severity: Severity::Info,
+            message: "LUKS1 header".into(),
+        },
+    ];
     let value = serde_json::to_value(with_new_fields).unwrap();
     assert_eq!(value["backing"]["size"], "499.8G");
-    assert_eq!(value["warnings"][0]["code"], "luks2-pbkdf2");
+    assert_eq!(value["warnings"][0]["code"], "keyslot-pbkdf2");
     assert_eq!(value["warnings"][0]["severity"], "warn");
     assert_eq!(
         value["warnings"][0]["message"],
-        "LUKS2 uses pbkdf2; prefer argon2id"
+        "key slot 0 uses pbkdf2; prefer argon2id (re-derive it from the slot row)"
     );
+    assert_eq!(value["warnings"][1]["severity"], "info");
     assert_eq!(
         value["header"],
         serde_json::to_value(original.header).unwrap()

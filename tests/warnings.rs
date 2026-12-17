@@ -153,6 +153,66 @@ fn legacy_or_non_xts_cipher_is_warn() {
 }
 
 #[test]
+fn every_pbkdf2_slot_is_reported_with_its_id() {
+    let mut header = healthy_header(2);
+    header.keyslots = vec![
+        KeySlot {
+            id: 0,
+            kind: "luks2".into(),
+            enabled: true,
+            pbkdf: Some("argon2id".into()),
+            iterations: Some(4),
+            memory_kib: Some(1024),
+            threads: Some(2),
+        },
+        KeySlot {
+            id: 1,
+            kind: "luks2".into(),
+            enabled: true,
+            pbkdf: Some("pbkdf2".into()),
+            iterations: Some(100_000),
+            memory_kib: None,
+            threads: None,
+        },
+        KeySlot {
+            id: 2,
+            kind: "luks2".into(),
+            enabled: true,
+            pbkdf: Some("PBKDF2".into()),
+            iterations: Some(200_000),
+            memory_kib: None,
+            threads: None,
+        },
+    ];
+    let warnings = compute_warnings(&device(HeaderProbe::Valid(header)));
+    let messages: Vec<&str> = warnings
+        .iter()
+        .filter(|w| w.code == "keyslot-pbkdf2")
+        .map(|w| w.message.as_str())
+        .collect();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages[0].contains("slot 1"), "{messages:?}");
+    assert!(messages[1].contains("slot 2"), "{messages:?}");
+}
+
+#[test]
+fn luks1_notice_is_skipped_for_an_open_volume() {
+    let mut open = device(HeaderProbe::Valid(healthy_header(1)));
+    open.open = OpenState::Opened;
+    let warnings = compute_warnings(&open);
+    assert!(!has_code(&warnings, "luks1-header", Severity::Info));
+}
+
+#[test]
+fn info_only_device_stays_ok_in_the_warn_column() {
+    let mut dev = device(HeaderProbe::Valid(healthy_header(1)));
+    dev.warnings = compute_warnings(&dev);
+    assert_eq!(dev.warning_severity(), Severity::Info);
+    assert_eq!(dev.warning_indicator().label(), "OK");
+    assert_eq!(dev.warning_indicator().rank(), Severity::Ok.rank());
+}
+
+#[test]
 fn unusually_small_key_size_is_warn_with_explicit_minimum() {
     let mut header = healthy_header(2);
     header.key_size = Some("128 bits".into());
