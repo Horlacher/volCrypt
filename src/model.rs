@@ -265,7 +265,9 @@ pub struct LuksHeader {
 
 impl LuksHeader {
     pub fn enabled_slots(&self) -> Vec<&KeySlot> {
-        self.keyslots.iter().filter(|s| s.enabled).collect()
+        let mut slots: Vec<&KeySlot> = self.keyslots.iter().filter(|s| s.enabled).collect();
+        slots.sort_by_key(|slot| slot.id);
+        slots
     }
 }
 

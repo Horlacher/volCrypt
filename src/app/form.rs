@@ -195,6 +195,9 @@ pub enum FormPurpose {
     ChangeKey {
         device: String,
     },
+    ChangePassphrase {
+        device: String,
+    },
     TestKey {
         device: String,
         slot: Option<u32>,
@@ -458,6 +461,7 @@ pub fn parse_pbkdf_fields(form: &Form) -> Result<crate::actions::KeySlotPbkdf, S
     }
 }
 
+/// Current and target KDF lines for the re-derive form, when that form is open.
 pub fn field_len(form: &Form) -> usize {
     form.fields
         .get(form.focus)
@@ -714,6 +718,42 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
             );
         }
         FormPurpose::ChangeKey { .. } => {
+            let current_source = old
+                .iter()
+                .find(|field| field.label == "current source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            let new_source = old
+                .iter()
+                .find(|field| field.label == "new source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            push_source_fields(
+                &mut fields,
+                "current source",
+                current_source,
+                "current passphrase",
+                "current key file path",
+                Browse::OpenFile,
+                Some(keyfile_dir.to_path_buf()),
+                false,
+                "",
+            );
+            push_source_fields(
+                &mut fields,
+                "new source",
+                new_source,
+                "new passphrase",
+                "new key file path",
+                Browse::SaveFile,
+                Some(keyfile_dir.to_path_buf()),
+                true,
+                "repeat new passphrase",
+            );
+            let slot = preserved_value(&old, "slot (empty = auto)").unwrap_or_default();
+            fields.push(FormField::text("slot (empty = auto)", slot));
+        }
+        FormPurpose::ChangePassphrase { .. } => {
             let old_pw = preserved_value(&old, "old password").unwrap_or_default();
             let new_pw = preserved_value(&old, "new password").unwrap_or_default();
             let repeat = preserved_value(&old, "repeat new password").unwrap_or_default();

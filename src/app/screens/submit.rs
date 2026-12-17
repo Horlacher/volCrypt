@@ -9,6 +9,7 @@ impl<'a> App<'a> {
             FormPurpose::RemoveKey { device, slot } => self.submit_remove_key(form, device, slot),
             FormPurpose::TestKey { device, slot } => self.submit_test_key(form, device, slot),
             FormPurpose::ChangeKey { device } => self.submit_change_key(form, device),
+            FormPurpose::ChangePassphrase { device } => self.submit_change_passphrase(form, device),
             FormPurpose::HeaderBackup { device } => self.submit_header_backup(form, device),
             FormPurpose::HeaderRestore { device } => self.submit_header_restore(form, device),
             FormPurpose::HeaderRepair { device } => self.submit_header_repair(form, device),
@@ -314,6 +315,62 @@ impl<'a> App<'a> {
         form: Form,
         device: String,
     ) -> Result<Option<Screen>> {
+        let current_source = form.value_by_label("current source");
+        let new_source = form.value_by_label("new source");
+        let slot = form
+            .value_by_label("slot (empty = auto)")
+            .trim()
+            .parse()
+            .ok();
+
+        let (current_key, secret) =
+            match key_input(&form, current_source, "current ").and_then(KeyInput::into_key_file) {
+                Ok(key) => key,
+                Err(msg) => return Ok(Some(form_error(form, msg))),
+            };
+        let secrets: Vec<_> = secret.into_iter().collect();
+        let new_key = match new_key_input(&form, new_source) {
+            Ok(key) => key,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
+        // Keyslots live on the LUKS container device, not on the opened mapper.
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
+        };
+        let device = self.resolve_header_device(&device);
+        let mut plan = match &new_key {
+            KeyInput::File(new_key_path) => {
+                actions::change_key_plan(&device, &current_key, new_key_path, slot)
+            }
+            KeyInput::Passphrase(new_pass) => actions::change_key_plan_with_new_secret(
+                &device,
+                &current_key,
+                new_pass.as_bytes(),
+                slot,
+            ),
+        };
+        header.apply(&mut plan);
+        drop(new_key);
+        Ok(Some(Screen::Confirm {
+            title: "Edit keyslot".into(),
+            text: plan.shell_line(),
+            typed: String::new(),
+            action: ConfirmAction::RunPlan {
+                title: "edit keyslot".into(),
+                plan,
+                token: None,
+                device: Some(device),
+                secrets,
+            },
+        }))
+    }
+
+    pub(in crate::app) fn submit_change_passphrase(
+        &mut self,
+        form: Form,
+        device: String,
+    ) -> Result<Option<Screen>> {
         let old_pw = form.value_by_label("old password").to_string();
         let new_pw = form.value_by_label("new password").to_string();
         let repeat = form.value_by_label("repeat new password").to_string();
@@ -361,23 +418,51 @@ impl<'a> App<'a> {
         let runner = self.ctx.runner;
         let total_slots = enabled.len();
         let mut matched: Vec<u32> = Vec::new();
+        let mut verification_error: Option<String> = None;
         for (index, slot) in enabled.iter().copied().enumerate() {
             let label = format!("Checking key slot {slot} ({}/{total_slots})...", index + 1);
             let target_for_check = target_device.clone();
             let header_for_check = header.clone();
             let old_key_for_check = old_key.clone();
-            let matched_slot = self.run_animated(&label, move || {
+            let (matched_slot, error) = self.run_animated(&label, move || {
                 let mut plan =
                     actions::verify_key_plan_for_slot(&target_for_check, &old_key_for_check, slot);
                 header_for_check.apply(&mut plan);
-                plan.run(runner).success
+                let output = plan.run(runner);
+                // A wrong passphrase is a normal non-match; anything else is a
+                // command problem the user should see instead of "wrong password".
+                let error = (!output.success
+                    && !output.stderr.trim().is_empty()
+                    && !output
+                        .stderr
+                        .to_ascii_lowercase()
+                        .contains("no key available"))
+                .then(|| {
+                    output
+                        .stderr
+                        .trim()
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_string()
+                });
+                (output.success, error)
             });
             if matched_slot {
                 matched.push(slot);
             }
+            if verification_error.is_none() {
+                verification_error = error;
+            }
         }
 
         if matched.is_empty() {
+            if let Some(error) = verification_error {
+                return Ok(Some(form_error(
+                    form,
+                    format!("Key slot verification failed: {error}"),
+                )));
+            }
             return Ok(Some(form_error(
                 form,
                 "Current password does not unlock any key slot on this device.",

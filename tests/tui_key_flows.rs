@@ -621,19 +621,29 @@ fn change_key_success_closes_the_form_and_refreshes_the_keys_screen() {
     app.screen = keys_screen();
 
     press(&mut app, KeyCode::Char('e'));
+    tab(&mut app);
     type_text(&mut app, "old-pass");
     tab(&mut app);
+    tab(&mut app);
     type_text(&mut app, "new-pass");
     tab(&mut app);
     type_text(&mut app, "new-pass");
+    tab(&mut app);
     enter(&mut app);
     enter(&mut app);
 
-    assert!(
-        matches!(&app.screen, Screen::Message { title, .. } if title == "passphrase changed"),
+    assert_eq!(
+        app.status.as_ref().map(|status| status.title.as_str()),
+        Some("edited key slot"),
         "{:?}",
         app.screen
     );
+    match &app.screen {
+        Screen::Keys { header, .. } => {
+            assert_eq!(*header, refreshed_header(&app));
+        }
+        other => panic!("expected the refreshed keys screen, got {other:?}"),
+    }
 }
 
 #[test]
@@ -825,23 +835,50 @@ fn change_key_flow_works_for_both_sources() {
 
     app.screen = keys_screen();
     press(&mut app, KeyCode::Char('e'));
+    tab(&mut app);
     type_text(&mut app, "old-pass");
     tab(&mut app);
+    tab(&mut app);
     type_text(&mut app, "new-pass");
     tab(&mut app);
     type_text(&mut app, "new-pass");
+    tab(&mut app);
     enter(&mut app);
 
-    match &app.screen {
-        Screen::Confirm { action, .. } => match action {
-            volcrypt::app::ConfirmAction::ChangePassphrase { device, slots, .. } => {
-                assert_eq!(device, "/dev/sda1");
-                assert!(!slots.is_empty());
-            }
-            other => panic!("expected ChangePassphrase action, got {other:?}"),
-        },
-        other => panic!("expected confirm screen, got {other:?}"),
-    }
+    let (_, plan, token, secrets) = run_plan(&app);
+    assert_eq!(token.as_deref(), None);
+    assert_eq!(plan.args[0], "luksChangeKey");
+    assert!(plan.args.contains(&"/dev/sda1".to_string()));
+    assert_eq!(plan.args.last().map(String::as_str), Some("-"));
+    assert!(plan.args.contains(&"--".to_string()));
+    assert_eq!(plan.stdin.as_deref(), Some(b"new-pass".as_slice()));
+    // Prefilled from the selected key slot (keys screen selected=0 -> slot id 0).
+    assert_eq!(value_after(&plan.args, "--key-slot"), "0");
+    let old_key = value_after(&plan.args, "--key-file").to_string();
+    assert!(is_secret_path(&old_key), "{old_key}");
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(std::fs::read(secrets[0].path()).unwrap(), b"old-pass");
+
+    app.screen = keys_screen();
+    press(&mut app, KeyCode::Char('e'));
+    tab(&mut app);
+    type_text(&mut app, "stale-pass");
+    backtab(&mut app);
+    choose_next(&mut app);
+    tab(&mut app);
+    type_text(&mut app, "/tmp/current.key");
+    tab(&mut app);
+    choose_next(&mut app);
+    tab(&mut app);
+    type_text(&mut app, "/tmp/new.key");
+    tab(&mut app);
+    enter(&mut app);
+
+    let (_, plan, _, secrets) = run_plan(&app);
+    assert!(secrets.is_empty(), "stale passphrase leaked into secrets");
+    assert_eq!(plan.args[2], "/tmp/new.key");
+    assert_eq!(value_after(&plan.args, "--key-file"), "/tmp/current.key");
+    assert_eq!(value_after(&plan.args, "--key-slot"), "0");
 }
 
 fn form_labels(app: &App<'_>) -> Vec<String> {
@@ -974,6 +1011,31 @@ fn add_key_hidden_advanced_values_do_not_leak_into_the_command() {
             add.args
         );
     }
+}
+
+#[test]
+fn add_key_slot_under_advanced_reaches_cryptsetup() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('c'));
+    fill_add_key_required(&mut app);
+    enable_advanced_options(&mut app);
+    set_field(&mut app, "slot (empty = next)", "4");
+    runner.clear_calls();
+    enter(&mut app);
+
+    let calls = runner.calls_for("cryptsetup");
+    let add = calls
+        .iter()
+        .find(|call| call.args.first().map(String::as_str) == Some("luksAddKey"))
+        .unwrap_or_else(|| panic!("no luksAddKey call: {calls:?}"));
+    assert_eq!(value_after(&add.args, "--key-slot"), "4");
 }
 
 #[test]
@@ -1571,8 +1633,8 @@ fn keys_screen_edit_prefills_selected_slot() {
                 &form.purpose,
                 volcrypt::app::FormPurpose::ChangeKey { device } if device == "/dev/sda1"
             ));
-            assert!(form.fields.iter().any(|f| f.label == "old password"));
-            assert!(!form.fields.iter().any(|f| f.label == "slot (empty = auto)"));
+            assert_eq!(form.value_by_label("slot (empty = auto)"), "1");
+            assert!(form.fields.iter().any(|f| f.label == "current passphrase"));
         }
         other => panic!("expected change-key form, got {other:?}"),
     }
@@ -1621,4 +1683,22 @@ fn keys_screen_d_on_luks1_shows_a_luks2_error() {
         Screen::Message { title, .. } => assert!(title.contains("LUKS2"), "{title}"),
         other => panic!("expected a LUKS2 error, got {other:?}"),
     }
+}
+
+#[test]
+fn keys_screen_p_no_longer_opens_the_pbkdf_form() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('P'));
+
+    assert!(
+        matches!(app.screen, Screen::Keys { .. }),
+        "P must be a no-op now, got {:?}",
+        app.screen
+    );
 }

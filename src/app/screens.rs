@@ -1095,7 +1095,7 @@ impl<'a> App<'a> {
                 if let Some(device) = self.selected_device() {
                     if device.luks_capable() {
                         let key = device.key.clone();
-                        return Ok(Some(self.change_key_form(key, None)));
+                        return Ok(Some(self.change_passphrase_form(key)));
                     }
                 }
             }
@@ -1232,7 +1232,7 @@ impl<'a> App<'a> {
                 Some(self.lock_volume(device.mapper.clone().unwrap_or_else(|| device.key.clone()))?)
             }
             ActionItem::Keys => Some(self.keys_screen(device.key.clone())),
-            ActionItem::ChangePassphrase => Some(self.change_key_form(device.key.clone(), None)),
+            ActionItem::ChangePassphrase => Some(self.change_passphrase_form(device.key.clone())),
             ActionItem::BackupHeader => Some(self.header_backup_form(device.key.clone())),
             ActionItem::ConvertToLuks2 => Some(self.header_convert_form(device.key.clone())),
             ActionItem::EditLabel => Some(self.edit_label_form(device.key.clone())),

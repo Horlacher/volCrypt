@@ -50,7 +50,25 @@ impl<'a> App<'a> {
         Screen::Form(form)
     }
 
-    pub(in crate::app) fn change_key_form(&self, device: String, _slot: Option<u32>) -> Screen {
+    pub(in crate::app) fn change_key_form(&self, device: String, slot: Option<u32>) -> Screen {
+        let mut form = Form::new(
+            format!("Edit keyslot in {device}"),
+            FormPurpose::ChangeKey { device },
+            Vec::new(),
+        );
+        if let Some(slot) = slot {
+            form.fields
+                .push(FormField::text("slot (empty = auto)", slot.to_string()));
+        }
+        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        // Fresh form: keep focus at the first field (the slot pre-seed above
+        // would otherwise make sync_key_form restore focus to the slot field).
+        form.focus = 0;
+        form.cursor = 0;
+        Screen::Form(form)
+    }
+
+    pub(in crate::app) fn change_passphrase_form(&self, device: String) -> Screen {
         let mut note = "Finds every key slot unlocked by the old password and updates them. Other slots are unchanged.".to_string();
         if let Some(header) = self
             .devices
@@ -80,14 +98,14 @@ impl<'a> App<'a> {
                     ));
                 }
                 note.push_str(&format!(
-                    "\nConfigured unlock target is ~{}s per slot.",
+                    "\nUnlock target is ~{}s per slot.",
                     self.settings.target_unlock_secs
                 ));
             }
         }
         let mut form = Form::new(
             format!("Change passphrase for {device}"),
-            FormPurpose::ChangeKey { device },
+            FormPurpose::ChangePassphrase { device },
             Vec::new(),
         );
         sync_key_form(&mut form, &self.settings.keyfile_dir);

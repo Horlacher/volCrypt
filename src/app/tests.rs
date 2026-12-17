@@ -397,7 +397,7 @@ fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
 
     // Changing a passphrase now auto-detects matching slots (item 8).
     // With no parsed header on the row, the form reports that clearly.
-    let mut form = match app.change_key_form("cryptroot".into(), None) {
+    let mut form = match app.change_passphrase_form("cryptroot".into()) {
         Screen::Form(form) => form,
         other => panic!("expected change form, got {other:?}"),
     };
@@ -442,7 +442,6 @@ fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
         plan.args
     );
 }
-
 #[test]
 fn failed_key_test_reports_the_slot_scope_and_verdict_in_a_dialog() {
     let runner = MockRunner::new();
@@ -1905,7 +1904,24 @@ fn key_forms_expose_explicit_source_selection() {
     assert!(!form.fields.iter().any(|f| f.label == "key file path"));
     assert!(!form.fields.iter().any(|f| f.label == "repeat passphrase"));
 
-    let Screen::Form(form) = app.change_key_form("/dev/sda1".into(), None) else {
+    let Screen::Form(form) = app.change_key_form("/dev/sda1".into(), Some(2)) else {
+        panic!("expected form");
+    };
+    assert_eq!(form.value_by_label("current source"), "passphrase");
+    assert!(form.fields.iter().any(|f| f.label == "current passphrase"));
+    assert!(!form
+        .fields
+        .iter()
+        .any(|f| f.label == "repeat current passphrase"));
+    assert_eq!(form.value_by_label("new source"), "passphrase");
+    assert!(form.fields.iter().any(|f| f.label == "new passphrase"));
+    assert!(form
+        .fields
+        .iter()
+        .any(|f| f.label == "repeat new passphrase"));
+    assert_eq!(form.value_by_label("slot (empty = auto)"), "2");
+
+    let Screen::Form(form) = app.change_passphrase_form("/dev/sda1".into()) else {
         panic!("expected form");
     };
     assert!(form.fields.iter().any(|f| f.label == "old password"));
@@ -2072,7 +2088,7 @@ fn sync_key_form_sets_fields_per_purpose_and_source() {
 fn sync_key_form_preserves_values_and_clamps_focus() {
     let mut form = Form::new(
         "change",
-        FormPurpose::ChangeKey {
+        FormPurpose::ChangePassphrase {
             device: "/dev/sda1".into(),
         },
         Vec::new(),
@@ -2114,6 +2130,41 @@ fn sync_key_form_preserves_values_and_clamps_focus() {
     assert_eq!(form.cursor, form.fields[form.focus].value.chars().count());
 }
 
+#[test]
+fn sync_change_key_form_keeps_source_selection_and_slot() {
+    let mut form = Form::new(
+        "change",
+        FormPurpose::ChangeKey {
+            device: "/dev/sda1".into(),
+        },
+        vec![FormField::text("slot (empty = auto)", "3")],
+    );
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "current source")
+        .unwrap()
+        .value = "key file".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "key file".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+
+    assert_eq!(form.value_by_label("slot (empty = auto)"), "3");
+    assert!(form
+        .fields
+        .iter()
+        .any(|f| f.label == "current key file path"));
+    assert!(!form.fields.iter().any(|f| f.label == "current passphrase"));
+    assert!(form.fields.iter().any(|f| f.label == "new key file path"));
+    assert!(!form
+        .fields
+        .iter()
+        .any(|f| f.label == "repeat new passphrase"));
+}
 fn luks_with_slots(memory_kib: &[Option<u64>]) -> LuksHeader {
     let mut header = luks_header(2, None, None);
     header.keyslots = memory_kib
@@ -2140,7 +2191,7 @@ fn device_with_slots(memory_kib: &[Option<u64>]) -> Device {
 }
 
 #[test]
-fn change_key_form_shows_cost_note_for_multiple_slots() {
+fn change_passphrase_form_shows_cost_note_for_multiple_slots() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
@@ -2148,7 +2199,7 @@ fn change_key_form_shows_cost_note_for_multiple_slots() {
     app.settings.target_unlock_secs = 6.0;
     app.devices = vec![device_with_slots(&[Some(64 * 1024), Some(128 * 1024)])];
 
-    let Screen::Form(form) = app.change_key_form("data".into(), None) else {
+    let Screen::Form(form) = app.change_passphrase_form("data".into()) else {
         panic!("expected change form");
     };
     let note = form.note.unwrap_or_default();
@@ -2159,10 +2210,7 @@ fn change_key_form_shows_cost_note_for_multiple_slots() {
         "{note}"
     );
     assert!(!note.contains("Largest slot:"), "{note}");
-    assert!(
-        note.contains("Configured unlock target is ~6s per slot."),
-        "{note}"
-    );
+    assert!(note.contains("Unlock target is ~6s per slot."), "{note}");
     assert!(
         note.contains("Finds every key slot unlocked by the old password"),
         "{note}"
@@ -2170,14 +2218,14 @@ fn change_key_form_shows_cost_note_for_multiple_slots() {
 }
 
 #[test]
-fn change_key_form_shows_argon2_memory_cost_note() {
+fn change_passphrase_form_shows_argon2_memory_cost_note() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.devices = vec![device_with_slots(&[Some(1_048_576)])];
 
-    let Screen::Form(form) = app.change_key_form("data".into(), None) else {
+    let Screen::Form(form) = app.change_passphrase_form("data".into()) else {
         panic!("expected change form");
     };
     let note = form.note.unwrap_or_default();
@@ -2189,21 +2237,18 @@ fn change_key_form_shows_argon2_memory_cost_note() {
         note.contains("Largest slot: Argon2 with 1024 MiB - one test can take seconds."),
         "{note}"
     );
-    assert!(
-        note.contains("Configured unlock target is ~2s per slot."),
-        "{note}"
-    );
+    assert!(note.contains("Unlock target is ~2s per slot."), "{note}");
 }
 
 #[test]
-fn change_key_form_hides_cost_note_for_single_ordinary_slot() {
+fn change_passphrase_form_hides_cost_note_for_single_ordinary_slot() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     app.devices = vec![device_with_slots(&[Some(64 * 1024)])];
 
-    let Screen::Form(form) = app.change_key_form("data".into(), None) else {
+    let Screen::Form(form) = app.change_passphrase_form("data".into()) else {
         panic!("expected change form");
     };
     let note = form.note.unwrap_or_default();
@@ -2215,7 +2260,7 @@ fn change_key_form_hides_cost_note_for_single_ordinary_slot() {
 }
 
 #[test]
-fn change_key_confirm_reports_detected_matches_and_names_slots_in_progress() {
+fn change_passphrase_confirm_reports_detected_matches_and_names_slots_in_progress() {
     let runner = MockRunner::new();
     runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
     let fs = FakeFs::new().with_block("/dev/sda1");
@@ -2231,7 +2276,7 @@ fn change_key_confirm_reports_detected_matches_and_names_slots_in_progress() {
         }
     }));
 
-    let Screen::Form(mut form) = app.change_key_form("data".into(), None) else {
+    let Screen::Form(mut form) = app.change_passphrase_form("data".into()) else {
         panic!("expected change form");
     };
     fill_field(&mut form, "old password", "old");
@@ -2275,6 +2320,185 @@ fn change_key_confirm_reports_detected_matches_and_names_slots_in_progress() {
             "{expected} missing from {labels:?}"
         );
     }
+}
+
+fn slot_of(args: &[String]) -> Option<u32> {
+    args.windows(2)
+        .find(|pair| pair[0] == "--key-slot")
+        .and_then(|pair| pair[1].parse().ok())
+}
+
+fn submit_change_passphrase(app: &mut App<'_>, old: &str, new: &str, repeat: &str) -> Screen {
+    let Screen::Form(mut form) = app.change_passphrase_form("data".into()) else {
+        panic!("expected change form");
+    };
+    fill_field(&mut form, "old password", old);
+    fill_field(&mut form, "new password", new);
+    fill_field(&mut form, "repeat new password", repeat);
+    app.submit_form(form).unwrap().unwrap()
+}
+
+#[test]
+fn change_passphrase_with_no_matching_slot_reports_an_error() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| {
+        crate::backend::CommandOutput::fail(2, "No key available with this passphrase.")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device_with_slots(&[Some(1024), Some(1024)])];
+
+    let Screen::Form(err) = submit_change_passphrase(&mut app, "wrong", "new", "new") else {
+        panic!("expected form error");
+    };
+    assert_eq!(
+        err.error.as_deref(),
+        Some("Current password does not unlock any key slot on this device.")
+    );
+    assert!(runner
+        .calls_for("cryptsetup")
+        .iter()
+        .all(|call| call.args.iter().any(|arg| arg == "--test-passphrase")));
+}
+
+#[test]
+fn change_passphrase_reports_a_verification_command_error() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| {
+        crate::backend::CommandOutput::fail(1, "Device /dev/sda1 is not a valid LUKS device.")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device_with_slots(&[Some(1024), Some(1024)])];
+
+    let Screen::Form(err) = submit_change_passphrase(&mut app, "old", "new", "new") else {
+        panic!("expected form error");
+    };
+    assert_eq!(
+        err.error.as_deref(),
+        Some("Key slot verification failed: Device /dev/sda1 is not a valid LUKS device.")
+    );
+}
+
+#[test]
+fn change_passphrase_updates_the_only_matching_slot() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|arg| arg == "--test-passphrase") && slot_of(args) == Some(1) {
+            crate::backend::CommandOutput::fail(2, "No key available with this passphrase.")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device_with_slots(&[Some(1024), Some(1024)])];
+
+    let Screen::Confirm { action, .. } = submit_change_passphrase(&mut app, "old", "new", "new")
+    else {
+        panic!("expected confirm");
+    };
+    let ConfirmAction::ChangePassphrase { slots, .. } = &action else {
+        panic!("expected ChangePassphrase, got {action:?}");
+    };
+    assert_eq!(slots, &vec![0]);
+    let screen = app.run_confirmed(action, "").unwrap();
+
+    let changes: Vec<_> = runner
+        .calls_for("cryptsetup")
+        .into_iter()
+        .filter(|call| call.args.first().map(String::as_str) == Some("luksChangeKey"))
+        .collect();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(slot_of(&changes[0].args), Some(0));
+    let Screen::Message { title, text } = &screen else {
+        panic!("expected result message, got {screen:?}");
+    };
+    assert_eq!(title, "passphrase changed");
+    assert_eq!(text, "Updated key slot 0.");
+}
+
+#[test]
+fn change_passphrase_updates_every_matching_slot_in_order() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device_with_slots(&[Some(1024), Some(1024)])];
+
+    let Screen::Confirm { action, .. } = submit_change_passphrase(&mut app, "old", "new", "new")
+    else {
+        panic!("expected confirm");
+    };
+    let ConfirmAction::ChangePassphrase { slots, .. } = &action else {
+        panic!("expected ChangePassphrase, got {action:?}");
+    };
+    assert_eq!(slots, &vec![0, 1]);
+    let screen = app.run_confirmed(action, "").unwrap();
+
+    let changed: Vec<u32> = runner
+        .calls_for("cryptsetup")
+        .iter()
+        .filter(|call| call.args.first().map(String::as_str) == Some("luksChangeKey"))
+        .filter_map(|call| slot_of(&call.args))
+        .collect();
+    assert_eq!(changed, vec![0, 1]);
+    let Screen::Message { text, .. } = &screen else {
+        panic!("expected result message, got {screen:?}");
+    };
+    assert!(text.contains("Updated key slot(s) 0, 1."), "{text}");
+    assert!(text.contains("consider removing duplicates"), "{text}");
+}
+
+#[test]
+fn change_passphrase_partial_failure_names_the_changed_slots() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksChangeKey") && slot_of(args) == Some(1) {
+            crate::backend::CommandOutput::fail(1, "change failed")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device_with_slots(&[Some(1024), Some(1024)])];
+
+    let Screen::Confirm { action, .. } = submit_change_passphrase(&mut app, "old", "new", "new")
+    else {
+        panic!("expected confirm");
+    };
+    let screen = app.run_confirmed(action, "").unwrap();
+
+    let Screen::Message { title, text } = &screen else {
+        panic!("expected result message, got {screen:?}");
+    };
+    assert_eq!(title, "change passphrase failed");
+    assert!(
+        text.contains("Updated before failure: slot(s) 0."),
+        "{text}"
+    );
+    assert!(text.contains("--key-slot 1"), "{text}");
+    assert!(text.contains("change failed"), "{text}");
+}
+
+#[test]
+fn change_passphrase_rejects_mismatched_repeat() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let Screen::Form(err) = submit_change_passphrase(&mut app, "old", "new", "other") else {
+        panic!("expected form error");
+    };
+    assert_eq!(err.error.as_deref(), Some("New passwords do not match."));
+    assert!(runner.calls_for("cryptsetup").is_empty());
 }
 
 #[test]
@@ -2352,10 +2576,10 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
         Some("new passphrase and repeat do not match")
     );
 
-    // Change-key: missing old password.
+    // Change-passphrase: missing old password.
     let mut change = Form::new(
         "change",
-        FormPurpose::ChangeKey {
+        FormPurpose::ChangePassphrase {
             device: "/dev/sda1".into(),
         },
         Vec::new(),
@@ -2366,10 +2590,10 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
     };
     assert_eq!(err.error.as_deref(), Some("Old password is required."));
 
-    // Change-key: missing new passphrase.
+    // Change-passphrase: missing new passphrase.
     let mut change = Form::new(
         "change",
-        FormPurpose::ChangeKey {
+        FormPurpose::ChangePassphrase {
             device: "/dev/sda1".into(),
         },
         Vec::new(),
@@ -2385,6 +2609,30 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
         panic!("expected form");
     };
     assert_eq!(err.error.as_deref(), Some("New password is required."));
+
+    // Edit keyslot: mixed current-source input is rejected.
+    let mut edit = Form::new(
+        "change",
+        FormPurpose::ChangeKey {
+            device: "/dev/sda1".into(),
+        },
+        Vec::new(),
+    );
+    sync_key_form(&mut edit, std::path::Path::new(VOLUME_KEYS_DIR));
+    edit.fields
+        .iter_mut()
+        .find(|f| f.label == "current passphrase")
+        .unwrap()
+        .value = "secret".into();
+    edit.fields
+        .push(FormField::text("current key file path", "/tmp/k"));
+    let Screen::Form(err) = app.submit_form(edit).unwrap().unwrap() else {
+        panic!("expected form");
+    };
+    assert_eq!(
+        err.error.as_deref(),
+        Some("provide either a passphrase or a key file, not both")
+    );
 }
 
 #[test]
@@ -5393,9 +5641,10 @@ fn inspect_enter_on_keyslot_row_opens_prefilled_change_key_form() {
         &form.purpose,
         FormPurpose::ChangeKey { device } if device == "data"
     ));
-    assert_eq!(form.value_by_label("old password"), "");
-    assert_eq!(form.value_by_label("new password"), "");
-    assert_eq!(form.value_by_label("repeat new password"), "");
+    assert_eq!(form.value_by_label("slot (empty = auto)"), "1");
+    assert_eq!(form.value_by_label("current source"), "passphrase");
+    assert!(form.fields.iter().any(|f| f.label == "current passphrase"));
+    assert!(!form.fields.iter().any(|f| f.label == "old password"));
 }
 
 #[test]
@@ -5508,7 +5757,6 @@ fn inspect_r_on_last_keyslot_row_refuses_without_form() {
         "This is the only usable key slot. Create another key first."
     );
 }
-
 #[test]
 fn keys_screen_r_with_empty_keyslots_is_noop() {
     let runner = MockRunner::new();
