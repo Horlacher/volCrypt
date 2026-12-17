@@ -16,7 +16,7 @@ use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
 use volcrypt::model::{
     BitlkHeader, BitlkKeyslot, Device, DeviceSource, DfUsage, FsInfo, HeaderProbe, InspectReport,
-    LsblkInfo, LuksHeader, MountPoint, OpenState, Severity, VolumeFormat, Warning,
+    KeySlot, LsblkInfo, LuksHeader, MountPoint, OpenState, Severity, VolumeFormat, Warning,
 };
 use volcrypt::picker::{Browse, Picker};
 use volcrypt::testkit::{FakeFs, MockRunner, RealFs};
@@ -576,6 +576,31 @@ fn keys_screen_renders_as_a_dialog() {
     );
 }
 
+fn two_slot_header() -> LuksHeader {
+    LuksHeader {
+        version: 2,
+        uuid: "LUKS-UUID".into(),
+        label: None,
+        subsystem: None,
+        cipher: None,
+        key_size: None,
+        pbkdf: None,
+        keyslots: [0, 1]
+            .into_iter()
+            .map(|id| KeySlot {
+                id,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: Some("argon2id".into()),
+                iterations: Some(4),
+                memory_kib: Some(1024),
+                threads: Some(2),
+            })
+            .collect(),
+        tokens: Vec::new(),
+        requirements: Vec::new(),
+    }
+}
 #[test]
 fn color_off_disables_colored_cells() {
     let dir = TempDir::new().unwrap();
@@ -686,6 +711,24 @@ fn inspect_panel_renders_all_sections() {
     }
 }
 
+fn inspect_screen_for(device: Device, loading: bool) -> Screen {
+    use volcrypt::inspect_view::{RowKey, SectionId};
+    Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+            available: Vec::new(),
+            header_backup: None,
+        }),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Overview),
+        collapsed: Default::default(),
+        loading,
+    }
+}
 #[test]
 fn inspect_fields_align_wrap_hanging_and_summary_stays_visible() {
     use volcrypt::inspect_view::{RowKey, SectionId};
@@ -1262,6 +1305,12 @@ fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
         .unwrap();
     let text = render_to_text(&terminal);
     assert!(text.contains("restore"), "footer missing restore:\n{text}");
+    let restore_at = text.find("restore").expect("footer missing restore");
+    let nav_at = text.find("Esc back").expect("footer missing navigation");
+    assert!(
+        restore_at < nav_at,
+        "row actions must precede navigation:\n{text}"
+    );
     let buffer = terminal.backend().buffer();
     let (row_idx, line) = text
         .lines()
@@ -3515,6 +3564,72 @@ fn add_key_and_convert_key_advanced_options_hint_mentions_slot_and_pbkdf() {
             "{purpose:?} missing the advanced-options hint:\n{text}"
         );
     }
+}
+#[test]
+fn convert_key_form_renders_current_and_live_target() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let keyfile_dir = app.settings.keyfile_dir.clone();
+    let mut form = Form::new(
+        "Re-derive PBKDF of slot 0",
+        FormPurpose::ConvertKeyPbkdf {
+            device: "/dev/sda1".into(),
+            slot: 0,
+            current: Some(KeySlot {
+                id: 0,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: Some("pbkdf2".into()),
+                iterations: Some(100_000),
+                memory_kib: None,
+                threads: None,
+            }),
+        },
+        Vec::new(),
+    );
+    volcrypt::app::sync_key_form(&mut form, &keyfile_dir);
+    app.screen = Screen::Form(form);
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 50)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("Re-derive PBKDF of slot 0"), "{text}");
+    assert!(text.contains("current: pbkdf2, t=100000"), "{text}");
+    assert!(text.contains("target : argon2id tuned for"), "{text}");
+
+    let Screen::Form(form) = &mut app.screen else {
+        panic!("expected form");
+    };
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "benchmark")
+        .unwrap()
+        .value = "no".into();
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "advanced options")
+        .unwrap()
+        .value = "yes".into();
+    volcrypt::app::sync_key_form(form, &keyfile_dir);
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "pbkdf")
+        .unwrap()
+        .value = "pbkdf2".into();
+    volcrypt::app::sync_key_form(form, &keyfile_dir);
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(
+        text.contains("target : pbkdf2 (default iterations)"),
+        "{text}"
+    );
 }
 
 #[test]

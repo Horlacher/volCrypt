@@ -96,38 +96,11 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
             colored(app, Color::Red),
         )));
     }
-    let mut status_lines: Vec<Line<'static>> = Vec::new();
-    if let crate::app::FormPurpose::ConvertKeyPbkdf { current, .. } = &form.purpose {
-        let current_text = current
-            .as_ref()
-            .map(|slot| {
-                let pbkdf = slot.pbkdf.as_deref().unwrap_or("-");
-                match (slot.iterations, slot.memory_kib, slot.threads) {
-                    (Some(t), Some(m), Some(p)) => format!("{pbkdf}, t={t}, m={m} KiB, p={p}"),
-                    (Some(t), _, _) => format!("{pbkdf}, t={t}"),
-                    _ => pbkdf.to_string(),
-                }
-            })
-            .unwrap_or_else(|| "unknown".into());
-        let benchmark = form.value_by_label("benchmark") != "no";
-        let target = if benchmark {
-            let target = crate::app::shared_target_unlock_secs().unwrap_or(2.0);
-            format!("argon2id tuned for {target}s (cryptsetup benchmark)")
-        } else {
-            match crate::app::parse_pbkdf_fields(form) {
-                Ok(pbkdf) => crate::actions::describe_pbkdf(&pbkdf),
-                Err(_) => "fix the advanced PBKDF values".to_string(),
-            }
-        };
-        status_lines.push(Line::from(Span::styled(
-            format!("current: {current_text}"),
-            colored(app, Color::DarkGray),
-        )));
-        status_lines.push(Line::from(Span::styled(
-            format!("target : {target}"),
-            colored(app, Color::DarkGray),
-        )));
-    }
+    let status_lines: Vec<Line<'static>> = crate::app::convert_key_status_lines(form)
+        .into_iter()
+        .flat_map(|(current, target)| [current, target])
+        .map(|line| Line::from(Span::styled(line, colored(app, Color::DarkGray))))
+        .collect();
     let can_browse = form
         .fields
         .get(form.focus)

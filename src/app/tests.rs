@@ -2165,6 +2165,67 @@ fn sync_change_key_form_keeps_source_selection_and_slot() {
         .iter()
         .any(|f| f.label == "repeat new passphrase"));
 }
+#[test]
+fn convert_key_status_line_tracks_benchmark_and_advanced_choices() {
+    let mut form = Form::new(
+        "re-derive",
+        FormPurpose::ConvertKeyPbkdf {
+            device: "/dev/sda1".into(),
+            slot: 0,
+            current: Some(crate::model::KeySlot {
+                id: 0,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: Some("pbkdf2".into()),
+                iterations: Some(100_000),
+                memory_kib: None,
+                threads: None,
+            }),
+        },
+        Vec::new(),
+    );
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    let (current, target) = convert_key_status_lines(&form).unwrap();
+    assert_eq!(current, "current: pbkdf2, t=100000");
+    assert!(target.contains("argon2id tuned for"), "{target}");
+
+    // Benchmark off + explicit pbkdf2 shows the parsed choice.
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "benchmark")
+        .unwrap()
+        .value = "no".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == ADVANCED_OPTIONS_LABEL)
+        .unwrap()
+        .value = ADVANCED_OPTIONS_YES.into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == ADVANCED_PBKDF_LABEL)
+        .unwrap()
+        .value = PBKDF_PBKDF2.into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    let (_, target) = convert_key_status_lines(&form).unwrap();
+    assert_eq!(target, "target : pbkdf2 (default iterations)");
+
+    // Invalid advanced values produce the fix-it state instead of a panic.
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == ADVANCED_PBKDF_LABEL)
+        .unwrap()
+        .value = PBKDF_ARGON2ID.into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == ADVANCED_TIME_LABEL)
+        .unwrap()
+        .value = "0".into();
+    let (_, target) = convert_key_status_lines(&form).unwrap();
+    assert_eq!(target, "target : fix the advanced PBKDF values");
+}
+
 fn luks_with_slots(memory_kib: &[Option<u64>]) -> LuksHeader {
     let mut header = luks_header(2, None, None);
     header.keyslots = memory_kib

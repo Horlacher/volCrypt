@@ -462,6 +462,29 @@ pub fn parse_pbkdf_fields(form: &Form) -> Result<crate::actions::KeySlotPbkdf, S
 }
 
 /// Current and target KDF lines for the re-derive form, when that form is open.
+pub fn convert_key_status_lines(form: &Form) -> Option<(String, String)> {
+    let FormPurpose::ConvertKeyPbkdf { current, .. } = &form.purpose else {
+        return None;
+    };
+    let current_text = current
+        .as_ref()
+        .map(crate::actions::describe_slot)
+        .unwrap_or_else(|| "unknown".into());
+    let target = if form.value_by_label("benchmark") != "no" {
+        let target = crate::app::shared_target_unlock_secs().unwrap_or(2.0);
+        format!("argon2id tuned for {target}s (cryptsetup benchmark)")
+    } else {
+        match parse_pbkdf_fields(form) {
+            Ok(pbkdf) => crate::actions::describe_pbkdf(&pbkdf),
+            Err(_) => "fix the advanced PBKDF values".to_string(),
+        }
+    };
+    Some((
+        format!("current: {current_text}"),
+        format!("target : {target}"),
+    ))
+}
+
 pub fn field_len(form: &Form) -> usize {
     form.fields
         .get(form.focus)
