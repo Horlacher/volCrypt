@@ -54,6 +54,11 @@ Options fall into three groups:
 `keyscript=` is a Debian boot-script feature: volCrypt cannot execute arbitrary
 keyscripts. Supply a key file or a passphrase instead.
 
+`header=` paths are parsed like every other option (split on comma or
+whitespace), so a path containing a space or comma cannot be expressed yet.
+Missing, symlinked or group/other-readable header files are reported in the
+device list and inspect; header actions are refused while it is missing.
+
 Token unlock uses `systemd-cryptsetup attach` (not `cryptsetup luksOpen`) and is
 available from the CLI only; the TUI shows enrolled tokens but still unlocks via
 passphrase/keyfile. If `systemd-cryptsetup` is missing, `volcrypt open` reports

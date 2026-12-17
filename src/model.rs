@@ -519,7 +519,9 @@ pub struct Device {
     /// Mapping name, or `-` for a closed standalone device.
     pub name: String,
     pub source: DeviceSource,
-    /// Encrypted-volume container device (header lives here), when known.
+    /// Encrypted-volume container (data) device, when known. The LUKS header
+    /// normally lives here, but a crypttab `header=` detached header is
+    /// tracked separately on the entry and is not stored in this field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
     /// Device path shown in the table (`-`/absent when offline).

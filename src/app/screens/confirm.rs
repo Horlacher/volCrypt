@@ -67,6 +67,7 @@ impl<'a> App<'a> {
                 original,
                 existing_key,
                 secrets,
+                header,
             } => self.confirm_create_crypttab_keyfile(
                 name,
                 device,
@@ -76,6 +77,7 @@ impl<'a> App<'a> {
                 original,
                 existing_key,
                 secrets,
+                header,
             ),
             ConfirmAction::EditLabel { plan, form } => self.confirm_edit_label(plan, form),
             ConfirmAction::Unmount { target, device_key } => {
@@ -449,6 +451,7 @@ impl<'a> App<'a> {
         original: Option<String>,
         existing_key: PathBuf,
         secrets: Vec<std::sync::Arc<SecretFile>>,
+        header: crate::actions::HeaderSource,
     ) -> Result<Screen> {
         let _secrets = secrets;
         if let Err(err) = actions::create_random_keyfile(&keyfile) {
@@ -458,12 +461,15 @@ impl<'a> App<'a> {
             ));
         }
 
-        let steps = actions::add_key_steps(
+        let mut steps = actions::add_key_steps(
             &keyslot_device,
             &existing_key,
             &keyfile,
             &actions::KeySlotOptions::default(),
         );
+        for step in &mut steps {
+            header.apply(&mut step.plan);
+        }
         for step in steps {
             let output = self.run_plan("Creating keyfile + key slot...", &step.plan);
             if !output.success {
@@ -742,8 +748,6 @@ impl<'a> App<'a> {
             }
         }
 
-
-
         let mut created_keyfile: Option<PathBuf> = None;
         if options.create_key_file {
             if let Some(path) = &options.key_file {
@@ -759,6 +763,27 @@ impl<'a> App<'a> {
                     return Ok(self.message("format failed", msg));
                 }
                 created_keyfile = Some(path.clone());
+            }
+        }
+
+        if let Some(header_path) = &options.header_path {
+            if let Err(err) = actions::prepare_header_dir(header_path) {
+                let mut msg = format!("preparing detached header {}: {err}", header_path.display());
+                if let Some(container) = &created_container_file {
+                    msg.push_str(&format!(
+                        "\nThe container file {} was created and left in place; \
+                         remove it yourself before retrying.",
+                        container.display()
+                    ));
+                }
+                if let Some(path) = &created_keyfile {
+                    msg.push_str(&format!(
+                        "\nThe key file {} was created and left in place; \
+                         remove it yourself before retrying.",
+                        path.display()
+                    ));
+                }
+                return Ok(self.message("format failed", msg));
             }
         }
 
@@ -778,6 +803,15 @@ impl<'a> App<'a> {
                      Remove it yourself before retrying with the same path.",
                     path.display()
                 ));
+            }
+            if let Some(path) = &options.header_path {
+                if path.exists() {
+                    msg.push_str(&format!(
+                        "\nThe detached header file {} was created and left in place; \
+                         remove it yourself before retrying.",
+                        path.display()
+                    ));
+                }
             }
             if let Some(path) = &created_container_file {
                 msg.push_str(&format!(
@@ -816,11 +850,16 @@ impl<'a> App<'a> {
         let default_name = crate::app::form::unique_crypttab_name(&default_name, |candidate| {
             used_names.iter().any(|used| used == candidate)
         });
-        let default_options = if matches!(target, crate::app::format::FormatTarget::File { .. }) {
-            "luks,noauto"
+        let mut default_options = if matches!(target, crate::app::format::FormatTarget::File { .. })
+        {
+            "luks,noauto".to_string()
         } else {
-            "luks"
+            "luks".to_string()
         };
+        if let Some(header) = &options.header_path {
+            // Keep the entry paired with the header that was actually written.
+            default_options.push_str(&format!(",header={}", header.display()));
+        }
         let keyfile_value = options
             .key_file
             .as_ref()

@@ -1181,7 +1181,21 @@ fn render_keys(
 ) {
     let area = centered_area(frame.area(), 86, 72);
     frame.render_widget(Clear, area);
-    let block = Block::default().title(" Key slots ").borders(Borders::ALL);
+    let header_path = app
+        .devices
+        .iter()
+        .find(|row| row.key == device)
+        .and_then(|row| row.crypttab.as_ref())
+        .and_then(|entry| entry.header_path());
+    let title = match header_path {
+        Some(path) => format!(
+            " Key slots - {} (header: {}) ",
+            sanitize_controls(device),
+            sanitize_controls(path)
+        ),
+        None => format!(" Key slots - {} ", sanitize_controls(device)),
+    };
+    let block = Block::default().title(title).borders(Borders::ALL);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let chunks = Layout::vertical([

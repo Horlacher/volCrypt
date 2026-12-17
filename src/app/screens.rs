@@ -350,7 +350,14 @@ impl<'a> App<'a> {
                 }
             }
             InspectAction::ShowToken { device, token_id } => {
-                let tokens = crate::backend::cryptsetup::luks_tokens(self.ctx.runner, &device);
+                let target = self.resolve_header_device(&device);
+                let probe = match self.header_source_for(&device) {
+                    Ok(header) => header.probe_target(&target).into_owned(),
+                    Err(err) => {
+                        return Ok(Some(self.message("token", err.to_string())));
+                    }
+                };
+                let tokens = crate::backend::cryptsetup::luks_tokens(self.ctx.runner, &probe);
                 let detail = match tokens.iter().find(|token| token.id == token_id) {
                     Some(token) => format!(
                         "type    : {}\nkeyslots: {}",

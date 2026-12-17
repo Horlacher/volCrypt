@@ -96,14 +96,67 @@ pub fn default_crypttab_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/etc/crypttab"))
 }
 
+/// Warnings for one detached header file path: missing (Error), symlink
+/// (Warn) or group/other-readable (Warn, it contains key material).
+pub fn header_file_warnings(path: &str, fs: &dyn FsProbe) -> Vec<Warning> {
+    if !fs.path_exists(path) {
+        return vec![Warning {
+            code: "missing-header-file".into(),
+            severity: Severity::Error,
+            message: format!("detached header {path} is missing; header actions are refused"),
+        }];
+    }
+    let Some(meta) = fs.path_metadata(path) else {
+        return Vec::new();
+    };
+    if meta.is_symlink {
+        return vec![Warning {
+            code: "header-file-symlink".into(),
+            severity: Severity::Warn,
+            message: format!(
+                "detached header {path} is a symlink; it is resolved for probing but displayed as configured"
+            ),
+        }];
+    }
+    if meta.mode & 0o077 != 0 {
+        return vec![Warning {
+            code: "insecure-header-file".into(),
+            severity: Severity::Warn,
+            message: format!(
+                "detached header {path} is readable by group/others (mode {:04o}); it contains key material",
+                meta.mode & 0o777
+            ),
+        }];
+    }
+    Vec::new()
+}
+
+/// Warnings for a crypttab entry's `header=` option, including a malformed
+/// path (which is an Error even though nothing can be probed).
+pub fn detached_header_warnings(entry: &CrypttabEntry, fs: &dyn FsProbe) -> Vec<Warning> {
+    let Some(raw) = entry.header_option() else {
+        return Vec::new();
+    };
+    match entry.header_path() {
+        Some(path) => header_file_warnings(path, fs),
+        None => vec![Warning {
+            code: "missing-header-file".into(),
+            severity: Severity::Error,
+            message: format!(
+                "crypttab header= option '{raw}' is not a usable path (absolute, no control characters)"
+            ),
+        }],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
     use super::util::parallel_map;
     use super::{
-        bind_by_device, bind_by_name, classify_target, resolve_state, resolve_target,
-        validate_named_target, DeviceIndex, EntryBinding, TargetFacts, TargetKind,
+        bind_by_device, bind_by_name, classify_target, detached_header_warnings, resolve_state,
+        resolve_target, validate_named_target, DeviceIndex, EntryBinding, TargetFacts, TargetKind,
     };
     use crate::model::{CrypttabEntry, OpenState};
 
@@ -397,5 +450,79 @@ mod tests {
         assert!(err.contains("run as root"), "{err}");
         assert!(err.contains("--crypttab"), "{err}");
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
+    }
+
+    fn header_entry(options: &[&str]) -> CrypttabEntry {
+        CrypttabEntry {
+            name: "data".into(),
+            device: "/dev/sda1".into(),
+            keyfile: "-".into(),
+            options: options.iter().map(|option| (*option).to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn detached_header_warnings_cover_missing_symlink_and_broad_modes() {
+        use crate::backend::PathMetadata;
+        use crate::model::Severity;
+        use crate::testkit::FakeFs;
+
+        let entry = header_entry(&["luks", "header=/mnt/usb/hdr.img"]);
+        let missing = detached_header_warnings(&entry, &FakeFs::new());
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].severity, Severity::Error);
+        assert_eq!(missing[0].code, "missing-header-file");
+
+        let mut fs = FakeFs::new().with_regular("/mnt/usb/hdr.img");
+        fs.metadata.insert(
+            "/mnt/usb/hdr.img".into(),
+            PathMetadata {
+                is_symlink: true,
+                is_dir: false,
+                mode: 0o777,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
+        let symlink = detached_header_warnings(&entry, &fs);
+        assert_eq!(symlink[0].code, "header-file-symlink");
+        assert_eq!(symlink[0].severity, Severity::Warn);
+
+        fs.metadata.insert(
+            "/mnt/usb/hdr.img".into(),
+            PathMetadata {
+                is_symlink: false,
+                is_dir: false,
+                mode: 0o644,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
+        let broad = detached_header_warnings(&entry, &fs);
+        assert_eq!(broad[0].code, "insecure-header-file");
+        assert!(broad[0].message.contains("0644"), "{:?}", broad[0]);
+
+        fs.metadata.insert(
+            "/mnt/usb/hdr.img".into(),
+            PathMetadata {
+                is_symlink: false,
+                is_dir: false,
+                mode: 0o600,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
+        assert!(detached_header_warnings(&entry, &fs).is_empty());
+
+        let invalid = header_entry(&["luks", "header=relative.img"]);
+        let invalid_warnings = detached_header_warnings(&invalid, &fs);
+        assert_eq!(invalid_warnings[0].severity, Severity::Error);
+        assert!(
+            invalid_warnings[0].message.contains("not a usable path"),
+            "{:?}",
+            invalid_warnings[0]
+        );
+
+        assert!(detached_header_warnings(&header_entry(&["luks"]), &fs).is_empty());
     }
 }

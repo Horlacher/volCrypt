@@ -165,13 +165,21 @@ pub fn resolve_target_device(ctx: &Context<'_>, target: &str) -> Result<String> 
     )
 }
 
+/// Best-effort canonical identity for a device path or crypttab spec: resolve
+/// `UUID=`/`LABEL=`/... first, then any symlink (including non-`/dev` paths).
+fn canonical_device_identity(ctx: &Context<'_>, value: &str) -> String {
+    let resolved = crypttab::resolve_device_spec(ctx.runner, ctx.fs, value);
+    ctx.fs.resolve_link(&resolved).unwrap_or(resolved)
+}
+
 /// Resolve a target for a header operation: the data device plus where the
 /// header lives (a detached `header=` file or the data device itself).
 ///
 /// Matches crypttab entries by device identity in priority order:
 ///  1. exact crypttab name
 ///  2. raw `entry.device` string
-///  3. resolved device (via `crypttab::resolve_device_spec` / `FsProbe::resolve_link`)
+///  3. resolved device (any path through `FsProbe::resolve_link`, plus
+///     `crypttab::resolve_device_spec` for `UUID=`/`LABEL=`/... specs)
 ///     compared to the resolved target
 ///  4. mapper alias: `/dev/mapper/<entry.name>` or the active mapping name
 ///
@@ -182,59 +190,25 @@ pub fn resolve_header_target(
     target: &str,
 ) -> Result<(String, super::HeaderSource)> {
     let data = resolve_target_device(ctx, target)?;
+    let resolved_target = canonical_device_identity(ctx, target);
+    let resolved_data = canonical_device_identity(ctx, &data);
 
-    // Collect all crypttab entries that could match this target, by device identity.
     let entries = ctx.entries()?;
-    let mut matching_entries: Vec<&CrypttabEntry> = Vec::new();
+    let matching_entries: Vec<&CrypttabEntry> = entries
+        .iter()
+        .filter(|entry| {
+            entry.name == target
+                || entry.device == target
+                || target == format!("/dev/mapper/{}", entry.name)
+                || {
+                    let entry_identity = canonical_device_identity(ctx, &entry.device);
+                    entry_identity == resolved_target || entry_identity == resolved_data
+                }
+        })
+        .collect();
 
-    for entry in &entries {
-        let mut matched = false;
-
-        // 1. exact crypttab name
-        if entry.name == target {
-            matched = true;
-        }
-        // 2. raw entry.device string
-        if !matched && entry.device == target {
-            matched = true;
-        }
-        // 3. resolved device compared to resolved target
-        if !matched {
-            let resolved_target = crypttab::resolve_device_spec(
-                ctx.runner,
-                ctx.fs,
-                target,
-            );
-            let resolved_entry_device = crypttab::resolve_device_spec(
-                ctx.runner,
-                ctx.fs,
-                &entry.device,
-            );
-            if resolved_target == resolved_entry_device {
-                matched = true;
-            }
-        }
-        // 4. mapper alias: /dev/mapper/<entry.name> or active mapping name
-        if !matched {
-            let mapper_alias = format!("/dev/mapper/{}", entry.name);
-            if target == mapper_alias
-                || target == entry.name
-            {
-                matched = true;
-            }
-        }
-
-        if matched {
-            matching_entries.push(entry);
-        }
-    }
-
-    // Ambiguity check: more than one entry matches the same device identity.
     if matching_entries.len() > 1 {
-        let device_names: Vec<String> = matching_entries
-            .iter()
-            .map(|e| e.name.clone())
-            .collect();
+        let device_names: Vec<String> = matching_entries.iter().map(|e| e.name.clone()).collect();
         bail!(
             "ambiguous crypttab entries for {}: {}. Refusing to pick one silently; \
              specify the entry by name or use a different target.",
@@ -243,17 +217,8 @@ pub fn resolve_header_target(
         );
     }
 
-    let entry = matching_entries.first();
-
-    let source = match entry {
-        Some(entry) => match entry.header_option() {
-            Some(raw) if entry.header_path().is_none() => bail!(
-                "crypttab entry '{}' has an invalid header= path '{raw}'; it must be absolute with no control characters",
-                entry.name
-            ),
-            Some(_) => super::HeaderSource::from_path(entry.header_path()),
-            None => super::HeaderSource::default(),
-        },
+    let source = match matching_entries.first() {
+        Some(entry) => super::HeaderSource::from_entry(entry)?,
         None => super::HeaderSource::default(),
     };
     if let Some(header) = &source.detached {
@@ -348,5 +313,86 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("still has active mounts"), "{msg}");
         assert!(msg.contains("/mnt/data"), "{msg}");
+    }
+
+    fn header_context<'a>(
+        runner: &'a MockRunner,
+        fs: &'a FakeFs,
+        dir: &tempfile::TempDir,
+        crypttab: &str,
+    ) -> Context<'a> {
+        let path = dir.path().join("crypttab");
+        std::fs::write(&path, crypttab).unwrap();
+        Context::new(runner, fs).with_crypttab(path)
+    }
+
+    #[test]
+    fn resolve_header_target_matches_uuid_entry_by_resolved_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = MockRunner::new();
+        runner.on("findfs", |_, _| CommandOutput::ok("/dev/sda1\n"));
+        let fs = FakeFs::new().with_regular("/mnt/usb/hdr.img");
+        let ctx = header_context(
+            &runner,
+            &fs,
+            &dir,
+            "data\tUUID=1111-2222\tnone\tluks,header=/mnt/usb/hdr.img\n",
+        );
+
+        let (data, header) = resolve_header_target(&ctx, "/dev/sda1").unwrap();
+        assert_eq!(data, "/dev/sda1");
+        assert_eq!(
+            header.detached.as_deref(),
+            Some(std::path::Path::new("/mnt/usb/hdr.img"))
+        );
+    }
+
+    #[test]
+    fn resolve_header_target_matches_a_symlinked_entry_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = MockRunner::new();
+        let fs = FakeFs::new()
+            .with_link("/mnt/alias", "/dev/sda1")
+            .with_regular("/mnt/usb/hdr.img");
+        let ctx = header_context(
+            &runner,
+            &fs,
+            &dir,
+            "data\t/mnt/alias\tnone\tluks,header=/mnt/usb/hdr.img\n",
+        );
+
+        let (_, header) = resolve_header_target(&ctx, "/dev/sda1").unwrap();
+        assert!(header.is_detached(), "{header:?}");
+    }
+
+    #[test]
+    fn resolve_header_target_refuses_ambiguous_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = MockRunner::new();
+        let fs = FakeFs::new()
+            .with_regular("/mnt/usb/one.img")
+            .with_regular("/mnt/usb/two.img");
+        let ctx = header_context(
+            &runner,
+            &fs,
+            &dir,
+            "one\t/dev/sda1\tnone\tluks,header=/mnt/usb/one.img\n\
+             two\t/dev/sda1\tnone\tluks,header=/mnt/usb/two.img\n",
+        );
+
+        let err = resolve_header_target(&ctx, "/dev/sda1").unwrap_err();
+        assert!(err.to_string().contains("ambiguous"), "{err}");
+    }
+
+    #[test]
+    fn resolve_header_target_keeps_the_on_device_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = MockRunner::new();
+        let fs = FakeFs::new();
+        let ctx = header_context(&runner, &fs, &dir, "data\t/dev/sda1\tnone\tluks\n");
+
+        let (data, header) = resolve_header_target(&ctx, "data").unwrap();
+        assert_eq!(data, "/dev/sda1");
+        assert_eq!(header, crate::actions::HeaderSource::default());
     }
 }

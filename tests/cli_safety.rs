@@ -205,6 +205,38 @@ fn dry_run_format_does_not_create_a_keyfile() {
 }
 
 #[test]
+fn dry_run_format_with_header_creates_no_directory_or_file() {
+    let dir = private_tempdir();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let keyfile = dir.path().join("key");
+    std::fs::write(&keyfile, b"secret").unwrap();
+    let header = dir.path().join("new/header.img");
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--dry-run",
+            "format",
+            device.to_str().unwrap(),
+            "--header",
+            header.to_str().unwrap(),
+            "--key-file",
+            keyfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !header.parent().unwrap().exists(),
+        "dry-run created the header directory"
+    );
+    assert!(!header.exists(), "dry-run created the header file");
+}
+
+#[test]
 fn dry_run_format_with_size_creates_no_file() {
     let dir = tempfile::TempDir::new().unwrap();
     let device = dir.path().join("new.img");

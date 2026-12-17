@@ -111,7 +111,9 @@ Existing files are formatted in place and never resized.
 Options (form): choose LUKS version, key source, PBKDF mode and (LUKS2)
 label. Set **detached header (optional)** to a not-yet-existing absolute path
 to write the LUKS header to a separate file (`--header`) instead of the data
-device; the data device is still formatted and guarded as usual. Key source is one of:
+device; the parent directory must be private and the data device is still
+formatted and guarded as usual. The post-format form suggests
+`header=<path>` in the crypttab entry and uses it for "open now". Key source is one of:
 
 - key file (existing path)
 - create key file (a new random key file is created on confirmation)

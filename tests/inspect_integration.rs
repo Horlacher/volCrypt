@@ -1164,3 +1164,31 @@ TARGET=\"/data/logs\" SOURCE=\"/dev/mapper/vg0-data[/@logs]\" FSTYPE=\"btrfs\" O
         report.device.mounts[1].capacity_key
     );
 }
+
+#[test]
+fn inspect_never_probes_the_data_device_for_an_invalid_header_option() {
+    let world = World {
+        crypttab: "data /dev/sda1 - luks,header=relative.img\n".into(),
+        block: vec!["/dev/sda1".into()],
+        luks: HashMap::from([("/dev/sda1".to_string(), "ON-DEVICE-UUID".to_string())]),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "data").unwrap();
+    assert_eq!(
+        report.device.header,
+        HeaderProbe::Na,
+        "the data device header leaked into a detached-header report"
+    );
+    assert_eq!(report.device.uid, None);
+    assert!(
+        report
+            .device
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "missing-header-file"),
+        "{:?}",
+        report.device.warnings
+    );
+}

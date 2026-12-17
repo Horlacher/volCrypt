@@ -52,7 +52,20 @@ impl<'a> App<'a> {
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
         let in_crypttab = crate::crypttab::find_by_name(&self.ctx.entries()?, &target).is_some();
-        let plan = match &input {
+        // Manual opens do not see crypttab options, so carry the detached
+        // header explicitly (the post-format "open now" path lands here).
+        let detached = self
+            .devices
+            .iter()
+            .find(|row| {
+                row.key == target
+                    || row.device_path.as_deref() == Some(target.as_str())
+                    || row.container.as_deref() == Some(target.as_str())
+            })
+            .map(|row| self.header_source_for(&row.key))
+            .transpose()?
+            .unwrap_or_default();
+        let mut plan = match &input {
             KeyInput::File(key_file) => {
                 if in_crypttab {
                     actions::plan_open(&self.ctx, &target, Some(key_file))?
@@ -74,6 +87,9 @@ impl<'a> App<'a> {
                 }
             }
         };
+        if !in_crypttab {
+            detached.apply(&mut plan);
+        }
         drop(input);
         Ok(Some(self.confirm_run_plan(
             "unlock".into(),
@@ -135,10 +151,9 @@ impl<'a> App<'a> {
         };
 
         // Keyslots live on the LUKS container device, not on the opened mapper.
-        let header = self.header_source_for(&device);
-        let header = match header {
-            Ok(h) => h,
-            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
         let device = self.resolve_header_device(&device);
         let options = actions::KeySlotOptions { slot, pbkdf };
@@ -190,10 +205,9 @@ impl<'a> App<'a> {
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
         let secrets: Vec<_> = secret.into_iter().collect();
-        let header = self.header_source_for(&device);
-        let header = match header {
-            Ok(h) => h,
-            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
         let device = self.resolve_header_device(&device);
         match actions::enabled_slot_count(self.ctx.runner, &header.probe_target(&device)) {
@@ -259,10 +273,11 @@ impl<'a> App<'a> {
         args.push(device.clone());
         let mut plan = crate::actions::CommandPlan::new("cryptsetup", args)
             .with_note("test whether the key unlocks the device");
-        match header {
-            Ok(h) => h.apply(&mut plan),
-            Err(_) => {},
-        }
+        let header = match header {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
+        };
+        header.apply(&mut plan);
         // Read-only, so the submitted form is confirmation enough. A test is
         // run on purpose to see the verdict, so both outcomes stay in a
         // dialog instead of the transient status line.
@@ -331,10 +346,11 @@ impl<'a> App<'a> {
                 slot,
             ),
         };
-        match header {
-            Ok(h) => h.apply(&mut plan),
-            Err(_) => {},
-        }
+        let header = match header {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
+        };
+        header.apply(&mut plan);
         drop(new_key);
         Ok(Some(Screen::Confirm {
             title: "Edit keyslot".into(),
@@ -350,23 +366,28 @@ impl<'a> App<'a> {
         }))
     }
 
-    pub(super) fn header_source_for(&self, key: &str) -> anyhow::Result<crate::actions::HeaderSource> {
-        let entry = self
+    pub(in crate::app) fn header_source_for(
+        &self,
+        key: &str,
+    ) -> anyhow::Result<crate::actions::HeaderSource> {
+        let Some(entry) = self
             .devices
             .iter()
             .find(|row| row.key == key)
             .and_then(|row| row.crypttab.as_ref())
-            .ok_or_else(|| anyhow::anyhow!("no crypttab entry found for device '{}'", key))?;
-        let raw = entry.header_option()
-            .ok_or_else(|| anyhow::anyhow!("no header= option for device '{}'", key))?;
-        let path = entry.header_path();
-        if path.is_some() {
-            Ok(crate::actions::HeaderSource::from_path(Some(path.unwrap())))
-        } else {
-            // F3: header_option() is present but header_path() is None (invalid path).
-            // Fail closed: do not return Default; report the error.
-            anyhow::bail!("crypttab header= option '{raw}' is not a usable path (absolute, no control characters); header actions are refused until a valid header path is set")
-        }
+        else {
+            // Standalone rows have no crypttab entry, hence no detached header.
+            return Ok(crate::actions::HeaderSource::default());
+        };
+        crate::actions::HeaderSource::from_entry(entry)
+    }
+
+    /// Non-blocking warnings for a `header=` path typed into the crypttab editor.
+    fn header_option_warnings(&self, header_path: &str) -> Vec<String> {
+        crate::gather::header_file_warnings(header_path, self.ctx.fs)
+            .into_iter()
+            .map(|warning| warning.message)
+            .collect()
     }
 
     pub(super) fn resolve_header_device(&self, key: &str) -> String {
@@ -428,10 +449,9 @@ impl<'a> App<'a> {
         let output = PathBuf::from(form.value(0));
         actions::prepare_header_dir(&output)?;
         let target_device = self.resolve_header_device(&device);
-        let header = self.header_source_for(&device);
-        let header = match header {
-            Ok(h) => h,
-            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
         let mut plan = actions::header_backup_plan(&target_device, &output);
         header.apply(&mut plan);
@@ -463,22 +483,37 @@ impl<'a> App<'a> {
             )));
         }
         let target_device = self.resolve_header_device(&device);
-        let header = self.header_source_for(&device);
-        let header = match header {
-            Ok(h) => h,
-            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
         let header_target = header
             .detached
             .as_deref()
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_else(|| target_device.clone());
+        if header.detached.is_some() && !self.ctx.fs.path_exists(&header_target) {
+            return Ok(Some(form_error(
+                form,
+                format!(
+                    "detached header {header_target} is missing; refusing to restore into a path that does not exist"
+                ),
+            )));
+        }
         let preflight =
             match actions::preflight_header_restore(self.ctx.runner, &header_target, &input) {
                 Ok(preflight) => preflight,
                 Err(err) => return Ok(Some(form_error(form, err.to_string()))),
             };
-        let mut text = format!("Restore {} into {target_device}?", input.display());
+        let mut text = match &header.detached {
+            Some(path) => format!(
+                "Restore {} into detached header {} (data device {})?",
+                input.display(),
+                path.display(),
+                target_device
+            ),
+            None => format!("Restore {} into {target_device}?", input.display()),
+        };
         if let Some(uuid) = &preflight.backup_uuid {
             text.push_str(&format!("\nBackup UUID: {uuid}"));
         }
@@ -487,6 +522,11 @@ impl<'a> App<'a> {
         }
         if let Some(warning) = &preflight.warning {
             text.push_str(&format!("\nWarning: {warning}"));
+        }
+        if header.detached.is_some() {
+            text.push_str(
+                "\nThe detached header file is overwritten; the data device is not modified.",
+            );
         }
         text.push_str("\nType 'RESTORE' to confirm.");
         Ok(Some(Screen::Confirm {
@@ -522,10 +562,9 @@ impl<'a> App<'a> {
             )));
         }
         let target_device = self.resolve_header_device(&device);
-        let header = self.header_source_for(&device);
-        let header = match header {
-            Ok(h) => h,
-            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
         if let Err(err) =
             actions::preflight_header_repair(self.ctx.runner, self.ctx.fs, &target_device, &header)
@@ -573,10 +612,9 @@ impl<'a> App<'a> {
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
         let target_device = self.resolve_header_device(&device);
-        let header = self.header_source_for(&device);
-        let header = match header {
-            Ok(h) => h,
-            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
         let entry = self.ctx.entries().ok().and_then(|entries| {
             entries
@@ -654,10 +692,9 @@ impl<'a> App<'a> {
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
         let target_device = self.resolve_header_device(&device);
-        let header = self.header_source_for(&device);
-        let header = match header {
-            Ok(h) => h,
-            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
         let mut requested = match parse_pbkdf_fields(&form) {
             Ok(pbkdf) => pbkdf,
@@ -764,10 +801,9 @@ impl<'a> App<'a> {
         if output.as_os_str().is_empty() {
             return Ok(Some(form_error(form, "output path is required")));
         }
-        let header = self.header_source_for(&device);
-        let header = match header {
-            Ok(h) => h,
-            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
         let target = self.resolve_header_device(&device);
         let plan = actions::token_export_plan_with_header(&target, token_id, &header);
@@ -804,10 +840,9 @@ impl<'a> App<'a> {
         if let Err(err) = actions::validate_token_json_file(&json_file) {
             return Ok(Some(form_error(form, err.to_string())));
         }
-        let header = self.header_source_for(&device);
-        let header = match header {
-            Ok(h) => h,
-            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
         let target = self.resolve_header_device(&device);
         let plan = actions::token_import_plan_with_header(&target, &json_file, &header);
@@ -844,10 +879,9 @@ impl<'a> App<'a> {
         if backup.as_os_str().is_empty() {
             return Ok(Some(form_error(form, "header backup path is required")));
         }
-        let header = self.header_source_for(&device);
-        let header = match header {
-            Ok(h) => h,
-            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
         let target = self.resolve_header_device(&device);
         let probe = header.probe_target(&target).into_owned();
@@ -938,10 +972,9 @@ impl<'a> App<'a> {
             return Ok(Some(form_error(form, "confirmation text did not match")));
         }
         // Keyslots live on the LUKS container device, not on the opened mapper.
-        let header = self.header_source_for(&device);
-        let header = match header {
-            Ok(h) => h,
-            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
         let device = self.resolve_header_device(&device);
         Ok(Some(Screen::Confirm {
@@ -1028,7 +1061,7 @@ impl<'a> App<'a> {
 
     pub(in crate::app) fn submit_crypttab_entry(
         &mut self,
-        form: Form,
+        mut form: Form,
         original: Option<String>,
     ) -> Result<Option<Screen>> {
         let name = form.value_by_label("name").trim().to_string();
@@ -1062,6 +1095,15 @@ impl<'a> App<'a> {
                     "header= must be an absolute path".to_string(),
                 )));
             }
+            let warnings = self.header_option_warnings(header_path);
+            if !warnings.is_empty() && !form.warning_confirmed {
+                form.warning_confirmed = true;
+                form.error = Some(format!(
+                    "warning: {}. Press Enter again to accept.",
+                    warnings.join("; ")
+                ));
+                return Ok(Some(Screen::Form(form)));
+            }
         }
 
         if create_keyfile {
@@ -1075,7 +1117,7 @@ impl<'a> App<'a> {
             let keyfile = if keyfile_disabled(&keyfile_raw) {
                 available_generated_keyfile_path_in(&self.settings.keyfile_dir, &name)
             } else {
-                PathBuf::from(keyfile_raw)
+                PathBuf::from(&keyfile_raw)
             };
             let existing_source = form.value_by_label("existing source");
             let (existing_key, secret) = match key_input(&form, existing_source, "existing ")
@@ -1092,12 +1134,33 @@ impl<'a> App<'a> {
                 actions::resolve_target_device(&self.ctx, &device).unwrap_or_else(|_| {
                     crate::crypttab::resolve_device_spec(self.ctx.runner, self.ctx.fs, &device)
                 });
+            let pending_entry = crate::model::CrypttabEntry {
+                name: name.clone(),
+                device: device.clone(),
+                keyfile: keyfile_raw.clone(),
+                options: options.clone(),
+            };
+            let header = match actions::HeaderSource::from_entry(&pending_entry) {
+                Ok(header) => header,
+                Err(err) => return Ok(Some(form_error(form, err.to_string()))),
+            };
+            if let Some(path) = &header.detached {
+                let path = path.to_string_lossy();
+                if !self.ctx.fs.path_exists(&path) {
+                    return Ok(Some(form_error(
+                        form,
+                        format!(
+                            "detached header {path} is missing; refusing to add a key slot to it"
+                        ),
+                    )));
+                }
+            }
             let source_description = if is_key_file_source(existing_source) {
                 "existing key file"
             } else {
                 "existing passphrase"
             };
-            let confirmation_text = format!(
+            let mut confirmation_text = format!(
                 "Generate random keyfile: {}\n\
                          Add new LUKS key slot on: {}\n\
                          Link crypttab key file for '{name}': {}\n\
@@ -1106,6 +1169,9 @@ impl<'a> App<'a> {
                 keyslot_device,
                 keyfile.display(),
             );
+            if let Some(path) = &header.detached {
+                confirmation_text.push_str(&format!("\nDetached header: {}", path.display()));
+            }
 
             return Ok(Some(Screen::Confirm {
                 title: "Create keyfile + key slot".into(),
@@ -1120,6 +1186,7 @@ impl<'a> App<'a> {
                     original,
                     existing_key,
                     secrets,
+                    header,
                 },
             }));
         }
@@ -1466,7 +1533,7 @@ impl<'a> App<'a> {
 
     pub(in crate::app) fn submit_add_file_crypttab(
         &mut self,
-        form: Form,
+        mut form: Form,
     ) -> Result<Option<Screen>> {
         let name = form.value_by_label("name").trim().to_string();
         let device = form.value_by_label("device").trim().to_string();
@@ -1494,6 +1561,15 @@ impl<'a> App<'a> {
                     form,
                     "header= must be an absolute path".to_string(),
                 )));
+            }
+            let warnings = self.header_option_warnings(header_path);
+            if !warnings.is_empty() && !form.warning_confirmed {
+                form.warning_confirmed = true;
+                form.error = Some(format!(
+                    "warning: {}. Press Enter again to accept.",
+                    warnings.join("; ")
+                ));
+                return Ok(Some(Screen::Form(form)));
             }
         }
         let mut doc = match self.crypttab_doc_for_edit() {
@@ -2091,7 +2167,7 @@ impl<'a> App<'a> {
             }
         }
 
-        let parsed_options = if options_str.is_empty() {
+        let mut parsed_options = if options_str.is_empty() {
             vec!["luks".to_string()]
         } else {
             match parse_options_strict(&options_str) {
@@ -2099,6 +2175,21 @@ impl<'a> App<'a> {
                 Err(msg) => return Ok(Some(form_error(form, msg))),
             }
         };
+        if let Some(header) = &options.header_path {
+            let expected = format!("header={}", header.display());
+            match parsed_options.iter().position(|o| o.starts_with("header=")) {
+                Some(index) if parsed_options[index] != expected => {
+                    return Ok(Some(form_error(
+                        form,
+                        format!(
+                        "options header= does not match the header that was formatted ({expected})"
+                    ),
+                    )))
+                }
+                Some(_) => {}
+                None => parsed_options.push(expected),
+            }
+        }
 
         if add_crypttab && !key_file.is_empty() {
             if let Err(msg) = validate_crypttab_field("key file", &key_file, false) {
@@ -2188,7 +2279,13 @@ impl<'a> App<'a> {
                 None,
             );
             match open_res {
-                Ok(plan) => {
+                Ok(mut plan) => {
+                    if let Some(header) = &options.header_path {
+                        crate::actions::HeaderSource {
+                            detached: Some(header.clone()),
+                        }
+                        .apply(&mut plan);
+                    }
                     let out = self.run_plan("Opening...", &plan);
                     self.refresh();
                     if !out.success {

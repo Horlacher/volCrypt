@@ -872,6 +872,55 @@ fn submitting_a_form_back_to_a_list_replaces_its_parent() {
 }
 
 #[test]
+fn crypttab_entry_warns_once_for_a_missing_detached_header() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = tempfile::tempdir().unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, "").unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    let mut app = App::new(&ctx);
+    let form = Form::new(
+        "entry",
+        FormPurpose::CrypttabEntry { original: None },
+        vec![
+            FormField::text("name", "data"),
+            FormField::text("device", "/dev/sda1"),
+            FormField::text("key file", "-"),
+            FormField::text("options", "luks,header=/mnt/usb/hdr.img"),
+            FormField::choice(
+                CREATE_KEYFILE_LABEL,
+                vec![CREATE_KEYFILE_NO.into(), CREATE_KEYFILE_YES.into()],
+                0,
+            ),
+        ],
+    );
+
+    let screen = app.submit_crypttab_entry(form, None).unwrap().unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected the warning form, got {screen:?}");
+    };
+    assert!(form.warning_confirmed);
+    assert!(
+        form.error
+            .as_deref()
+            .is_some_and(|error| error.contains("missing")),
+        "{:?}",
+        form.error
+    );
+
+    // Second Enter accepts the warning and saves the entry unchanged.
+    let screen = app.submit_crypttab_entry(form, None).unwrap().unwrap();
+    let Screen::Crypttab { doc, .. } = screen else {
+        panic!("expected the crypttab editor, got {screen:?}");
+    };
+    assert_eq!(
+        doc.find("data").expect("entry").options,
+        ["luks", "header=/mnt/usb/hdr.img"]
+    );
+}
+
+#[test]
 fn format_screen_opens_from_volumes_with_f() {
     let runner = MockRunner::new();
     runner.on("lsblk", |args, _| {
@@ -1190,10 +1239,11 @@ fn confirmed_create_keyfile_adds_verified_key_slot_and_links_crypttab() {
                 device: "/dev/sda2".into(),
                 keyslot_device: "/dev/sda2".into(),
                 keyfile: keyfile.clone(),
-                options: vec!["luks".into()],
+                options: vec!["luks".into(), "header=/mnt/usb/hdr.img".into()],
                 original: None,
                 existing_key: existing_key.clone(),
                 secrets: Vec::new(),
+                header: crate::actions::HeaderSource::from_path(Some("/mnt/usb/hdr.img")),
             },
             "create keyfile",
         )
@@ -1206,7 +1256,7 @@ fn confirmed_create_keyfile_adds_verified_key_slot_and_links_crypttab() {
     let entry = doc.find("cryptroot").expect("crypttab entry");
     assert_eq!(entry.device, "/dev/sda2");
     assert_eq!(entry.keyfile, keyfile.to_string_lossy());
-    assert_eq!(entry.options, ["luks"]);
+    assert_eq!(entry.options, ["luks", "header=/mnt/usb/hdr.img"]);
     assert!(doc.serialize().contains("# keep me"));
 
     let keyfile_bytes = std::fs::read(&keyfile).unwrap();
@@ -1226,6 +1276,8 @@ fn confirmed_create_keyfile_adds_verified_key_slot_and_links_crypttab() {
             "--key-file",
             existing_key.to_string_lossy().as_ref(),
             "/dev/sda2",
+            "--header",
+            "/mnt/usb/hdr.img",
         ]
     );
     assert_eq!(
@@ -1236,6 +1288,8 @@ fn confirmed_create_keyfile_adds_verified_key_slot_and_links_crypttab() {
             keyfile.to_string_lossy().as_ref(),
             "--key-file",
             existing_key.to_string_lossy().as_ref(),
+            "--header",
+            "/mnt/usb/hdr.img",
         ]
     );
     assert_eq!(
@@ -1246,6 +1300,8 @@ fn confirmed_create_keyfile_adds_verified_key_slot_and_links_crypttab() {
             "--key-file",
             keyfile.to_string_lossy().as_ref(),
             "/dev/sda2",
+            "--header",
+            "/mnt/usb/hdr.img",
         ]
     );
 }
@@ -1272,6 +1328,7 @@ fn create_keyfile_runs_without_token_and_reports_failed_key_slot() {
         original: None,
         existing_key: existing_key.clone(),
         secrets: Vec::new(),
+        header: crate::actions::HeaderSource::default(),
     };
     // Creating a keyfile is not destructive: Enter runs it, no token needed.
     assert!(!base_action.requires_token());
@@ -1325,6 +1382,7 @@ fn create_keyfile_failure_does_not_remove_a_preexisting_keyfile() {
                 original: None,
                 existing_key,
                 secrets: Vec::new(),
+                header: crate::actions::HeaderSource::default(),
             },
             "",
         )
@@ -1379,6 +1437,7 @@ fn failed_create_keyfile_leaves_no_keyfile_and_retry_with_correct_password_succe
             original: None,
             existing_key: existing_key.to_path_buf(),
             secrets: Vec::new(),
+            header: crate::actions::HeaderSource::default(),
         }
     };
 
@@ -1605,6 +1664,82 @@ fn luks_only_actions_are_gated_by_volume_format() {
     app.devices = vec![test_device(Some(entry))];
     let items = action_items_for(&app.devices[0]);
     assert!(items.contains(&ActionItem::RestoreHeader), "{items:?}");
+}
+
+#[test]
+fn missing_header_file_suppresses_header_mutations_but_keeps_restore() {
+    use crate::model::{CrypttabEntry, Severity, Warning};
+
+    let entry = CrypttabEntry {
+        name: "data".into(),
+        device: "/dev/sda1".into(),
+        keyfile: "-".into(),
+        options: vec!["luks".into(), "header=/mnt/usb/hdr.img".into()],
+    };
+    let mut device = test_device(Some(entry));
+    device.header = HeaderProbe::Valid(luks_header(2, None, None));
+    device.warnings.push(Warning {
+        code: "missing-header-file".into(),
+        severity: Severity::Error,
+        message: "detached header /mnt/usb/hdr.img is missing".into(),
+    });
+
+    let items = action_items_for(&device);
+    for item in [
+        ActionItem::Keys,
+        ActionItem::BackupHeader,
+        ActionItem::ChangePassphrase,
+        ActionItem::Wipe,
+        ActionItem::EditLabel,
+        ActionItem::RepairHeader,
+    ] {
+        assert!(!items.contains(&item), "{item:?} in {items:?}");
+    }
+    for item in [
+        ActionItem::RestoreHeader,
+        ActionItem::EditCrypttab,
+        ActionItem::UnlockDialog,
+    ] {
+        assert!(items.contains(&item), "{item:?} missing from {items:?}");
+    }
+}
+
+#[test]
+fn header_source_for_is_default_on_device_and_fails_only_for_a_malformed_option() {
+    use crate::model::CrypttabEntry;
+
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let entry = |name: &str, options: &[&str]| CrypttabEntry {
+        name: name.into(),
+        device: "/dev/sda1".into(),
+        keyfile: "-".into(),
+        options: options.iter().map(|option| (*option).to_string()).collect(),
+    };
+    let mut on_device = test_device(Some(entry("on", &["luks"])));
+    on_device.key = "on".into();
+    let mut invalid = test_device(Some(entry("bad", &["luks", "header=relative.img"])));
+    invalid.key = "bad".into();
+    let mut detached = test_device(Some(entry("det", &["luks", "header=/mnt/usb/hdr.img"])));
+    detached.key = "det".into();
+    app.devices = vec![on_device, invalid, detached];
+
+    assert_eq!(
+        app.header_source_for("on").unwrap(),
+        crate::actions::HeaderSource::default()
+    );
+    let err = app.header_source_for("bad").unwrap_err();
+    assert!(err.to_string().contains("relative.img"), "{err}");
+    assert_eq!(
+        app.header_source_for("det").unwrap().detached,
+        Some(PathBuf::from("/mnt/usb/hdr.img"))
+    );
+    assert_eq!(
+        app.header_source_for("not-listed").unwrap(),
+        crate::actions::HeaderSource::default()
+    );
 }
 
 #[test]
@@ -7127,6 +7262,64 @@ fn format_post_add_to_crypttab_opens_a_visible_dirty_editor() {
     };
     assert!(dirty);
     assert_eq!(doc.entries()[selected].name, "data");
+}
+
+#[test]
+fn format_post_with_a_detached_header_suggests_and_opens_with_it() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut options = FormatOptions::defaults("/dev/sda1", LuksVersion::Luks2);
+    options.header_path = Some(PathBuf::from("/mnt/usb/hdr.img"));
+    let target = crate::app::format::FormatTarget::Block {
+        path: "/dev/sda1".into(),
+        kind: crate::app::format::BlockKind::Partition,
+    };
+
+    // The crypttab suggestion carries the header even when the options field
+    // still says just "luks".
+    let form = format_post_form(
+        options.clone(),
+        target.clone(),
+        false,
+        true,
+        "data",
+        "",
+        "luks",
+    );
+    let screen = app
+        .submit_format_post(form, options.clone(), target.clone())
+        .unwrap()
+        .unwrap();
+    let Screen::Crypttab { doc, .. } = screen else {
+        panic!("expected crypttab editor, got {screen:?}");
+    };
+    assert_eq!(
+        doc.find("data").expect("entry").options,
+        ["luks", "header=/mnt/usb/hdr.img"]
+    );
+
+    // "open now" must pass the header to the manual open plan.
+    let form = format_post_form(
+        options.clone(),
+        target.clone(),
+        true,
+        false,
+        "data",
+        "/tmp/format.key",
+        "luks",
+    );
+    app.submit_format_post(form, options, target).unwrap();
+    let calls = runner.calls_for("cryptsetup");
+    assert!(
+        calls.iter().any(|call| call
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--header", "/mnt/usb/hdr.img"])),
+        "{calls:?}"
+    );
 }
 
 #[test]

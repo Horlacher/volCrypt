@@ -738,10 +738,13 @@ fn command_message_text(command: &str, output: &crate::backend::CommandOutput) -
 pub fn action_items_for(device: &Device) -> Vec<ActionItem> {
     let header_valid = matches!(device.header, HeaderProbe::Valid(_));
     let luks = device.luks_capable();
-    let has_missing_header_warning = device
+    // A configured but missing/malformed header must block header writes.
+    // Restore stays reachable as the recovery path.
+    let header_blocked = device
         .warnings
         .iter()
-        .any(|w| w.code == "missing-header-file");
+        .any(|warning| warning.code == "missing-header-file");
+    let header_usable = header_valid && !header_blocked;
     let mut items = Vec::new();
     if device.reencrypting() {
         // D4: reencryption in progress - block mutating actions. Inspect remains
@@ -763,25 +766,27 @@ pub fn action_items_for(device: &Device) -> Vec<ActionItem> {
         items.push(ActionItem::Lock);
     }
     if luks {
-        if device.editable_labels() {
+        if header_usable && device.editable_labels() {
             items.push(ActionItem::EditLabel);
         }
-        // F3: suppress header-mutating actions when a missing-header-file Error is present.
-        if header_valid && !has_missing_header_warning {
+        if header_usable {
             items.push(ActionItem::Keys);
         }
-        if !has_missing_header_warning {
-            if header_valid {
-                items.push(ActionItem::BackupHeader);
-                items.push(ActionItem::ChangePassphrase);
-                if matches!(&device.header, HeaderProbe::Valid(header) if header.version == 1) {
-                    items.push(ActionItem::ConvertToLuks2);
-                }
-                items.push(ActionItem::Wipe);
+    }
+    items.push(ActionItem::EditCrypttab);
+    if luks {
+        if header_usable {
+            items.push(ActionItem::BackupHeader);
+            items.push(ActionItem::ChangePassphrase);
+            if matches!(&device.header, HeaderProbe::Valid(header) if header.version == 1) {
+                items.push(ActionItem::ConvertToLuks2);
             }
+            items.push(ActionItem::Wipe);
         }
         items.push(ActionItem::RestoreHeader);
-        items.push(ActionItem::RepairHeader);
+        if !header_blocked {
+            items.push(ActionItem::RepairHeader);
+        }
     }
     items
 }

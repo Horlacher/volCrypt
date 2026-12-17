@@ -218,7 +218,6 @@ pub(super) fn run_format(
     };
     let mut created_container = false;
     let mut created_keyfile = false;
-    let created_header = false; // tracked for orphan note; now always false since we don't pre-create
     let orphan_note = |container: bool, keyfile: bool, header_file: bool| -> String {
         let mut parts = Vec::new();
         if container {
@@ -255,11 +254,12 @@ pub(super) fn run_format(
         }
     };
     if let Some(header_path) = header {
-        // Do NOT pre-create the header file. Let `cryptsetup luksFormat --header`
-        // create/size it (LUKS1/LUKS2 default 16 MiB) or, if the cryptsetup version
-        // requires an existing file, the file will be created later on the execute path
-        // via the shared header-dir preparation. On --dry-run, nothing is created.
-        if !execute && !cli.json {
+        // Never pre-create the header file: `cryptsetup luksFormat --header`
+        // creates and sizes it (and uses 0600). The parent directory is
+        // prepared as private only when the format actually runs.
+        if execute {
+            actions::prepare_header_dir(header_path)?;
+        } else if !cli.json {
             eprintln!(
                 "would set detached header at {}",
                 crate::render::table::sanitize_controls(&header_path.display().to_string())
@@ -290,10 +290,7 @@ pub(super) fn run_format(
     if let Some(path) = create_keyfile {
         if execute {
             if let Err(err) = actions::create_random_keyfile(path) {
-                bail!(
-                    "{err}{}",
-                    orphan_note(created_container, false, created_header)
-                );
+                bail!("{err}{}", orphan_note(created_container, false, false));
             }
             created_keyfile = true;
         } else if cli.dry_run && !cli.json {
@@ -388,7 +385,11 @@ pub(super) fn run_format(
                 bail!(
                     "command failed with status {:?}{}",
                     output.code,
-                    orphan_note(created_container, created_keyfile, created_header)
+                    orphan_note(
+                        created_container,
+                        created_keyfile,
+                        header.as_ref().is_some_and(|path| path.exists())
+                    )
                 );
             }
         }
@@ -396,7 +397,11 @@ pub(super) fn run_format(
         if let Err(err) = execute_or_preview(ctx.runner, &plan, !execute, false) {
             bail!(
                 "{err}{}",
-                orphan_note(created_container, created_keyfile, created_header)
+                orphan_note(
+                    created_container,
+                    created_keyfile,
+                    header.as_ref().is_some_and(|path| path.exists())
+                )
             );
         }
         if execute {

@@ -911,3 +911,29 @@ fn missing_detached_header_file_is_an_error_in_the_list() {
         .expect("missing-header-file warning");
     assert!(warning.message.contains("/mnt/usb/hdr.img"), "{warning:?}");
 }
+
+#[test]
+fn invalid_detached_header_option_never_probes_the_data_device() {
+    let mut fx = Fixture::new();
+    fx.crypttab = "data\t/dev/sda1\t-\tluks,header=relative.img\n".into();
+    fx.block = vec!["/dev/sda1".into()];
+    // The data device has a perfectly valid header; it must still not be used.
+    fx.luks = HashMap::from([("/dev/sda1".to_string(), "ON-DEVICE-UUID".to_string())]);
+    let devices = gather(&mut fx);
+    assert_eq!(devices.len(), 1);
+    let device = &devices[0];
+    assert_eq!(
+        device.header,
+        HeaderProbe::Na,
+        "the data device header leaked into a detached-header row"
+    );
+    assert_eq!(device.uid, None);
+    assert!(
+        device
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "missing-header-file"),
+        "{:?}",
+        device.warnings
+    );
+}

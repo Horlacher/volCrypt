@@ -394,14 +394,13 @@ pub fn preflight_header_restore(
         bail!("header backup {} is not a regular file", input.display());
     }
     let mode = meta.permissions().mode() & 0o777;
-    let warning = if mode & 0o077 != 0 {
-        Some(format!(
+    let mut warnings = Vec::new();
+    if mode & 0o077 != 0 {
+        warnings.push(format!(
             "header backup {} is readable by group/others (mode {mode:04o}); it contains key material",
             input.display()
-        ))
-    } else {
-        None
-    };
+        ));
+    }
 
     let dump = runner.run("cryptsetup", &["luksDump", &input.to_string_lossy()]);
     if !dump.success {
@@ -417,6 +416,11 @@ pub fn preflight_header_restore(
     let target_uuid = if target_dump.success {
         parse_uuid_from_luks_dump(&target_dump.stdout)
     } else {
+        warnings.push(format!(
+            "target header {device} is not readable ({}); the backup UUID could not be checked",
+            first_nonempty_line(&target_dump.stderr)
+                .unwrap_or_else(|| "cryptsetup luksDump failed".to_string())
+        ));
         None
     };
 
@@ -427,6 +431,8 @@ pub fn preflight_header_restore(
             );
         }
     }
+
+    let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
 
     Ok(HeaderRestorePreflight {
         backup_uuid,

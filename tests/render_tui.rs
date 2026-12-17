@@ -524,7 +524,15 @@ fn keys_screen_renders_as_a_dialog() {
     let fs = FakeFs::new();
     let ctx = empty_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
-    app.devices = vec![sample_device()];
+    let mut device = sample_device();
+    device.key = "/dev/sda1".into();
+    device.crypttab = Some(volcrypt::model::CrypttabEntry {
+        name: "data".into(),
+        device: "/dev/sda1".into(),
+        keyfile: "-".into(),
+        options: vec!["luks".into(), "header=/mnt/usb/hdr.img".into()],
+    });
+    app.devices = vec![device];
     app.back_stack = vec![Screen::Main];
     app.screen = Screen::Keys {
         device: "/dev/sda1".into(),
@@ -550,6 +558,7 @@ fn keys_screen_renders_as_a_dialog() {
         .unwrap();
     let text = render_to_text(&terminal);
     assert!(text.contains("Key slots"), "{text}");
+    assert!(text.contains("(header: /mnt/usb/hdr.img)"), "{text}");
     assert!(text.contains("/dev/sda1"), "{text}");
     assert!(text.contains("header backup: present"), "{text}");
     assert!(text.contains("r remove (destructive)"), "{text}");

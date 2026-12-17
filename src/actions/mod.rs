@@ -179,6 +179,22 @@ impl HeaderSource {
         }
     }
 
+    /// Header location for a crypttab entry: a validated detached `header=`
+    /// path, or the data device when the option is absent.
+    ///
+    /// A present but malformed `header=` is an error - callers must not fall
+    /// back to the data device in that case.
+    pub fn from_entry(entry: &crate::model::CrypttabEntry) -> anyhow::Result<Self> {
+        match entry.header_option() {
+            None => Ok(Self::default()),
+            Some(raw) if entry.header_path().is_none() => anyhow::bail!(
+                "crypttab entry '{}' has an invalid header= path '{raw}'; it must be absolute with no control characters",
+                entry.name
+            ),
+            Some(_) => Ok(Self::from_path(entry.header_path())),
+        }
+    }
+
     pub fn is_detached(&self) -> bool {
         self.detached.is_some()
     }

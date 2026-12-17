@@ -38,6 +38,10 @@ way `mount /data` reads `/etc/fstab`.
 - **File containers**: regular files work like block devices (list, inspect,
   open, keys, format). Create new ones with `format --size` or in the wizard;
   add existing ones in the TUI with `a`, session-only (`TMP`) or into crypttab.
+- **Detached headers**: crypttab `header=` is honored - inspect probes and
+  shows the header file separately, header actions (keys, label, backup,
+  restore, repair, convert, PBKDF, tokens) target it with `--header` while
+  open/close stay on the data device, and `format --header` can create one.
 - **Crypttab keyfile generation**: `create keyfile = yes` adds random `0600`
   keyfile in the configured key directory (default `/etc/volume-keys`) + verified
   LUKS key slot authorized by an existing key, links it; save crypttab.

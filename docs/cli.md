@@ -79,10 +79,10 @@ and needs `--force`.
 
 `format --header <file>` writes the LUKS header to a separate file instead of
 the data device. The header file must not already exist (volCrypt refuses to
-overwrite it), its parent directory is prepared as private (`0700`), and the
-file is created mode `0600`. The data device is still the target that is
-formatted and guarded. When `--write-crypttab` is used, the saved entry
-includes `header=<file>`.
+overwrite it); its parent directory must be private (or is created as `0700`),
+and `cryptsetup` creates the header file with mode `0600`. The data device is
+still the target that is formatted and guarded. When `--write-crypttab` is
+used, the saved entry includes `header=<file>`.
 
 `--crypttab <path>` (or `$CRYPTTAB`) points every command at an alternate file
 for chroots and tests.

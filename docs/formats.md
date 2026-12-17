@@ -21,3 +21,9 @@ mapper), the same as for block devices.
 New LUKS file containers can be created with `volcrypt format <path>
 --size <size>` or from the format wizard by picking a not-yet-existing
 path; existing files are formatted in place and never resized.
+
+A LUKS volume can keep its header in a separate file (`header=` in crypttab,
+`--header` on the CLI). volCrypt probes that file for header metadata while
+open/close and size/mount detection stay on the data device, and header
+actions target it with `cryptsetup --header`. `format --header <file>` creates
+one; the file must not exist and its parent directory must be private.
