@@ -330,7 +330,13 @@ pub(super) fn run_format(
                         .as_ref()
                         .map(|path| path.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "-".into()),
-                    options: vec!["luks".into()],
+                    options: {
+                        let mut entry_options = vec!["luks".to_string()];
+                        if let Some(header_path) = &options.header_path {
+                            entry_options.push(format!("header={}", header_path.display()));
+                        }
+                        entry_options
+                    },
                 };
                 Some(serde_json::json!({
                     "dry_run": true,
@@ -428,7 +434,13 @@ pub(super) fn run_format(
                         .as_ref()
                         .map(|path| path.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "-".into()),
-                    options: vec!["luks".into()],
+                    options: {
+                        let mut entry_options = vec!["luks".to_string()];
+                        if let Some(header_path) = &options.header_path {
+                            entry_options.push(format!("header={}", header_path.display()));
+                        }
+                        entry_options
+                    },
                 };
                 let mut preview_doc = crate::crypttab::CrypttabDocument::default();
                 preview_doc.upsert(entry);

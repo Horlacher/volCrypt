@@ -839,6 +839,65 @@ mod tests {
     }
 
     #[test]
+    fn every_header_plan_carries_a_detached_header_when_applied() {
+        let source = HeaderSource::from_path(Some("/mnt/usb/hdr.img"));
+        let device = "/dev/sda1";
+        let key = std::path::Path::new("/k");
+        let new_key = std::path::Path::new("/nk");
+        let mut plans: Vec<CommandPlan> = vec![
+            verify_key_plan(device, key),
+            remove_key_plan(device, key, 0),
+            change_key_plan(device, key, new_key, Some(0)),
+            wipe_plan(device),
+            header_backup_plan(device, std::path::Path::new("/tmp/out.bak")),
+            header_restore_plan(device, std::path::Path::new("/tmp/in.bak")),
+            label_plan(device, &LabelChange::new(Some("x"), None)).unwrap(),
+            repair_plan(device),
+            convert_to_luks2_plan(device),
+        ];
+        for step in add_key_steps(device, key, new_key, &KeySlotOptions::default()) {
+            plans.push(step.plan);
+        }
+        for mut plan in plans {
+            source.apply(&mut plan);
+            let pos = plan
+                .args
+                .iter()
+                .position(|arg| arg == "--header")
+                .unwrap_or_else(|| panic!("no --header in {:?}", plan.args));
+            assert_eq!(plan.args[pos + 1], "/mnt/usb/hdr.img", "{:?}", plan.args);
+            assert!(
+                plan.args.iter().any(|arg| arg == device),
+                "data device lost in {:?}",
+                plan.args
+            );
+        }
+
+        // convert-key steps apply the header inside the builder.
+        for step in convert_key_steps(device, key, 0, &KeySlotPbkdf::default(), &source) {
+            assert!(
+                step.plan
+                    .args
+                    .windows(2)
+                    .any(|pair| pair == ["--header", "/mnt/usb/hdr.img"]),
+                "{:?}",
+                step.plan.args
+            );
+        }
+
+        // A leading-dash device keeps --header before the terminator.
+        let mut dashed = remove_key_plan("-disk.img", key, 0);
+        source.apply(&mut dashed);
+        let header_pos = dashed
+            .args
+            .iter()
+            .position(|arg| arg == "--header")
+            .unwrap();
+        let terminator_pos = dashed.args.iter().position(|arg| arg == "--").unwrap();
+        assert!(header_pos < terminator_pos, "{:?}", dashed.args);
+    }
+
+    #[test]
     fn command_plan_streaming_forwards_scripted_lines() {
         let runner = crate::testkit::MockRunner::new();
         runner.on_ok("cryptsetup", "done\n");

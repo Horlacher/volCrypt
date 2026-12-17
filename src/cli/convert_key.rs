@@ -101,10 +101,9 @@ pub(super) fn run_convert_key(
             println!("before : slot {key_slot}: {current}");
             println!("target : {}", actions::describe_pbkdf(&requested));
             println!("backup : {}", backup.display());
-            println!(
-                "{}",
-                actions::header_backup_plan(&resolved, &backup).shell_line()
-            );
+            let mut backup_plan = actions::header_backup_plan(&resolved, &backup);
+            header.apply(&mut backup_plan);
+            println!("{}", backup_plan.shell_line());
             for step in &steps {
                 println!("# {}", step.label);
                 println!("{}", step.plan.shell_line());

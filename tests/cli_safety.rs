@@ -832,3 +832,108 @@ fn header_mutating_commands_refuse_an_interrupted_reencryption() {
         );
     }
 }
+
+#[test]
+fn detached_header_dry_runs_carry_the_header_option() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let header = dir.path().join("hdr.img");
+    std::fs::write(&header, b"").unwrap();
+    let key = dir.path().join("key");
+    std::fs::write(&key, b"secret").unwrap();
+    let new_key = dir.path().join("new.key");
+    std::fs::write(&new_key, b"new secret").unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(
+        &crypttab,
+        format!(
+            "data\t{}\tnone\tluks,header={}\n",
+            device.display(),
+            header.display()
+        ),
+    )
+    .unwrap();
+    let device_arg = device.to_str().unwrap();
+    let header_arg = header.to_str().unwrap();
+    let key_arg = key.to_str().unwrap();
+    let new_key_arg = new_key.to_str().unwrap();
+    let cases: Vec<(Vec<&str>, &str)> = vec![
+        (
+            vec![
+                "--dry-run",
+                "add-key",
+                "data",
+                "--existing-key-file",
+                key_arg,
+                "--new-key-file",
+                new_key_arg,
+            ],
+            "luksAddKey",
+        ),
+        (
+            vec![
+                "--dry-run",
+                "remove-key",
+                "data",
+                "--key-file",
+                key_arg,
+                "--key-slot",
+                "0",
+            ],
+            "luksKillSlot",
+        ),
+        (
+            vec![
+                "--dry-run",
+                "change-key",
+                "data",
+                "--key-file",
+                key_arg,
+                "--new-key-file",
+                new_key_arg,
+            ],
+            "luksChangeKey",
+        ),
+        (
+            vec!["--dry-run", "backup-header", "data"],
+            "luksHeaderBackup",
+        ),
+        (
+            vec!["--dry-run", "wipe", "data", "--confirm", device_arg],
+            "luksErase",
+        ),
+    ];
+    for (args, action) in cases {
+        let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+            .args(["--crypttab", crypttab.to_str().unwrap()])
+            .args(&args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let combined = format!("{stdout}{stderr}");
+        assert!(out.status.success(), "{args:?} failed: {combined}");
+        assert!(combined.contains(action), "{args:?}: {combined}");
+        assert!(
+            combined.contains(&format!("--header {header_arg}")),
+            "{args:?} lost the detached header: {combined}"
+        );
+        assert!(
+            combined.contains(device_arg),
+            "{args:?} lost the data device: {combined}"
+        );
+    }
+    // open still targets the data device; header= travels as a crypttab option.
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args(["--crypttab", crypttab.to_str().unwrap()])
+        .args(["--dry-run", "open", "data"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!("--header={header_arg}")),
+        "{stdout}"
+    );
+}

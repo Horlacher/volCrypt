@@ -129,7 +129,8 @@ fn run_start(
     let backup = header_backup
         .clone()
         .unwrap_or_else(|| actions::available_header_backup_path(&backup_base));
-    let backup_plan = actions::header_backup_plan(&resolved, &backup);
+    let mut backup_plan = actions::header_backup_plan(&resolved, &backup);
+    header.apply(&mut backup_plan);
     let mut plan = actions::reencrypt_plan(&actions::ReencryptOptions {
         device: resolved.clone(),
         cipher: request.cipher.clone(),

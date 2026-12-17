@@ -722,7 +722,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             let (device, header) = actions::resolve_header_target(ctx, device)?;
             actions::ensure_no_reencryption(ctx, &header.probe_target(&device), &original)?;
             if !force && !cli.dry_run {
-                match actions::enabled_slot_count(ctx.runner, &device) {
+                match actions::enabled_slot_count(ctx.runner, &header.probe_target(&device)) {
                     Some(1) => bail!("refusing to remove the last usable key slot; use --force"),
                     None => bail!(
                         "cannot verify the remaining key slots (key-slot check failed); use --force"

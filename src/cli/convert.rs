@@ -45,17 +45,22 @@ pub(super) fn run_convert(
     let backup = header_backup
         .clone()
         .unwrap_or_else(|| actions::available_header_backup_path(&backup_base));
-    let convert_plan = actions::convert_to_luks2_plan(&resolved);
+    let mut convert_plan = actions::convert_to_luks2_plan(&resolved);
+    header.apply(&mut convert_plan);
 
     if cli.dry_run {
-        let backup_plan = actions::header_backup_plan(&resolved, &backup);
-        let verify_plan = if no_verify {
+        let mut backup_plan = actions::header_backup_plan(&resolved, &backup);
+        header.apply(&mut backup_plan);
+        let mut verify_plan = if no_verify {
             None
         } else if let Some(path) = key_file {
             Some(actions::verify_key_plan(&resolved, path))
         } else {
             Some(actions::verify_key_plan_with_secret(&resolved, &[]))
         };
+        if let Some(plan) = &mut verify_plan {
+            header.apply(plan);
+        }
         if cli.json {
             println!(
                 "{}",
