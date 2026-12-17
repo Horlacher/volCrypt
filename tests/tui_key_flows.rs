@@ -14,7 +14,9 @@ use volcrypt::actions::{CommandPlan, SecretFile};
 use volcrypt::app::{App, ConfirmAction, Screen};
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
-use volcrypt::model::{Device, DeviceSource, HeaderProbe, KeySlot, LuksHeader, OpenState};
+use volcrypt::model::{
+    CrypttabEntry, Device, DeviceSource, HeaderProbe, KeySlot, LuksHeader, OpenState,
+};
 use volcrypt::testkit::{FakeFs, MockRunner};
 
 fn key(code: KeyCode) -> KeyEvent {
@@ -1025,6 +1027,48 @@ fn add_key_passes_visible_advanced_options_to_cryptsetup() {
     assert_eq!(value_after(&add.args, "--iter-time"), "1500");
     assert_eq!(value_after(&add.args, "--pbkdf-memory"), "2048");
     assert_eq!(value_after(&add.args, "--pbkdf-parallel"), "2");
+}
+
+#[test]
+fn add_key_on_a_detached_header_targets_the_header_file() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+    let mut row = device();
+    row.key = "/dev/sda1".into();
+    row.crypttab = Some(CrypttabEntry {
+        name: "data".into(),
+        device: "/dev/sda1".into(),
+        keyfile: "-".into(),
+        options: vec!["luks".into(), "header=/mnt/usb/hdr.img".into()],
+    });
+    app.devices = vec![row];
+
+    press(&mut app, KeyCode::Char('c'));
+    fill_add_key_required(&mut app);
+    runner.clear_calls();
+    enter(&mut app);
+
+    let calls = runner.calls_for("cryptsetup");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.args.first().map(String::as_str) == Some("luksAddKey")),
+        "no luksAddKey call: {calls:?}"
+    );
+    for call in &calls {
+        assert!(
+            call.args
+                .windows(2)
+                .any(|pair| pair == ["--header", "/mnt/usb/hdr.img"]),
+            "call without the detached header: {:?}",
+            call.args
+        );
+    }
 }
 
 #[test]

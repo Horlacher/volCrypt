@@ -134,11 +134,15 @@ impl<'a> App<'a> {
         };
 
         // Keyslots live on the LUKS container device, not on the opened mapper.
+        let header = self.header_source_for(&device);
         let device = self.resolve_header_device(&device);
         let options = actions::KeySlotOptions { slot, pbkdf };
         let screen = match &new_key {
             KeyInput::File(new_key_path) => {
-                let steps = actions::add_key_steps(&device, &existing, new_key_path, &options);
+                let mut steps = actions::add_key_steps(&device, &existing, new_key_path, &options);
+                for step in &mut steps {
+                    header.apply(&mut step.plan);
+                }
                 self.run_steps_screen(
                     "create key",
                     &format!("added key to '{device}'"),
@@ -147,12 +151,15 @@ impl<'a> App<'a> {
                 )
             }
             KeyInput::Passphrase(new_pass) => {
-                let steps = actions::add_key_steps_with_new_secret(
+                let mut steps = actions::add_key_steps_with_new_secret(
                     &device,
                     &existing,
                     new_pass.as_bytes(),
                     &options,
                 );
+                for step in &mut steps {
+                    header.apply(&mut step.plan);
+                }
                 self.run_steps_screen(
                     "create key",
                     &format!("added key to '{device}'"),
@@ -178,8 +185,9 @@ impl<'a> App<'a> {
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
         let secrets: Vec<_> = secret.into_iter().collect();
+        let header = self.header_source_for(&device);
         let device = self.resolve_header_device(&device);
-        match actions::enabled_slot_count(self.ctx.runner, &device) {
+        match actions::enabled_slot_count(self.ctx.runner, &header.probe_target(&device)) {
             Some(1) => {
                 return Ok(Some(form_error(
                     form,
@@ -194,7 +202,8 @@ impl<'a> App<'a> {
             }
             _ => {}
         }
-        let plan = actions::remove_key_plan(&device, &key, slot);
+        let mut plan = actions::remove_key_plan(&device, &key, slot);
+        header.apply(&mut plan);
         Ok(Some(Screen::Confirm {
             title: format!("Remove key slot {slot}"),
             text: format!("{}\nType 'remove' to confirm.", plan.shell_line()),
@@ -222,6 +231,7 @@ impl<'a> App<'a> {
         };
         let secrets: Vec<_> = secret.into_iter().collect();
         // Keyslots live on the LUKS container device, not on the opened mapper.
+        let header = self.header_source_for(&device);
         let device = self.resolve_header_device(&device);
         let mut args = vec![
             "open".to_string(),
@@ -238,8 +248,9 @@ impl<'a> App<'a> {
             args.push("--".into());
         }
         args.push(device.clone());
-        let plan = crate::actions::CommandPlan::new("cryptsetup", args)
+        let mut plan = crate::actions::CommandPlan::new("cryptsetup", args)
             .with_note("test whether the key unlocks the device");
+        header.apply(&mut plan);
         // Read-only, so the submitted form is confirmation enough. A test is
         // run on purpose to see the verdict, so both outcomes stay in a
         // dialog instead of the transient status line.
@@ -295,8 +306,9 @@ impl<'a> App<'a> {
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
         // Keyslots live on the LUKS container device, not on the opened mapper.
+        let header = self.header_source_for(&device);
         let device = self.resolve_header_device(&device);
-        let plan = match &new_key {
+        let mut plan = match &new_key {
             KeyInput::File(new_key_path) => {
                 actions::change_key_plan(&device, &current_key, new_key_path, slot)
             }
@@ -307,6 +319,7 @@ impl<'a> App<'a> {
                 slot,
             ),
         };
+        header.apply(&mut plan);
         drop(new_key);
         Ok(Some(Screen::Confirm {
             title: "Edit keyslot".into(),
@@ -491,9 +504,12 @@ impl<'a> App<'a> {
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
         let secrets: Vec<std::sync::Arc<SecretFile>> = secret.into_iter().collect();
-        let backup_plan = actions::header_backup_plan(&target_device, &backup);
-        let convert_plan = actions::convert_to_luks2_plan(&target_device);
-        let verify_plan = actions::verify_key_plan(&target_device, &key_file);
+        let mut backup_plan = actions::header_backup_plan(&target_device, &backup);
+        header.apply(&mut backup_plan);
+        let mut convert_plan = actions::convert_to_luks2_plan(&target_device);
+        header.apply(&mut convert_plan);
+        let mut verify_plan = actions::verify_key_plan(&target_device, &key_file);
+        header.apply(&mut verify_plan);
         let slots = preflight
             .keyslots
             .iter()
@@ -607,6 +623,8 @@ impl<'a> App<'a> {
         let secrets: Vec<std::sync::Arc<SecretFile>> = secret.into_iter().collect();
         let steps =
             actions::convert_key_steps(&target_device, &key_file, slot, &requested, &header);
+        let mut backup_plan = actions::header_backup_plan(&target_device, &backup);
+        header.apply(&mut backup_plan);
         let text = format!(
             "Re-derive keyslot {slot} of {target_device}?\n\
              current: {current}\n\
@@ -618,7 +636,7 @@ impl<'a> App<'a> {
              Type '{token}' to confirm.",
             actions::describe_pbkdf(&requested),
             backup.display(),
-            actions::header_backup_plan(&target_device, &backup).shell_line(),
+            backup_plan.shell_line(),
             steps[0].plan.shell_line(),
             steps[1].plan.shell_line(),
         );
@@ -649,8 +667,9 @@ impl<'a> App<'a> {
         if output.as_os_str().is_empty() {
             return Ok(Some(form_error(form, "output path is required")));
         }
+        let header = self.header_source_for(&device);
         let target = self.resolve_header_device(&device);
-        let plan = actions::token_export_plan(&target, token_id);
+        let plan = actions::token_export_plan_with_header(&target, token_id, &header);
         let command = plan.shell_line();
         let runner = self.ctx.runner;
         let result = self.run_animated("Exporting token...", move || plan.run(runner));
@@ -684,8 +703,9 @@ impl<'a> App<'a> {
         if let Err(err) = actions::validate_token_json_file(&json_file) {
             return Ok(Some(form_error(form, err.to_string())));
         }
+        let header = self.header_source_for(&device);
         let target = self.resolve_header_device(&device);
-        let plan = actions::token_import_plan(&target, &json_file);
+        let plan = actions::token_import_plan_with_header(&target, &json_file, &header);
         let command = plan.shell_line();
         let runner = self.ctx.runner;
         let result = self.run_animated("Importing token...", move || plan.run(runner));
@@ -719,28 +739,50 @@ impl<'a> App<'a> {
         if backup.as_os_str().is_empty() {
             return Ok(Some(form_error(form, "header backup path is required")));
         }
+        let header = self.header_source_for(&device);
         let target = self.resolve_header_device(&device);
+        let probe = header.probe_target(&target).into_owned();
+        let tokens = crate::backend::cryptsetup::luks_tokens(self.ctx.runner, &probe);
+        let enabled_slots = actions::enabled_slot_count(self.ctx.runner, &probe).unwrap_or(0);
+        if tokens.len() <= 1 && enabled_slots <= 1 {
+            return Ok(Some(form_error(
+                form,
+                format!(
+                    "removing token {token_id} would leave no other unlock path ({} token(s), {enabled_slots} enabled keyslot(s)); use the CLI with --force",
+                    tokens.len()
+                ),
+            )));
+        }
         let export = actions::available_header_backup_path(
             &actions::default_header_backup_path(target.rsplit('/').next().unwrap_or(&target))
                 .with_extension(format!("token-{token_id}.json")),
         );
         let runner = self.ctx.runner;
         let run_target = target.clone();
+        let run_probe = probe.clone();
+        let run_header = header.clone();
         let run_backup = backup.clone();
         let run_export = export.clone();
         let result = self.run_animated("Removing token...", move || -> Result<String> {
-            let backup_output = actions::run_header_backup(runner, &run_target, &run_backup)?;
+            let backup_output = actions::run_header_backup_with_header(
+                runner,
+                &run_target,
+                &run_backup,
+                &run_header,
+            )?;
             if !backup_output.success {
                 anyhow::bail!("header backup failed; token was not removed");
             }
-            let check = actions::verify_header_backup(runner, &run_target, &run_backup);
+            let check = actions::verify_header_backup(runner, &run_probe, &run_backup);
             if check.verdict != crate::model::HeaderBackupVerdict::Match {
                 anyhow::bail!(
                     "backup verification failed ({}); token was not removed",
                     actions::summarize_backup_check(&check)
                 );
             }
-            let export_output = actions::token_export_plan(&run_target, token_id).run(runner);
+            let export_output =
+                actions::token_export_plan_with_header(&run_target, token_id, &run_header)
+                    .run(runner);
             if !export_output.success {
                 anyhow::bail!(
                     "token export failed ({}); token was not removed",
@@ -748,7 +790,9 @@ impl<'a> App<'a> {
                 );
             }
             actions::write_token_export(&run_export, export_output.stdout.trim())?;
-            let remove_output = actions::token_remove_plan(&run_target, token_id).run(runner);
+            let remove_output =
+                actions::token_remove_plan_with_header(&run_target, token_id, &run_header)
+                    .run(runner);
             if !remove_output.success {
                 anyhow::bail!(
                     "token removal failed ({}); the header backup is at {}",
@@ -823,12 +867,13 @@ impl<'a> App<'a> {
         if change.is_empty() {
             return Ok(Some(form_error(form, "label is unchanged")));
         }
-        let plan = match actions::label_plan(&container, &change) {
+        let mut plan = match actions::label_plan(&container, &change) {
             Ok(plan) => plan,
             Err(err) => {
                 return Ok(Some(form_error(form, err.to_string())));
             }
         };
+        self.header_source_for(&device).apply(&mut plan);
         let mut text = format!("{}\n", plan.shell_line());
         if change.label.is_some() {
             text.push_str(&format!(
