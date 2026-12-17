@@ -32,6 +32,10 @@ sudo volcrypt --dry-run convert cryptroot --no-verify
 sudo volcrypt crypttab add data UUID=abcd none luks,discard
 sudo volcrypt crypttab remove data
 
+# resume an interrupted LUKS2 reencryption (requires read-back + RESUME token)
+sudo volcrypt reencrypt --resume /dev/sda2 --dry-run
+sudo volcrypt reencrypt --resume /dev/sda2 --yes
+
 # LUKS2 label/subsystem (label is shown in the Label column)
 sudo volcrypt label /dev/sda1 backup --subsystem cryptsetup
 sudo volcrypt --dry-run label backup --clear
@@ -79,6 +83,13 @@ execute; `--dry-run` prints the backup, convert and verify commands. Update
 initramfs and test boot before rebooting: boot loaders and initramfs images do
 not all support LUKS2, and the backup is the only rollback (LUKS2 does not
 downgrade cleanly).
+
+If a LUKS2 reencryption was interrupted (`online-reencrypt` requirement),
+volCrypt refuses header-mutating commands and tells you to resume instead of
+restoring an old header. `reencrypt --resume` is the explicit resume path:
+`--dry-run` prints the exact `cryptsetup reencrypt --resume-only` command, and
+execution requires `--yes` plus the device path read-back and a `RESUME` token.
+Do not restore an old header over an interrupted reencryption.
 
 `token remove` takes a verified header backup and exports the token to a unique
 `0600` JSON file before removing it, and asks for the typed confirmation

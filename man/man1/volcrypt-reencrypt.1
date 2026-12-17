@@ -1,0 +1,37 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH volcrypt-reencrypt 1  "reencrypt "
+.SH NAME
+volcrypt\-reencrypt \- Resume an interrupted LUKS2 reencryption
+.SH SYNOPSIS
+\fBvolcrypt reencrypt\fR [\fB\-\-crypttab\fR] [\fB\-\-resume\fR] [\fB\-\-active\-name\fR] [\fB\-\-json\fR] [\fB\-\-no\-color\fR] [\fB\-\-yes\fR] [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIDEVICE\fR>
+.SH DESCRIPTION
+Resume an interrupted LUKS2 reencryption
+.SH OPTIONS
+.TP
+\fB\-\-crypttab\fR \fI<PATH>\fR
+Alternate crypttab file (also honors $CRYPTTAB when not running as root)
+.TP
+\fB\-\-resume\fR
+Resume an interrupted reencryption
+.TP
+\fB\-\-active\-name\fR \fI<ACTIVE_NAME>\fR
+Active mapping name for an online reencryption
+.TP
+\fB\-\-json\fR
+Emit JSON (no color)
+.TP
+\fB\-\-no\-color\fR
+Disable color
+.TP
+\fB\-\-yes\fR
+Execute the resume (requires confirmation)
+.TP
+\fB\-\-dry\-run\fR
+Preview mutating commands instead of executing them
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIDEVICE\fR>
+Device, mapping name, or UUID=/LABEL=

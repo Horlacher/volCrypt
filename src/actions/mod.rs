@@ -18,6 +18,7 @@ pub(crate) mod header;
 mod keys;
 mod label;
 mod open;
+mod reencrypt;
 mod token;
 
 pub use close::*;
@@ -26,6 +27,7 @@ pub use header::*;
 pub use keys::*;
 pub use label::*;
 pub use open::*;
+pub use reencrypt::*;
 pub use token::*;
 
 /// One fully-resolved external command.
@@ -159,6 +161,14 @@ impl HeaderSource {
 
     pub fn is_detached(&self) -> bool {
         self.detached.is_some()
+    }
+
+    /// The device/file that carries the LUKS header.
+    pub fn probe_target<'a>(&'a self, data_device: &'a str) -> std::borrow::Cow<'a, str> {
+        match &self.detached {
+            Some(path) => path.to_string_lossy(),
+            None => std::borrow::Cow::Borrowed(data_device),
+        }
     }
 
     /// Insert `--header <path>` before the `--` terminator (or at the end).

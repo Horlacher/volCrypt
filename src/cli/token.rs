@@ -223,6 +223,10 @@ fn token_export(
 fn token_import(ctx: &Context<'_>, device: &str, json_file: &Path, cli: &super::Cli) -> Result<()> {
     let resolved = actions::resolve_target_device(ctx, device)?;
     require_luks2_header(ctx, &resolved)?;
+    let probe = actions::resolve_header_target(ctx, device)
+        .map(|(d, h)| h.probe_target(&d).into_owned())
+        .unwrap_or_else(|_| resolved.clone());
+    actions::ensure_no_reencryption(ctx, &probe, device)?;
     actions::validate_token_json_file(json_file)?;
     if !cli.dry_run {
         super::require_root_for_mutation("token import", cli.dry_run)?;
@@ -250,6 +254,10 @@ fn token_remove(
     let original = device.to_string();
     let resolved = actions::resolve_target_device(ctx, device)?;
     require_luks2_header(ctx, &resolved)?;
+    let probe = actions::resolve_header_target(ctx, device)
+        .map(|(d, h)| h.probe_target(&d).into_owned())
+        .unwrap_or_else(|_| resolved.clone());
+    actions::ensure_no_reencryption(ctx, &probe, device)?;
     let tokens = cryptsetup::luks_tokens(ctx.runner, &resolved);
     if !tokens.iter().any(|token| token.id == token_id) {
         bail!("token {token_id} does not exist on {resolved}");

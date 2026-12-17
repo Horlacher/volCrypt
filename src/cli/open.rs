@@ -25,6 +25,9 @@ pub(super) fn plan_open_or_manual(
         // Validate before prompting: already-open mappings and missing
         // devices should not ask for a passphrase.
         actions::ensure_open_target(ctx, &entry.name, &entry.device)?;
+        if let Ok((data, header)) = actions::resolve_header_target(ctx, name) {
+            actions::ensure_no_reencryption(ctx, &header.probe_target(&data), name)?;
+        }
         let token_opts = crate::crypttab::parse_token_options(&entry.options);
         let may_token_unlock = token_opts.has_any()
             && key_file.is_none()
@@ -50,6 +53,9 @@ pub(super) fn plan_open_or_manual(
         return actions::plan_open_typed(ctx, name, key_file, kind_override);
     }
     actions::ensure_manual_open_target(ctx, name)?;
+    if let Ok((data, header)) = actions::resolve_header_target(ctx, name) {
+        actions::ensure_no_reencryption(ctx, &header.probe_target(&data), name)?;
+    }
     let passphrase = if key_file.is_none() {
         Some(if dry_run {
             Vec::new()

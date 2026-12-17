@@ -22,6 +22,7 @@ pub(super) fn run_label(
         bail!("--clear cannot be combined with a label argument");
     }
     let (device, header_source) = actions::resolve_header_target(ctx, target)?;
+    actions::ensure_no_reencryption(ctx, &header_source.probe_target(&device), target)?;
     let header_target = header_source
         .detached
         .as_deref()

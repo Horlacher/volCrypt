@@ -89,6 +89,11 @@ pub(super) fn run_format(
             );
         }
     }
+    let probe = header
+        .as_deref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| device.to_string());
+    actions::ensure_no_reencryption(ctx, &probe, device)?;
     let version = if *luks1 {
         LuksVersion::Luks1
     } else {

@@ -1163,6 +1163,16 @@ impl<'a> App<'a> {
             ActionItem::EditLabel => Some(self.edit_label_form(device.key.clone())),
             ActionItem::RestoreHeader => Some(self.header_restore_form(device.key.clone())),
             ActionItem::Wipe => Some(self.wipe_form(device.key.clone())),
+            ActionItem::ResumeReencrypt => {
+                let target = device.key.clone();
+                Some(self.message(
+                    "Resume reencryption",
+                    format!(
+                        "Reencryption is in progress on this volume. volCrypt cannot resume it safely inside the TUI yet.\n\nRun in a terminal:\n  volcrypt reencrypt --resume {} --yes\n\nThe command will require the device path read-back and the RESUME token.\nDo not restore an old header over an interrupted reencryption.",
+                        target
+                    ),
+                ))
+            }
         })
     }
 

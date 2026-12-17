@@ -652,3 +652,62 @@ fn convert_key_rejects_conflicting_pbkdf_flags() {
         );
     }
 }
+
+#[test]
+fn dry_run_reencrypt_resume_prints_command() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(
+        &crypttab,
+        format!("data\t{}\tnone\tluks\n", device.display()),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--crypttab",
+            crypttab.to_str().unwrap(),
+            "--dry-run",
+            "reencrypt",
+            "--resume",
+            "data",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("cryptsetup reencrypt"), "{stdout}");
+    assert!(stdout.contains("--resume-only"), "{stdout}");
+    assert!(stdout.contains(&device.display().to_string()), "{stdout}");
+}
+
+#[test]
+fn reencrypt_without_resume_is_refused() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(
+        &crypttab,
+        format!("data\t{}\tnone\tluks\n", device.display()),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--crypttab",
+            crypttab.to_str().unwrap(),
+            "--dry-run",
+            "reencrypt",
+            "data",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("only --resume is supported"), "{stderr}");
+}

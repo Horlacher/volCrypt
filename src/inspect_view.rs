@@ -224,6 +224,7 @@ pub fn volume_row_action(item: ActionItem) -> RowAction {
         ActionItem::RestoreHeader => (KeyCode::Char('R'), "restore"),
         ActionItem::Wipe => (KeyCode::Char('w'), "wipe"),
         ActionItem::EditCrypttab => (KeyCode::Char('c'), "crypttab"),
+        ActionItem::ResumeReencrypt => (KeyCode::Char('E'), "resume"),
     };
     row_action(
         key,

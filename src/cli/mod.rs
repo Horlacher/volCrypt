@@ -205,6 +205,20 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Resume an interrupted LUKS2 reencryption.
+    Reencrypt {
+        /// Device, mapping name, or UUID=/LABEL=.
+        device: String,
+        /// Resume an interrupted reencryption.
+        #[arg(long)]
+        resume: bool,
+        /// Active mapping name for an online reencryption.
+        #[arg(long)]
+        active_name: Option<String>,
+        /// Execute the resume (requires confirmation).
+        #[arg(long)]
+        yes: bool,
+    },
     /// Inspect or edit crypttab entries.
     Crypttab {
         #[command(subcommand)]
@@ -641,6 +655,9 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             lazy_unmount,
         } => {
             require_root_for_mutation("close", cli.dry_run)?;
+            if let Ok((data, header)) = actions::resolve_header_target(ctx, name) {
+                actions::ensure_no_reencryption(ctx, &header.probe_target(&data), name)?;
+            }
             let (steps, _mounts) = actions::plan_close(ctx, name, *force, *lazy_unmount)?;
             execute::execute_steps_or_preview(ctx.runner, &steps, cli.dry_run, cli.json)?;
         }
@@ -750,6 +767,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             require_root_for_mutation("backup-header", cli.dry_run)?;
             let original = device.clone();
             let (device, header) = actions::resolve_header_target(ctx, device)?;
+            actions::ensure_no_reencryption(ctx, &header.probe_target(&device), &original)?;
             let name = if original.contains('/')
                 || original.starts_with("UUID=")
                 || original.starts_with("LABEL=")
@@ -794,7 +812,9 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 bail!("restoring a header requires --i-know-this-device");
             }
             require_root_for_mutation("restore-header", cli.dry_run)?;
+            let original = device.clone();
             let (device, header) = actions::resolve_header_target(ctx, device)?;
+            actions::ensure_no_reencryption(ctx, &header.probe_target(&device), &original)?;
             let header_target = header
                 .detached
                 .as_deref()
@@ -897,6 +917,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             require_root_for_mutation("repair-header", cli.dry_run)?;
             let original = device.clone();
             let (resolved, header) = actions::resolve_header_target(ctx, device)?;
+            actions::ensure_no_reencryption(ctx, &header.probe_target(&resolved), &original)?;
             let name = if original.contains('/')
                 || original.starts_with("UUID=")
                 || original.starts_with("LABEL=")
@@ -1010,6 +1031,72 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 *force,
                 *yes,
             )?;
+        }
+        Command::Reencrypt {
+            device,
+            resume,
+            active_name,
+            yes,
+        } => {
+            if !*resume {
+                bail!(
+                    "only --resume is supported right now; full reencryption is not implemented yet"
+                );
+            }
+            let original = device.clone();
+            let (resolved, header) = actions::resolve_header_target(ctx, device)?;
+            let plan = actions::resume_reencrypt_plan(&resolved, active_name.as_deref(), &header);
+            if cli.dry_run {
+                execute::execute_or_preview(ctx.runner, &plan, true, cli.json)?;
+                return Ok(());
+            }
+            if !*yes {
+                bail!("reencrypt --resume requires --yes after confirmation");
+            }
+            require_root_for_mutation("reencrypt --resume", cli.dry_run)?;
+            if !cli.json {
+                eprintln!(
+                    "target : {}",
+                    crate::render::table::sanitize_controls(&resolved)
+                );
+                if original != resolved {
+                    eprintln!(
+                        "source : {}",
+                        crate::render::table::sanitize_controls(&original)
+                    );
+                }
+                eprintln!(
+                    "plan   : {}",
+                    crate::render::table::sanitize_controls(&plan.shell_line())
+                );
+                eprintln!(
+                    "warning: reencryption will continue on the volume; do not interrupt it and do not restore an old header over it"
+                );
+            }
+            let device_typed = if std::io::stdin().is_terminal() {
+                rpassword::prompt_password(format!(
+                    "Type the device path to confirm resume on {}: ",
+                    crate::render::table::sanitize_controls(&resolved)
+                ))?
+            } else {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                line
+            };
+            if device_typed.trim() != resolved {
+                bail!("device path read-back did not match");
+            }
+            let token_typed = if std::io::stdin().is_terminal() {
+                rpassword::prompt_password("Type RESUME to continue: ")?
+            } else {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                line
+            };
+            if token_typed.trim() != "RESUME" {
+                bail!("confirmation token did not match (expected RESUME)");
+            }
+            execute::execute_or_preview(ctx.runner, &plan, false, cli.json)?;
         }
         Command::Crypttab { command } => crypttab::run_crypttab(ctx, command, cli)?,
         Command::Token { command } => token::run_token(ctx, command, cli)?,

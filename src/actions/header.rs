@@ -13,6 +13,28 @@ use crate::model::{
 
 use super::{CommandPlan, HeaderSource};
 
+/// Refuse operations that would touch a LUKS2 volume mid-reencryption.
+pub fn ensure_no_reencryption(
+    ctx: &crate::gather::Context<'_>,
+    header_target: &str,
+    display_target: &str,
+) -> Result<()> {
+    let header = crate::backend::cryptsetup::probe_header(ctx.runner, ctx.fs, header_target);
+    if let crate::model::HeaderProbe::Valid(h) = header {
+        if h.requirements
+            .iter()
+            .any(|r| r.contains("online-reencrypt"))
+        {
+            bail!(
+                "reencryption is in progress on {}; resume it before any other operation: volcrypt reencrypt --resume {} (do not restore an old header over it)",
+                display_target,
+                display_target
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn default_header_backup_path(name: &str) -> PathBuf {
     PathBuf::from("/var/backups/disk-headers").join(format!("{name}.bak"))
 }

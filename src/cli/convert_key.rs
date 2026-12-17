@@ -44,6 +44,7 @@ pub(super) fn run_convert_key(
 
     let original = device.to_string();
     let (resolved, header) = actions::resolve_header_target(ctx, device)?;
+    actions::ensure_no_reencryption(ctx, &header.probe_target(&resolved), &original)?;
     let requested = if run_benchmark {
         let target_seconds = resolve_target_seconds(target_seconds)?;
         let bench = run_benchmark_raw(ctx.runner)?;

@@ -557,6 +557,7 @@ pub enum ActionItem {
     RestoreHeader,
     Wipe,
     EditCrypttab,
+    ResumeReencrypt,
 }
 
 impl ActionItem {
@@ -573,6 +574,7 @@ impl ActionItem {
             ActionItem::RestoreHeader => "Restore header (destructive)",
             ActionItem::Wipe => "Wipe keys (destructive)",
             ActionItem::EditCrypttab => "Crypttab entry",
+            ActionItem::ResumeReencrypt => "Resume reencryption",
         }
     }
 
@@ -584,7 +586,10 @@ impl ActionItem {
     pub fn is_destructive(self) -> bool {
         matches!(
             self,
-            ActionItem::RestoreHeader | ActionItem::Wipe | ActionItem::ConvertToLuks2
+            ActionItem::RestoreHeader
+                | ActionItem::Wipe
+                | ActionItem::ConvertToLuks2
+                | ActionItem::ResumeReencrypt
         )
     }
 }
@@ -732,8 +737,8 @@ pub fn action_items_for(device: &Device) -> Vec<ActionItem> {
     let mut items = Vec::new();
     if device.reencrypting() {
         // D4: reencryption in progress - block mutating actions. Inspect remains
-        // openable from the list (not an action item). Resume command is not
-        // implemented yet.
+        // openable from the list (not an action item).
+        items.push(ActionItem::ResumeReencrypt);
         return items;
     }
     if device.open != OpenState::Opened {

@@ -183,6 +183,11 @@ The Backing device section shows the disk model (`MODEL`, e.g. an NVMe model
 string with brand), taken from the parent disk when the volume sits on a
 partition or mapper.
 
+When a LUKS2 reencryption is interrupted, mutating actions are suppressed and
+inspect shows an `reencryption-in-progress` finding. The only volume action is
+`E` (resume), which shows the `volcrypt reencrypt --resume ...` command to run
+in a terminal (the TUI does not auto-resume).
+
 Capacity also lists what is not mounted yet: unmounted LVs (and the opened
 mapper's own filesystem) with a known filesystem, plus unmounted fstab
 targets for this volume. `Enter` on such a row mounts it — via its fstab
