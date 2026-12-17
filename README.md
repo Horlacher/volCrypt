@@ -29,9 +29,9 @@ way `mount /data` reads `/etc/fstab`.
   dump details are shown for BitLocker; TrueCrypt/VeraCrypt details need a
   passphrase.
 - **Scriptable CLI**: `list`, `status`, `inspect`, `open`, `close`, `add-key`,
-  `remove-key`, `change-key`, `backup-header`, `restore-header`, `crypttab`,
-  `label`, `format`, `benchmark`, `wipe`, `completions`; `--json`, `--dry-run`,
-  `--crypttab`.
+  `remove-key`, `change-key`, `backup-header`, `restore-header`, `convert`,
+  `crypttab`, `label`, `format`, `benchmark`, `wipe`, `completions`; `--json`,
+  `--dry-run`, `--crypttab`.
 - **Find volumes any way**: name, path, `UUID=`, `LABEL=`, UUID prefix,
   `/dev/disk/by-*`, custom mappers; crypttab + standalone + offline.
 - **File containers**: regular files work like block devices (list, inspect,

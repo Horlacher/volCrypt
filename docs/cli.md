@@ -23,6 +23,10 @@ sudo volcrypt remove-key /dev/sda1 --key-file old.key --key-slot 1 --yes
 # header backup (default /var/backups/disk-headers/<name>.bak, root-only)
 sudo volcrypt backup-header cryptroot
 
+# LUKS1 -> LUKS2 header upgrade (backup + convert + verify; needs --yes)
+sudo volcrypt convert cryptroot --key-file /etc/volume-keys/cryptroot.key --yes
+sudo volcrypt --dry-run convert cryptroot --no-verify
+
 # crypttab editing (backup written next to the file)
 sudo volcrypt crypttab add data UUID=abcd none luks,discard
 sudo volcrypt crypttab remove data
@@ -50,6 +54,14 @@ and needs `--force`.
 
 `--crypttab <path>` (or `$CRYPTTAB`) points every command at an alternate file
 for chroots and tests.
+
+`convert` upgrades a closed LUKS1 header to LUKS2 in place. It always takes a
+fresh unique header backup, verifies it, converts, and then checks the UUID,
+key slots and payload offset and tests the supplied key. `--yes` is required to
+execute; `--dry-run` prints the backup, convert and verify commands. Update
+initramfs and test boot before rebooting: boot loaders and initramfs images do
+not all support LUKS2, and the backup is the only rollback (LUKS2 does not
+downgrade cleanly).
 
 ## Man page
 

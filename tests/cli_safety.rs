@@ -500,3 +500,93 @@ fn label_clear_cannot_be_combined_with_a_label_argument() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--clear"));
 }
+
+#[test]
+fn convert_dry_run_prints_backup_convert_verify_without_writing() {
+    let dir = private_tempdir();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let key = dir.path().join("key");
+    std::fs::write(&key, b"secret").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--dry-run",
+            "convert",
+            device.to_str().unwrap(),
+            "--key-file",
+            key.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("luksHeaderBackup"), "{stdout}");
+    assert!(stdout.contains("convert"), "{stdout}");
+    assert!(stdout.contains("--type luks2"), "{stdout}");
+    assert!(stdout.contains("open --test-passphrase"), "{stdout}");
+    assert!(stdout.contains("--key-file"), "{stdout}");
+    assert!(!dir.path().join("device.img.bak").exists());
+}
+
+#[test]
+fn convert_requires_yes_and_rejects_a_dash_key_file() {
+    let dir = private_tempdir();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "convert",
+            device.to_str().unwrap(),
+            "--key-file",
+            "/tmp/key",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--yes"));
+
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--dry-run",
+            "convert",
+            device.to_str().unwrap(),
+            "--key-file",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--passphrase-stdin"));
+}
+
+#[test]
+fn convert_requires_a_key_source_unless_no_verify() {
+    let dir = private_tempdir();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args(["--dry-run", "convert", device.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--no-verify"));
+
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--dry-run",
+            "convert",
+            device.to_str().unwrap(),
+            "--no-verify",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

@@ -14,6 +14,7 @@ use crate::model::OpenState;
 use crate::testkit::RealFs;
 
 mod benchmark;
+mod convert;
 mod crypttab;
 mod execute;
 mod format;
@@ -147,6 +148,25 @@ pub enum Command {
         /// Header backup path (default: /var/backups/disk-headers/<name>.pre-repair.bak, made unique).
         #[arg(long)]
         header_backup: Option<PathBuf>,
+        /// Required to execute (destructive).
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Convert a LUKS1 header to LUKS2 in place (destructive).
+    Convert {
+        device: String,
+        /// Key file used to verify the volume still unlocks after conversion.
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        /// Read the verification passphrase from stdin.
+        #[arg(long)]
+        passphrase_stdin: bool,
+        /// Header backup path (default: /var/backups/disk-headers/<name>.pre-convert.bak, made unique).
+        #[arg(long)]
+        header_backup: Option<PathBuf>,
+        /// Skip the post-conversion key test.
+        #[arg(long)]
+        no_verify: bool,
         /// Required to execute (destructive).
         #[arg(long)]
         yes: bool,
@@ -825,6 +845,25 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                     println!("after  : LUKS{}, UUID {}", after.version, after.uuid);
                 }
             }
+        }
+        Command::Convert {
+            device,
+            key_file,
+            passphrase_stdin,
+            header_backup,
+            no_verify,
+            yes,
+        } => {
+            convert::run_convert(
+                ctx,
+                cli,
+                device,
+                key_file,
+                *passphrase_stdin,
+                header_backup,
+                *no_verify,
+                *yes,
+            )?;
         }
         Command::Crypttab { command } => crypttab::run_crypttab(ctx, command, cli)?,
         Command::Label {

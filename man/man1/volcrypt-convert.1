@@ -1,0 +1,42 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH volcrypt-convert 1  "convert "
+.SH NAME
+volcrypt\-convert \- Convert a LUKS1 header to LUKS2 in place (destructive)
+.SH SYNOPSIS
+\fBvolcrypt convert\fR [\fB\-\-crypttab\fR] [\fB\-\-key\-file\fR] [\fB\-\-json\fR] [\fB\-\-passphrase\-stdin\fR] [\fB\-\-header\-backup\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-\-no\-verify\fR] [\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIDEVICE\fR>
+.SH DESCRIPTION
+Convert a LUKS1 header to LUKS2 in place (destructive)
+.SH OPTIONS
+.TP
+\fB\-\-crypttab\fR \fI<PATH>\fR
+Alternate crypttab file (also honors $CRYPTTAB when not running as root)
+.TP
+\fB\-\-key\-file\fR \fI<KEY_FILE>\fR
+Key file used to verify the volume still unlocks after conversion
+.TP
+\fB\-\-json\fR
+Emit JSON (no color)
+.TP
+\fB\-\-passphrase\-stdin\fR
+Read the verification passphrase from stdin
+.TP
+\fB\-\-header\-backup\fR \fI<HEADER_BACKUP>\fR
+Header backup path (default: /var/backups/disk\-headers/<name>.pre\-convert.bak, made unique)
+.TP
+\fB\-\-no\-color\fR
+Disable color
+.TP
+\fB\-\-dry\-run\fR
+Preview mutating commands instead of executing them
+.TP
+\fB\-\-no\-verify\fR
+Skip the post\-conversion key test
+.TP
+\fB\-\-yes\fR
+Required to execute (destructive)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIDEVICE\fR>
