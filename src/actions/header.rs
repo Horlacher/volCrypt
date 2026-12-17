@@ -7,7 +7,9 @@ use std::time::SystemTime;
 use anyhow::{bail, Context as _, Result};
 
 use crate::backend::{cryptsetup, CommandOutput, CommandRunner};
-use crate::model::{HeaderBackupCheck, HeaderBackupVerdict, LuksHeader, MetadataDifference};
+use crate::model::{
+    CrypttabEntry, HeaderBackupCheck, HeaderBackupVerdict, LuksHeader, MetadataDifference,
+};
 
 use super::CommandPlan;
 
@@ -964,6 +966,292 @@ pub fn run_header_repair(
     Ok(outcome)
 }
 
+/// LUKS1 payload offset (in 512-byte sectors) from a text `luksDump`.
+pub fn luks1_payload_offset(dump: &str) -> Option<u64> {
+    for line in dump.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("Payload offset:") {
+            return value.trim().parse().ok();
+        }
+    }
+    None
+}
+
+/// LUKS2 data-segment offset (in 512-byte sectors) from JSON metadata.
+pub fn luks2_payload_offset(json: &serde_json::Value) -> Option<u64> {
+    let value = json.get("segments")?.get("0")?.get("offset")?;
+    match value {
+        serde_json::Value::String(value) => value.parse().ok(),
+        serde_json::Value::Number(value) => value.as_u64(),
+        _ => None,
+    }
+}
+
+fn enabled_keyslot_ids(header: &LuksHeader) -> Vec<u32> {
+    let mut ids: Vec<u32> = header
+        .keyslots
+        .iter()
+        .filter(|slot| slot.enabled)
+        .map(|slot| slot.id)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Facts gathered before converting a LUKS1 header to LUKS2.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ConvertPreflight {
+    pub device: String,
+    pub uuid: String,
+    pub keyslots: Vec<u32>,
+    pub payload_offset: Option<u64>,
+    pub in_use: Vec<String>,
+    pub crypttab_options: Vec<String>,
+}
+
+/// Validate a closed, on-device LUKS1 volume before conversion.
+pub fn preflight_luks2_conversion(
+    runner: &dyn CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    device: &str,
+    entry: Option<&CrypttabEntry>,
+) -> Result<ConvertPreflight> {
+    let mut crypttab_options = Vec::new();
+    if let Some(entry) = entry {
+        let mode = super::parse_crypttab_mode(&entry.options);
+        if mode.kind != crate::crypttab::OpenKind::Luks {
+            bail!(
+                "crypttab entry '{}' is not a LUKS volume ({}); only LUKS1 can be converted",
+                entry.name,
+                mode.kind.label()
+            );
+        }
+        if let Some(option) = entry
+            .options
+            .iter()
+            .find(|option| option.starts_with("header="))
+        {
+            bail!(
+                "crypttab entry '{}' uses a detached header ({option}); detached headers are not supported by convert yet",
+                entry.name
+            );
+        }
+        crypttab_options = entry.options.clone();
+    }
+
+    let dump = cryptsetup::luks_dump(runner, device);
+    if !dump.success {
+        bail!(
+            "cannot read a LUKS header on {}: {}; repair or restore the header first",
+            device,
+            first_nonempty_line(&dump.stderr)
+                .unwrap_or_else(|| "cryptsetup luksDump failed".into())
+        );
+    }
+    let Some(header) = cryptsetup::parse_luks_dump(&dump.stdout) else {
+        bail!("{device} is not a readable LUKS header; repair or restore it first");
+    };
+    match header.version {
+        1 => {}
+        2 => bail!("{device} is already LUKS2"),
+        version => bail!("unsupported LUKS header version {version}"),
+    }
+
+    let in_use = super::device_in_use_reasons(runner, fs, device);
+    if !in_use.is_empty() {
+        bail!(
+            "device is in use ({}); close/unmount it before converting",
+            in_use.join(", ")
+        );
+    }
+
+    Ok(ConvertPreflight {
+        device: device.to_string(),
+        uuid: header.uuid.clone(),
+        keyslots: enabled_keyslot_ids(&header),
+        payload_offset: luks1_payload_offset(&dump.stdout),
+        in_use,
+        crypttab_options,
+    })
+}
+
+pub fn convert_to_luks2_plan(device: &str) -> CommandPlan {
+    let args = if device.starts_with('-') {
+        vec![
+            "convert".into(),
+            "--type".into(),
+            "luks2".into(),
+            "--".into(),
+            device.to_string(),
+        ]
+    } else {
+        vec![
+            "convert".into(),
+            device.to_string(),
+            "--type".into(),
+            "luks2".into(),
+        ]
+    };
+    CommandPlan::new("cryptsetup", args).with_note(
+        "converts the LUKS1 header in place to LUKS2; the encrypted data is not reencrypted",
+    )
+}
+
+/// Result of checking the header after a conversion.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ConvertVerification {
+    pub version: Option<u8>,
+    pub uuid: Option<String>,
+    pub keyslots_before: Vec<u32>,
+    pub keyslots_after: Vec<u32>,
+    pub payload_offset_before: Option<u64>,
+    pub payload_offset_after: Option<u64>,
+    pub key_test: Option<bool>,
+    pub problems: Vec<String>,
+}
+
+/// Re-read the header after conversion and prove nothing moved or was lost.
+pub fn verify_luks2_conversion(
+    runner: &dyn CommandRunner,
+    device: &str,
+    before: &ConvertPreflight,
+    key_file: Option<&Path>,
+) -> ConvertVerification {
+    let mut verification = ConvertVerification {
+        keyslots_before: before.keyslots.clone(),
+        payload_offset_before: before.payload_offset,
+        ..Default::default()
+    };
+
+    let dump = cryptsetup::luks_dump(runner, device);
+    if !dump.success {
+        verification
+            .problems
+            .push("header cannot be read after conversion".into());
+        return verification;
+    }
+    match cryptsetup::parse_luks_dump(&dump.stdout) {
+        Some(header) => {
+            verification.version = Some(header.version);
+            if !header.uuid.is_empty() {
+                verification.uuid = Some(header.uuid.clone());
+            }
+            verification.keyslots_after = enabled_keyslot_ids(&header);
+            if header.version != 2 {
+                verification.problems.push(format!(
+                    "header version is {} after conversion (expected 2)",
+                    header.version
+                ));
+            }
+            if !before.uuid.is_empty() && header.uuid != before.uuid {
+                verification.problems.push(format!(
+                    "UUID changed after conversion ({} -> {})",
+                    before.uuid, header.uuid
+                ));
+            }
+            for id in &before.keyslots {
+                if !verification.keyslots_after.contains(id) {
+                    verification
+                        .problems
+                        .push(format!("keyslot {id} missing after conversion"));
+                }
+            }
+        }
+        None => verification
+            .problems
+            .push("header is unreadable after conversion".into()),
+    }
+
+    if let Some(json) = cryptsetup::luks_dump_json(runner, device) {
+        verification.payload_offset_after = luks2_payload_offset(&json);
+    }
+    if let (Some(before_offset), Some(after_offset)) = (
+        verification.payload_offset_before,
+        verification.payload_offset_after,
+    ) {
+        if before_offset != after_offset {
+            verification.problems.push(format!(
+                "payload offset changed ({before_offset} -> {after_offset} sectors); the data segment moved"
+            ));
+        }
+    }
+
+    if let Some(key_file) = key_file {
+        let output = super::verify_key_plan(device, key_file).run(runner);
+        verification.key_test = Some(output.success);
+        if !output.success {
+            verification.problems.push(format!(
+                "the supplied key no longer unlocks the volume: {}",
+                first_nonempty_line(&output.stderr)
+                    .unwrap_or_else(|| "cryptsetup open --test-passphrase failed".into())
+            ));
+        }
+    }
+    verification
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ConvertOutcome {
+    pub backup: PathBuf,
+    pub preflight: ConvertPreflight,
+    pub backup_output: Option<CommandOutput>,
+    pub convert_output: Option<CommandOutput>,
+    pub verification: ConvertVerification,
+    pub problems: Vec<String>,
+}
+
+/// Backup (unique path), verify the backup, convert, verify the result.
+/// Preflight failures and backup failures abort before any header write.
+pub fn run_luks2_conversion(
+    runner: &dyn CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    device: &str,
+    entry: Option<&CrypttabEntry>,
+    backup: &Path,
+    key_file: Option<&Path>,
+) -> Result<ConvertOutcome> {
+    let preflight = preflight_luks2_conversion(runner, fs, device, entry)?;
+    let mut outcome = ConvertOutcome {
+        backup: backup.to_path_buf(),
+        preflight: preflight.clone(),
+        ..Default::default()
+    };
+
+    let backup_output = run_header_backup(runner, device, backup)?;
+    if !backup_output.success {
+        outcome.backup_output = Some(backup_output);
+        bail!("header backup failed; conversion was not started");
+    }
+    let check = verify_header_backup(runner, device, backup);
+    outcome.backup_output = Some(backup_output);
+    if check.verdict != HeaderBackupVerdict::Match {
+        bail!(
+            "backup verification failed ({}); conversion was not started. Backup: {}",
+            summarize_backup_check(&check),
+            backup.display()
+        );
+    }
+
+    let convert_output = convert_to_luks2_plan(device).run(runner);
+    let convert_ok = convert_output.success;
+    let convert_stderr = first_nonempty_line(&convert_output.stderr);
+    outcome.convert_output = Some(convert_output);
+    if !convert_ok {
+        bail!(
+            "cryptsetup convert failed{}; the header may be in a mixed state. Backup: {}. Restore it with restore-header if the volume no longer opens.",
+            convert_stderr
+                .map(|line| format!(": {line}"))
+                .unwrap_or_default(),
+            backup.display()
+        );
+    }
+
+    outcome.verification = verify_luks2_conversion(runner, device, &preflight, key_file);
+    outcome.problems = outcome.verification.problems.clone();
+    Ok(outcome)
+}
+
 pub fn header_restore_plan(device: &str, input: &Path) -> CommandPlan {
     let input = input.to_string_lossy().into_owned();
     let args = if device.starts_with('-') {
@@ -990,6 +1278,7 @@ pub fn header_restore_plan(device: &str, input: &Path) -> CommandPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::{FakeFs, MockRunner};
 
     #[test]
     fn directory_owner_check_allows_current_uid_and_rejects_other_uid() {
@@ -1130,5 +1419,197 @@ mod tests {
         check.verdict = HeaderBackupVerdict::Match;
         check.differences.clear();
         assert_eq!(summarize_backup_check(&check), "matches the current header");
+    }
+
+    const LUKS1_DUMP: &str = "\
+Version:        1
+Cipher name:    aes
+Cipher mode:    xts-plain64
+Hash spec:      sha256
+Payload offset: 4096
+MK bits:        512
+MK iterations:  100000
+UUID:           uuid-1
+
+Key Slot 0: ENABLED
+\tIterations:     100000
+Key Slot 1: DISABLED
+";
+
+    const LUKS2_DUMP: &str = "\
+Version:        2
+UUID:           uuid-1
+
+Keyslots:
+  0: luks2
+";
+
+    fn quiet_host(runner: &MockRunner) {
+        runner.on("findmnt", |_, _| CommandOutput::ok(""));
+        runner.on("lsblk", |_, _| CommandOutput::ok(""));
+        runner.on("dmsetup", |_, _| CommandOutput::ok(""));
+    }
+
+    #[test]
+    fn payload_offset_helpers_read_sectors_from_both_formats() {
+        assert_eq!(luks1_payload_offset(LUKS1_DUMP), Some(4096));
+        assert_eq!(luks1_payload_offset("Version: 1\n"), None);
+        let json = serde_json::json!({"segments": {"0": {"offset": "32768"}}});
+        assert_eq!(luks2_payload_offset(&json), Some(32768));
+        let numeric = serde_json::json!({"segments": {"0": {"offset": 2048}}});
+        assert_eq!(luks2_payload_offset(&numeric), Some(2048));
+        assert_eq!(luks2_payload_offset(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn convert_plan_keeps_options_before_the_terminator() {
+        let normal = convert_to_luks2_plan("/dev/sda1");
+        assert_eq!(normal.args, ["convert", "/dev/sda1", "--type", "luks2"]);
+        let dashed = convert_to_luks2_plan("-disk.img");
+        assert_eq!(
+            dashed.args,
+            ["convert", "--type", "luks2", "--", "-disk.img"]
+        );
+    }
+
+    #[test]
+    fn preflight_accepts_closed_luks1_and_records_slots_and_offset() {
+        let runner = MockRunner::new();
+        quiet_host(&runner);
+        runner.on("cryptsetup", |args, _| {
+            if args.iter().any(|arg| arg == "luksDump") {
+                CommandOutput::ok(LUKS1_DUMP)
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let fs = FakeFs::new().with_block("/dev/sda1");
+        let preflight = preflight_luks2_conversion(&runner, &fs, "/dev/sda1", None).unwrap();
+        assert_eq!(preflight.uuid, "uuid-1");
+        assert_eq!(preflight.keyslots, vec![0]);
+        assert_eq!(preflight.payload_offset, Some(4096));
+        assert!(preflight.in_use.is_empty());
+    }
+
+    #[test]
+    fn preflight_refuses_luks2_and_unreadable_headers() {
+        let runner = MockRunner::new();
+        quiet_host(&runner);
+        runner.on("cryptsetup", |args, _| {
+            if args.iter().any(|arg| arg == "luksDump") {
+                CommandOutput::ok(LUKS2_DUMP)
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let fs = FakeFs::new().with_block("/dev/sda1");
+        let err = preflight_luks2_conversion(&runner, &fs, "/dev/sda1", None).unwrap_err();
+        assert!(err.to_string().contains("already LUKS2"), "{err}");
+
+        let broken = MockRunner::new();
+        quiet_host(&broken);
+        broken.on("cryptsetup", |_, _| CommandOutput::fail(1, "bad header"));
+        let err = preflight_luks2_conversion(&broken, &fs, "/dev/sda1", None).unwrap_err();
+        assert!(err.to_string().contains("bad header"), "{err}");
+    }
+
+    #[test]
+    fn preflight_refuses_detached_headers_and_non_luks_entries() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new().with_block("/dev/sda1");
+        let detached = CrypttabEntry {
+            name: "data".into(),
+            device: "/dev/sda1".into(),
+            keyfile: "-".into(),
+            options: vec!["luks".into(), "header=/mnt/usb/hdr".into()],
+        };
+        let err =
+            preflight_luks2_conversion(&runner, &fs, "/dev/sda1", Some(&detached)).unwrap_err();
+        assert!(err.to_string().contains("detached header"), "{err}");
+
+        let plain = CrypttabEntry {
+            name: "data".into(),
+            device: "/dev/sda1".into(),
+            keyfile: "-".into(),
+            options: vec!["plain".into()],
+        };
+        let err = preflight_luks2_conversion(&runner, &fs, "/dev/sda1", Some(&plain)).unwrap_err();
+        assert!(err.to_string().contains("not a LUKS volume"), "{err}");
+    }
+
+    #[test]
+    fn preflight_refuses_an_in_use_device() {
+        let runner = MockRunner::new();
+        quiet_host(&runner);
+        runner.on("dmsetup", |_, _| CommandOutput::ok("cryptroot\n"));
+        runner.on("cryptsetup", |args, _| {
+            match args.first().map(String::as_str) {
+                Some("luksDump") => CommandOutput::ok(LUKS1_DUMP),
+                Some("status") => CommandOutput::ok("  device: /dev/sda1\n"),
+                _ => CommandOutput::ok(""),
+            }
+        });
+        let fs = FakeFs::new().with_block("/dev/sda1");
+        let err = preflight_luks2_conversion(&runner, &fs, "/dev/sda1", None).unwrap_err();
+        assert!(err.to_string().contains("in use"), "{err}");
+    }
+
+    #[test]
+    fn verification_flags_uuid_keyslot_and_payload_offset_changes() {
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", |args, _| {
+            if args.iter().any(|arg| arg == "--dump-json-metadata") {
+                CommandOutput::ok(r#"{"segments":{"0":{"offset":"8192"}}}"#)
+            } else if args.iter().any(|arg| arg == "luksDump") {
+                CommandOutput::ok(LUKS2_DUMP)
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let before = ConvertPreflight {
+            device: "/dev/sda1".into(),
+            uuid: "uuid-1".into(),
+            keyslots: vec![0, 2],
+            payload_offset: Some(4096),
+            ..Default::default()
+        };
+        let verification = verify_luks2_conversion(&runner, "/dev/sda1", &before, None);
+        assert_eq!(verification.version, Some(2));
+        assert_eq!(verification.keyslots_after, vec![0]);
+        assert_eq!(verification.payload_offset_after, Some(8192));
+        assert!(verification
+            .problems
+            .iter()
+            .any(|p| p.contains("keyslot 2 missing")));
+        assert!(verification
+            .problems
+            .iter()
+            .any(|p| p.contains("payload offset changed")));
+    }
+
+    #[test]
+    fn verification_flags_a_failed_key_test() {
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", |args, _| {
+            if args.first().map(String::as_str) == Some("open") {
+                CommandOutput::fail(2, "No key available with this passphrase.")
+            } else if args.iter().any(|arg| arg == "luksDump") {
+                CommandOutput::ok(LUKS2_DUMP)
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let before = ConvertPreflight {
+            uuid: "uuid-1".into(),
+            keyslots: vec![0],
+            ..Default::default()
+        };
+        let verification =
+            verify_luks2_conversion(&runner, "/dev/sda1", &before, Some(Path::new("/tmp/key")));
+        assert_eq!(verification.key_test, Some(false));
+        assert!(verification
+            .problems
+            .iter()
+            .any(|p| p.contains("no longer unlocks")));
     }
 }
