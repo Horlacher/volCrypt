@@ -226,6 +226,7 @@ new key and `K` to open the full Keys screen.
 | `c`               | create key slot             |
 | `e` / `Enter`     | edit keyslot                |
 | `t`               | test key slot               |
+| `P`               | modernize PBKDF (LUKS2)     |
 | `r` / `Del`       | remove key (destructive)    |
 | `b`               | backup header               |
 | `w`               | wipe all keys (destructive) |
@@ -241,6 +242,13 @@ Testing a key (`t`) opens a form for the selected slot. The form states that it
 tests that slot only (or all slots when no slot is selected), and the verdict is
 shown in a dialog with the `cryptsetup` output, for both pass and fail. Testing
 never changes the device.
+
+Modernizing a keyslot's PBKDF (`P`, LUKS2 only) re-derives the slot with new
+parameters without changing the passphrase. It takes a verified header backup
+first, verifies the key before and after, and needs the typed `CONVERT` token
+(`CONVERT LAST` for the last enabled slot). Argon2id keyslots can make a volume
+unbootable with boot loaders that only support PBKDF2 (GRUB), so keep a recovery
+path.
 
 Removing a key slot, end to end:
 

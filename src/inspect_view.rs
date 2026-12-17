@@ -159,6 +159,11 @@ pub enum InspectAction {
         device: String,
         slot: u32,
     },
+    /// Open the PBKDF conversion form for one slot.
+    ConvertKey {
+        device: String,
+        slot: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1578,6 +1583,16 @@ fn keyslots_section(
                     true,
                     false,
                 ),
+                row_action(
+                    KeyCode::Char('P'),
+                    "pbkdf",
+                    InspectAction::ConvertKey {
+                        device: report.device.key.clone(),
+                        slot: slot.id,
+                    },
+                    false,
+                    false,
+                ),
             ],
         });
     }
@@ -2977,7 +2992,7 @@ mod tests {
             &primary.action,
             InspectAction::EditKey { device, slot: 0 } if device == "cryptroot"
         ));
-        assert_eq!(actions.len(), 2);
+        assert_eq!(actions.len(), 3);
         let remove = &actions[1];
         assert!(remove.destructive);
         assert!(!remove.primary);
@@ -2985,6 +3000,14 @@ mod tests {
         assert!(matches!(
             &remove.action,
             InspectAction::RemoveKey { device, slot: 0 } if device == "cryptroot"
+        ));
+        let convert = &actions[2];
+        assert!(!convert.destructive);
+        assert!(!convert.primary);
+        assert_eq!(convert.key, crossterm::event::KeyCode::Char('P'));
+        assert!(matches!(
+            &convert.action,
+            InspectAction::ConvertKey { device, slot: 0 } if device == "cryptroot"
         ));
     }
 

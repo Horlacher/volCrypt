@@ -42,6 +42,15 @@ pub enum ConfirmAction {
         secrets: Vec<std::sync::Arc<SecretFile>>,
         entry: Option<crate::model::CrypttabEntry>,
     },
+    ConvertKeyPbkdf {
+        device: String,
+        slot: u32,
+        backup: PathBuf,
+        pbkdf: crate::actions::KeySlotPbkdf,
+        key_file: PathBuf,
+        secrets: Vec<std::sync::Arc<SecretFile>>,
+        token: String,
+    },
     Format {
         options: FormatOptions,
         passphrase: Option<SecretBytes>,
@@ -75,6 +84,7 @@ impl ConfirmAction {
         match self {
             ConfirmAction::Wipe { .. } | ConfirmAction::RestoreHeader { .. } => true,
             ConfirmAction::ConvertToLuks2 { .. } => true,
+            ConfirmAction::ConvertKeyPbkdf { .. } => true,
             // Formatting an existing target destroys it; creating a new
             // container file (no token) overwrites nothing.
             ConfirmAction::Format { expected_token, .. } => expected_token.is_some(),

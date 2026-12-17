@@ -131,6 +131,25 @@ impl<'a> App<'a> {
         )
     }
 
+    pub(in crate::app) fn convert_key_form(&self, device: String, slot: u32) -> Screen {
+        let mut form = Form::new(
+            format!("Modernize keyslot {slot} of {device}"),
+            FormPurpose::ConvertKeyPbkdf {
+                device: device.clone(),
+                slot,
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        form.note = Some(
+            "Re-derives the keyslot with new PBKDF parameters; the passphrase does not change. \
+             Argon2id keyslots can break boot loaders that only support PBKDF2 (GRUB). A verified \
+             header backup is taken first."
+                .into(),
+        );
+        Screen::Form(form)
+    }
+
     pub(in crate::app) fn header_restore_form(&self, device: String) -> Screen {
         Screen::Form(
             Form::new(

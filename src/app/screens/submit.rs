@@ -12,6 +12,9 @@ impl<'a> App<'a> {
             FormPurpose::HeaderBackup { device } => self.submit_header_backup(form, device),
             FormPurpose::HeaderRestore { device } => self.submit_header_restore(form, device),
             FormPurpose::ConvertToLuks2 { device } => self.submit_convert_to_luks2(form, device),
+            FormPurpose::ConvertKeyPbkdf { device, slot } => {
+                self.submit_convert_key(form, device, slot)
+            }
             FormPurpose::Wipe { device } => self.submit_wipe(form, device),
             FormPurpose::EditLabel { device } => self.submit_edit_label(form, device),
             FormPurpose::CrypttabEntry { original } => self.submit_crypttab_entry(form, original),
@@ -95,36 +98,9 @@ impl<'a> App<'a> {
                 }
             }
         };
-        let pbkdf = if form.value_by_label(ADVANCED_OPTIONS_LABEL) == ADVANCED_OPTIONS_YES {
-            match form.value_by_label(ADVANCED_PBKDF_LABEL) {
-                PBKDF_ARGON2ID => match argon2_options(&form) {
-                    Ok((iter_time_ms, memory_kib, threads)) => actions::KeySlotPbkdf::Argon2id {
-                        iter_time_ms,
-                        memory_kib,
-                        threads,
-                    },
-                    Err(msg) => return Ok(Some(form_error(form, msg))),
-                },
-                PBKDF_ARGON2I => match argon2_options(&form) {
-                    Ok((iter_time_ms, memory_kib, threads)) => actions::KeySlotPbkdf::Argon2i {
-                        iter_time_ms,
-                        memory_kib,
-                        threads,
-                    },
-                    Err(msg) => return Ok(Some(form_error(form, msg))),
-                },
-                PBKDF_PBKDF2 => match optional_number(&form, ADVANCED_ITERATIONS_LABEL) {
-                    Ok(iterations) => actions::KeySlotPbkdf::Pbkdf2 { iterations },
-                    Err(msg) => return Ok(Some(form_error(form, msg))),
-                },
-                PBKDF_DEFAULT => match optional_number(&form, ADVANCED_TIME_LABEL) {
-                    Ok(iter_time_ms) => actions::KeySlotPbkdf::Default { iter_time_ms },
-                    Err(msg) => return Ok(Some(form_error(form, msg))),
-                },
-                _ => actions::KeySlotPbkdf::Default { iter_time_ms: None },
-            }
-        } else {
-            actions::KeySlotPbkdf::Default { iter_time_ms: None }
+        let pbkdf = match parse_pbkdf_fields(&form) {
+            Ok(pbkdf) => pbkdf,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
         };
         let argon2 = matches!(
             pbkdf,
@@ -521,6 +497,112 @@ impl<'a> App<'a> {
                 key_file,
                 secrets,
                 entry,
+            },
+        }))
+    }
+
+    pub(in crate::app) fn submit_convert_key(
+        &mut self,
+        form: Form,
+        device: String,
+        slot: u32,
+    ) -> Result<Option<Screen>> {
+        let backup = PathBuf::from(form.value_by_label("header backup path").trim());
+        if backup.as_os_str().is_empty() {
+            return Ok(Some(form_error(form, "header backup path is required")));
+        }
+        let source = form.value_by_label("source");
+        let input = match key_input(&form, source, "") {
+            Ok(input) => input,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
+        let target_device = self.resolve_header_device(&device);
+        let mut requested = match parse_pbkdf_fields(&form) {
+            Ok(pbkdf) => pbkdf,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
+        if form.value_by_label("benchmark") != "no" {
+            let target_seconds = crate::app::shared_target_unlock_secs().unwrap_or(2.0);
+            let runner = self.ctx.runner;
+            let bench = self.run_animated("Benchmarking...", move || {
+                let output = runner.run("cryptsetup", &["benchmark"]);
+                output
+                    .success
+                    .then(|| crate::benchmark::parse(&output.stdout))
+            });
+            match bench {
+                Some(bench) => {
+                    requested =
+                        actions::recommend_convert_key_pbkdf(&bench, target_seconds, &requested)
+                }
+                None => {
+                    return Ok(Some(form_error(
+                        form,
+                        "cryptsetup benchmark failed; disable benchmark and set PBKDF parameters explicitly",
+                    )))
+                }
+            }
+        }
+        let preflight = match actions::preflight_key_conversion(
+            self.ctx.runner,
+            &target_device,
+            slot,
+            &requested,
+        ) {
+            Ok(preflight) => preflight,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
+        };
+        let current = preflight
+            .slot
+            .as_ref()
+            .map(actions::describe_slot)
+            .unwrap_or_default();
+        if preflight.already_modern {
+            return Ok(Some(form_error(
+                form,
+                format!(
+                    "keyslot {slot} already uses argon2id ({current}); choose explicit stronger parameters"
+                ),
+            )));
+        }
+        let token = if preflight.is_last_enabled_slot {
+            "CONVERT LAST"
+        } else {
+            "CONVERT"
+        };
+        let (key_file, secret) = match input.into_key_file() {
+            Ok(value) => value,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
+        let secrets: Vec<std::sync::Arc<SecretFile>> = secret.into_iter().collect();
+        let steps = actions::convert_key_steps(&target_device, &key_file, slot, &requested);
+        let text = format!(
+            "Re-derive keyslot {slot} of {target_device}?\n\
+             current: {current}\n\
+             target : {}\n\
+             backup : {}\n\n\
+             {}\n\
+             {}\n\
+             {}\n\n\
+             Type '{token}' to confirm.",
+            actions::describe_pbkdf(&requested),
+            backup.display(),
+            actions::header_backup_plan(&target_device, &backup).shell_line(),
+            steps[0].plan.shell_line(),
+            steps[1].plan.shell_line(),
+        );
+        Ok(Some(Screen::Confirm {
+            title: "Convert keyslot PBKDF".into(),
+            text,
+            typed: String::new(),
+            action: ConfirmAction::ConvertKeyPbkdf {
+                device: target_device,
+                slot,
+                backup,
+                pbkdf: requested,
+                key_file,
+                secrets,
+                token: token.into(),
             },
         }))
     }
@@ -1980,6 +2062,38 @@ fn argon2_options(form: &Form) -> Result<Argon2Numbers, String> {
         .transpose()
         .map_err(|_| format!("{ADVANCED_THREADS_LABEL} is too large"))?;
     Ok((iter_time_ms, memory_kib, threads))
+}
+
+/// Parse the shared advanced PBKDF fields into a keyslot target.
+fn parse_pbkdf_fields(form: &Form) -> Result<actions::KeySlotPbkdf, String> {
+    if form.value_by_label(ADVANCED_OPTIONS_LABEL) != ADVANCED_OPTIONS_YES {
+        return Ok(actions::KeySlotPbkdf::Default { iter_time_ms: None });
+    }
+    match form.value_by_label(ADVANCED_PBKDF_LABEL) {
+        PBKDF_ARGON2ID => {
+            let (iter_time_ms, memory_kib, threads) = argon2_options(form)?;
+            Ok(actions::KeySlotPbkdf::Argon2id {
+                iter_time_ms,
+                memory_kib,
+                threads,
+            })
+        }
+        PBKDF_ARGON2I => {
+            let (iter_time_ms, memory_kib, threads) = argon2_options(form)?;
+            Ok(actions::KeySlotPbkdf::Argon2i {
+                iter_time_ms,
+                memory_kib,
+                threads,
+            })
+        }
+        PBKDF_PBKDF2 => Ok(actions::KeySlotPbkdf::Pbkdf2 {
+            iterations: optional_number(form, ADVANCED_ITERATIONS_LABEL)?,
+        }),
+        PBKDF_DEFAULT => Ok(actions::KeySlotPbkdf::Default {
+            iter_time_ms: optional_number(form, ADVANCED_TIME_LABEL)?,
+        }),
+        _ => Ok(actions::KeySlotPbkdf::Default { iter_time_ms: None }),
+    }
 }
 
 /// Read the new key of an add/change form and validate a new passphrase.

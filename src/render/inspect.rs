@@ -1258,7 +1258,7 @@ fn render_keys(
         Paragraph::new(vec![
             hint_line(
                 app,
-                " c create · e edit · t test · b backup header · Esc back",
+                " c create · e edit · t test · P modernize PBKDF · b backup header · Esc back",
             ),
             Line::from(vec![
                 Span::raw(" "),

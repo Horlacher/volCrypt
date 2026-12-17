@@ -1383,3 +1383,47 @@ fn keys_screen_edit_prefills_selected_slot() {
         other => panic!("expected change-key form, got {other:?}"),
     }
 }
+
+#[test]
+fn keys_screen_p_opens_the_pbkdf_form_for_luks2() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('P'));
+
+    match &app.screen {
+        Screen::Form(form) => match &form.purpose {
+            volcrypt::app::FormPurpose::ConvertKeyPbkdf { slot, .. } => assert_eq!(*slot, 0),
+            other => panic!("expected PBKDF conversion form, got {other:?}"),
+        },
+        other => panic!("expected PBKDF conversion form, got {other:?}"),
+    }
+}
+
+#[test]
+fn keys_screen_p_on_luks1_shows_a_luks2_error() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut luks1 = header();
+    luks1.version = 1;
+    app.screen = Screen::Keys {
+        device: "/dev/sda1".into(),
+        header: Some(luks1),
+        selected: 0,
+        backup_exists: false,
+    };
+
+    press(&mut app, KeyCode::Char('P'));
+
+    match &app.screen {
+        Screen::Message { title, .. } => assert!(title.contains("LUKS2"), "{title}"),
+        other => panic!("expected a LUKS2 error, got {other:?}"),
+    }
+}

@@ -197,6 +197,10 @@ pub enum FormPurpose {
     ConvertToLuks2 {
         device: String,
     },
+    ConvertKeyPbkdf {
+        device: String,
+        slot: u32,
+    },
     Wipe {
         device: String,
     },
@@ -601,59 +605,7 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
             );
             let slot = preserved_value(&old, "slot (empty = next)").unwrap_or_default();
             fields.push(FormField::text("slot (empty = next)", slot));
-
-            let advanced = old
-                .iter()
-                .find(|field| field.label == ADVANCED_OPTIONS_LABEL)
-                .is_some_and(|field| field.value == ADVANCED_OPTIONS_YES);
-            fields.push(FormField::choice(
-                ADVANCED_OPTIONS_LABEL,
-                vec![CREATE_KEYFILE_NO.into(), ADVANCED_OPTIONS_YES.into()],
-                0,
-            ));
-            if advanced {
-                let pbkdf = old
-                    .iter()
-                    .find(|field| field.label == ADVANCED_PBKDF_LABEL)
-                    .map(|field| field.value.as_str())
-                    .unwrap_or(PBKDF_DEFAULT);
-                fields.push(FormField::choice(
-                    ADVANCED_PBKDF_LABEL,
-                    vec![
-                        PBKDF_DEFAULT.into(),
-                        PBKDF_ARGON2ID.into(),
-                        PBKDF_ARGON2I.into(),
-                        PBKDF_PBKDF2.into(),
-                    ],
-                    0,
-                ));
-                match pbkdf {
-                    PBKDF_DEFAULT => {
-                        fields.push(
-                            FormField::text(ADVANCED_TIME_LABEL, "")
-                                .with_placeholder("cryptsetup default"),
-                        );
-                    }
-                    PBKDF_ARGON2ID | PBKDF_ARGON2I => {
-                        for label in [
-                            ADVANCED_TIME_LABEL,
-                            ADVANCED_MEMORY_LABEL,
-                            ADVANCED_THREADS_LABEL,
-                        ] {
-                            fields.push(
-                                FormField::text(label, "").with_placeholder("cryptsetup default"),
-                            );
-                        }
-                    }
-                    PBKDF_PBKDF2 => {
-                        fields.push(
-                            FormField::text(ADVANCED_ITERATIONS_LABEL, "")
-                                .with_placeholder("cryptsetup default"),
-                        );
-                    }
-                    _ => {}
-                }
-            }
+            push_pbkdf_fields(&mut fields, &old);
         }
         FormPurpose::RemoveKey { .. } => {
             let source = old
@@ -737,6 +689,46 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
                 false,
                 "",
             );
+        }
+        FormPurpose::ConvertKeyPbkdf { device, .. } => {
+            let backup = preserved_value(&old, "header backup path").unwrap_or_else(|| {
+                let name = device.rsplit('/').next().unwrap_or(device);
+                crate::actions::available_header_backup_path(
+                    &crate::actions::default_header_backup_path(name)
+                        .with_extension("pre-pbkdf.bak"),
+                )
+                .to_string_lossy()
+                .into_owned()
+            });
+            fields
+                .push(FormField::text("header backup path", backup).with_browse(Browse::SaveFile));
+            let source = old
+                .iter()
+                .find(|field| field.label == "source")
+                .map(|field| field.value.as_str())
+                .unwrap_or(SOURCE_PASSPHRASE);
+            push_source_fields(
+                &mut fields,
+                "source",
+                source,
+                "passphrase",
+                "key file path",
+                Browse::OpenFile,
+                Some(keyfile_dir.to_path_buf()),
+                false,
+                "",
+            );
+            let benchmark = old
+                .iter()
+                .find(|field| field.label == "benchmark")
+                .map(|field| field.value.clone())
+                .unwrap_or_else(|| "yes".into());
+            fields.push(FormField::choice(
+                "benchmark",
+                vec!["yes".into(), "no".into()],
+                if benchmark == "no" { 1 } else { 0 },
+            ));
+            push_pbkdf_fields(&mut fields, &old);
         }
         FormPurpose::TestKey { .. } => {
             let source = old
@@ -1080,4 +1072,52 @@ pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
         .get(form.focus)
         .map(|f| f.value.chars().count())
         .unwrap_or(0);
+}
+
+/// Append the shared "advanced PBKDF" toggle, selector and parameter fields.
+fn push_pbkdf_fields(fields: &mut Vec<FormField>, old: &[FormField]) {
+    let advanced = old
+        .iter()
+        .find(|field| field.label == ADVANCED_OPTIONS_LABEL)
+        .is_some_and(|field| field.value == ADVANCED_OPTIONS_YES);
+    fields.push(FormField::choice(
+        ADVANCED_OPTIONS_LABEL,
+        vec![CREATE_KEYFILE_NO.into(), ADVANCED_OPTIONS_YES.into()],
+        0,
+    ));
+    if !advanced {
+        return;
+    }
+    let pbkdf = old
+        .iter()
+        .find(|field| field.label == ADVANCED_PBKDF_LABEL)
+        .map(|field| field.value.as_str())
+        .unwrap_or(PBKDF_DEFAULT);
+    fields.push(FormField::choice(
+        ADVANCED_PBKDF_LABEL,
+        vec![
+            PBKDF_DEFAULT.into(),
+            PBKDF_ARGON2ID.into(),
+            PBKDF_ARGON2I.into(),
+            PBKDF_PBKDF2.into(),
+        ],
+        0,
+    ));
+    match pbkdf {
+        PBKDF_DEFAULT => fields
+            .push(FormField::text(ADVANCED_TIME_LABEL, "").with_placeholder("cryptsetup default")),
+        PBKDF_ARGON2ID | PBKDF_ARGON2I => {
+            for label in [
+                ADVANCED_TIME_LABEL,
+                ADVANCED_MEMORY_LABEL,
+                ADVANCED_THREADS_LABEL,
+            ] {
+                fields.push(FormField::text(label, "").with_placeholder("cryptsetup default"));
+            }
+        }
+        PBKDF_PBKDF2 => fields.push(
+            FormField::text(ADVANCED_ITERATIONS_LABEL, "").with_placeholder("cryptsetup default"),
+        ),
+        _ => {}
+    }
 }

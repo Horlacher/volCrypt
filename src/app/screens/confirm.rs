@@ -30,6 +30,16 @@ impl<'a> App<'a> {
                 secrets,
                 entry,
             } => self.confirm_convert_to_luks2(device, backup, key_file, secrets, entry, typed),
+            ConfirmAction::ConvertKeyPbkdf {
+                device,
+                slot,
+                backup,
+                pbkdf,
+                key_file,
+                secrets,
+                token,
+            } => self
+                .confirm_convert_key(device, slot, backup, pbkdf, key_file, secrets, token, typed),
             ConfirmAction::RunPlan {
                 title,
                 plan,
@@ -243,6 +253,74 @@ impl<'a> App<'a> {
             }
             Err(err) => Ok(self.message(
                 "conversion failed",
+                format!("{err}\n\nbackup: {}", backup.display()),
+            )),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app) fn confirm_convert_key(
+        &mut self,
+        device: String,
+        slot: u32,
+        backup: PathBuf,
+        pbkdf: crate::actions::KeySlotPbkdf,
+        key_file: PathBuf,
+        secrets: Vec<std::sync::Arc<SecretFile>>,
+        token: String,
+        typed: &str,
+    ) -> Result<Screen> {
+        let _secrets = secrets;
+        if typed.trim() != token {
+            return Ok(self.message("not converted", "confirmation text did not match"));
+        }
+        let runner = self.ctx.runner;
+        let run_device = device.clone();
+        let run_backup = backup.clone();
+        let run_pbkdf = pbkdf.clone();
+        let result = self.run_animated("Converting keyslot PBKDF...", move || {
+            actions::run_key_conversion(
+                runner,
+                &run_device,
+                slot,
+                &run_pbkdf,
+                &key_file,
+                &run_backup,
+                true,
+            )
+        });
+        self.refresh();
+        self.invalidate_inspect_cache(Some(&device));
+        match result {
+            Ok(outcome) => {
+                self.discard_submitted_form();
+                let before = outcome
+                    .before
+                    .as_ref()
+                    .map(actions::describe_slot)
+                    .unwrap_or_else(|| "-".into());
+                let after = outcome
+                    .after
+                    .as_ref()
+                    .map(actions::describe_slot)
+                    .unwrap_or_else(|| "-".into());
+                let text = format!(
+                    "slot   : {slot}\nbefore : {before}\nafter  : {after}\nbackup : {}",
+                    outcome.backup.display()
+                );
+                if !outcome.problems.is_empty() {
+                    return Ok(self.message(
+                        "converted with problems",
+                        format!(
+                            "{text}\n\nproblems: {}\n\nRestore the backup with restore-header if the slot no longer opens.",
+                            outcome.problems.join("; ")
+                        ),
+                    ));
+                }
+                Ok(self.message("keyslot converted", text))
+            }
+            Err(err) => Ok(self.message(
+                "keyslot conversion failed",
                 format!("{err}\n\nbackup: {}", backup.display()),
             )),
         }

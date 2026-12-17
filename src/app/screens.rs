@@ -331,6 +331,21 @@ impl<'a> App<'a> {
             },
             InspectAction::EditKey { device, slot } => self.change_key_form(device, Some(slot)),
             InspectAction::CreateKey { device } => self.add_key_form(device),
+            InspectAction::ConvertKey { device, slot } => {
+                if report
+                    .device
+                    .header
+                    .header()
+                    .is_some_and(|header| header.version != 2)
+                {
+                    self.message(
+                        "LUKS2 required",
+                        "keyslot PBKDF conversion needs a LUKS2 header; convert the header first.",
+                    )
+                } else {
+                    self.convert_key_form(device, slot)
+                }
+            }
             InspectAction::RemoveKey { device, slot } => {
                 // Reuse the Keys screen guard verbatim: refuse when this is the
                 // only enabled slot, with the same message screen.
@@ -593,6 +608,19 @@ impl<'a> App<'a> {
                     .and_then(|h| h.keyslots.get(*selected))
                     .map(|slot| slot.id);
                 next = Some(self.test_key_form(device.to_string(), slot));
+            }
+            KeyCode::Char('P') => {
+                let Some(luks) = header.as_ref() else {
+                    return Ok(next);
+                };
+                if luks.version != 2 {
+                    next = Some(self.message(
+                        "LUKS2 required",
+                        "keyslot PBKDF conversion needs a LUKS2 header; convert the header first.",
+                    ));
+                } else if let Some(slot) = luks.keyslots.get(*selected) {
+                    next = Some(self.convert_key_form(device.to_string(), slot.id));
+                }
             }
             KeyCode::Char('r') | KeyCode::Delete => {
                 let Some(luks) = header.as_ref() else {

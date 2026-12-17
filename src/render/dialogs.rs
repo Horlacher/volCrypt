@@ -857,6 +857,7 @@ fn help_sections(
                     ("c", "create key slot"),
                     ("e / ⏎", "edit keyslot"),
                     ("t", "test key slot"),
+                    ("P", "modernize PBKDF (LUKS2)"),
                     ("r / Del", "remove key (destructive)"),
                     ("b", "backup header"),
                     ("w", "wipe all keys (destructive)"),
