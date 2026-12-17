@@ -36,6 +36,12 @@ sudo volcrypt crypttab remove data
 sudo volcrypt label /dev/sda1 backup --subsystem cryptsetup
 sudo volcrypt --dry-run label backup --clear
 
+# LUKS2 tokens: list (with linked keyslots), export/import JSON, remove
+sudo volcrypt token list /dev/sda1
+sudo volcrypt token export /dev/sda1 --token-id 0 --output /root/token-0.json
+sudo volcrypt token import /dev/sda1 --json-file /root/token-0.json
+sudo volcrypt token remove /dev/sda1 --token-id 0
+
 # benchmark-driven format plan (does not run without --yes)
 sudo volcrypt format /dev/sda1 --benchmark
 
@@ -63,6 +69,10 @@ execute; `--dry-run` prints the backup, convert and verify commands. Update
 initramfs and test boot before rebooting: boot loaders and initramfs images do
 not all support LUKS2, and the backup is the only rollback (LUKS2 does not
 downgrade cleanly).
+
+`token remove` takes a verified header backup and exports the token to a unique
+`0600` JSON file before removing it, and asks for the typed confirmation
+`REMOVE TOKEN <id>` (or `--yes`). It removes the token only, never its keyslot.
 
 ## Man page
 

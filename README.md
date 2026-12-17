@@ -44,6 +44,9 @@ way `mount /data` reads `/etc/fstab`.
 - **Guarded destructive actions**: `--dry-run`; verify→add→verify; explicit
   confirmation for remove/wipe/restore; `--force` for the last key slot;
   keyfile permission checks; atomic, backed-up crypttab edits.
+- **LUKS2 token management**: list tokens with linked keyslots, export/import
+  their JSON, and remove one only after a verified header backup and a default
+  export; removal never touches the token's keyslot.
 - **Benchmark-driven PBKDF**: `cryptsetup benchmark` recommends Argon2id /
   PBKDF2 parameters for a target key-derivation time (CLI `benchmark`,
   `format --benchmark`, TUI format wizard); shared `target_unlock_secs`;

@@ -164,6 +164,17 @@ pub struct KeySlot {
     pub threads: Option<u32>,
 }
 
+/// One LUKS2 token from the JSON metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LuksToken {
+    pub id: u32,
+    /// Handler-defined type, e.g. `systemd-tpm2`; never an exhaustive enum.
+    pub kind: String,
+    /// Keyslots this token can unlock (many-to-many).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyslots: Vec<u32>,
+}
+
 /// On-disk/activation format of an encrypted volume.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

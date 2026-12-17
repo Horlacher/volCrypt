@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::backend::{CommandOutput, CommandRunner, FsProbe};
 use crate::model::{
-    BitlkHeader, BitlkKeyslot, HeaderProbe, KeySlot, LuksHeader, OpenMode, TcryptHeader,
+    BitlkHeader, BitlkKeyslot, HeaderProbe, KeySlot, LuksHeader, LuksToken, OpenMode, TcryptHeader,
     VolumeFormat,
 };
 
@@ -31,6 +31,71 @@ pub fn luks_dump_json(runner: &dyn CommandRunner, device: &str) -> Option<serde_
         return None;
     }
     serde_json::from_str(out.stdout.trim()).ok()
+}
+
+/// Tokens from `luksDump --dump-json-metadata`, sorted by id.
+pub fn tokens_from_json(json: &serde_json::Value) -> Vec<LuksToken> {
+    let Some(tokens) = json.get("tokens").and_then(|value| value.as_object()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<LuksToken> = tokens
+        .iter()
+        .filter_map(|(id, value)| {
+            let id: u32 = id.parse().ok()?;
+            let kind = value
+                .get("type")
+                .and_then(|value| value.as_str())
+                .unwrap_or("unknown")
+                .to_string();
+            let keyslots = value
+                .get("keyslots")
+                .and_then(|value| value.as_array())
+                .map(|slots| {
+                    slots
+                        .iter()
+                        .filter_map(|slot| {
+                            slot.as_str()
+                                .and_then(|slot| slot.parse().ok())
+                                .or_else(|| slot.as_u64().map(|slot| slot as u32))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(LuksToken { id, kind, keyslots })
+        })
+        .collect();
+    out.sort_by_key(|token| token.id);
+    out
+}
+
+/// Parse the text-dump `0:systemd-fido2` token string.
+pub fn parse_token_string(raw: &str) -> Option<LuksToken> {
+    let (id, kind) = raw.split_once(':')?;
+    Some(LuksToken {
+        id: id.trim().parse().ok()?,
+        kind: kind.trim().to_string(),
+        keyslots: Vec::new(),
+    })
+}
+
+/// Token list from JSON metadata, falling back to the text dump.
+pub fn luks_tokens(runner: &dyn CommandRunner, device: &str) -> Vec<LuksToken> {
+    if let Some(json) = luks_dump_json(runner, device) {
+        return tokens_from_json(&json);
+    }
+    let output = luks_dump(runner, device);
+    if !output.success {
+        return Vec::new();
+    }
+    parse_luks_dump(&output.stdout)
+        .map(|header| {
+            header
+                .tokens
+                .iter()
+                .filter_map(|token| parse_token_string(token))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Run `cryptsetup bitlkDump <device>`. Metadata is readable without a key.
@@ -689,5 +754,32 @@ container is active.
 
         let garbage = "not a luks dump at all";
         assert!(parse_luks_dump(garbage).is_none());
+    }
+
+    #[test]
+    fn tokens_from_json_reads_type_and_keyslot_links_sorted_by_id() {
+        let json = serde_json::json!({
+            "tokens": {
+                "1": {"type": "systemd-fido2", "keyslots": ["0", "2"]},
+                "0": {"type": "systemd-tpm2", "keyslots": [1]}
+            }
+        });
+        let tokens = tokens_from_json(&json);
+        assert_eq!(tokens.len(), 2);
+        assert_eq!(tokens[0].id, 0);
+        assert_eq!(tokens[0].kind, "systemd-tpm2");
+        assert_eq!(tokens[0].keyslots, vec![1]);
+        assert_eq!(tokens[1].kind, "systemd-fido2");
+        assert_eq!(tokens[1].keyslots, vec![0, 2]);
+        assert!(tokens_from_json(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn parse_token_string_reads_text_dump_entries() {
+        let token = parse_token_string("0:systemd-fido2").unwrap();
+        assert_eq!(token.id, 0);
+        assert_eq!(token.kind, "systemd-fido2");
+        assert!(token.keyslots.is_empty());
+        assert!(parse_token_string("garbage").is_none());
     }
 }

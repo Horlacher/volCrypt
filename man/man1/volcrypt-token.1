@@ -1,0 +1,38 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH volcrypt-token 1  "token "
+.SH NAME
+volcrypt\-token \- List, export, import or remove LUKS2 tokens
+.SH SYNOPSIS
+\fBvolcrypt token\fR [\fB\-\-crypttab\fR] [\fB\-\-json\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+List, export, import or remove LUKS2 tokens
+.SH OPTIONS
+.TP
+\fB\-\-crypttab\fR \fI<PATH>\fR
+Alternate crypttab file (also honors $CRYPTTAB when not running as root)
+.TP
+\fB\-\-json\fR
+Emit JSON (no color)
+.TP
+\fB\-\-no\-color\fR
+Disable color
+.TP
+\fB\-\-dry\-run\fR
+Preview mutating commands instead of executing them
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+volcrypt\-token\-list(1)
+List tokens with their type and linked keyslots
+.TP
+volcrypt\-token\-export(1)
+Export a token\*(Aqs JSON payload
+.TP
+volcrypt\-token\-import(1)
+Import a token JSON payload
+.TP
+volcrypt\-token\-remove(1)
+Remove a token (destructive; backs up and exports first)

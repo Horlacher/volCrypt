@@ -2,7 +2,7 @@
 
 | Format                         | Detection                                                           | Unlock                                                 | LUKS-only actions                                            |
 | ------------------------------ | ------------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------ |
-| LUKS1/LUKS2                    | `luksDump`                                                          | `luksOpen`                                             | keys, keyslot PBKDF conversion (LUKS2), header backup/restore, wipe, passphrase change, LUKS1→LUKS2 convert, format |
+| LUKS1/LUKS2                    | `luksDump`                                                          | `luksOpen`                                             | keys, keyslot PBKDF conversion (LUKS2), tokens (LUKS2), header backup/restore, wipe, passphrase change, LUKS1→LUKS2 convert, format |
 | BitLocker (`bitlk`)            | `bitlkDump` (metadata needs no key)                                 | `open --type bitlk`                                    | unavailable                                                  |
 | TrueCrypt/VeraCrypt (`tcrypt`) | crypttab option or open status; the header needs a key              | `open --type tcrypt` (+ hidden/system/VeraCrypt flags) | unavailable                                                  |
 | plain                          | crypttab `plain`/`swap`/`tmp=` or `--type plain`; no on-disk header | `open --type plain`                                    | unavailable                                                  |

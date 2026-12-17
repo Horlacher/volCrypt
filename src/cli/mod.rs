@@ -22,6 +22,7 @@ mod format;
 mod label;
 mod open;
 mod render;
+mod token;
 
 pub use render::{print_inspect, render_device_table};
 
@@ -209,6 +210,11 @@ pub enum Command {
         #[command(subcommand)]
         command: CrypttabCommand,
     },
+    /// List, export, import or remove LUKS2 tokens.
+    Token {
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
     /// Show or edit the LUKS2 label/subsystem.
     Label {
         /// Mapping name, device path, or UUID=/LABEL= specifier.
@@ -343,6 +349,45 @@ pub enum CrypttabCommand {
     },
     /// Remove an entry.
     Remove { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TokenCommand {
+    /// List tokens with their type and linked keyslots.
+    List { device: String },
+    /// Export a token's JSON payload.
+    Export {
+        device: String,
+        #[arg(long)]
+        token_id: u32,
+        /// Write the payload to this file (0600, never overwritten).
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Print the payload to the terminal instead of writing a file.
+        #[arg(long)]
+        stdout: bool,
+    },
+    /// Import a token JSON payload.
+    Import {
+        device: String,
+        #[arg(long)]
+        json_file: PathBuf,
+    },
+    /// Remove a token (destructive; backs up and exports first).
+    Remove {
+        device: String,
+        #[arg(long)]
+        token_id: u32,
+        /// Header backup path (default: /var/backups/disk-headers/<name>.pre-token.bak, made unique).
+        #[arg(long)]
+        header_backup: Option<PathBuf>,
+        /// Skip the typed confirmation.
+        #[arg(long)]
+        yes: bool,
+        /// Allow removing the only token when it is also the only keyslot.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 fn use_color(no_color: bool, json: bool) -> bool {
@@ -930,6 +975,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             )?;
         }
         Command::Crypttab { command } => crypttab::run_crypttab(ctx, command, cli)?,
+        Command::Token { command } => token::run_token(ctx, command, cli)?,
         Command::Label {
             target,
             label,

@@ -18,6 +18,7 @@ pub(crate) mod header;
 mod keys;
 mod label;
 mod open;
+mod token;
 
 pub use close::*;
 pub use format::*;
@@ -25,6 +26,7 @@ pub use header::*;
 pub use keys::*;
 pub use label::*;
 pub use open::*;
+pub use token::*;
 
 /// One fully-resolved external command.
 #[derive(Clone, PartialEq, Eq)]

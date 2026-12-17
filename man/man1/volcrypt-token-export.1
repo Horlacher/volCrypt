@@ -1,0 +1,36 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH volcrypt-token-export 1  "export "
+.SH NAME
+volcrypt\-token\-export \- Export a token\*(Aqs JSON payload
+.SH SYNOPSIS
+\fBvolcrypt token export\fR [\fB\-\-crypttab\fR] [\fB\-\-json\fR] [\fB\-\-output\fR] [\fB\-\-no\-color\fR] [\fB\-\-stdout\fR] [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fB\-\-token\-id\fR> <\fIDEVICE\fR>
+.SH DESCRIPTION
+Export a token\*(Aqs JSON payload
+.SH OPTIONS
+.TP
+\fB\-\-crypttab\fR \fI<PATH>\fR
+Alternate crypttab file (also honors $CRYPTTAB when not running as root)
+.TP
+\fB\-\-token\-id\fR \fI<TOKEN_ID>\fR
+
+.TP
+\fB\-\-json\fR
+Emit JSON (no color)
+.TP
+\fB\-\-output\fR \fI<OUTPUT>\fR
+Write the payload to this file (0600, never overwritten)
+.TP
+\fB\-\-no\-color\fR
+Disable color
+.TP
+\fB\-\-stdout\fR
+Print the payload to the terminal instead of writing a file
+.TP
+\fB\-\-dry\-run\fR
+Preview mutating commands instead of executing them
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIDEVICE\fR>
