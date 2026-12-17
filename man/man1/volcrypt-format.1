@@ -4,7 +4,7 @@
 .SH NAME
 volcrypt\-format \- Format a device as LUKS (destructive)
 .SH SYNOPSIS
-\fBvolcrypt format\fR [\fB\-\-crypttab\fR] [\fB\-\-luks1\fR] [\fB\-\-cipher\fR] [\fB\-\-json\fR] [\fB\-\-key\-size\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-\-label\fR] [\fB\-\-subsystem\fR] [\fB\-\-benchmark\fR] [\fB\-\-target\-seconds\fR] [\fB\-\-memory\-kib\fR] [\fB\-\-iter\-time\fR] [\fB\-\-threads\fR] [\fB\-\-iterations\fR] [\fB\-\-key\-file\fR] [\fB\-\-passphrase\-stdin\fR] [\fB\-\-create\-keyfile\fR] [\fB\-\-write\-crypttab\fR] [\fB\-\-size\fR] [\fB\-\-force\fR] [\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIDEVICE\fR>
+\fBvolcrypt format\fR [\fB\-\-crypttab\fR] [\fB\-\-luks1\fR] [\fB\-\-cipher\fR] [\fB\-\-json\fR] [\fB\-\-key\-size\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-\-label\fR] [\fB\-\-subsystem\fR] [\fB\-\-header\fR] [\fB\-\-benchmark\fR] [\fB\-\-target\-seconds\fR] [\fB\-\-memory\-kib\fR] [\fB\-\-iter\-time\fR] [\fB\-\-threads\fR] [\fB\-\-iterations\fR] [\fB\-\-key\-file\fR] [\fB\-\-passphrase\-stdin\fR] [\fB\-\-create\-keyfile\fR] [\fB\-\-write\-crypttab\fR] [\fB\-\-size\fR] [\fB\-\-force\fR] [\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIDEVICE\fR>
 .SH DESCRIPTION
 Format a device as LUKS (destructive)
 .SH OPTIONS
@@ -35,6 +35,9 @@ LUKS2 header label
 .TP
 \fB\-\-subsystem\fR \fI<SUBSYSTEM>\fR
 LUKS2 header subsystem
+.TP
+\fB\-\-header\fR \fI<HEADER>\fR
+Write the LUKS header to this file instead of the data device (detached header). The file must not exist yet
 .TP
 \fB\-\-benchmark\fR
 Run `cryptsetup benchmark` and recommend PBKDF parameters

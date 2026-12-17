@@ -690,6 +690,46 @@ impl<'a> App<'a> {
             }
         }
 
+        let mut created_header_file: Option<PathBuf> = None;
+        if let Some(header_path) = &options.header_path {
+            if let Err(err) = actions::prepare_header_dir(header_path) {
+                let mut msg = format!("preparing detached header {}: {err}", header_path.display());
+                if let Some(container) = &created_container_file {
+                    msg.push_str(&format!(
+                        "\nThe container file {} was created and left in place; \
+                         remove it yourself before retrying.",
+                        container.display()
+                    ));
+                }
+                return Ok(self.message("format failed", msg));
+            }
+            use std::os::unix::fs::OpenOptionsExt;
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(header_path)
+            {
+                Ok(_) => {
+                    created_header_file = Some(header_path.clone());
+                }
+                Err(err) => {
+                    let mut msg = format!(
+                        "creating detached header file {}: {err}",
+                        header_path.display()
+                    );
+                    if let Some(container) = &created_container_file {
+                        msg.push_str(&format!(
+                            "\nThe container file {} was created and left in place; \
+                             remove it yourself before retrying.",
+                            container.display()
+                        ));
+                    }
+                    return Ok(self.message("format failed", msg));
+                }
+            }
+        }
+
         let mut created_keyfile: Option<PathBuf> = None;
         if options.create_key_file {
             if let Some(path) = &options.key_file {
@@ -700,6 +740,13 @@ impl<'a> App<'a> {
                             "\nThe container file {} was created and left in place; \
                              remove it yourself before retrying.",
                             container.display()
+                        ));
+                    }
+                    if let Some(header) = &created_header_file {
+                        msg.push_str(&format!(
+                            "\nThe detached header file {} was created and left in place; \
+                             remove it yourself before retrying.",
+                            header.display()
                         ));
                     }
                     return Ok(self.message("format failed", msg));
@@ -722,6 +769,13 @@ impl<'a> App<'a> {
                     "\nA random key file was created at {} and kept: a partial \
                      format may have made it the only key for the target. \
                      Remove it yourself before retrying with the same path.",
+                    path.display()
+                ));
+            }
+            if let Some(path) = &created_header_file {
+                msg.push_str(&format!(
+                    "\nThe detached header file {} was created and left in place; \
+                     remove it yourself before retrying.",
                     path.display()
                 ));
             }

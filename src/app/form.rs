@@ -1018,6 +1018,11 @@ pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
     if pending_creation {
         fields.push(FormField::text("size", "1G").with_placeholder("container size"));
     }
+    fields.push(
+        FormField::text("detached header (optional)", "")
+            .with_browse(Browse::SaveFile)
+            .with_placeholder("(on-device header)"),
+    );
     fields.push(FormField::choice(
         "pbkdf",
         vec![FORMAT_PBKDF_RECOMMENDED.into(), FORMAT_PBKDF_MANUAL.into()],

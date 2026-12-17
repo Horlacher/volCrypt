@@ -93,11 +93,17 @@ pub(super) fn write_format_crypttab(
     validate_crypttab_field("name", name)?;
     validate_crypttab_field("device", &options.device)?;
     validate_crypttab_field("keyfile", &keyfile)?;
+    let mut entry_options = vec!["luks".into()];
+    if let Some(header) = &options.header_path {
+        let header_str = header.to_string_lossy().into_owned();
+        validate_crypttab_field("header", &header_str)?;
+        entry_options.push(format!("header={header_str}"));
+    }
     doc.upsert(crate::model::CrypttabEntry {
         name: name.to_string(),
         device: options.device.clone(),
         keyfile,
-        options: vec!["luks".into()],
+        options: entry_options,
     });
     let backup = doc.save_with_backup(&ctx.crypttab_path)?;
     let value = serde_json::json!({

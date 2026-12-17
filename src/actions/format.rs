@@ -232,6 +232,9 @@ pub struct FormatOptions {
     pub key_file: Option<PathBuf>,
     /// The key file does not exist yet; create it when the format is confirmed.
     pub create_key_file: bool,
+    /// Detached header file. When set, LUKS metadata is written there instead
+    /// of the data device (cryptsetup `--header`).
+    pub header_path: Option<PathBuf>,
 }
 
 impl FormatOptions {
@@ -259,6 +262,7 @@ impl FormatOptions {
             subsystem: None,
             key_file: None,
             create_key_file: false,
+            header_path: None,
         }
     }
 }
@@ -532,6 +536,10 @@ pub fn format_plan(options: &FormatOptions) -> CommandPlan {
         "--key-size".into(),
         options.key_size.to_string(),
     ];
+    if let Some(header) = &options.header_path {
+        args.push("--header".into());
+        args.push(header.to_string_lossy().into_owned());
+    }
     match &options.pbkdf {
         FormatPbkdf::Argon2id {
             memory_kib,

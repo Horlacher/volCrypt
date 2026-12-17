@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context as _, Result};
 
 use crate::actions::{self, FormatOptions, FormatPbkdf, LuksVersion};
 use crate::gather::Context;
@@ -24,6 +24,7 @@ pub(super) fn run_format(
     key_size: &Option<u32>,
     label: &Option<String>,
     subsystem: &Option<String>,
+    header: &Option<PathBuf>,
     run_benchmark: &bool,
     target_seconds: &Option<f64>,
     memory_kib: &Option<u64>,
@@ -73,6 +74,21 @@ pub(super) fn run_format(
     if write_crypttab.is_some() {
         super::crypttab::validate_crypttab_field("device", device)?;
     }
+    if let Some(header_path) = header {
+        let header_str = header_path.to_string_lossy();
+        if !header_path.is_absolute() {
+            bail!("--header must be an absolute path");
+        }
+        if header_str.chars().any(char::is_control) {
+            bail!("--header path must not contain control characters");
+        }
+        if std::fs::symlink_metadata(header_path).is_ok() {
+            bail!(
+                "--header {} already exists (or is a symlink); refusing to overwrite a detached header",
+                crate::render::table::sanitize_controls(&header_str)
+            );
+        }
+    }
     let version = if *luks1 {
         LuksVersion::Luks1
     } else {
@@ -95,6 +111,7 @@ pub(super) fn run_format(
     let mut options = FormatOptions::defaults(device.to_string(), version);
     options.label = label.clone();
     options.subsystem = subsystem.clone();
+    options.header_path = header.clone();
     if let Some(cipher) = cipher {
         options.cipher = cipher.clone();
     }
@@ -196,37 +213,62 @@ pub(super) fn run_format(
     };
     let mut created_container = false;
     let mut created_keyfile = false;
-    let orphan_note = |container: bool, keyfile: bool| -> String {
-        match (container, keyfile) {
-            (true, true) => format!(
-                "\nthe new container file {} and key file {} were created and left in place; \
-                 remove them yourself before retrying",
-                crate::render::table::sanitize_controls(device),
-                create_keyfile
-                    .as_ref()
-                    .map(|path| crate::render::table::sanitize_controls(
-                        &path.display().to_string()
-                    ))
-                    .unwrap_or_else(|| "<keyfile>".into())
-            ),
-            (true, false) => format!(
-                "\nthe new container file {} was created and left in place; \
-                 remove it yourself before retrying",
+    let mut created_header = false;
+    let orphan_note = |container: bool, keyfile: bool, header_file: bool| -> String {
+        let mut parts = Vec::new();
+        if container {
+            parts.push(format!(
+                "container file {}",
                 crate::render::table::sanitize_controls(device)
-            ),
-            (false, true) => format!(
-                "\nthe key file {} was created and left in place; \
-                 remove it yourself before retrying",
-                create_keyfile
-                    .as_ref()
-                    .map(|path| crate::render::table::sanitize_controls(
-                        &path.display().to_string()
-                    ))
-                    .unwrap_or_else(|| "<keyfile>".into())
-            ),
-            (false, false) => String::new(),
+            ));
+        }
+        if header_file {
+            if let Some(path) = header {
+                parts.push(format!(
+                    "detached header file {}",
+                    crate::render::table::sanitize_controls(&path.display().to_string())
+                ));
+            }
+        }
+        if keyfile {
+            if let Some(path) = create_keyfile {
+                parts.push(format!(
+                    "key file {}",
+                    crate::render::table::sanitize_controls(&path.display().to_string())
+                ));
+            }
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\nthe new {} {} created and left in place; remove {} yourself before retrying",
+                parts.join(" and "),
+                if parts.len() == 1 { "was" } else { "were" },
+                if parts.len() == 1 { "it" } else { "them" }
+            )
         }
     };
+    if let Some(header_path) = header {
+        actions::prepare_header_dir(header_path)?;
+        if execute {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(header_path)
+                .with_context(|| {
+                    format!("creating detached header file {}", header_path.display())
+                })?;
+            created_header = true;
+        } else if !cli.json {
+            eprintln!(
+                "would create detached header file at {}",
+                crate::render::table::sanitize_controls(&header_path.display().to_string())
+            );
+        }
+    }
     if let Some(bytes) = create_size {
         let device_path = std::path::Path::new(device);
         for warning in actions::container_parent_warnings(device_path) {
@@ -251,7 +293,10 @@ pub(super) fn run_format(
     if let Some(path) = create_keyfile {
         if execute {
             if let Err(err) = actions::create_random_keyfile(path) {
-                bail!("{err}{}", orphan_note(created_container, false));
+                bail!(
+                    "{err}{}",
+                    orphan_note(created_container, false, created_header)
+                );
             }
             created_keyfile = true;
         } else if cli.dry_run && !cli.json {
@@ -340,13 +385,16 @@ pub(super) fn run_format(
                 bail!(
                     "command failed with status {:?}{}",
                     output.code,
-                    orphan_note(created_container, created_keyfile)
+                    orphan_note(created_container, created_keyfile, created_header)
                 );
             }
         }
     } else {
         if let Err(err) = execute_or_preview(ctx.runner, &plan, !execute, false) {
-            bail!("{err}{}", orphan_note(created_container, created_keyfile));
+            bail!(
+                "{err}{}",
+                orphan_note(created_container, created_keyfile, created_header)
+            );
         }
         if execute {
             if let Some(name) = write_crypttab {
@@ -445,8 +493,9 @@ mod tests {
         };
         let key_file = Some(PathBuf::from("/tmp/format.key"));
         let result = run_format(
-            &ctx, &cli, "/dev/sda", &false, &None, &None, &None, &None, &false, &None, &None,
-            &None, &None, &None, &key_file, &false, &None, &None, &None, &false, &false,
+            &ctx, &cli, "/dev/sda", &false, &None, &None, &None, &None, &None, // header
+            &false, &None, &None, &None, &None, &None, &key_file, &false, &None, &None, &None,
+            &false, &false,
         );
         assert!(result.is_ok(), "{result:?}");
         assert!(

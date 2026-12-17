@@ -894,6 +894,17 @@ impl<'a> App<'a> {
                 return Ok(Some(form_error(form, msg)));
             }
         };
+        if let Some(header_path) = options.iter().find_map(|o| o.strip_prefix("header=")) {
+            if let Err(msg) = validate_crypttab_field("header", header_path, false) {
+                return Ok(Some(form_error(form, msg)));
+            }
+            if !std::path::Path::new(header_path).is_absolute() {
+                return Ok(Some(form_error(
+                    form,
+                    "header= must be an absolute path".to_string(),
+                )));
+            }
+        }
 
         if create_keyfile {
             if name.is_empty() {
@@ -1316,6 +1327,17 @@ impl<'a> App<'a> {
             Ok(options) => options,
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
+        if let Some(header_path) = options.iter().find_map(|o| o.strip_prefix("header=")) {
+            if let Err(msg) = validate_crypttab_field("header", header_path, false) {
+                return Ok(Some(form_error(form, msg)));
+            }
+            if !std::path::Path::new(header_path).is_absolute() {
+                return Ok(Some(form_error(
+                    form,
+                    "header= must be an absolute path".to_string(),
+                )));
+            }
+        }
         let mut doc = match self.crypttab_doc_for_edit() {
             Ok(doc) => doc,
             Err(err) => {
@@ -1504,6 +1526,38 @@ impl<'a> App<'a> {
                 }
             }
         }
+
+        let detached_header = form
+            .value_by_label("detached header (optional)")
+            .trim()
+            .to_string();
+        state.options.header_path = if detached_header.is_empty() {
+            None
+        } else {
+            let header_path = PathBuf::from(&detached_header);
+            if !header_path.is_absolute() {
+                return Ok(Some(form_error(
+                    form,
+                    "detached header must be an absolute path".to_string(),
+                )));
+            }
+            if detached_header.chars().any(char::is_control) {
+                return Ok(Some(form_error(
+                    form,
+                    "detached header path must not contain control characters".to_string(),
+                )));
+            }
+            if std::fs::symlink_metadata(&header_path).is_ok() {
+                return Ok(Some(form_error(
+                    form,
+                    format!(
+                        "detached header {} already exists (or is a symlink); refusing to overwrite",
+                        detached_header
+                    ),
+                )));
+            }
+            Some(header_path)
+        };
 
         let key_source = form.value_by_label("key source").to_string();
         match key_source.as_str() {

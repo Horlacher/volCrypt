@@ -47,6 +47,9 @@ sudo volcrypt format /dev/sda1 --benchmark
 
 # create a new file container (0600 sparse file, minimum 32MiB) and format it
 sudo volcrypt format /srv/vault.img --size 1G --create-keyfile /etc/volume-keys/vault.key --yes
+
+# format with a detached header (header file must not exist yet)
+sudo volcrypt format /dev/sda2 --header /mnt/usb/vault.hdr --create-keyfile /etc/volume-keys/vault.key --yes
 ```
 
 `format --size` only applies while creating a new file: an existing device
@@ -58,6 +61,13 @@ created (mode `0600`, sparse) only when the format actually runs, never on
 formatted in place at its current size. Reformatting a file that already
 contains a LUKS header or is attached to a loop device reports a guard reason
 and needs `--force`.
+
+`format --header <file>` writes the LUKS header to a separate file instead of
+the data device. The header file must not already exist (volCrypt refuses to
+overwrite it), its parent directory is prepared as private (`0700`), and the
+file is created mode `0600`. The data device is still the target that is
+formatted and guarded. When `--write-crypttab` is used, the saved entry
+includes `header=<file>`.
 
 `--crypttab <path>` (or `$CRYPTTAB`) points every command at an alternate file
 for chroots and tests.

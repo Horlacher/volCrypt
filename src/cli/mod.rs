@@ -243,6 +243,10 @@ pub enum Command {
         /// LUKS2 header subsystem.
         #[arg(long)]
         subsystem: Option<String>,
+        /// Write the LUKS header to this file instead of the data device
+        /// (detached header). The file must not exist yet.
+        #[arg(long)]
+        header: Option<PathBuf>,
         /// Run `cryptsetup benchmark` and recommend PBKDF parameters.
         #[arg(long)]
         benchmark: bool,
@@ -1025,6 +1029,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             key_size,
             label,
             subsystem,
+            header,
             benchmark: run_benchmark,
             target_seconds,
             memory_kib,
@@ -1048,6 +1053,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 key_size,
                 label,
                 subsystem,
+                header,
                 run_benchmark,
                 target_seconds,
                 memory_kib,
