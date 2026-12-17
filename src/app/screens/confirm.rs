@@ -25,6 +25,11 @@ impl<'a> App<'a> {
                 input,
                 header,
             } => self.confirm_restore_header(device, input, header, typed),
+            ConfirmAction::RepairHeader {
+                device,
+                backup,
+                header,
+            } => self.confirm_header_repair(device, backup, header, typed),
             ConfirmAction::ConvertToLuks2 {
                 device,
                 backup,
@@ -193,6 +198,53 @@ impl<'a> App<'a> {
             },
             command_message_text(&plan.shell_line(), &output),
         ))
+    }
+
+    pub(in crate::app) fn confirm_header_repair(
+        &mut self,
+        device: String,
+        backup: PathBuf,
+        header: crate::actions::HeaderSource,
+        typed: &str,
+    ) -> Result<Screen> {
+        if typed.trim() != "REPAIR" {
+            return Ok(self.message("not repaired", "confirmation text did not match"));
+        }
+        let runner = self.ctx.runner;
+        let fs = self.ctx.fs;
+        let run_device = device.clone();
+        let run_backup = backup.clone();
+        let result = self.run_animated("Repairing header...", move || {
+            actions::run_header_repair(runner, fs, &run_device, &header, &run_backup)
+        });
+        self.refresh();
+        self.invalidate_inspect_cache(Some(&device));
+        match result {
+            Ok(outcome) => {
+                self.discard_submitted_form();
+                let mut text = format!("backup: {}\nrepair: ok", outcome.backup.display());
+                if let Some(after) = &outcome.after {
+                    text.push_str(&format!(
+                        "\nafter  : LUKS{}, UUID {}",
+                        after.version, after.uuid
+                    ));
+                }
+                if !outcome.problems.is_empty() {
+                    return Ok(self.message(
+                        "repaired with problems",
+                        format!(
+                            "{text}\n\nproblems: {}\n\nInspect the volume before retrying or restoring the backup.",
+                            outcome.problems.join("; ")
+                        ),
+                    ));
+                }
+                Ok(self.message("header repaired", text))
+            }
+            Err(err) => Ok(self.message(
+                "repair failed",
+                format!("{err}\n\nbackup: {}", backup.display()),
+            )),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

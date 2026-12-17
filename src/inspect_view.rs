@@ -226,6 +226,7 @@ pub fn volume_row_action(item: ActionItem) -> RowAction {
         ActionItem::ConvertToLuks2 => (KeyCode::Char('X'), "convert"),
         ActionItem::EditLabel => (KeyCode::Char('L'), "label"),
         ActionItem::RestoreHeader => (KeyCode::Char('R'), "restore"),
+        ActionItem::RepairHeader => (KeyCode::Char('G'), "repair"),
         ActionItem::Wipe => (KeyCode::Char('w'), "wipe"),
         ActionItem::EditCrypttab => (KeyCode::Char('c'), "crypttab"),
         ActionItem::ResumeReencrypt => (KeyCode::Char('E'), "resume"),
@@ -1299,7 +1300,7 @@ fn findings_section(report: &InspectReport) -> InspectSection {
                 Severity::Ok => Glyph::Ok,
                 Severity::Warn | Severity::Error => Glyph::Warn,
             };
-            item_row(
+            let mut row = item_row(
                 RowKey::Finding {
                     code: warning.code.clone(),
                     ordinal,
@@ -1311,7 +1312,12 @@ fn findings_section(report: &InspectReport) -> InspectSection {
                     warning.code,
                     warning.message
                 ),
-            )
+            );
+            if warning.code == "invalid-header" && device.luks_capable() {
+                row.push_action(volume_row_action(ActionItem::RestoreHeader));
+                row.push_action(volume_row_action(ActionItem::RepairHeader));
+            }
+            row
         })
         .collect();
     let mut section = section(
@@ -1520,6 +1526,7 @@ fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) 
             ActionItem::BackupHeader,
             ActionItem::EditLabel,
             ActionItem::RestoreHeader,
+            ActionItem::RepairHeader,
         ],
     );
     if device.luks_capable() {
@@ -2501,6 +2508,43 @@ mod tests {
                 InspectAction::Volume(ActionItem::ResumeReencrypt)
             ))
         );
+    }
+
+    #[test]
+    fn invalid_header_finding_carries_restore_and_repair_actions() {
+        let mut report = report();
+        report.device.header = HeaderProbe::Invalid;
+        report.device.warnings = vec![Warning {
+            code: "invalid-header".into(),
+            severity: Severity::Error,
+            message: "no supported encryption header was found".into(),
+        }];
+        let sections = build_sections(&report, &[]);
+        let findings = sections
+            .iter()
+            .find(|section| section.id == SectionId::Findings)
+            .expect("Findings section");
+        let row = findings
+            .rows
+            .iter()
+            .find(|row| {
+                matches!(
+                    row.key(),
+                    RowKey::Finding {
+                        code,
+                        ..
+                    } if code == "invalid-header"
+                )
+            })
+            .expect("invalid-header finding row");
+        let labels: Vec<&str> = row.actions().iter().map(|action| action.label).collect();
+        assert_eq!(labels, ["restore", "repair"], "{labels:?}");
+        assert!(
+            row.actions().iter().all(|action| !action.primary),
+            "recovery actions must never be the Enter primary: {:?}",
+            row.actions()
+        );
+        assert!(row.actions().iter().all(|action| action.destructive));
     }
 
     #[test]

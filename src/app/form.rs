@@ -194,6 +194,9 @@ pub enum FormPurpose {
     HeaderRestore {
         device: String,
     },
+    HeaderRepair {
+        device: String,
+    },
     ConvertToLuks2 {
         device: String,
     },
@@ -740,6 +743,24 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
                 if benchmark == "no" { 1 } else { 0 },
             ));
             push_pbkdf_fields(&mut fields, &old);
+        }
+        FormPurpose::HeaderRepair { device } => {
+            let backup = preserved_value(&old, "header backup path").unwrap_or_else(|| {
+                let name = device.rsplit('/').next().unwrap_or(device);
+                crate::actions::available_header_backup_path(
+                    &crate::actions::default_header_backup_path(name)
+                        .with_extension("pre-repair.bak"),
+                )
+                .to_string_lossy()
+                .into_owned()
+            });
+            fields
+                .push(FormField::text("header backup path", backup).with_browse(Browse::SaveFile));
+            fields.push(FormField::text(
+                "type the device name or path to confirm",
+                preserved_value(&old, "type the device name or path to confirm")
+                    .unwrap_or_default(),
+            ));
         }
         FormPurpose::TokenExport { device, token_id } => {
             let name = device.rsplit('/').next().unwrap_or(device);

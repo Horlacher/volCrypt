@@ -636,7 +636,7 @@ impl<'a> App<'a> {
         header: &mut Option<crate::model::LuksHeader>,
         selected: &mut usize,
         backup_exists: &mut bool,
-        backup_check: &mut Option<crate::model::HeaderBackupCheck>,
+        backup_check: &mut Option<Box<crate::model::HeaderBackupCheck>>,
         key: KeyEvent,
     ) -> Result<Option<Screen>> {
         let mut next = None;
@@ -709,7 +709,7 @@ impl<'a> App<'a> {
                     actions::verify_header_backup(runner, &probe, &path)
                 });
                 *backup_exists = check.exists;
-                *backup_check = Some(check);
+                *backup_check = Some(Box::new(check));
             }
             KeyCode::Char('w') => {
                 next = Some(self.wipe_form(device.to_string()));
@@ -1210,6 +1210,7 @@ impl<'a> App<'a> {
             ActionItem::ConvertToLuks2 => Some(self.header_convert_form(device.key.clone())),
             ActionItem::EditLabel => Some(self.edit_label_form(device.key.clone())),
             ActionItem::RestoreHeader => Some(self.header_restore_form(device.key.clone())),
+            ActionItem::RepairHeader => Some(self.header_repair_form(device.key.clone())),
             ActionItem::Wipe => Some(self.wipe_form(device.key.clone())),
             ActionItem::ResumeReencrypt => {
                 let target = device.key.clone();

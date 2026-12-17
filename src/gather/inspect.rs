@@ -347,6 +347,20 @@ fn build_inspect_report(
     .filter(|uuid| !uuid.is_empty());
     report.device.warnings =
         crate::model::compute_warnings_with_keyfile_source(&report.device, report.keyfile.as_ref());
+    if matches!(report.device.header, crate::model::HeaderProbe::Invalid)
+        && report.device.luks_capable()
+        && !report
+            .device
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "invalid-header")
+    {
+        report.device.warnings.push(crate::model::Warning {
+            code: "invalid-header".into(),
+            severity: crate::model::Severity::Error,
+            message: "no supported encryption header was found; restore a header backup or repair the header metadata (volcrypt repair-header)".into(),
+        });
+    }
     if let Some(lvm_report) = &report.lvm {
         report
             .device

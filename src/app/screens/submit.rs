@@ -11,6 +11,7 @@ impl<'a> App<'a> {
             FormPurpose::ChangeKey { device } => self.submit_change_key(form, device),
             FormPurpose::HeaderBackup { device } => self.submit_header_backup(form, device),
             FormPurpose::HeaderRestore { device } => self.submit_header_restore(form, device),
+            FormPurpose::HeaderRepair { device } => self.submit_header_repair(form, device),
             FormPurpose::ConvertToLuks2 { device } => self.submit_convert_to_luks2(form, device),
             FormPurpose::ConvertKeyPbkdf { device, slot } => {
                 self.submit_convert_key(form, device, slot)
@@ -464,6 +465,59 @@ impl<'a> App<'a> {
             action: ConfirmAction::RestoreHeader {
                 device: target_device,
                 input,
+                header,
+            },
+        }))
+    }
+
+    pub(in crate::app) fn submit_header_repair(
+        &mut self,
+        form: Form,
+        device: String,
+    ) -> Result<Option<Screen>> {
+        let backup = PathBuf::from(form.value_by_label("header backup path").trim());
+        if backup.as_os_str().is_empty() {
+            return Ok(Some(form_error(form, "header backup path is required")));
+        }
+        let typed = form
+            .value_by_label("type the device name or path to confirm")
+            .trim()
+            .to_string();
+        let accepted = self.accepted_device_names(&device);
+        if !accepted.iter().any(|name| name == &typed) {
+            return Ok(Some(form_error(
+                form,
+                "device path read-back did not match",
+            )));
+        }
+        let target_device = self.resolve_header_device(&device);
+        let header = self.header_source_for(&device);
+        if let Err(err) =
+            actions::preflight_header_repair(self.ctx.runner, self.ctx.fs, &target_device, &header)
+        {
+            return Ok(Some(form_error(form, err.to_string())));
+        }
+        let mut backup_plan = actions::header_backup_plan(&target_device, &backup);
+        header.apply(&mut backup_plan);
+        let mut repair_plan = actions::repair_plan(&target_device);
+        header.apply(&mut repair_plan);
+        let text = format!(
+            "Repair LUKS2 metadata on {target_device}?\n\
+             Backup: {}\n\n\
+             {}\n\
+             {}\n\n\
+             Type 'REPAIR' to confirm.",
+            backup.display(),
+            backup_plan.shell_line(),
+            repair_plan.shell_line(),
+        );
+        Ok(Some(Screen::Confirm {
+            title: "Repair header".into(),
+            text,
+            typed: String::new(),
+            action: ConfirmAction::RepairHeader {
+                device: target_device,
+                backup,
                 header,
             },
         }))

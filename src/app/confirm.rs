@@ -37,6 +37,11 @@ pub enum ConfirmAction {
         input: PathBuf,
         header: crate::actions::HeaderSource,
     },
+    RepairHeader {
+        device: String,
+        backup: PathBuf,
+        header: crate::actions::HeaderSource,
+    },
     ConvertToLuks2 {
         device: String,
         backup: PathBuf,
@@ -86,7 +91,9 @@ impl ConfirmAction {
     /// Whether confirming this action can destroy data or lock the user out.
     pub fn is_destructive(&self) -> bool {
         match self {
-            ConfirmAction::Wipe { .. } | ConfirmAction::RestoreHeader { .. } => true,
+            ConfirmAction::Wipe { .. }
+            | ConfirmAction::RestoreHeader { .. }
+            | ConfirmAction::RepairHeader { .. } => true,
             ConfirmAction::ConvertToLuks2 { .. } => true,
             ConfirmAction::ConvertKeyPbkdf { .. } => true,
             // Formatting an existing target destroys it; creating a new

@@ -516,7 +516,7 @@ pub enum Screen {
         header: Option<LuksHeader>,
         selected: usize,
         backup_exists: bool,
-        backup_check: Option<HeaderBackupCheck>,
+        backup_check: Option<Box<HeaderBackupCheck>>,
     },
     Crypttab {
         doc: CrypttabDocument,
@@ -556,6 +556,7 @@ pub enum ActionItem {
     ConvertToLuks2,
     EditLabel,
     RestoreHeader,
+    RepairHeader,
     Wipe,
     EditCrypttab,
     ResumeReencrypt,
@@ -573,6 +574,7 @@ impl ActionItem {
             ActionItem::ConvertToLuks2 => "Upgrade header to LUKS2 (destructive)",
             ActionItem::EditLabel => "Edit label",
             ActionItem::RestoreHeader => "Restore header (destructive)",
+            ActionItem::RepairHeader => "Repair header metadata (destructive)",
             ActionItem::Wipe => "Wipe keys (destructive)",
             ActionItem::EditCrypttab => "Crypttab entry",
             ActionItem::ResumeReencrypt => "Resume reencryption",
@@ -588,6 +590,7 @@ impl ActionItem {
         matches!(
             self,
             ActionItem::RestoreHeader
+                | ActionItem::RepairHeader
                 | ActionItem::Wipe
                 | ActionItem::ConvertToLuks2
                 | ActionItem::ResumeReencrypt
@@ -774,6 +777,7 @@ pub fn action_items_for(device: &Device) -> Vec<ActionItem> {
             items.push(ActionItem::Wipe);
         }
         items.push(ActionItem::RestoreHeader);
+        items.push(ActionItem::RepairHeader);
     }
     items
 }

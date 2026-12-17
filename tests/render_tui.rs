@@ -1677,6 +1677,7 @@ fn volume_action_items_keep_related_actions_together() {
             ActionItem::ChangePassphrase,
             ActionItem::Wipe,
             ActionItem::RestoreHeader,
+            ActionItem::RepairHeader,
         ]
     );
     assert!(action_items_for(&app.devices[0]).contains(&ActionItem::Wipe));

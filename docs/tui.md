@@ -220,6 +220,7 @@ new key and `K` to open the full Keys screen.
 | `K` / `p` / `b`  | manage keys / change passphrase / backup header |
 | `v`              | verify header backup (VolumeHeader row or header) |
 | `L` / `R`        | edit label / restore header (destructive flows keep their typed confirmations) |
+| `G`              | repair header metadata (VolumeHeader / invalid-header finding; backup first, typed `REPAIR`) |
 | `X`              | upgrade a LUKS1 header to LUKS2 (destructive; backup + convert + verify) |
 | `c`              | edit crypttab entry, or create a key on the Key slots header |
 | `Enter` / `x` / `d` | on a token row: show / export / remove |

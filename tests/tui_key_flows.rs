@@ -1073,6 +1073,95 @@ fn add_key_on_a_detached_header_targets_the_header_file() {
 }
 
 #[test]
+fn repair_header_flow_checks_the_read_back_then_backs_up_and_repairs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const DUMP: &str =
+        "LUKS header information\nVersion:        2\nUUID:           uuid-1\nCipher:         aes-xts-plain64\n";
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksHeaderBackup") {
+            if let Some(pos) = args.iter().position(|arg| arg == "--header-backup-file") {
+                if let Some(path) = args.get(pos + 1) {
+                    std::fs::write(path, DUMP).expect("write backup fixture");
+                }
+            }
+        }
+        CommandOutput::ok(DUMP)
+    });
+    runner.on("dmsetup", |_, _| CommandOutput::ok(""));
+    runner.on("lsblk", |_, _| CommandOutput::ok(""));
+    runner.on("findmnt", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = TempDir::new().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let backup = dir.path().join("data.pre-repair.bak");
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = Screen::Form(volcrypt::app::Form::new(
+        "Repair header metadata of data",
+        volcrypt::app::FormPurpose::HeaderRepair {
+            device: "data".into(),
+        },
+        vec![
+            volcrypt::app::FormField::text("header backup path", backup.to_string_lossy()),
+            volcrypt::app::FormField::text("type the device name or path to confirm", "wrong"),
+        ],
+    ));
+
+    enter(&mut app);
+    assert!(
+        form_error(&app).contains("device path read-back did not match"),
+        "mismatch must keep the form open: {:?}",
+        app.screen
+    );
+
+    set_field(&mut app, "type the device name or path to confirm", "data");
+    runner.clear_calls();
+    enter(&mut app);
+    assert!(
+        matches!(
+            app.screen,
+            Screen::Confirm {
+                action: ConfirmAction::RepairHeader { .. },
+                ..
+            }
+        ),
+        "expected the repair confirmation, got {:?}",
+        app.screen
+    );
+
+    type_text(&mut app, "REPAIR");
+    enter(&mut app);
+    match &app.screen {
+        Screen::Message { title, text } => {
+            assert_eq!(title, "header repaired");
+            assert!(text.contains(&backup.display().to_string()), "{text}");
+        }
+        other => panic!("expected the repair result message, got {other:?}"),
+    }
+    assert!(backup.exists(), "the pre-repair backup was written");
+    let actions: Vec<String> = runner
+        .calls_for("cryptsetup")
+        .iter()
+        .filter_map(|call| call.args.first().cloned())
+        .collect();
+    let backup_at = actions
+        .iter()
+        .position(|action| *action == "luksHeaderBackup")
+        .expect("backup ran");
+    let repair_at = actions
+        .iter()
+        .position(|action| *action == "repair")
+        .expect("repair ran");
+    assert!(
+        backup_at < repair_at,
+        "backup must run before repair: {actions:?}"
+    );
+}
+
+#[test]
 fn keys_screen_v_records_the_backup_verdict() {
     let runner = MockRunner::new();
     runner.on("cryptsetup", |_, _| CommandOutput::ok(""));

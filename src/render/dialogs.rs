@@ -837,6 +837,7 @@ fn help_sections(
                     ("c", "edit crypttab / create key (key slots)"),
                     ("L", "edit LUKS label"),
                     ("R", "restore header"),
+                    ("G", "repair header metadata"),
                     ("r", "remove key slot (key slots) / refresh"),
                 ],
             ),

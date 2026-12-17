@@ -223,6 +223,24 @@ impl<'a> App<'a> {
         )
     }
 
+    pub(in crate::app) fn header_repair_form(&self, device: String) -> Screen {
+        let mut form = Form::new(
+            format!("Repair header metadata of {device}"),
+            FormPurpose::HeaderRepair {
+                device: device.clone(),
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        form.note = Some(
+            "Repair rewrites damaged LUKS2 metadata from the remaining header copy. \
+             A fresh header backup is taken and verified first; a failed repair may \
+             leave the volume unreadable, and the backup path is kept in every message."
+                .into(),
+        );
+        Screen::Form(form)
+    }
+
     pub(in crate::app) fn header_convert_form(&self, device: String) -> Screen {
         let mut form = Form::new(
             format!("Convert header of {device} to LUKS2"),

@@ -1470,6 +1470,7 @@ fn quick_unlock_then_upper_u_opens_the_dialog() {
             ActionItem::UnlockDialog,
             ActionItem::EditCrypttab,
             ActionItem::RestoreHeader,
+            ActionItem::RepairHeader,
         ]
     );
 
@@ -1641,6 +1642,31 @@ fn convert_action_is_offered_only_for_a_valid_luks1_header() {
     });
     assert!(!action_items_for(&device).contains(&ActionItem::ConvertToLuks2));
     app.devices = vec![device];
+}
+
+#[test]
+fn repair_action_is_offered_for_an_unreadable_luks_header() {
+    let entry = crate::model::CrypttabEntry {
+        name: "data".into(),
+        device: "/dev/sda1".into(),
+        keyfile: "-".into(),
+        options: vec!["luks".into()],
+    };
+    let mut device = test_device(Some(entry));
+    device.header = HeaderProbe::Invalid;
+    assert!(device.luks_capable());
+    let items = action_items_for(&device);
+    assert!(items.contains(&ActionItem::RepairHeader), "{items:?}");
+    assert!(ActionItem::RepairHeader.is_destructive());
+    assert_eq!(
+        ActionItem::RepairHeader.label(),
+        "Repair header metadata (destructive)"
+    );
+
+    let mut plain = test_device(None);
+    plain.header = HeaderProbe::Invalid;
+    assert!(!plain.luks_capable());
+    assert!(!action_items_for(&plain).contains(&ActionItem::RepairHeader));
 }
 
 #[test]

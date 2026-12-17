@@ -44,7 +44,7 @@ pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
             header.as_ref(),
             *selected,
             *backup_exists,
-            backup_check.as_ref(),
+            backup_check.as_deref(),
         ),
         Screen::Settings { selected, picker } => {
             render_settings(frame, app, *selected);
