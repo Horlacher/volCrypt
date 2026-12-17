@@ -359,23 +359,23 @@ impl<'a> App<'a> {
 
         // Detect matching slots.
         let runner = self.ctx.runner;
-        let target_for_check = target_device.clone();
-        let header_for_check = header.clone();
-        let old_key_for_check = old_key.clone();
-        let slots_to_check = enabled.clone();
-        let matched: Vec<u32> = self.run_animated("Checking key slots...", move || {
-            let mut out = Vec::new();
-            for slot in slots_to_check {
+        let total_slots = enabled.len();
+        let mut matched: Vec<u32> = Vec::new();
+        for (index, slot) in enabled.iter().copied().enumerate() {
+            let label = format!("Checking key slot {slot} ({}/{total_slots})...", index + 1);
+            let target_for_check = target_device.clone();
+            let header_for_check = header.clone();
+            let old_key_for_check = old_key.clone();
+            let matched_slot = self.run_animated(&label, move || {
                 let mut plan =
                     actions::verify_key_plan_for_slot(&target_for_check, &old_key_for_check, slot);
                 header_for_check.apply(&mut plan);
-                let res = plan.run(runner);
-                if res.success {
-                    out.push(slot);
-                }
+                plan.run(runner).success
+            });
+            if matched_slot {
+                matched.push(slot);
             }
-            out
-        });
+        }
 
         if matched.is_empty() {
             return Ok(Some(form_error(
@@ -395,8 +395,9 @@ impl<'a> App<'a> {
             );
         }
         text.push_str(&format!(
-            "\nWill test {} slot(s) and change {}. Runs sequentially.",
+            "\nTested {} key slot(s); {} matched. Will change {} sequentially.",
             enabled.len(),
+            matched.len(),
             matched.len()
         ));
 
@@ -2560,65 +2561,6 @@ fn key_input(form: &Form, source: &str, prefix: &str) -> Result<KeyInput, String
             return Err(format!("{prefix}passphrase is required"));
         }
         Ok(KeyInput::Passphrase(passphrase))
-    }
-}
-
-/// Parse an optional numeric advanced field: empty is "cryptsetup default".
-fn optional_number(form: &Form, label: &str) -> Result<Option<u64>, String> {
-    let raw = form.value_by_label(label).trim();
-    if raw.is_empty() {
-        return Ok(None);
-    }
-    let value = raw
-        .parse::<u64>()
-        .map_err(|_| format!("{label} must be a number"))?;
-    if value == 0 {
-        return Err(format!("{label} must be greater than zero"));
-    }
-    Ok(Some(value))
-}
-
-type Argon2Numbers = (Option<u64>, Option<u64>, Option<u32>);
-
-fn argon2_options(form: &Form) -> Result<Argon2Numbers, String> {
-    let iter_time_ms = optional_number(form, ADVANCED_TIME_LABEL)?;
-    let memory_kib = optional_number(form, ADVANCED_MEMORY_LABEL)?;
-    let threads = optional_number(form, ADVANCED_THREADS_LABEL)?
-        .map(u32::try_from)
-        .transpose()
-        .map_err(|_| format!("{ADVANCED_THREADS_LABEL} is too large"))?;
-    Ok((iter_time_ms, memory_kib, threads))
-}
-
-/// Parse the shared advanced PBKDF fields into a keyslot target.
-fn parse_pbkdf_fields(form: &Form) -> Result<actions::KeySlotPbkdf, String> {
-    if form.value_by_label(ADVANCED_OPTIONS_LABEL) != ADVANCED_OPTIONS_YES {
-        return Ok(actions::KeySlotPbkdf::Default { iter_time_ms: None });
-    }
-    match form.value_by_label(ADVANCED_PBKDF_LABEL) {
-        PBKDF_ARGON2ID => {
-            let (iter_time_ms, memory_kib, threads) = argon2_options(form)?;
-            Ok(actions::KeySlotPbkdf::Argon2id {
-                iter_time_ms,
-                memory_kib,
-                threads,
-            })
-        }
-        PBKDF_ARGON2I => {
-            let (iter_time_ms, memory_kib, threads) = argon2_options(form)?;
-            Ok(actions::KeySlotPbkdf::Argon2i {
-                iter_time_ms,
-                memory_kib,
-                threads,
-            })
-        }
-        PBKDF_PBKDF2 => Ok(actions::KeySlotPbkdf::Pbkdf2 {
-            iterations: optional_number(form, ADVANCED_ITERATIONS_LABEL)?,
-        }),
-        PBKDF_DEFAULT => Ok(actions::KeySlotPbkdf::Default {
-            iter_time_ms: optional_number(form, ADVANCED_TIME_LABEL)?,
-        }),
-        _ => Ok(actions::KeySlotPbkdf::Default { iter_time_ms: None }),
     }
 }
 

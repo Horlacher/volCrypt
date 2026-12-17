@@ -2117,6 +2117,17 @@ fn help_overlay_uses_enter_tab_glyphs() {
 }
 
 #[test]
+fn help_describes_change_passphrase_as_finding_matching_slots() {
+    for view in [HelpView::Volumes, HelpView::Inspect] {
+        let text = render_help_text(view);
+        assert!(
+            text.contains("change passphrase (finds matching slot(s))"),
+            "{view:?} help does not describe the change-passphrase scope:\n{text}"
+        );
+    }
+}
+
+#[test]
 fn smaller_dialog_does_not_keep_old_dialog_text() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
@@ -3458,6 +3469,52 @@ fn format_options_pbkdf_hint_shows_when_advanced_fields_are_visible() {
         !normalized(&text).contains("Advanced fields are visible:"),
         "pbkdf hint shown with advanced off:\n{text}"
     );
+}
+
+#[test]
+fn add_key_and_convert_key_advanced_options_hint_mentions_slot_and_pbkdf() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let keyfile_dir = app.settings.keyfile_dir.clone();
+    let mut terminal = Terminal::new(TestBackend::new(120, 50)).unwrap();
+
+    for purpose in [
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+        },
+        FormPurpose::ConvertKeyPbkdf {
+            device: "/dev/sda1".into(),
+            slot: 0,
+            current: None,
+        },
+    ] {
+        let mut form = Form::new("key form", purpose.clone(), Vec::new());
+        volcrypt::app::sync_key_form(&mut form, &keyfile_dir);
+        form.fields
+            .iter_mut()
+            .find(|field| field.label == "advanced options")
+            .unwrap()
+            .value = "yes".into();
+        volcrypt::app::sync_key_form(&mut form, &keyfile_dir);
+        form.focus = form
+            .fields
+            .iter()
+            .position(|field| field.label == "advanced options")
+            .unwrap();
+        app.screen = Screen::Form(form);
+        terminal
+            .draw(|frame| volcrypt::render::render(frame, &app))
+            .unwrap();
+        let text = render_to_text(&terminal);
+        let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            normalized.contains("Slot and PBKDF parameters. Collapsing drops the hidden values."),
+            "{purpose:?} missing the advanced-options hint:\n{text}"
+        );
+    }
 }
 
 #[test]

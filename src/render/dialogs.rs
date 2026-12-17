@@ -109,66 +109,14 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
                 }
             })
             .unwrap_or_else(|| "unknown".into());
-        let benchmark = form
-            .fields
-            .iter()
-            .find(|f| f.label == "use benchmark")
-            .map(|f| f.value.as_str())
-            == Some("yes");
+        let benchmark = form.value_by_label("benchmark") != "no";
         let target = if benchmark {
-            "argon2id tuned for target unlock time (benchmark)".to_string()
+            let target = crate::app::shared_target_unlock_secs().unwrap_or(2.0);
+            format!("argon2id tuned for {target}s (cryptsetup benchmark)")
         } else {
-            let pbkdf = form
-                .fields
-                .iter()
-                .find(|f| f.label == "advanced: PBKDF" || f.label == "PBKDF")
-                .map(|f| f.value.as_str())
-                .unwrap_or("argon2id");
-            if pbkdf == "pbkdf2" {
-                let iter = form
-                    .fields
-                    .iter()
-                    .find(|f| {
-                        f.label == "advanced: PBKDF2 iterations" || f.label == "PBKDF2 iterations"
-                    })
-                    .map(|f| f.value.as_str())
-                    .unwrap_or("");
-                if iter.trim().is_empty() {
-                    "pbkdf2 (cryptsetup default)".to_string()
-                } else {
-                    format!("pbkdf2, iterations={iter}")
-                }
-            } else {
-                let t = form
-                    .fields
-                    .iter()
-                    .find(|f| f.label == "advanced: time cost (ms)" || f.label == "time cost (ms)")
-                    .map(|f| f.value.as_str())
-                    .unwrap_or("");
-                let m = form
-                    .fields
-                    .iter()
-                    .find(|f| f.label == "advanced: memory (KiB)" || f.label == "memory (KiB)")
-                    .map(|f| f.value.as_str())
-                    .unwrap_or("");
-                let p = form
-                    .fields
-                    .iter()
-                    .find(|f| {
-                        f.label == "advanced: parallel threads" || f.label == "parallel threads"
-                    })
-                    .map(|f| f.value.as_str())
-                    .unwrap_or("");
-                if t.trim().is_empty() && m.trim().is_empty() && p.trim().is_empty() {
-                    "argon2id (cryptsetup default)".to_string()
-                } else {
-                    format!(
-                        "argon2id, t={}ms, m={} KiB, p={}",
-                        if t.is_empty() { "?" } else { t },
-                        if m.is_empty() { "?" } else { m },
-                        if p.is_empty() { "?" } else { p }
-                    )
-                }
+            match crate::app::parse_pbkdf_fields(form) {
+                Ok(pbkdf) => crate::actions::describe_pbkdf(&pbkdf),
+                Err(_) => "fix the advanced PBKDF values".to_string(),
             }
         };
         status_lines.push(Line::from(Span::styled(
@@ -359,6 +307,11 @@ fn rendered_field_hint(
                     .into(),
             )
         }
+        (
+            crate::app::FormPurpose::AddKey { .. }
+            | crate::app::FormPurpose::ConvertKeyPbkdf { .. },
+            "advanced options",
+        ) => Some("Slot and PBKDF parameters. Collapsing drops the hidden values.".into()),
         _ => None,
     }
 }
@@ -863,7 +816,7 @@ fn help_sections(
                     ("O / U", "unlock with options"),
                     ("l", "lock"),
                     ("K", "manage keys"),
-                    ("p", "change passphrase"),
+                    ("p", "change passphrase (finds matching slot(s))"),
                     ("b", "backup header"),
                     ("L / F2", "edit label"),
                     ("f", "format volume (wizard)"),
@@ -935,7 +888,7 @@ fn help_sections(
                     ("U", "unlock with options"),
                     ("l", "lock"),
                     ("K", "manage key slots"),
-                    ("p", "change passphrase"),
+                    ("p", "change passphrase (finds matching slot(s))"),
                     ("b", "backup header"),
                     ("c", "edit crypttab / create key (key slots)"),
                     ("L", "edit LUKS label"),

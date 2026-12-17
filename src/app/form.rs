@@ -399,6 +399,65 @@ luks, plain, swap, discard, readonly, noauto, nofail, _netdev
 tries=3, timeout=30, keyfile-offset=0, keyfile-size=4096, key-slot=0
 header=/path, x-systemd.device-timeout=30s";
 
+/// Parse an optional numeric advanced field: empty is "cryptsetup default".
+fn optional_number(form: &Form, label: &str) -> Result<Option<u64>, String> {
+    let raw = form.value_by_label(label).trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let value = raw
+        .parse::<u64>()
+        .map_err(|_| format!("{label} must be a number"))?;
+    if value == 0 {
+        return Err(format!("{label} must be greater than zero"));
+    }
+    Ok(Some(value))
+}
+
+type Argon2Numbers = (Option<u64>, Option<u64>, Option<u32>);
+
+fn argon2_options(form: &Form) -> Result<Argon2Numbers, String> {
+    let iter_time_ms = optional_number(form, ADVANCED_TIME_LABEL)?;
+    let memory_kib = optional_number(form, ADVANCED_MEMORY_LABEL)?;
+    let threads = optional_number(form, ADVANCED_THREADS_LABEL)?
+        .map(u32::try_from)
+        .transpose()
+        .map_err(|_| format!("{ADVANCED_THREADS_LABEL} is too large"))?;
+    Ok((iter_time_ms, memory_kib, threads))
+}
+
+/// Parse the shared advanced PBKDF fields into a keyslot target.
+pub fn parse_pbkdf_fields(form: &Form) -> Result<crate::actions::KeySlotPbkdf, String> {
+    if form.value_by_label(ADVANCED_OPTIONS_LABEL) != ADVANCED_OPTIONS_YES {
+        return Ok(crate::actions::KeySlotPbkdf::Default { iter_time_ms: None });
+    }
+    match form.value_by_label(ADVANCED_PBKDF_LABEL) {
+        PBKDF_ARGON2ID => {
+            let (iter_time_ms, memory_kib, threads) = argon2_options(form)?;
+            Ok(crate::actions::KeySlotPbkdf::Argon2id {
+                iter_time_ms,
+                memory_kib,
+                threads,
+            })
+        }
+        PBKDF_ARGON2I => {
+            let (iter_time_ms, memory_kib, threads) = argon2_options(form)?;
+            Ok(crate::actions::KeySlotPbkdf::Argon2i {
+                iter_time_ms,
+                memory_kib,
+                threads,
+            })
+        }
+        PBKDF_PBKDF2 => Ok(crate::actions::KeySlotPbkdf::Pbkdf2 {
+            iterations: optional_number(form, ADVANCED_ITERATIONS_LABEL)?,
+        }),
+        PBKDF_DEFAULT => Ok(crate::actions::KeySlotPbkdf::Default {
+            iter_time_ms: optional_number(form, ADVANCED_TIME_LABEL)?,
+        }),
+        _ => Ok(crate::actions::KeySlotPbkdf::Default { iter_time_ms: None }),
+    }
+}
+
 pub fn field_len(form: &Form) -> usize {
     form.fields
         .get(form.focus)

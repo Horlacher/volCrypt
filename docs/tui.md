@@ -37,7 +37,7 @@ are parked.
 | `o` or `u` / `l` | unlock / lock               |
 | `O` or `U`       | unlock with options         |
 | `K`              | key slots                   |
-| `p`              | change passphrase           |
+| `p`              | change passphrase (finds matching slot(s)) |
 | `b`              | header backup               |
 | `L` / `F2`       | edit LUKS2 label            |
 | `f`              | format volume (wizard)      |
@@ -219,7 +219,7 @@ new key and `K` to open the full Keys screen.
 | `u`              | unlock, or unmount on a mount row |
 | `U`              | unlock with options             |
 | `l`              | lock                            |
-| `K` / `p` / `b`  | manage keys / change passphrase / backup header |
+| `K` / `p` / `b`  | manage keys / change passphrase (finds matching slot(s)) / backup header |
 | `v`              | verify header backup (VolumeHeader row or header) |
 | `L` / `R`        | edit label / restore header (destructive flows keep their typed confirmations) |
 | `G`              | repair header metadata (VolumeHeader / invalid-header finding; backup first, typed `REPAIR`) |

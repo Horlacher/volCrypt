@@ -436,7 +436,8 @@ impl<'a> App<'a> {
                 Some(*slot),
             );
             header.apply(&mut plan);
-            let out = self.run_plan("Changing passphrase...", &plan);
+            let label = format!("Changing passphrase for slot {slot}...");
+            let out = self.run_plan(&label, &plan);
             if !out.success {
                 self.refresh();
                 let mut msg = command_message_text(&plan.shell_line(), &out);

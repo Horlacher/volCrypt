@@ -2114,6 +2114,169 @@ fn sync_key_form_preserves_values_and_clamps_focus() {
     assert_eq!(form.cursor, form.fields[form.focus].value.chars().count());
 }
 
+fn luks_with_slots(memory_kib: &[Option<u64>]) -> LuksHeader {
+    let mut header = luks_header(2, None, None);
+    header.keyslots = memory_kib
+        .iter()
+        .enumerate()
+        .map(|(id, memory)| crate::model::KeySlot {
+            id: id as u32,
+            kind: "luks2".into(),
+            enabled: true,
+            pbkdf: Some("argon2id".into()),
+            iterations: Some(4),
+            memory_kib: *memory,
+            threads: Some(4),
+        })
+        .collect();
+    header
+}
+
+fn device_with_slots(memory_kib: &[Option<u64>]) -> Device {
+    let mut device = test_device(None);
+    device.header = HeaderProbe::Valid(luks_with_slots(memory_kib));
+    device.format = crate::model::VolumeFormat::Luks2;
+    device
+}
+
+#[test]
+fn change_key_form_shows_cost_note_for_multiple_slots() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.settings.target_unlock_secs = 6.0;
+    app.devices = vec![device_with_slots(&[Some(64 * 1024), Some(128 * 1024)])];
+
+    let Screen::Form(form) = app.change_key_form("data".into(), None) else {
+        panic!("expected change form");
+    };
+    let note = form.note.unwrap_or_default();
+    assert!(
+        note.contains(
+            "Tests 2 key slots - each runs the full key derivation. This can take a while."
+        ),
+        "{note}"
+    );
+    assert!(!note.contains("Largest slot:"), "{note}");
+    assert!(
+        note.contains("Configured unlock target is ~6s per slot."),
+        "{note}"
+    );
+    assert!(
+        note.contains("Finds every key slot unlocked by the old password"),
+        "{note}"
+    );
+}
+
+#[test]
+fn change_key_form_shows_argon2_memory_cost_note() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device_with_slots(&[Some(1_048_576)])];
+
+    let Screen::Form(form) = app.change_key_form("data".into(), None) else {
+        panic!("expected change form");
+    };
+    let note = form.note.unwrap_or_default();
+    assert!(
+        note.contains("Tests 1 key slot - it runs the full key derivation."),
+        "{note}"
+    );
+    assert!(
+        note.contains("Largest slot: Argon2 with 1024 MiB - one test can take seconds."),
+        "{note}"
+    );
+    assert!(
+        note.contains("Configured unlock target is ~2s per slot."),
+        "{note}"
+    );
+}
+
+#[test]
+fn change_key_form_hides_cost_note_for_single_ordinary_slot() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device_with_slots(&[Some(64 * 1024)])];
+
+    let Screen::Form(form) = app.change_key_form("data".into(), None) else {
+        panic!("expected change form");
+    };
+    let note = form.note.unwrap_or_default();
+    assert_eq!(
+        note,
+        "Finds every key slot unlocked by the old password and updates them. Other slots are unchanged."
+    );
+    assert!(!note.contains("Tests"), "{note}");
+}
+
+#[test]
+fn change_key_confirm_reports_detected_matches_and_names_slots_in_progress() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device_with_slots(&[Some(64 * 1024), Some(64 * 1024)])];
+
+    let progress = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let progress_for_hook = progress.clone();
+    app.progress = Some(Box::new(move |label: &str, _tick: usize| {
+        if !label.is_empty() {
+            progress_for_hook.lock().unwrap().push(label.to_string());
+        }
+    }));
+
+    let Screen::Form(mut form) = app.change_key_form("data".into(), None) else {
+        panic!("expected change form");
+    };
+    fill_field(&mut form, "old password", "old");
+    fill_field(&mut form, "new password", "new");
+    fill_field(&mut form, "repeat new password", "new");
+    let screen = app.submit_form(form).unwrap().unwrap();
+    let Screen::Confirm { text, action, .. } = screen else {
+        panic!("expected confirm, got {screen:?}");
+    };
+    assert!(
+        text.contains("Tested 2 key slot(s); 2 matched. Will change 2 sequentially."),
+        "{text}"
+    );
+    assert!(!text.contains("Will test"), "{text}");
+    assert!(text.contains("Changes key slot(s) 0, 1"), "{text}");
+    assert!(
+        text.contains("The old password stops working for those slots"),
+        "{text}"
+    );
+    assert!(text.contains("Every enabled slot is affected"), "{text}");
+
+    let labels = progress.lock().unwrap().clone();
+    for expected in [
+        "Checking key slot 0 (1/2)...",
+        "Checking key slot 1 (2/2)...",
+    ] {
+        assert!(
+            labels.iter().any(|label| label == expected),
+            "{expected} missing from {labels:?}"
+        );
+    }
+
+    app.run_confirmed(action, "").unwrap();
+    let labels = progress.lock().unwrap().clone();
+    for expected in [
+        "Changing passphrase for slot 0...",
+        "Changing passphrase for slot 1...",
+    ] {
+        assert!(
+            labels.iter().any(|label| label == expected),
+            "{expected} missing from {labels:?}"
+        );
+    }
+}
+
 #[test]
 fn submit_validation_rejects_missing_mixed_and_mismatch() {
     let runner = MockRunner::new();

@@ -51,15 +51,47 @@ impl<'a> App<'a> {
     }
 
     pub(in crate::app) fn change_key_form(&self, device: String, _slot: Option<u32>) -> Screen {
+        let mut note = "Finds every key slot unlocked by the old password and updates them. Other slots are unchanged.".to_string();
+        if let Some(header) = self
+            .devices
+            .iter()
+            .find(|row| row.key == device)
+            .and_then(|row| row.header.header())
+        {
+            let enabled = header.enabled_slots();
+            let count = enabled.len();
+            let max_memory_kib = enabled.iter().filter_map(|slot| slot.memory_kib).max();
+            let heavy = max_memory_kib.is_some_and(|memory| memory >= 524_288);
+            if count >= 2 || heavy {
+                note.push('\n');
+                if count == 1 {
+                    note.push_str(
+                        "Tests 1 key slot - it runs the full key derivation. This can take a while.",
+                    );
+                } else {
+                    note.push_str(&format!(
+                        "Tests {count} key slots - each runs the full key derivation. This can take a while."
+                    ));
+                }
+                if let Some(memory_kib) = max_memory_kib.filter(|memory| *memory >= 524_288) {
+                    note.push_str(&format!(
+                        "\nLargest slot: Argon2 with {} MiB - one test can take seconds.",
+                        memory_kib / 1024
+                    ));
+                }
+                note.push_str(&format!(
+                    "\nConfigured unlock target is ~{}s per slot.",
+                    self.settings.target_unlock_secs
+                ));
+            }
+        }
         let mut form = Form::new(
             format!("Change passphrase for {device}"),
             FormPurpose::ChangeKey { device },
             Vec::new(),
         );
         sync_key_form(&mut form, &self.settings.keyfile_dir);
-        form.note = Some(
-            "Finds every key slot unlocked by the old password and updates them. Other slots are unchanged.".into(),
-        );
+        form.note = Some(note);
         Screen::Form(form)
     }
 
