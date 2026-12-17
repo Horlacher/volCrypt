@@ -15,6 +15,7 @@ use crate::testkit::RealFs;
 
 mod benchmark;
 mod convert;
+mod convert_key;
 mod crypttab;
 mod execute;
 mod format;
@@ -167,6 +168,38 @@ pub enum Command {
         /// Skip the post-conversion key test.
         #[arg(long)]
         no_verify: bool,
+        /// Required to execute (destructive).
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Re-derive one keyslot's PBKDF parameters (destructive; backs up header first).
+    ConvertKey {
+        device: String,
+        #[arg(long)]
+        key_slot: u32,
+        #[arg(long)]
+        key_file: PathBuf,
+        /// Run `cryptsetup benchmark` and recommend Argon2id parameters.
+        #[arg(long)]
+        benchmark: bool,
+        /// Target key-derivation time in seconds for benchmark recommendations.
+        #[arg(long)]
+        target_seconds: Option<f64>,
+        #[arg(long)]
+        memory_kib: Option<u64>,
+        /// Argon2 target derivation time in milliseconds.
+        #[arg(long = "iter-time", value_name = "MS")]
+        iter_time: Option<u64>,
+        #[arg(long)]
+        threads: Option<u32>,
+        #[arg(long)]
+        iterations: Option<u64>,
+        /// Header backup path (default: /var/backups/disk-headers/<name>.pre-pbkdf.bak, made unique).
+        #[arg(long)]
+        header_backup: Option<PathBuf>,
+        /// Allow re-tuning an already-modern slot and converting the last enabled slot.
+        #[arg(long)]
+        force: bool,
         /// Required to execute (destructive).
         #[arg(long)]
         yes: bool,
@@ -862,6 +895,37 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 *passphrase_stdin,
                 header_backup,
                 *no_verify,
+                *yes,
+            )?;
+        }
+        Command::ConvertKey {
+            device,
+            key_slot,
+            key_file,
+            benchmark: run_benchmark,
+            target_seconds,
+            memory_kib,
+            iter_time,
+            threads,
+            iterations,
+            header_backup,
+            force,
+            yes,
+        } => {
+            convert_key::run_convert_key(
+                ctx,
+                cli,
+                device,
+                *key_slot,
+                key_file,
+                *run_benchmark,
+                *target_seconds,
+                *memory_kib,
+                *iter_time,
+                *threads,
+                *iterations,
+                header_backup,
+                *force,
                 *yes,
             )?;
         }

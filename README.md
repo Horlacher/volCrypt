@@ -48,6 +48,8 @@ way `mount /data` reads `/etc/fstab`.
   PBKDF2 parameters for a target key-derivation time (CLI `benchmark`,
   `format --benchmark`, TUI format wizard); shared `target_unlock_secs`;
   per-command `--target-seconds`; memory/time/parallel or iteration overrides.
+  `convert-key` re-derives an existing LUKS2 keyslot with the same options,
+  after a verified header backup and with key verification before and after.
 
 ## Design
 

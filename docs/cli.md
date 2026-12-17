@@ -19,6 +19,7 @@ sudo volcrypt inspect 1234-abcd
 # key maintenance
 sudo volcrypt add-key /dev/sda1 --existing-key-file old.key --new-key-file new.key
 sudo volcrypt remove-key /dev/sda1 --key-file old.key --key-slot 1 --yes
+sudo volcrypt convert-key /dev/sda1 --key-slot 0 --key-file old.key --benchmark --yes
 
 # header backup (default /var/backups/disk-headers/<name>.bak, root-only)
 sudo volcrypt backup-header cryptroot
