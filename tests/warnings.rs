@@ -130,7 +130,13 @@ fn luks2_pbkdf2_is_warn() {
     header.pbkdf = Some("pbkdf2 (time cost 4)".into());
     header.keyslots[0].pbkdf = Some("pbkdf2".into());
     let warnings = compute_warnings(&device(HeaderProbe::Valid(header)));
-    assert!(has_code(&warnings, "luks2-pbkdf2", Severity::Warn));
+    assert!(has_code(&warnings, "keyslot-pbkdf2", Severity::Warn));
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.code == "keyslot-pbkdf2" && w.message.contains("slot 0")),
+        "{warnings:?}"
+    );
 }
 
 #[test]
@@ -157,7 +163,13 @@ fn unusually_small_key_size_is_warn_with_explicit_minimum() {
 #[test]
 fn luks1_is_not_flagged_for_luks1_only_legacy_details() {
     let warnings = compute_warnings(&device(HeaderProbe::Valid(healthy_header(1))));
-    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(has_code(&warnings, "luks1-header", Severity::Info));
+    assert!(
+        !warnings
+            .iter()
+            .any(|w| w.severity == Severity::Warn || w.severity == Severity::Error),
+        "{warnings:?}"
+    );
 }
 
 #[test]

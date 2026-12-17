@@ -898,7 +898,7 @@ fn enable_advanced_options(app: &mut App<'_>) {
 }
 
 fn choose_argon2id(app: &mut App<'_>) {
-    focus_field(app, "advanced: PBKDF");
+    focus_field(app, "pbkdf");
     choose_next(app);
 }
 
@@ -912,25 +912,25 @@ fn add_key_advanced_toggle_shows_and_hides_pbkdf_fields() {
     app.screen = keys_screen();
 
     press(&mut app, KeyCode::Char('c'));
-    assert!(!form_labels(&app).contains(&"advanced: PBKDF".into()));
+    assert!(!form_labels(&app).contains(&"pbkdf".into()));
 
     enable_advanced_options(&mut app);
-    assert!(form_labels(&app).contains(&"advanced: PBKDF".into()));
+    assert!(form_labels(&app).contains(&"pbkdf".into()));
     // The default PBKDF still exposes a time cost: --iter-time works with it.
-    assert!(form_labels(&app).contains(&"advanced: time cost (ms)".into()));
-    assert!(!form_labels(&app).contains(&"advanced: memory (KiB)".into()));
+    assert!(form_labels(&app).contains(&"time cost (ms)".into()));
+    assert!(!form_labels(&app).contains(&"memory (KiB)".into()));
 
     choose_argon2id(&mut app);
     let labels = form_labels(&app);
-    assert!(labels.contains(&"advanced: time cost (ms)".into()));
-    assert!(labels.contains(&"advanced: memory (KiB)".into()));
-    assert!(labels.contains(&"advanced: parallel threads".into()));
+    assert!(labels.contains(&"time cost (ms)".into()));
+    assert!(labels.contains(&"memory (KiB)".into()));
+    assert!(labels.contains(&"parallel threads".into()));
 
     focus_field(&mut app, "advanced options");
     choose_next(&mut app);
     let labels = form_labels(&app);
-    assert!(!labels.contains(&"advanced: PBKDF".into()));
-    assert!(!labels.contains(&"advanced: time cost (ms)".into()));
+    assert!(!labels.contains(&"pbkdf".into()));
+    assert!(!labels.contains(&"time cost (ms)".into()));
 }
 
 #[test]
@@ -947,9 +947,9 @@ fn add_key_hidden_advanced_values_do_not_leak_into_the_command() {
     fill_add_key_required(&mut app);
     enable_advanced_options(&mut app);
     choose_argon2id(&mut app);
-    set_field(&mut app, "advanced: time cost (ms)", "1200");
-    set_field(&mut app, "advanced: memory (KiB)", "4096");
-    set_field(&mut app, "advanced: parallel threads", "2");
+    set_field(&mut app, "time cost (ms)", "1200");
+    set_field(&mut app, "memory (KiB)", "4096");
+    set_field(&mut app, "parallel threads", "2");
 
     focus_field(&mut app, "advanced options");
     choose_next(&mut app);
@@ -990,9 +990,9 @@ fn add_key_passes_visible_advanced_options_to_cryptsetup() {
     fill_add_key_required(&mut app);
     enable_advanced_options(&mut app);
     choose_argon2id(&mut app);
-    set_field(&mut app, "advanced: time cost (ms)", "1500");
-    set_field(&mut app, "advanced: memory (KiB)", "2048");
-    set_field(&mut app, "advanced: parallel threads", "2");
+    set_field(&mut app, "time cost (ms)", "1500");
+    set_field(&mut app, "memory (KiB)", "2048");
+    set_field(&mut app, "parallel threads", "2");
     runner.clear_calls();
     enter(&mut app);
 
@@ -1191,7 +1191,7 @@ fn add_key_passes_time_cost_with_the_default_pbkdf() {
     press(&mut app, KeyCode::Char('c'));
     fill_add_key_required(&mut app);
     enable_advanced_options(&mut app);
-    set_field(&mut app, "advanced: time cost (ms)", "3000");
+    set_field(&mut app, "time cost (ms)", "3000");
     runner.clear_calls();
     enter(&mut app);
 
@@ -1216,6 +1216,7 @@ fn add_key_rejects_an_invalid_slot_before_running_anything() {
 
     press(&mut app, KeyCode::Char('c'));
     fill_add_key_required(&mut app);
+    enable_advanced_options(&mut app);
     set_field(&mut app, "slot (empty = next)", "not-a-slot");
     runner.clear_calls();
     enter(&mut app);
@@ -1239,21 +1240,21 @@ fn add_key_rejects_zero_and_overflow_advanced_numbers() {
     enable_advanced_options(&mut app);
     choose_argon2id(&mut app);
 
-    set_field(&mut app, "advanced: time cost (ms)", "0");
+    set_field(&mut app, "time cost (ms)", "0");
     runner.clear_calls();
     enter(&mut app);
     assert!(
-        form_error(&app).contains("advanced: time cost (ms)"),
+        form_error(&app).contains("time cost (ms)"),
         "{:?}",
         app.screen
     );
     assert!(runner.calls_for("cryptsetup").is_empty());
 
-    set_field(&mut app, "advanced: time cost (ms)", "1000");
-    set_field(&mut app, "advanced: parallel threads", "999999999999");
+    set_field(&mut app, "time cost (ms)", "1000");
+    set_field(&mut app, "parallel threads", "999999999999");
     enter(&mut app);
     assert!(
-        form_error(&app).contains("advanced: parallel threads"),
+        form_error(&app).contains("parallel threads"),
         "{:?}",
         app.screen
     );

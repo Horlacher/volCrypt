@@ -764,13 +764,6 @@ pub fn summary_strip(report: &InspectReport) -> String {
         Some(_) => format!("mounted {}", mountpoint_text(report)),
         None => "not mounted".to_string(),
     });
-    if !device.warnings.is_empty() {
-        parts.push(format!(
-            "{} {}",
-            device.warning_severity().label(),
-            device.warnings.len()
-        ));
-    }
     parts.join(" · ")
 }
 
@@ -1284,6 +1277,16 @@ fn findings_section(report: &InspectReport) -> InspectSection {
         return section;
     }
     let worst = device.warning_severity();
+    let warn_count = device
+        .warnings
+        .iter()
+        .filter(|w| w.severity >= Severity::Warn)
+        .count();
+    let info_count = device
+        .warnings
+        .iter()
+        .filter(|w| w.severity == Severity::Info)
+        .count();
     let mut seen_codes: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
     let rows = device
@@ -1298,6 +1301,7 @@ fn findings_section(report: &InspectReport) -> InspectSection {
             };
             let glyph = match warning.severity {
                 Severity::Ok => Glyph::Ok,
+                Severity::Info => Glyph::Bullet,
                 Severity::Warn | Severity::Error => Glyph::Warn,
             };
             let mut row = item_row(
@@ -1320,17 +1324,41 @@ fn findings_section(report: &InspectReport) -> InspectSection {
             row
         })
         .collect();
+    let (badge_text, badge_severity) = if warn_count > 0 {
+        let mut text = format!(
+            "{} {}",
+            if worst >= Severity::Error {
+                "ERROR"
+            } else {
+                "WARN"
+            },
+            warn_count
+        );
+        if info_count > 0 {
+            text.push_str(&format!(" · INFO {info_count}"));
+        }
+        (
+            text,
+            Some(if worst >= Severity::Error {
+                Severity::Error
+            } else {
+                Severity::Warn
+            }),
+        )
+    } else {
+        (format!("INFO {info_count}"), Some(Severity::Info))
+    };
     let mut section = section(
         id,
         None,
         Some(Badge {
-            text: format!("{} {}", worst.label(), device.warnings.len()),
-            severity: Some(worst),
+            text: badge_text,
+            severity: badge_severity,
         }),
         rows,
         Vec::new(),
     );
-    section.default_open = !device.warnings.is_empty();
+    section.default_open = worst >= Severity::Warn;
     section
 }
 
@@ -2770,7 +2798,6 @@ mod tests {
         let strip = summary_strip(&report);
         assert!(strip.starts_with("cryptroot · "), "{strip}");
         assert!(strip.contains("mounted /data"), "{strip}");
-        assert!(strip.contains("WARN 1"), "{strip}");
         assert!(!strip.contains("LUKS2"), "{strip}");
         assert!(!strip.contains("ext4"), "{strip}");
     }
@@ -2812,7 +2839,7 @@ mod tests {
             severity: Severity::Warn,
             message: "x".into(),
         }];
-        assert_eq!(summary_strip(&report), "cryptroot · not mounted · WARN 1");
+        assert_eq!(summary_strip(&report), "cryptroot · not mounted");
     }
 
     #[test]

@@ -49,6 +49,8 @@ pub struct FormField {
     pub browse_start: Option<PathBuf>,
     /// Hint shown in place of an empty value while the field is unfocused.
     pub placeholder: Option<String>,
+    /// Optional visual group (rendered as a caption + indentation).
+    pub group: Option<&'static str>,
 }
 
 impl std::fmt::Debug for FormField {
@@ -66,6 +68,7 @@ impl std::fmt::Debug for FormField {
             .field("browse", &self.browse)
             .field("browse_start", &self.browse_start)
             .field("placeholder", &self.placeholder)
+            .field("group", &self.group)
             .finish()
     }
 }
@@ -86,6 +89,7 @@ impl FormField {
             browse: Browse::None,
             browse_start: None,
             placeholder: None,
+            group: None,
         }
     }
     pub fn secret(label: impl Into<String>) -> Self {
@@ -97,6 +101,7 @@ impl FormField {
             browse: Browse::None,
             browse_start: None,
             placeholder: None,
+            group: None,
         }
     }
     pub fn choice(label: impl Into<String>, choices: Vec<String>, selected: usize) -> Self {
@@ -109,6 +114,7 @@ impl FormField {
             browse: Browse::None,
             browse_start: None,
             placeholder: None,
+            group: None,
         }
     }
     /// Allow the built-in picker to fill this field.
@@ -124,6 +130,11 @@ impl FormField {
     /// Show a dimmed hint while the field is empty and unfocused.
     pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = Some(placeholder.into());
+        self
+    }
+    /// Mark this field as part of a visual group.
+    pub fn with_group(mut self, group: &'static str) -> Self {
+        self.group = Some(group);
         self
     }
     pub fn is_choice(&self) -> bool {
@@ -372,11 +383,11 @@ pub const CREATE_KEYFILE_NO: &str = "no";
 pub const CREATE_KEYFILE_YES: &str = "yes";
 pub const ADVANCED_OPTIONS_LABEL: &str = "advanced options";
 pub const ADVANCED_OPTIONS_YES: &str = "yes";
-pub const ADVANCED_PBKDF_LABEL: &str = "advanced: PBKDF";
-pub const ADVANCED_TIME_LABEL: &str = "advanced: time cost (ms)";
-pub const ADVANCED_MEMORY_LABEL: &str = "advanced: memory (KiB)";
-pub const ADVANCED_THREADS_LABEL: &str = "advanced: parallel threads";
-pub const ADVANCED_ITERATIONS_LABEL: &str = "advanced: PBKDF2 iterations";
+pub const ADVANCED_PBKDF_LABEL: &str = "pbkdf";
+pub const ADVANCED_TIME_LABEL: &str = "time cost (ms)";
+pub const ADVANCED_MEMORY_LABEL: &str = "memory (KiB)";
+pub const ADVANCED_THREADS_LABEL: &str = "parallel threads";
+pub const ADVANCED_ITERATIONS_LABEL: &str = "PBKDF2 iterations";
 pub const PBKDF_DEFAULT: &str = "default";
 pub const PBKDF_ARGON2ID: &str = "argon2id";
 pub const PBKDF_ARGON2I: &str = "argon2i";
@@ -620,8 +631,10 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
                 "repeat new passphrase",
             );
             let slot = preserved_value(&old, "slot (empty = next)").unwrap_or_default();
-            fields.push(FormField::text("slot (empty = next)", slot));
-            push_pbkdf_fields(&mut fields, &old);
+            if push_advanced_toggle(&mut fields, &old) {
+                fields.push(FormField::text("slot (empty = next)", slot).with_group("advanced"));
+                push_pbkdf_params(&mut fields, &old);
+            }
         }
         FormPurpose::RemoveKey { .. } => {
             let source = old
@@ -722,7 +735,9 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
                 vec!["yes".into(), "no".into()],
                 if benchmark == "no" { 1 } else { 0 },
             ));
-            push_pbkdf_fields(&mut fields, &old);
+            if push_advanced_toggle(&mut fields, &old) {
+                push_pbkdf_params(&mut fields, &old);
+            }
         }
         FormPurpose::HeaderRepair { device } => {
             let backup = preserved_value(&old, "header backup path").unwrap_or_else(|| {
@@ -1127,48 +1142,64 @@ pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
 }
 
 /// Append the shared "advanced PBKDF" toggle, selector and parameter fields.
-fn push_pbkdf_fields(fields: &mut Vec<FormField>, old: &[FormField]) {
-    let advanced = old
-        .iter()
+fn advanced_enabled(old: &[FormField]) -> bool {
+    old.iter()
         .find(|field| field.label == ADVANCED_OPTIONS_LABEL)
-        .is_some_and(|field| field.value == ADVANCED_OPTIONS_YES);
+        .is_some_and(|field| field.value == ADVANCED_OPTIONS_YES)
+}
+
+fn push_advanced_toggle(fields: &mut Vec<FormField>, old: &[FormField]) -> bool {
+    let advanced = advanced_enabled(old);
     fields.push(FormField::choice(
         ADVANCED_OPTIONS_LABEL,
         vec![CREATE_KEYFILE_NO.into(), ADVANCED_OPTIONS_YES.into()],
-        0,
+        usize::from(advanced),
     ));
-    if !advanced {
-        return;
-    }
+    advanced
+}
+
+fn push_pbkdf_params(fields: &mut Vec<FormField>, old: &[FormField]) {
     let pbkdf = old
         .iter()
         .find(|field| field.label == ADVANCED_PBKDF_LABEL)
         .map(|field| field.value.as_str())
         .unwrap_or(PBKDF_DEFAULT);
-    fields.push(FormField::choice(
-        ADVANCED_PBKDF_LABEL,
-        vec![
-            PBKDF_DEFAULT.into(),
-            PBKDF_ARGON2ID.into(),
-            PBKDF_ARGON2I.into(),
-            PBKDF_PBKDF2.into(),
-        ],
-        0,
-    ));
+    fields.push(
+        FormField::choice(
+            ADVANCED_PBKDF_LABEL,
+            vec![
+                PBKDF_DEFAULT.into(),
+                PBKDF_ARGON2ID.into(),
+                PBKDF_ARGON2I.into(),
+                PBKDF_PBKDF2.into(),
+            ],
+            0,
+        )
+        .with_group("advanced"),
+    );
     match pbkdf {
-        PBKDF_DEFAULT => fields
-            .push(FormField::text(ADVANCED_TIME_LABEL, "").with_placeholder("cryptsetup default")),
+        PBKDF_DEFAULT => fields.push(
+            FormField::text(ADVANCED_TIME_LABEL, "")
+                .with_placeholder("cryptsetup default")
+                .with_group("advanced"),
+        ),
         PBKDF_ARGON2ID | PBKDF_ARGON2I => {
             for label in [
                 ADVANCED_TIME_LABEL,
                 ADVANCED_MEMORY_LABEL,
                 ADVANCED_THREADS_LABEL,
             ] {
-                fields.push(FormField::text(label, "").with_placeholder("cryptsetup default"));
+                fields.push(
+                    FormField::text(label, "")
+                        .with_placeholder("cryptsetup default")
+                        .with_group("advanced"),
+                );
             }
         }
         PBKDF_PBKDF2 => fields.push(
-            FormField::text(ADVANCED_ITERATIONS_LABEL, "").with_placeholder("cryptsetup default"),
+            FormField::text(ADVANCED_ITERATIONS_LABEL, "")
+                .with_placeholder("cryptsetup default")
+                .with_group("advanced"),
         ),
         _ => {}
     }

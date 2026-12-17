@@ -672,7 +672,7 @@ fn inspect_panel_renders_all_sections() {
         .unwrap();
     let text = render_to_text(&terminal);
     for needle in [
-        "Inspect",
+        "data · mounted /data (and 1 more)",
         "Backing device",
         "Volume header",
         "Filesystem",
@@ -1605,6 +1605,7 @@ fn secret_form_fields_are_masked() {
             browse: volcrypt::picker::Browse::None,
             browse_start: None,
             placeholder: None,
+            group: None,
         }],
         focus: 0,
         purpose: FormPurpose::Unlock {
@@ -2133,6 +2134,7 @@ fn smaller_dialog_does_not_keep_old_dialog_text() {
                 browse: volcrypt::picker::Browse::None,
                 browse_start: None,
                 placeholder: None,
+                group: None,
             })
             .collect(),
         focus: 0,

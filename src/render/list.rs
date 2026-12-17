@@ -89,7 +89,8 @@ fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
             let warning = device.warning_indicator();
             let warning_style = match warning {
                 WarningIndicator::NotAssessed => Style::default(),
-                WarningIndicator::Assessed(Severity::Ok) => colored(app, Color::Green),
+                WarningIndicator::Assessed(Severity::Ok)
+                | WarningIndicator::Assessed(Severity::Info) => colored(app, Color::Green),
                 WarningIndicator::Assessed(Severity::Warn) => colored(app, Color::Yellow),
                 WarningIndicator::Assessed(Severity::Error) => colored(app, Color::Red),
             };

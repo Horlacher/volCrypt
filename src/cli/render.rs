@@ -119,7 +119,8 @@ pub fn render_device_table(devices: &[Device], color: bool, total_width: usize) 
         let warn_raw = pad_right(warning.label(), warn_width);
         let warn_cell = match warning {
             WarningIndicator::NotAssessed => warn_raw,
-            WarningIndicator::Assessed(Severity::Ok) => paint(color, GREEN, &warn_raw),
+            WarningIndicator::Assessed(Severity::Ok)
+            | WarningIndicator::Assessed(Severity::Info) => paint(color, GREEN, &warn_raw),
             WarningIndicator::Assessed(Severity::Warn) => paint(color, YELLOW, &warn_raw),
             WarningIndicator::Assessed(Severity::Error) => paint(color, RED, &warn_raw),
         };

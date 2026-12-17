@@ -106,6 +106,7 @@ impl OpenState {
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Ok,
+    Info,
     Warn,
     Error,
 }
@@ -114,17 +115,19 @@ impl Severity {
     pub fn label(self) -> &'static str {
         match self {
             Severity::Ok => "OK",
+            Severity::Info => "INFO",
             Severity::Warn => "WARN",
             Severity::Error => "ERROR",
         }
     }
 
-    /// Semantic sort rank; `ERROR > WARN > OK`.
+    /// Semantic sort rank; `ERROR > WARN > INFO > OK`.
     pub fn rank(self) -> u8 {
         match self {
             Severity::Ok => 0,
-            Severity::Warn => 1,
-            Severity::Error => 2,
+            Severity::Info => 1,
+            Severity::Warn => 2,
+            Severity::Error => 3,
         }
     }
 }
@@ -150,15 +153,17 @@ impl WarningIndicator {
     pub fn label(self) -> &'static str {
         match self {
             WarningIndicator::NotAssessed => "N/A",
+            WarningIndicator::Assessed(Severity::Info) => "OK",
             WarningIndicator::Assessed(severity) => severity.label(),
         }
     }
 
     /// Sort rank; an unassessed device sorts with `OK` rather than claiming a
-    /// warning or a clean bill of health.
+    /// warning or a clean bill of health. Info is also treated as OK.
     pub fn rank(self) -> u8 {
         match self {
             WarningIndicator::NotAssessed => Severity::Ok.rank(),
+            WarningIndicator::Assessed(Severity::Info) => Severity::Ok.rank(),
             WarningIndicator::Assessed(severity) => severity.rank(),
         }
     }
@@ -686,21 +691,11 @@ impl Device {
     }
 
     pub fn warning_severity(&self) -> Severity {
-        if self
-            .warnings
+        self.warnings
             .iter()
-            .any(|warning| warning.severity == Severity::Error)
-        {
-            Severity::Error
-        } else if self
-            .warnings
-            .iter()
-            .any(|warning| warning.severity == Severity::Warn)
-        {
-            Severity::Warn
-        } else {
-            Severity::Ok
-        }
+            .map(|warning| warning.severity)
+            .max()
+            .unwrap_or(Severity::Ok)
     }
 
     /// Warn-column indicator: `N/A` when nothing could be inspected, instead
@@ -871,12 +866,21 @@ pub fn compute_warnings_with_keyfile_source(
 
     if let Some(header) = device.header.header() {
         if header.version == 2 {
-            if uses_pbkdf2(header) {
-                warnings.push(Warning {
-                    code: "luks2-pbkdf2".into(),
-                    severity: Severity::Warn,
-                    message: "LUKS2 uses pbkdf2; prefer argon2id".into(),
-                });
+            for slot in header.enabled_slots() {
+                if slot
+                    .pbkdf
+                    .as_deref()
+                    .is_some_and(|p| p.to_ascii_lowercase().starts_with("pbkdf2"))
+                {
+                    warnings.push(Warning {
+                        code: "keyslot-pbkdf2".into(),
+                        severity: Severity::Warn,
+                        message: format!(
+                            "key slot {} uses pbkdf2; prefer argon2id (re-derive it from the slot row)",
+                            slot.id
+                        ),
+                    });
+                }
             }
 
             if let Some(cipher) = &header.cipher {
@@ -900,6 +904,13 @@ pub fn compute_warnings_with_keyfile_source(
                     });
                 }
             }
+        }
+        if header.version == 1 && device.open != OpenState::Opened && !device.reencrypting() {
+            warnings.push(Warning {
+                code: "luks1-header".into(),
+                severity: Severity::Info,
+                message: "LUKS1 header; LUKS2 adds labels, tokens and keyslot PBKDF re-derivation (X converts)".into(),
+            });
         }
     }
 
@@ -954,18 +965,6 @@ fn df_percent_value(raw: &str) -> Option<u8> {
 
 /// Minimum explicitly recommended key size for LUKS2 AES-XTS volumes.
 pub const MIN_RECOMMENDED_KEY_BITS: u32 = 256;
-
-fn uses_pbkdf2(header: &LuksHeader) -> bool {
-    let header_pbkdf = header.pbkdf.as_deref().unwrap_or("").to_ascii_lowercase();
-    if header_pbkdf == "pbkdf2" || header_pbkdf.starts_with("pbkdf2 ") {
-        return true;
-    }
-    header.enabled_slots().iter().any(|slot| {
-        slot.pbkdf
-            .as_deref()
-            .is_some_and(|pbkdf| pbkdf.eq_ignore_ascii_case("pbkdf2"))
-    })
-}
 
 fn legacy_or_non_xts_cipher(cipher: &str) -> bool {
     let cipher = cipher.to_ascii_lowercase();

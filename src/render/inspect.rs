@@ -171,6 +171,7 @@ fn bolden(lines: &mut [Line<'static>]) {
 fn severity_color(severity: Severity) -> Color {
     match severity {
         Severity::Ok => Color::Green,
+        Severity::Info => Color::DarkGray,
         Severity::Warn => Color::Yellow,
         Severity::Error => Color::Red,
     }
@@ -1014,11 +1015,25 @@ fn render_inspect(
     let sections = build_sections(report, &volume_actions);
     let grid = Grid::compute(&sections);
     let area = frame.area();
-    let block = Block::default().title(" Inspect ").borders(Borders::ALL);
+    let mut title = truncate_end(
+        &summary_strip(report),
+        area.width.saturating_sub(4) as usize,
+    );
+    if loading {
+        title = format!("{title} · ⟳ refreshing");
+    }
+    let block = Block::default()
+        .title(Span::styled(
+            format!(" {title} "),
+            if loading {
+                colored(app, Color::DarkGray)
+            } else {
+                Style::default()
+            },
+        ))
+        .borders(Borders::ALL);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let summary = summary_strip(report);
-    let summary = truncate_end(&summary, inner.width as usize);
     let list_width = inner.width.saturating_sub(1) as usize;
     let mut footer_actions: Option<Vec<crate::inspect_view::RowAction>> = None;
     let mut items: Vec<ListItem<'static>> = Vec::new();
@@ -1147,28 +1162,16 @@ fn render_inspect(
 
     let footers = footer_lines(app, inner.width as usize, footer_actions.as_deref());
     let chunks = Layout::vertical([
-        Constraint::Length(1),
         Constraint::Min(3),
         Constraint::Length(footers.len().max(1) as u16 + 1),
     ])
     .split(inner);
-    let mut summary_spans = vec![Span::styled(
-        summary,
-        colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
-    )];
-    if loading {
-        summary_spans.push(Span::styled(
-            " · ⟳ refreshing",
-            colored(app, Color::DarkGray),
-        ));
-    }
-    frame.render_widget(Paragraph::new(Line::from(summary_spans)), chunks[0]);
     let selected_index = keys
         .iter()
         .position(|key| key.as_ref() == Some(selected))
         .unwrap_or(0);
     let list_chunks =
-        Layout::horizontal([Constraint::Min(0), Constraint::Length(1)]).split(chunks[1]);
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(1)]).split(chunks[0]);
     let item_count = items.len();
     let list = List::new(items).highlight_style(Style::default().add_modifier(Modifier::BOLD));
     let mut state = ListState::default().with_selected(Some(selected_index));
@@ -1180,7 +1183,7 @@ fn render_inspect(
 
     frame.render_widget(
         Paragraph::new(footers).block(Block::default().borders(Borders::TOP)),
-        chunks[2],
+        chunks[1],
     );
 }
 

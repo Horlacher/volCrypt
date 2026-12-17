@@ -75,12 +75,20 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
         .map(|field| field.label.chars().count())
         .max()
         .unwrap_or(0);
-    let field_lines: Vec<Vec<Line>> = form
-        .fields
-        .iter()
-        .enumerate()
-        .map(|(index, field)| render_form_field(app, form, index, field, label_width))
-        .collect();
+    let mut field_lines: Vec<Vec<Line<'static>>> = Vec::new();
+    let mut previous_group: Option<&'static str> = None;
+    for (index, field) in form.fields.iter().enumerate() {
+        if field.group != previous_group {
+            if let Some(group) = field.group {
+                field_lines.push(vec![Line::from(Span::styled(
+                    format!("  ── {group} ──"),
+                    colored(app, Color::DarkGray),
+                ))]);
+            }
+            previous_group = field.group;
+        }
+        field_lines.push(render_form_field(app, form, index, field, label_width));
+    }
     let mut error_lines = Vec::new();
     if let Some(error) = &form.error {
         error_lines.push(Line::from(Span::styled(
@@ -231,6 +239,7 @@ fn render_form_field(
     label_width: usize,
 ) -> Vec<Line<'static>> {
     let focused = index == form.focus;
+    let indent = if field.group.is_some() { "  " } else { "" };
     let marker = if focused { "▶ " } else { "  " };
     let (value, placeholder) = render_form_value(field, focused, form.cursor);
     let value_span = if placeholder {
@@ -240,7 +249,10 @@ fn render_form_field(
     };
     let mut lines = vec![Line::from(vec![
         Span::styled(
-            format!("{marker}{:<label_width$} ", sanitize_controls(&field.label)),
+            format!(
+                "{indent}{marker}{:<label_width$} ",
+                sanitize_controls(&field.label)
+            ),
             if focused {
                 colored(app, Color::Cyan)
             } else {
@@ -249,7 +261,13 @@ fn render_form_field(
         ),
         value_span,
     ])];
-    lines.extend(render_form_hint(app, form, &field.label));
+    let mut hint = render_form_hint(app, form, &field.label);
+    if field.group.is_some() {
+        for line in &mut hint {
+            line.spans.insert(0, Span::raw("  ".to_string()));
+        }
+    }
+    lines.extend(hint);
     lines.push(Line::from(""));
     lines
 }
