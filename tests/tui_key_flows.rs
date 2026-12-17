@@ -762,6 +762,7 @@ fn keys_action_from_inspect_opens_keys_for_standalone_path() {
         "Enter must open inspect, got {:?}",
         app.screen
     );
+    press(&mut app, KeyCode::Home);
     press(&mut app, KeyCode::Char('K'));
     match &app.screen {
         Screen::Keys { device, .. } => assert_eq!(device, "/dev/sda1"),

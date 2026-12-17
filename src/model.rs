@@ -592,6 +592,18 @@ impl Device {
         }
     }
 
+    /// A LUKS2 reencryption is in progress (online-reencrypt requirement).
+    pub fn reencrypting(&self) -> bool {
+        matches!(
+            &self.header,
+            HeaderProbe::Valid(header)
+                if header
+                    .requirements
+                    .iter()
+                    .any(|r| r.contains("online-reencrypt"))
+        )
+    }
+
     /// Text for the Name column: mapping name first, then the open mapper.
     ///
     /// Labels are deliberately not used here: the Name column is the argument

@@ -730,6 +730,12 @@ pub fn action_items_for(device: &Device) -> Vec<ActionItem> {
     let header_valid = matches!(device.header, HeaderProbe::Valid(_));
     let luks = device.luks_capable();
     let mut items = Vec::new();
+    if device.reencrypting() {
+        // D4: reencryption in progress - block mutating actions. Inspect remains
+        // openable from the list (not an action item). Resume command is not
+        // implemented yet.
+        return items;
+    }
     if device.open != OpenState::Opened {
         if device
             .crypttab
