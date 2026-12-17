@@ -2502,6 +2502,7 @@ fn luks_header(version: u8, label: Option<&str>, subsystem: Option<&str>) -> Luk
         pbkdf: None,
         keyslots: Vec::new(),
         tokens: Vec::new(),
+        requirements: Vec::new(),
     }
 }
 
@@ -7532,6 +7533,7 @@ fn refresh_does_not_duplicate_session_row_when_gathered_by_uuid_alias() {
             pbkdf: None,
             keyslots: vec![],
             tokens: vec![],
+            requirements: Vec::new(),
         }),
     ));
 
@@ -7577,6 +7579,7 @@ fn cloned_uuid_header() -> crate::model::HeaderProbe {
         pbkdf: None,
         keyslots: vec![],
         tokens: vec![],
+        requirements: Vec::new(),
     })
 }
 

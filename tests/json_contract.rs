@@ -24,6 +24,7 @@ fn header() -> LuksHeader {
             threads: Some(4),
         }],
         tokens: vec![],
+        requirements: Vec::new(),
     }
 }
 

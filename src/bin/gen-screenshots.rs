@@ -86,6 +86,7 @@ fn luks2(uuid: &str, label: Option<&str>, pbkdf: &str, slots: &[(u32, u64, u32)]
             })
             .collect(),
         tokens: Vec::new(),
+        requirements: Vec::new(),
     })
 }
 
@@ -108,6 +109,7 @@ fn luks1(uuid: &str) -> HeaderProbe {
             threads: None,
         }],
         tokens: Vec::new(),
+        requirements: Vec::new(),
     })
 }
 

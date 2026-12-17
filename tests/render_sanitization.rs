@@ -36,6 +36,7 @@ fn base_device(name: &str) -> Device {
             pbkdf: Some("argon2id".into()),
             keyslots: Vec::new(),
             tokens: Vec::new(),
+            requirements: Vec::new(),
         }),
         format: VolumeFormat::Luks2,
         uid: Some("LUKS-UUID".into()),

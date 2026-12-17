@@ -77,6 +77,7 @@ fn header() -> LuksHeader {
             },
         ],
         tokens: Vec::new(),
+        requirements: Vec::new(),
     }
 }
 

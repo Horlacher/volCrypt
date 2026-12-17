@@ -223,6 +223,9 @@ pub struct LuksHeader {
     pub keyslots: Vec<KeySlot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tokens: Vec<String>,
+    /// LUKS2 requirements (e.g. online-reencrypt). Empty when absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requirements: Vec<String>,
 }
 
 impl LuksHeader {
@@ -722,6 +725,20 @@ pub fn compute_warnings_with_keyfile_source(
         });
     }
 
+    if let Some(header) = device.header.header() {
+        if header
+            .requirements
+            .iter()
+            .any(|r| r.contains("online-reencrypt"))
+        {
+            warnings.push(Warning {
+                code: "reencryption-in-progress".into(),
+                severity: Severity::Error,
+                message: "reencryption is in progress; resume it before any other operation".into(),
+            });
+        }
+    }
+
     if in_crypttab {
         if let Some(keyfile) = keyfile {
             let kind = keyfile.kind;
@@ -1038,6 +1055,7 @@ mod tests {
                 pbkdf: None,
                 keyslots: Vec::new(),
                 tokens: Vec::new(),
+                requirements: Vec::new(),
             }),
             format: VolumeFormat::Luks2,
             uid: None,

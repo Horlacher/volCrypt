@@ -264,11 +264,26 @@ pub fn parse_luks_dump(text: &str) -> Option<LuksHeader> {
         pbkdf: None,
         keyslots: Vec::new(),
         tokens: Vec::new(),
+        requirements: Vec::new(),
     };
     match version {
         1 => parse_luks1(text, &mut header),
         2 => parse_luks2(text, &mut header),
         _ => {}
+    }
+    // LUKS2 may expose reencryption requirements.
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(value) = trimmed.strip_prefix("Requirements:") {
+            let value = value.trim();
+            if !value.is_empty() && value != "(none)" {
+                header.requirements = value
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .collect();
+            }
+        }
     }
     Some(header)
 }

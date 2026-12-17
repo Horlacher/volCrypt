@@ -2158,6 +2158,7 @@ mod tests {
                         threads: None,
                     }],
                     tokens: Vec::new(),
+                    requirements: Vec::new(),
                 }),
                 format: crate::model::VolumeFormat::Luks2,
                 uid: Some("uuid-1".into()),

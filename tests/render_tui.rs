@@ -47,6 +47,7 @@ fn sample_device() -> Device {
             pbkdf: Some("argon2id".into()),
             keyslots: Vec::new(),
             tokens: Vec::new(),
+            requirements: Vec::new(),
         }),
         format: volcrypt::model::VolumeFormat::Luks2,
         uid: Some("LUKS-UUID".into()),
@@ -536,6 +537,7 @@ fn keys_screen_renders_as_a_dialog() {
             pbkdf: None,
             keyslots: Vec::new(),
             tokens: Vec::new(),
+            requirements: Vec::new(),
         }),
         selected: 0,
         backup_exists: true,
@@ -2742,6 +2744,7 @@ fn inspect_omits_label_fields_for_luks1() {
         pbkdf: Some("pbkdf2".into()),
         keyslots: Vec::new(),
         tokens: Vec::new(),
+        requirements: Vec::new(),
     });
     device.format = VolumeFormat::Luks1;
     app.screen = Screen::Inspect {

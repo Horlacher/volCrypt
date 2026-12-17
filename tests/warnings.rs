@@ -24,6 +24,7 @@ fn healthy_header(version: u8) -> LuksHeader {
             threads: None,
         }],
         tokens: Vec::new(),
+        requirements: Vec::new(),
     }
 }
 
