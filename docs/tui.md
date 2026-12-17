@@ -218,6 +218,7 @@ new key and `K` to open the full Keys screen.
 | `U`              | unlock with options             |
 | `l`              | lock                            |
 | `K` / `p` / `b`  | manage keys / change passphrase / backup header |
+| `v`              | verify header backup (VolumeHeader row or header) |
 | `L` / `R`        | edit label / restore header (destructive flows keep their typed confirmations) |
 | `X`              | upgrade a LUKS1 header to LUKS2 (destructive; backup + convert + verify) |
 | `c`              | edit crypttab entry, or create a key on the Key slots header |
@@ -238,6 +239,7 @@ new key and `K` to open the full Keys screen.
 | `P`               | modernize PBKDF (LUKS2)     |
 | `r` / `Del`       | remove key (destructive)    |
 | `b`               | backup header               |
+| `v`               | verify header backup        |
 | `w`               | wipe all keys (destructive) |
 | `M` / `m`         | last result details        |
 | `h` / `F1` / `?`  | help for this screen        |

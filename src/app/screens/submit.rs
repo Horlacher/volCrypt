@@ -335,7 +335,7 @@ impl<'a> App<'a> {
         }))
     }
 
-    fn header_source_for(&self, key: &str) -> crate::actions::HeaderSource {
+    pub(super) fn header_source_for(&self, key: &str) -> crate::actions::HeaderSource {
         self.devices
             .iter()
             .find(|row| row.key == key)
@@ -345,7 +345,7 @@ impl<'a> App<'a> {
             .unwrap_or_default()
     }
 
-    fn resolve_header_device(&self, key: &str) -> String {
+    pub(super) fn resolve_header_device(&self, key: &str) -> String {
         let row = self.devices.iter().find(|row| row.key == key);
         if let Some(row) = row {
             if let Some(device_path) = row

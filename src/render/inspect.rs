@@ -36,6 +36,7 @@ pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
             header,
             selected,
             backup_exists,
+            backup_check,
         } => render_keys(
             frame,
             app,
@@ -43,6 +44,7 @@ pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
             header.as_ref(),
             *selected,
             *backup_exists,
+            backup_check.as_ref(),
         ),
         Screen::Settings { selected, picker } => {
             render_settings(frame, app, *selected);
@@ -1175,6 +1177,7 @@ fn render_keys(
     header: Option<&crate::model::LuksHeader>,
     selected: usize,
     backup_exists: bool,
+    backup_check: Option<&crate::model::HeaderBackupCheck>,
 ) {
     let area = centered_area(frame.area(), 86, 72);
     frame.render_widget(Clear, area);
@@ -1189,13 +1192,42 @@ fn render_keys(
     .split(inner);
     let backup_path =
         crate::actions::default_header_backup_path(device.rsplit('/').next().unwrap_or(device));
-    let backup_note = if backup_exists {
-        "header backup: present".to_string()
-    } else {
-        format!(
-            "WARNING: no header backup at {} - press b to back it up",
-            backup_path.display()
-        )
+    let missing_note = format!(
+        "WARNING: no header backup at {} - press b to back it up",
+        backup_path.display()
+    );
+    let (backup_note, backup_color) = match backup_check {
+        Some(check) => match check.verdict {
+            crate::model::HeaderBackupVerdict::Match => (
+                "header backup: verified - matches the current header".to_string(),
+                Color::Green,
+            ),
+            crate::model::HeaderBackupVerdict::Stale => (
+                format!(
+                    "header backup: STALE - {}; press b to refresh",
+                    crate::actions::summarize_backup_check(check)
+                ),
+                Color::Yellow,
+            ),
+            crate::model::HeaderBackupVerdict::Invalid => (
+                "header backup: INVALID - do not rely on it; press b to create a new one"
+                    .to_string(),
+                Color::Red,
+            ),
+            crate::model::HeaderBackupVerdict::Unreadable => (
+                format!(
+                    "header backup: cannot compare - {}",
+                    check.error.as_deref().unwrap_or("live header unreadable")
+                ),
+                Color::Red,
+            ),
+            crate::model::HeaderBackupVerdict::Missing => (missing_note, Color::Yellow),
+        },
+        None if backup_exists => (
+            "header backup: present (press v to verify)".to_string(),
+            Color::DarkGray,
+        ),
+        None => (missing_note, Color::Yellow),
     };
     frame.render_widget(
         Paragraph::new(vec![
@@ -1205,11 +1237,7 @@ fn render_keys(
             )),
             Line::from(Span::styled(
                 format!(" {}", sanitize_controls(&backup_note)),
-                if backup_exists {
-                    colored(app, Color::DarkGray)
-                } else {
-                    colored(app, Color::Yellow)
-                },
+                colored(app, backup_color),
             )),
         ])
         .wrap(Wrap { trim: false }),
@@ -1258,7 +1286,7 @@ fn render_keys(
         Paragraph::new(vec![
             hint_line(
                 app,
-                " c create · e edit · t test · P modernize PBKDF · b backup header · Esc back",
+                " c create · e edit · t test · P modernize PBKDF · b backup header · v verify backup · Esc back",
             ),
             Line::from(vec![
                 Span::raw(" "),

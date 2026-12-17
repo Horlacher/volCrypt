@@ -71,9 +71,12 @@ impl<'a> App<'a> {
                 device,
                 header,
                 selected,
-                ..
+                backup_exists,
+                backup_check,
             } => {
-                if let Some(new_screen) = self.handle_keys(device, header, selected, key)? {
+                if let Some(new_screen) =
+                    self.handle_keys(device, header, selected, backup_exists, backup_check, key)?
+                {
                     screen = new_screen;
                 }
             }
@@ -374,6 +377,28 @@ impl<'a> App<'a> {
                 self.token_remove_form(device, token_id)
             }
             InspectAction::ImportToken { device } => self.token_import_form(device),
+            InspectAction::VerifyHeaderBackup { device } => {
+                let header_source = self.header_source_for(&device);
+                let target = self.resolve_header_device(&device);
+                let probe = header_source.probe_target(&target).into_owned();
+                let name = device
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(device.as_str())
+                    .to_string();
+                let path = actions::default_header_backup_path(&name);
+                let runner = self.ctx.runner;
+                let _check = self.run_animated("Checking header backup...", move || {
+                    actions::verify_header_backup(runner, &probe, &path)
+                });
+                self.invalidate_inspect_cache(Some(&device));
+                self.inspect_after_action(
+                    device_key.to_string(),
+                    selected.clone(),
+                    collapsed.clone(),
+                    report,
+                )
+            }
             InspectAction::RemoveKey { device, slot } => {
                 // Reuse the Keys screen guard verbatim: refuse when this is the
                 // only enabled slot, with the same message screen.
@@ -610,6 +635,8 @@ impl<'a> App<'a> {
         device: &str,
         header: &mut Option<crate::model::LuksHeader>,
         selected: &mut usize,
+        backup_exists: &mut bool,
+        backup_check: &mut Option<crate::model::HeaderBackupCheck>,
         key: KeyEvent,
     ) -> Result<Option<Screen>> {
         let mut next = None;
@@ -670,6 +697,19 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('b') => {
                 next = Some(self.header_backup_form(device.to_string()));
+            }
+            KeyCode::Char('v') => {
+                let header_source = self.header_source_for(device);
+                let target = self.resolve_header_device(device);
+                let probe = header_source.probe_target(&target).into_owned();
+                let name = device.rsplit('/').next().unwrap_or(device);
+                let path = actions::default_header_backup_path(name);
+                let runner = self.ctx.runner;
+                let check = self.run_animated("Checking header backup...", move || {
+                    actions::verify_header_backup(runner, &probe, &path)
+                });
+                *backup_exists = check.exists;
+                *backup_check = Some(check);
             }
             KeyCode::Char('w') => {
                 next = Some(self.wipe_form(device.to_string()));
@@ -1302,6 +1342,7 @@ impl<'a> App<'a> {
             header,
             selected: 0,
             backup_exists,
+            backup_check: None,
         }
     }
 }

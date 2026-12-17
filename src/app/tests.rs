@@ -554,6 +554,7 @@ fn navigation_stack_returns_to_the_parent_screen() {
             header: None,
             selected: 0,
             backup_exists: false,
+            backup_check: None,
         },
     );
     let form = Screen::Form(Form::new(
@@ -624,6 +625,7 @@ fn dismissing_a_submitted_forms_message_does_not_restore_the_form() {
             header: None,
             selected: 0,
             backup_exists: false,
+            backup_check: None,
         },
     );
     let current = app.screen.clone();
@@ -666,6 +668,7 @@ fn dismissing_a_result_message_does_not_restore_the_consumed_confirmation() {
             header: None,
             selected: 0,
             backup_exists: false,
+            backup_check: None,
         },
     );
     let current = app.screen.clone();
@@ -3361,6 +3364,7 @@ fn help_opens_per_view_and_returns_to_the_origin() {
         header: None,
         selected: 2,
         backup_exists: false,
+        backup_check: None,
     };
     for code in help_keys {
         press(&mut app, code);
@@ -5246,6 +5250,7 @@ fn keys_screen_r_with_empty_keyslots_is_noop() {
         header: Some(luks_header(2, Some("data"), None)),
         selected: 0,
         backup_exists: false,
+        backup_check: None,
     };
 
     press(&mut app, KeyCode::Char('r'));
@@ -5268,6 +5273,7 @@ fn keys_screen_r_with_no_header_is_noop() {
         header: None,
         selected: 0,
         backup_exists: false,
+        backup_check: None,
     };
 
     press(&mut app, KeyCode::Char('r'));

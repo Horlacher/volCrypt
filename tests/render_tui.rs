@@ -542,6 +542,7 @@ fn keys_screen_renders_as_a_dialog() {
         }),
         selected: 0,
         backup_exists: true,
+        backup_check: None,
     };
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal

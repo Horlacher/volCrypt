@@ -183,6 +183,10 @@ pub enum InspectAction {
     ImportToken {
         device: String,
     },
+    /// Re-run the default header-backup verification and re-probe inspect.
+    VerifyHeaderBackup {
+        device: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1324,6 +1328,29 @@ fn findings_section(report: &InspectReport) -> InspectSection {
     section
 }
 
+fn header_backup_value(check: &crate::model::HeaderBackupCheck) -> String {
+    let verdict = match check.verdict {
+        crate::model::HeaderBackupVerdict::Missing => "missing",
+        crate::model::HeaderBackupVerdict::Unreadable => "unreadable",
+        crate::model::HeaderBackupVerdict::Invalid => "invalid",
+        crate::model::HeaderBackupVerdict::Stale => "stale",
+        crate::model::HeaderBackupVerdict::Match => "match",
+    };
+    let age = check.age_secs.map(|secs| {
+        if secs >= 86_400 {
+            format!("{}d old", secs / 86_400)
+        } else if secs >= 3_600 {
+            format!("{}h old", secs / 3_600)
+        } else {
+            format!("{secs}s old")
+        }
+    });
+    match age {
+        Some(age) => format!("{} ({verdict}, {age})", check.path.display()),
+        None => format!("{} ({verdict})", check.path.display()),
+    }
+}
+
 fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) -> InspectSection {
     let device = &report.device;
     let id = SectionId::VolumeHeader;
@@ -1469,7 +1496,25 @@ fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) 
             rows.push(field_row(id, "header", "Header", "N/A"));
         }
     }
-    let actions = volume_actions_filtered(
+    if let Some(check) = &report.header_backup {
+        let mut row = field_row(
+            id,
+            "header_backup",
+            "Header backup",
+            header_backup_value(check),
+        );
+        row.push_action(row_action(
+            KeyCode::Char('v'),
+            "verify",
+            InspectAction::VerifyHeaderBackup {
+                device: device.key.clone(),
+            },
+            false,
+            false,
+        ));
+        rows.push(row);
+    }
+    let mut actions = volume_actions_filtered(
         volume_actions,
         &[
             ActionItem::BackupHeader,
@@ -1477,6 +1522,17 @@ fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) 
             ActionItem::RestoreHeader,
         ],
     );
+    if device.luks_capable() {
+        actions.push(row_action(
+            KeyCode::Char('v'),
+            "verify",
+            InspectAction::VerifyHeaderBackup {
+                device: device.key.clone(),
+            },
+            false,
+            false,
+        ));
+    }
     section(id, Some(summary), None, rows, actions)
 }
 
@@ -2241,8 +2297,8 @@ pub fn primary_action(actions: &[RowAction]) -> Option<&RowAction> {
 mod tests {
     use super::*;
     use crate::model::{
-        CrypttabEntry, Device, DeviceSource, FsInfo, HeaderProbe, KeySlot, LsblkInfo, LuksHeader,
-        Severity, Warning,
+        CrypttabEntry, Device, DeviceSource, FsInfo, HeaderBackupCheck, HeaderBackupVerdict,
+        HeaderProbe, KeySlot, LsblkInfo, LuksHeader, Severity, Warning,
     };
 
     fn mount(target: &str, key: Option<&str>, df_percent: Option<(&str, &str)>) -> MountPoint {
@@ -2444,6 +2500,63 @@ mod tests {
                 &action.action,
                 InspectAction::Volume(ActionItem::ResumeReencrypt)
             ))
+        );
+    }
+
+    #[test]
+    fn volume_header_shows_the_backup_check_with_a_verify_action() {
+        let mut report = report();
+        report.header_backup = Some(HeaderBackupCheck {
+            path: "/var/backups/disk-headers/cryptroot.bak".into(),
+            exists: true,
+            size: 1,
+            age_secs: Some(2 * 86_400),
+            backup_header: None,
+            live_header: None,
+            uuid_match: Some(true),
+            version_match: Some(true),
+            metadata_limited: false,
+            differences: Vec::new(),
+            verdict: HeaderBackupVerdict::Stale,
+            permission_warning: None,
+            error: None,
+        });
+        let sections = build_sections(&report, &[]);
+        let volume_header = sections
+            .iter()
+            .find(|section| section.id == SectionId::VolumeHeader)
+            .expect("VolumeHeader section");
+        let row = volume_header
+            .rows
+            .iter()
+            .find(|row| {
+                matches!(
+                    row.key(),
+                    RowKey::Field(SectionId::VolumeHeader, "header_backup")
+                )
+            })
+            .expect("header backup field row");
+        let InspectRow::Field { label, value, .. } = row else {
+            panic!("expected a field row, got {row:?}");
+        };
+        assert_eq!(label, "Header backup");
+        let rendered = format!("{value:?}");
+        assert!(rendered.contains("stale"), "{rendered}");
+        assert!(rendered.contains("2d old"), "{rendered}");
+        assert!(
+            row.actions()
+                .iter()
+                .any(|action| matches!(&action.action, InspectAction::VerifyHeaderBackup { .. })),
+            "field row lacks the verify action: {:?}",
+            row.actions()
+        );
+        assert!(
+            volume_header
+                .actions
+                .iter()
+                .any(|action| matches!(&action.action, InspectAction::VerifyHeaderBackup { .. })),
+            "section header lacks the verify action: {:?}",
+            volume_header.actions
         );
     }
 

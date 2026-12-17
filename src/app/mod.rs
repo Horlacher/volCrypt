@@ -17,7 +17,7 @@ use crate::backend::FsProbe;
 use crate::cli::mapping_mounts;
 use crate::crypttab::CrypttabDocument;
 use crate::gather::{self, Context};
-use crate::model::{Device, HeaderProbe, InspectReport, LuksHeader, OpenState};
+use crate::model::{Device, HeaderBackupCheck, HeaderProbe, InspectReport, LuksHeader, OpenState};
 
 #[derive(Debug, Clone, Default)]
 pub struct AppOptions {
@@ -516,6 +516,7 @@ pub enum Screen {
         header: Option<LuksHeader>,
         selected: usize,
         backup_exists: bool,
+        backup_check: Option<HeaderBackupCheck>,
     },
     Crypttab {
         doc: CrypttabDocument,
@@ -1373,6 +1374,7 @@ impl<'a> App<'a> {
             header,
             selected,
             backup_exists,
+            backup_check,
         } = screen
         else {
             return;
@@ -1389,6 +1391,7 @@ impl<'a> App<'a> {
         };
         let name = device.rsplit('/').next().unwrap_or(device.as_str());
         *backup_exists = crate::actions::default_header_backup_path(name).exists();
+        *backup_check = None;
     }
 
     /// Drop the form parked below a confirmation after the confirmed action

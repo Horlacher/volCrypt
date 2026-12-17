@@ -110,6 +110,7 @@ fn keys_screen() -> Screen {
         header: Some(header()),
         selected: 0,
         backup_exists: false,
+        backup_check: None,
     }
 }
 
@@ -1072,6 +1073,46 @@ fn add_key_on_a_detached_header_targets_the_header_file() {
 }
 
 #[test]
+fn keys_screen_v_records_the_backup_verdict() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Keys {
+        device: "/dev/sda1".into(),
+        header: Some(header()),
+        selected: 0,
+        backup_exists: true,
+        backup_check: None,
+    };
+
+    press(&mut app, KeyCode::Char('v'));
+
+    let Screen::Keys {
+        backup_exists,
+        backup_check,
+        ..
+    } = &app.screen
+    else {
+        panic!("expected the keys screen, got {:?}", app.screen);
+    };
+    let check = backup_check.as_ref().expect("v stores a backup check");
+    // The default backup path does not exist in the test environment.
+    assert_eq!(check.verdict, volcrypt::model::HeaderBackupVerdict::Missing);
+    assert!(!backup_exists);
+    assert!(
+        runner
+            .calls_for("cryptsetup")
+            .iter()
+            .all(|call| call.args.first().map(String::as_str) == Some("luksDump")),
+        "verification must not run mutating commands: {:?}",
+        runner.calls_for("cryptsetup")
+    );
+}
+
+#[test]
 fn add_key_passes_time_cost_with_the_default_pbkdf() {
     let runner = MockRunner::new();
     runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
@@ -1209,6 +1250,7 @@ fn keys_screen_refreshes_and_clamps_when_popped() {
         header: Some(stale),
         selected: 4,
         backup_exists: true,
+        backup_check: None,
     }];
     app.screen = Screen::Message {
         title: "create key".into(),
@@ -1250,6 +1292,7 @@ fn keys_screen_clears_the_table_for_an_invalid_header_when_popped() {
         header: Some(header()),
         selected: 1,
         backup_exists: true,
+        backup_check: None,
     }];
     app.screen = Screen::Message {
         title: "wipe".into(),
@@ -1452,6 +1495,7 @@ fn keys_screen_edit_prefills_selected_slot() {
         header: Some(header()),
         selected: 1,
         backup_exists: false,
+        backup_check: None,
     };
     press(&mut app, KeyCode::Char('e'));
     match &app.screen {
@@ -1500,6 +1544,7 @@ fn keys_screen_p_on_luks1_shows_a_luks2_error() {
         header: Some(luks1),
         selected: 0,
         backup_exists: false,
+        backup_check: None,
     };
 
     press(&mut app, KeyCode::Char('P'));

@@ -860,6 +860,7 @@ fn help_sections(
                     ("P", "modernize PBKDF (LUKS2)"),
                     ("r / Del", "remove key (destructive)"),
                     ("b", "backup header"),
+                    ("v", "verify header backup"),
                     ("w", "wipe all keys (destructive)"),
                 ],
             ),

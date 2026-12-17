@@ -801,6 +801,7 @@ fn main() {
         header: keys_header,
         selected: 0,
         backup_exists: false,
+        backup_check: None,
     };
     shot(&out_dir, &app, "keys");
 
