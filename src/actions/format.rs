@@ -283,6 +283,15 @@ pub fn format_plan_with_passphrase(options: &FormatOptions, passphrase: &[u8]) -
 }
 
 /// Reasons a format target should not be reformatted without an explicit override.
+/// Reasons a device must not be modified in place (mounted/active/root).
+pub fn device_in_use_reasons(
+    runner: &dyn crate::backend::CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    device: &str,
+) -> Vec<String> {
+    format_device_guard_reasons(runner, fs, device)
+}
+
 pub fn format_device_guard_reasons(
     runner: &dyn crate::backend::CommandRunner,
     fs: &dyn crate::backend::FsProbe,

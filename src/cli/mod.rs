@@ -142,6 +142,15 @@ pub enum Command {
         strict: bool,
     },
     /// Repair LUKS2 metadata (destructive; backs up header first).
+    RepairHeader {
+        device: String,
+        /// Header backup path (default: /var/backups/disk-headers/<name>.pre-repair.bak, made unique).
+        #[arg(long)]
+        header_backup: Option<PathBuf>,
+        /// Required to execute (destructive).
+        #[arg(long)]
+        yes: bool,
+    },
     /// Inspect or edit crypttab entries.
     Crypttab {
         #[command(subcommand)]
@@ -745,6 +754,76 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             };
             if failed {
                 bail!("header backup verification failed ({:?})", check.verdict);
+            }
+        }
+        Command::RepairHeader {
+            device,
+            header_backup,
+            yes,
+        } => {
+            require_root_for_mutation("repair-header", cli.dry_run)?;
+            let original = device.clone();
+            let resolved = actions::resolve_target_device(ctx, device)?;
+            let name = if original.contains('/')
+                || original.starts_with("UUID=")
+                || original.starts_with("LABEL=")
+            {
+                resolved.rsplit('/').next().unwrap_or(&resolved).to_string()
+            } else {
+                original
+            };
+            let backup_base =
+                actions::default_header_backup_path(&name).with_extension("pre-repair.bak");
+            let backup = header_backup
+                .clone()
+                .unwrap_or_else(|| actions::available_header_backup_path(&backup_base));
+            let plan = actions::repair_plan(&resolved);
+            if cli.dry_run {
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "device": resolved,
+                            "header_backup": backup,
+                            "repair": execute::plan_value(&plan, true, None),
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "backup : {}",
+                        crate::render::table::sanitize_controls(&backup.display().to_string())
+                    );
+                    println!(
+                        "{}",
+                        crate::render::table::sanitize_controls(&plan.shell_line())
+                    );
+                }
+                return Ok(());
+            }
+            if !*yes {
+                bail!("repair-header is destructive; pass --yes to execute");
+            }
+            let outcome = actions::run_header_repair(ctx.runner, ctx.fs, &resolved, &backup)?;
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "device": resolved,
+                        "header_backup": outcome.backup,
+                        "before": outcome.before,
+                        "after": outcome.after,
+                        "problems": outcome.problems,
+                    }))?
+                );
+            } else {
+                println!(
+                    "backup : {}",
+                    crate::render::table::sanitize_controls(&outcome.backup.display().to_string())
+                );
+                println!("repair : ok");
+                if let Some(after) = &outcome.after {
+                    println!("after  : LUKS{}, UUID {}", after.version, after.uuid);
+                }
             }
         }
         Command::Crypttab { command } => crypttab::run_crypttab(ctx, command, cli)?,

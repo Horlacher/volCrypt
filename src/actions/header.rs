@@ -15,6 +15,24 @@ pub fn default_header_backup_path(name: &str) -> PathBuf {
     PathBuf::from("/var/backups/disk-headers").join(format!("{name}.bak"))
 }
 
+/// Return `base` if it does not exist, otherwise `base-1`, `base-2`, ...
+pub fn available_header_backup_path(base: &Path) -> PathBuf {
+    if !base.exists() {
+        return base.to_path_buf();
+    }
+    let stem = base
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("header-backup");
+    let parent = base.parent().unwrap_or_else(|| Path::new("."));
+    for i in 1.. {
+        let candidate = parent.join(format!("{stem}-{i}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    base.to_path_buf()
+}
 
 pub fn prepare_header_dir(path: &Path) -> Result<()> {
     let parent = match path.parent() {
@@ -768,6 +786,182 @@ pub fn summarize_backup_check(check: &HeaderBackupCheck) -> String {
             }
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepairPreflight {
+    pub device: String,
+    pub version: Option<u8>,
+    pub uuid: Option<String>,
+    pub in_use_by: Vec<String>,
+    pub dump_failed: bool,
+}
+
+pub fn preflight_header_repair(
+    runner: &dyn CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    device: &str,
+) -> Result<RepairPreflight> {
+    let dump = cryptsetup::luks_dump(runner, device);
+    let mut pre = RepairPreflight {
+        device: device.to_string(),
+        version: None,
+        uuid: None,
+        in_use_by: Vec::new(),
+        dump_failed: !dump.success,
+    };
+    if dump.success {
+        if let Some(h) = cryptsetup::parse_luks_dump(&dump.stdout) {
+            if h.version == 1 {
+                bail!("LUKS1 has no repair path; restore a header backup instead");
+            }
+            pre.version = Some(h.version);
+            if !h.uuid.is_empty() {
+                pre.uuid = Some(h.uuid);
+            }
+        } else {
+            // Unparseable but dump succeeded - treat as damaged LUKS2 candidate.
+            pre.dump_failed = true;
+        }
+    }
+    pre.in_use_by = super::device_in_use_reasons(runner, fs, device);
+    if !pre.in_use_by.is_empty() {
+        bail!(
+            "device is in use ({}); close/unmount it before repairing the header",
+            pre.in_use_by.join(", ")
+        );
+    }
+    Ok(pre)
+}
+
+pub fn repair_plan(device: &str) -> CommandPlan {
+    let args = if device.starts_with('-') {
+        vec!["repair".into(), "--".into(), device.to_string()]
+    } else {
+        vec!["repair".into(), device.to_string()]
+    };
+    CommandPlan::new("cryptsetup", args)
+        .with_note("DESTRUCTIVE: rewrites LUKS2 metadata from the remaining header copy")
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RepairOutcome {
+    pub backup: PathBuf,
+    pub backup_output: Option<CommandOutput>,
+    pub repair_output: Option<CommandOutput>,
+    pub before: Option<LuksHeader>,
+    pub after: Option<LuksHeader>,
+    pub problems: Vec<String>,
+}
+
+/// Backup (unique path), verify backup, run repair, verify after.
+/// Caller must ensure preflight passed and backup path was chosen.
+pub fn run_header_repair(
+    runner: &dyn CommandRunner,
+    fs: &dyn crate::backend::FsProbe,
+    device: &str,
+    backup: &Path,
+) -> Result<RepairOutcome> {
+    let pre = preflight_header_repair(runner, fs, device)?;
+    let mut outcome = RepairOutcome {
+        backup: backup.to_path_buf(),
+        backup_output: None,
+        repair_output: None,
+        before: None,
+        after: None,
+        problems: Vec::new(),
+    };
+    // Capture before state when readable.
+    let before_dump = cryptsetup::luks_dump(runner, device);
+    if before_dump.success {
+        outcome.before = cryptsetup::parse_luks_dump(&before_dump.stdout);
+    }
+
+    // Backup + verify.
+    let backup_out = run_header_backup(runner, device, backup)?;
+    if !backup_out.success {
+        outcome.backup_output = Some(backup_out);
+        bail!("header backup failed; repair was not started");
+    }
+    let backup_check = verify_header_backup(runner, device, backup);
+    outcome.backup_output = Some(backup_out);
+    if backup_check.verdict != HeaderBackupVerdict::Match {
+        outcome.problems.push(format!(
+            "backup verification failed before repair: {}",
+            summarize_backup_check(&backup_check)
+        ));
+        bail!(
+            "backup verification failed ({}); repair was not started. Backup: {}",
+            summarize_backup_check(&backup_check),
+            backup.display()
+        );
+    }
+
+    // Repair.
+    let repair_out = repair_plan(device).run(runner);
+    let repair_ok = repair_out.success;
+    outcome.repair_output = Some(repair_out);
+    if !repair_ok {
+        bail!(
+            "cryptsetup repair failed; header may be unchanged or damaged. Backup: {}",
+            backup.display()
+        );
+    }
+
+    // Verify after.
+    let after_dump = cryptsetup::luks_dump(runner, device);
+    if !after_dump.success {
+        outcome
+            .problems
+            .push("header cannot be read after repair".into());
+    } else if let Some(after) = cryptsetup::parse_luks_dump(&after_dump.stdout) {
+        if after.version != 2 {
+            outcome.problems.push(format!(
+                "header version is {} after repair (expected 2)",
+                after.version
+            ));
+        }
+        if let Some(before_uuid) = pre.uuid.as_ref() {
+            if &after.uuid != before_uuid {
+                outcome.problems.push("UUID changed after repair".into());
+            }
+        }
+        if let Some(before) = &outcome.before {
+            let before_ids: std::collections::BTreeSet<u32> = before
+                .keyslots
+                .iter()
+                .filter(|s| s.enabled)
+                .map(|s| s.id)
+                .collect();
+            let after_ids: std::collections::BTreeSet<u32> = after
+                .keyslots
+                .iter()
+                .filter(|s| s.enabled)
+                .map(|s| s.id)
+                .collect();
+            for id in before_ids {
+                if !after_ids.contains(&id) {
+                    outcome
+                        .problems
+                        .push(format!("keyslot {} missing after repair", id));
+                }
+            }
+        }
+        outcome.after = Some(after);
+    } else {
+        outcome
+            .problems
+            .push("header is unreadable after repair".into());
+    }
+
+    if !outcome.problems.is_empty() {
+        bail!(
+            "repair completed but verification found problems: {}. Backup: {}",
+            outcome.problems.join("; "),
+            backup.display()
+        );
+    }
+    Ok(outcome)
 }
 
 pub fn header_restore_plan(device: &str, input: &Path) -> CommandPlan {
