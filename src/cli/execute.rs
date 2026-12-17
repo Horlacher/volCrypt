@@ -64,6 +64,40 @@ pub(super) fn execute_or_preview(
     print_output(&output)
 }
 
+/// Execute a long-running plan while printing its output lines to stderr.
+///
+/// `--dry-run` and `--json` stay buffered: the JSON contract carries the
+/// final captured output, not the progress stream.
+pub(super) fn execute_streaming_or_preview(
+    runner: &dyn CommandRunner,
+    plan: &CommandPlan,
+    dry_run: bool,
+    json: bool,
+) -> Result<()> {
+    if dry_run || json {
+        return execute_or_preview(runner, plan, dry_run, json);
+    }
+    if let Some(note) = &plan.note {
+        for line in sanitize_text_block(note).lines() {
+            eprintln!("{line}");
+        }
+    }
+    eprintln!("{}", sanitize_controls(&plan.shell_line()));
+    let mut last = String::new();
+    let output = plan.run_streaming(runner, &mut |line| {
+        let line = sanitize_controls(line);
+        if line.trim().is_empty() || line == last {
+            return;
+        }
+        eprintln!("{line}");
+        last = line;
+    });
+    if !output.success {
+        bail!("command failed with status {:?}", output.code);
+    }
+    Ok(())
+}
+
 pub(super) fn steps_value(
     steps: &[actions::PlanStep],
     dry_run: bool,

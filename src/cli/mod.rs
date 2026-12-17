@@ -21,6 +21,7 @@ mod execute;
 mod format;
 mod label;
 mod open;
+mod reencrypt;
 mod render;
 mod token;
 
@@ -205,7 +206,7 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// Resume an interrupted LUKS2 reencryption.
+    /// Start or resume a LUKS2 reencryption.
     Reencrypt {
         /// Device, mapping name, or UUID=/LABEL=.
         device: String,
@@ -215,6 +216,18 @@ pub enum Command {
         /// Active mapping name for an online reencryption.
         #[arg(long)]
         active_name: Option<String>,
+        /// New data cipher (e.g. aes-xts-plain64).
+        #[arg(long)]
+        cipher: Option<String>,
+        /// New key size in bits.
+        #[arg(long)]
+        key_size: Option<u32>,
+        /// New sector size in bytes.
+        #[arg(long)]
+        sector_size: Option<u64>,
+        /// Header backup path (default: /var/backups/disk-headers/<name>.pre-reencrypt.bak, made unique).
+        #[arg(long)]
+        header_backup: Option<PathBuf>,
         /// Execute the resume (requires confirmation).
         #[arg(long)]
         yes: bool,
@@ -1043,68 +1056,23 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             device,
             resume,
             active_name,
+            cipher,
+            key_size,
+            sector_size,
+            header_backup,
             yes,
-        } => {
-            if !*resume {
-                bail!(
-                    "only --resume is supported right now; full reencryption is not implemented yet"
-                );
-            }
-            let original = device.clone();
-            let (resolved, header) = actions::resolve_header_target(ctx, device)?;
-            let plan = actions::resume_reencrypt_plan(&resolved, active_name.as_deref(), &header);
-            if cli.dry_run {
-                execute::execute_or_preview(ctx.runner, &plan, true, cli.json)?;
-                return Ok(());
-            }
-            if !*yes {
-                bail!("reencrypt --resume requires --yes after confirmation");
-            }
-            require_root_for_mutation("reencrypt --resume", cli.dry_run)?;
-            if !cli.json {
-                eprintln!(
-                    "target : {}",
-                    crate::render::table::sanitize_controls(&resolved)
-                );
-                if original != resolved {
-                    eprintln!(
-                        "source : {}",
-                        crate::render::table::sanitize_controls(&original)
-                    );
-                }
-                eprintln!(
-                    "plan   : {}",
-                    crate::render::table::sanitize_controls(&plan.shell_line())
-                );
-                eprintln!(
-                    "warning: reencryption will continue on the volume; do not interrupt it and do not restore an old header over it"
-                );
-            }
-            let device_typed = if std::io::stdin().is_terminal() {
-                rpassword::prompt_password(format!(
-                    "Type the device path to confirm resume on {}: ",
-                    crate::render::table::sanitize_controls(&resolved)
-                ))?
-            } else {
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                line
-            };
-            if device_typed.trim() != resolved {
-                bail!("device path read-back did not match");
-            }
-            let token_typed = if std::io::stdin().is_terminal() {
-                rpassword::prompt_password("Type RESUME to continue: ")?
-            } else {
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                line
-            };
-            if token_typed.trim() != "RESUME" {
-                bail!("confirmation token did not match (expected RESUME)");
-            }
-            execute::execute_or_preview(ctx.runner, &plan, false, cli.json)?;
-        }
+        } => reencrypt::run_reencrypt(
+            ctx,
+            cli,
+            device,
+            *resume,
+            active_name,
+            cipher,
+            *key_size,
+            *sector_size,
+            header_backup,
+            *yes,
+        )?,
         Command::Crypttab { command } => crypttab::run_crypttab(ctx, command, cli)?,
         Command::Token { command } => token::run_token(ctx, command, cli)?,
         Command::Label {

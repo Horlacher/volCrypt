@@ -687,7 +687,7 @@ fn dry_run_reencrypt_resume_prints_command() {
 }
 
 #[test]
-fn reencrypt_without_resume_is_refused() {
+fn reencrypt_without_a_requested_change_is_refused() {
     let dir = tempfile::TempDir::new().unwrap();
     let device = dir.path().join("device.img");
     std::fs::write(&device, b"").unwrap();
@@ -709,7 +709,35 @@ fn reencrypt_without_resume_is_refused() {
         .unwrap();
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("only --resume is supported"), "{stderr}");
+    assert!(stderr.contains("nothing to change"), "{stderr}");
+}
+
+#[test]
+fn reencrypt_start_refuses_a_non_luks_device() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(
+        &crypttab,
+        format!("data\t{}\tnone\tluks\n", device.display()),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "--crypttab",
+            crypttab.to_str().unwrap(),
+            "--dry-run",
+            "reencrypt",
+            "data",
+            "--cipher",
+            "aes-xts-plain64",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("not a readable LUKS header"), "{stderr}");
 }
 
 fn euid() -> u32 {
