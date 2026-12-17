@@ -5,6 +5,7 @@ use anyhow::{bail, Result};
 use crate::backend::findmnt_df;
 use crate::crypttab;
 use crate::gather::Context;
+use crate::model::CrypttabEntry;
 
 use super::{CommandPlan, PlanStep};
 
@@ -166,15 +167,84 @@ pub fn resolve_target_device(ctx: &Context<'_>, target: &str) -> Result<String> 
 
 /// Resolve a target for a header operation: the data device plus where the
 /// header lives (a detached `header=` file or the data device itself).
+///
+/// Matches crypttab entries by device identity in priority order:
+///  1. exact crypttab name
+///  2. raw `entry.device` string
+///  3. resolved device (via `crypttab::resolve_device_spec` / `FsProbe::resolve_link`)
+///     compared to the resolved target
+///  4. mapper alias: `/dev/mapper/<entry.name>` or the active mapping name
+///
+/// If more than one entry matches the same resolved device, refuse with an
+/// "ambiguous crypttab entries" error instead of silently picking the first.
 pub fn resolve_header_target(
     ctx: &Context<'_>,
     target: &str,
 ) -> Result<(String, super::HeaderSource)> {
     let data = resolve_target_device(ctx, target)?;
-    let entry = ctx
-        .entries()?
-        .into_iter()
-        .find(|entry| entry.name == target || entry.device == target || entry.device == data);
+
+    // Collect all crypttab entries that could match this target, by device identity.
+    let entries = ctx.entries()?;
+    let mut matching_entries: Vec<&CrypttabEntry> = Vec::new();
+
+    for entry in &entries {
+        let mut matched = false;
+
+        // 1. exact crypttab name
+        if entry.name == target {
+            matched = true;
+        }
+        // 2. raw entry.device string
+        if !matched && entry.device == target {
+            matched = true;
+        }
+        // 3. resolved device compared to resolved target
+        if !matched {
+            let resolved_target = crypttab::resolve_device_spec(
+                ctx.runner,
+                ctx.fs,
+                target,
+            );
+            let resolved_entry_device = crypttab::resolve_device_spec(
+                ctx.runner,
+                ctx.fs,
+                &entry.device,
+            );
+            if resolved_target == resolved_entry_device {
+                matched = true;
+            }
+        }
+        // 4. mapper alias: /dev/mapper/<entry.name> or active mapping name
+        if !matched {
+            let mapper_alias = format!("/dev/mapper/{}", entry.name);
+            if target == mapper_alias
+                || target == entry.name
+            {
+                matched = true;
+            }
+        }
+
+        if matched {
+            matching_entries.push(entry);
+        }
+    }
+
+    // Ambiguity check: more than one entry matches the same device identity.
+    if matching_entries.len() > 1 {
+        let device_names: Vec<String> = matching_entries
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        bail!(
+            "ambiguous crypttab entries for {}: {}. Refusing to pick one silently; \
+             specify the entry by name or use a different target.",
+            data,
+            device_names.join(", ")
+        );
+    }
+
+    let entry = matching_entries.first();
+
     let source = match entry {
         Some(entry) => match entry.header_option() {
             Some(raw) if entry.header_path().is_none() => bail!(

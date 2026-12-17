@@ -738,6 +738,10 @@ fn command_message_text(command: &str, output: &crate::backend::CommandOutput) -
 pub fn action_items_for(device: &Device) -> Vec<ActionItem> {
     let header_valid = matches!(device.header, HeaderProbe::Valid(_));
     let luks = device.luks_capable();
+    let has_missing_header_warning = device
+        .warnings
+        .iter()
+        .any(|w| w.code == "missing-header-file");
     let mut items = Vec::new();
     if device.reencrypting() {
         // D4: reencryption in progress - block mutating actions. Inspect remains
@@ -762,19 +766,19 @@ pub fn action_items_for(device: &Device) -> Vec<ActionItem> {
         if device.editable_labels() {
             items.push(ActionItem::EditLabel);
         }
-        if header_valid {
+        // F3: suppress header-mutating actions when a missing-header-file Error is present.
+        if header_valid && !has_missing_header_warning {
             items.push(ActionItem::Keys);
         }
-    }
-    items.push(ActionItem::EditCrypttab);
-    if luks {
-        if header_valid {
-            items.push(ActionItem::BackupHeader);
-            items.push(ActionItem::ChangePassphrase);
-            if matches!(&device.header, HeaderProbe::Valid(header) if header.version == 1) {
-                items.push(ActionItem::ConvertToLuks2);
+        if !has_missing_header_warning {
+            if header_valid {
+                items.push(ActionItem::BackupHeader);
+                items.push(ActionItem::ChangePassphrase);
+                if matches!(&device.header, HeaderProbe::Valid(header) if header.version == 1) {
+                    items.push(ActionItem::ConvertToLuks2);
+                }
+                items.push(ActionItem::Wipe);
             }
-            items.push(ActionItem::Wipe);
         }
         items.push(ActionItem::RestoreHeader);
         items.push(ActionItem::RepairHeader);

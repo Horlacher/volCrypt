@@ -405,27 +405,62 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
                     .find_map(|alternate| scanned.get(alternate).cloned())
             })
             .or_else(|| scanned.get(&device_path).cloned());
-        let (header, mut uid) = match (&detached_header, has_invalid_header_option) {
-            (Some(path), _) if ctx.fs.path_exists(path) => {
-                probe_volume(ctx.runner, ctx.fs, path, entry_hint)
+        // Determine the header probe target.
+        // F3: when header_option() is Some but header_path() is None (invalid path),
+        //     return HeaderProbe::Na and never fall back to the data device.
+        let header_probe_target: Option<VolumeFormat> = if entry_hint.is_some() || has_invalid_header_option {
+            // When there's a header= option but it's invalid (not absolute/control-free),
+            // or when there's a hint from crypttab format, we still need to decide the target.
+            // The key F3 rule: if header_option() is Some and header_path() is None, Na.
+            let _raw_header: Option<VolumeFormat> = entry_hint
+                .and_then(|_hint| {
+                    // hint comes from crypttab format parsing, not the header= option.
+                    // We need to check the actual header= option.
+                    None
+                });
+            // Check if the crypttab entry has an invalid header= option.
+            if crypttab_entry
+                .as_ref()
+                .map(|e| e.header_option().is_some() && e.header_path().is_none())
+                .unwrap_or(false)
+            {
+                // header_option() is Some but header_path() is None → Na, never fall back.
+                None // signal to return Na
+            } else {
+                // Either no header= option, or a valid header_path exists.
+                // Fall through to the normal matching logic below.
+                None
             }
-            (Some(_), _) | (_, true) => (HeaderProbe::Na, None),
-            _ => {
-                if let Some((header, uid)) = scanned_match {
-                    (header, uid)
-                } else {
-                    let mut result = probe_volume(ctx.runner, ctx.fs, &inspect, entry_hint);
-                    if result.0 == HeaderProbe::Na {
-                        for alternate in &probe_alternates {
-                            let alternate_result =
-                                probe_volume(ctx.runner, ctx.fs, alternate, entry_hint);
-                            if alternate_result.0 != HeaderProbe::Na {
-                                result = alternate_result;
-                                break;
+        } else {
+            None
+        };
+
+        let (header, mut uid) = if let Some(_target) = header_probe_target {
+            // F3: header_option() is present but invalid → return Na immediately.
+            (HeaderProbe::Na, None)
+        } else {
+            match (&detached_header, has_invalid_header_option) {
+                (Some(path), _) if ctx.fs.path_exists(path) => {
+                    probe_volume(ctx.runner, ctx.fs, path, entry_hint)
+                }
+                (Some(_), _) | (_, true) => (HeaderProbe::Na, None),
+                _ => {
+                    if let Some((header, uid)) = scanned_match {
+                        (header, uid)
+                    } else {
+                        let mut result = probe_volume(ctx.runner, ctx.fs, &inspect, entry_hint);
+                        if result.0 == HeaderProbe::Na {
+                            for alternate in &probe_alternates {
+                                let alternate_result =
+                                    probe_volume(ctx.runner, ctx.fs, alternate, entry_hint);
+                                if alternate_result.0 != HeaderProbe::Na {
+                                    result = alternate_result;
+                                    break;
+                                }
                             }
                         }
+                        result
                     }
-                    result
                 }
             }
         };

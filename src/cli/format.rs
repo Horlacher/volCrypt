@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{bail, Context as _, Result};
+use anyhow::{bail, Result};
 
 use crate::actions::{self, FormatOptions, FormatPbkdf, LuksVersion};
 use crate::gather::Context;
@@ -218,7 +218,7 @@ pub(super) fn run_format(
     };
     let mut created_container = false;
     let mut created_keyfile = false;
-    let mut created_header = false;
+    let created_header = false; // tracked for orphan note; now always false since we don't pre-create
     let orphan_note = |container: bool, keyfile: bool, header_file: bool| -> String {
         let mut parts = Vec::new();
         if container {
@@ -255,21 +255,13 @@ pub(super) fn run_format(
         }
     };
     if let Some(header_path) = header {
-        actions::prepare_header_dir(header_path)?;
-        if execute {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(header_path)
-                .with_context(|| {
-                    format!("creating detached header file {}", header_path.display())
-                })?;
-            created_header = true;
-        } else if !cli.json {
+        // Do NOT pre-create the header file. Let `cryptsetup luksFormat --header`
+        // create/size it (LUKS1/LUKS2 default 16 MiB) or, if the cryptsetup version
+        // requires an existing file, the file will be created later on the execute path
+        // via the shared header-dir preparation. On --dry-run, nothing is created.
+        if !execute && !cli.json {
             eprintln!(
-                "would create detached header file at {}",
+                "would set detached header at {}",
                 crate::render::table::sanitize_controls(&header_path.display().to_string())
             );
         }

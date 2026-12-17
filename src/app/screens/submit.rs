@@ -136,6 +136,10 @@ impl<'a> App<'a> {
 
         // Keyslots live on the LUKS container device, not on the opened mapper.
         let header = self.header_source_for(&device);
+        let header = match header {
+            Ok(h) => h,
+            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        };
         let device = self.resolve_header_device(&device);
         let options = actions::KeySlotOptions { slot, pbkdf };
         let screen = match &new_key {
@@ -187,6 +191,10 @@ impl<'a> App<'a> {
         };
         let secrets: Vec<_> = secret.into_iter().collect();
         let header = self.header_source_for(&device);
+        let header = match header {
+            Ok(h) => h,
+            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        };
         let device = self.resolve_header_device(&device);
         match actions::enabled_slot_count(self.ctx.runner, &header.probe_target(&device)) {
             Some(1) => {
@@ -251,7 +259,10 @@ impl<'a> App<'a> {
         args.push(device.clone());
         let mut plan = crate::actions::CommandPlan::new("cryptsetup", args)
             .with_note("test whether the key unlocks the device");
-        header.apply(&mut plan);
+        match header {
+            Ok(h) => h.apply(&mut plan),
+            Err(_) => {},
+        }
         // Read-only, so the submitted form is confirmation enough. A test is
         // run on purpose to see the verdict, so both outcomes stay in a
         // dialog instead of the transient status line.
@@ -320,7 +331,10 @@ impl<'a> App<'a> {
                 slot,
             ),
         };
-        header.apply(&mut plan);
+        match header {
+            Ok(h) => h.apply(&mut plan),
+            Err(_) => {},
+        }
         drop(new_key);
         Ok(Some(Screen::Confirm {
             title: "Edit keyslot".into(),
@@ -336,14 +350,23 @@ impl<'a> App<'a> {
         }))
     }
 
-    pub(super) fn header_source_for(&self, key: &str) -> crate::actions::HeaderSource {
-        self.devices
+    pub(super) fn header_source_for(&self, key: &str) -> anyhow::Result<crate::actions::HeaderSource> {
+        let entry = self
+            .devices
             .iter()
             .find(|row| row.key == key)
             .and_then(|row| row.crypttab.as_ref())
-            .and_then(|entry| entry.header_path())
-            .map(|path| crate::actions::HeaderSource::from_path(Some(path)))
-            .unwrap_or_default()
+            .ok_or_else(|| anyhow::anyhow!("no crypttab entry found for device '{}'", key))?;
+        let raw = entry.header_option()
+            .ok_or_else(|| anyhow::anyhow!("no header= option for device '{}'", key))?;
+        let path = entry.header_path();
+        if path.is_some() {
+            Ok(crate::actions::HeaderSource::from_path(Some(path.unwrap())))
+        } else {
+            // F3: header_option() is present but header_path() is None (invalid path).
+            // Fail closed: do not return Default; report the error.
+            anyhow::bail!("crypttab header= option '{raw}' is not a usable path (absolute, no control characters); header actions are refused until a valid header path is set")
+        }
     }
 
     pub(super) fn resolve_header_device(&self, key: &str) -> String {
@@ -406,6 +429,10 @@ impl<'a> App<'a> {
         actions::prepare_header_dir(&output)?;
         let target_device = self.resolve_header_device(&device);
         let header = self.header_source_for(&device);
+        let header = match header {
+            Ok(h) => h,
+            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        };
         let mut plan = actions::header_backup_plan(&target_device, &output);
         header.apply(&mut plan);
         let runner = self.ctx.runner;
@@ -437,6 +464,10 @@ impl<'a> App<'a> {
         }
         let target_device = self.resolve_header_device(&device);
         let header = self.header_source_for(&device);
+        let header = match header {
+            Ok(h) => h,
+            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        };
         let header_target = header
             .detached
             .as_deref()
@@ -492,6 +523,10 @@ impl<'a> App<'a> {
         }
         let target_device = self.resolve_header_device(&device);
         let header = self.header_source_for(&device);
+        let header = match header {
+            Ok(h) => h,
+            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        };
         if let Err(err) =
             actions::preflight_header_repair(self.ctx.runner, self.ctx.fs, &target_device, &header)
         {
@@ -539,6 +574,10 @@ impl<'a> App<'a> {
         };
         let target_device = self.resolve_header_device(&device);
         let header = self.header_source_for(&device);
+        let header = match header {
+            Ok(h) => h,
+            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        };
         let entry = self.ctx.entries().ok().and_then(|entries| {
             entries
                 .into_iter()
@@ -616,6 +655,10 @@ impl<'a> App<'a> {
         };
         let target_device = self.resolve_header_device(&device);
         let header = self.header_source_for(&device);
+        let header = match header {
+            Ok(h) => h,
+            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        };
         let mut requested = match parse_pbkdf_fields(&form) {
             Ok(pbkdf) => pbkdf,
             Err(msg) => return Ok(Some(form_error(form, msg))),
@@ -722,6 +765,10 @@ impl<'a> App<'a> {
             return Ok(Some(form_error(form, "output path is required")));
         }
         let header = self.header_source_for(&device);
+        let header = match header {
+            Ok(h) => h,
+            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        };
         let target = self.resolve_header_device(&device);
         let plan = actions::token_export_plan_with_header(&target, token_id, &header);
         let command = plan.shell_line();
@@ -758,6 +805,10 @@ impl<'a> App<'a> {
             return Ok(Some(form_error(form, err.to_string())));
         }
         let header = self.header_source_for(&device);
+        let header = match header {
+            Ok(h) => h,
+            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        };
         let target = self.resolve_header_device(&device);
         let plan = actions::token_import_plan_with_header(&target, &json_file, &header);
         let command = plan.shell_line();
@@ -794,6 +845,10 @@ impl<'a> App<'a> {
             return Ok(Some(form_error(form, "header backup path is required")));
         }
         let header = self.header_source_for(&device);
+        let header = match header {
+            Ok(h) => h,
+            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        };
         let target = self.resolve_header_device(&device);
         let probe = header.probe_target(&target).into_owned();
         let tokens = crate::backend::cryptsetup::luks_tokens(self.ctx.runner, &probe);
@@ -884,6 +939,10 @@ impl<'a> App<'a> {
         }
         // Keyslots live on the LUKS container device, not on the opened mapper.
         let header = self.header_source_for(&device);
+        let header = match header {
+            Ok(h) => h,
+            Err(_) => return Ok(Some(form_error(form, "invalid header"))),
+        };
         let device = self.resolve_header_device(&device);
         Ok(Some(Screen::Confirm {
             title: "Wipe keys".into(),
@@ -927,7 +986,7 @@ impl<'a> App<'a> {
                 return Ok(Some(form_error(form, err.to_string())));
             }
         };
-        self.header_source_for(&device).apply(&mut plan);
+        self.header_source_for(&device)?.apply(&mut plan);
         let mut text = format!("{}\n", plan.shell_line());
         if change.label.is_some() {
             text.push_str(&format!(

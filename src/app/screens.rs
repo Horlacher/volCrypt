@@ -380,7 +380,7 @@ impl<'a> App<'a> {
             InspectAction::VerifyHeaderBackup { device } => {
                 let header_source = self.header_source_for(&device);
                 let target = self.resolve_header_device(&device);
-                let probe = header_source.probe_target(&target).into_owned();
+                let probe = header_source?.probe_target(&target).into_owned();
                 let name = device
                     .rsplit('/')
                     .next()
@@ -701,7 +701,7 @@ impl<'a> App<'a> {
             KeyCode::Char('v') => {
                 let header_source = self.header_source_for(device);
                 let target = self.resolve_header_device(device);
-                let probe = header_source.probe_target(&target).into_owned();
+                let probe = header_source?.probe_target(&target).into_owned();
                 let name = device.rsplit('/').next().unwrap_or(device);
                 let path = actions::default_header_backup_path(name);
                 let runner = self.ctx.runner;
