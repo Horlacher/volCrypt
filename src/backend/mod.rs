@@ -87,6 +87,23 @@ pub trait CommandRunner: Send + Sync {
     fn run_interactive(&self, program: &str, args: &[&str]) -> CommandOutput {
         self.run(program, args)
     }
+
+    /// Run while forwarding output lines to `on_line`.
+    ///
+    /// The default fallback runs buffered and replays stdout then stderr;
+    /// runners with real pipes (see `SystemRunner`) forward lines live.
+    fn run_streaming(
+        &self,
+        program: &str,
+        args: &[&str],
+        on_line: &mut dyn FnMut(&str),
+    ) -> CommandOutput {
+        let output = self.run(program, args);
+        for line in output.stdout.lines().chain(output.stderr.lines()) {
+            on_line(line);
+        }
+        output
+    }
 }
 
 /// Metadata for one path, from `symlink_metadata` (links are not followed).

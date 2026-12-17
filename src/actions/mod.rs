@@ -122,6 +122,26 @@ impl CommandPlan {
             None => runner.run(&self.program, &args),
         }
     }
+
+    /// Run while forwarding output lines to `on_line`.
+    ///
+    /// Plans that need stdin or an interactive terminal run buffered and
+    /// replay their lines; others stream live through the runner.
+    pub fn run_streaming(
+        &self,
+        runner: &dyn CommandRunner,
+        on_line: &mut dyn FnMut(&str),
+    ) -> CommandOutput {
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        if self.interactive || self.stdin.is_some() {
+            let output = self.run(runner);
+            for line in output.stdout.lines().chain(output.stderr.lines()) {
+                on_line(line);
+            }
+            return output;
+        }
+        runner.run_streaming(&self.program, &args, on_line)
+    }
 }
 
 /// Conservative POSIX-shell-safe unquoted argument set.
@@ -816,5 +836,36 @@ mod tests {
             CommandPlan::new("cryptsetup", vec!["luksDump".into(), "/dev/sda1".into()]);
         HeaderSource::default().apply(&mut unchanged);
         assert_eq!(unchanged.args, ["luksDump", "/dev/sda1"]);
+    }
+
+    #[test]
+    fn command_plan_streaming_forwards_scripted_lines() {
+        let runner = crate::testkit::MockRunner::new();
+        runner.on_ok("cryptsetup", "done\n");
+        runner.on_streaming(
+            "cryptsetup",
+            vec!["10%".into(), "50%".into(), "done".into()],
+        );
+        let plan = CommandPlan::new("cryptsetup", vec!["reencrypt".into(), "/dev/sda2".into()]);
+        let mut lines = Vec::new();
+        let output = plan.run_streaming(&runner, &mut |line| lines.push(line.to_string()));
+        assert!(output.success);
+        assert_eq!(lines, ["10%", "50%", "done"]);
+        assert_eq!(runner.calls_for("cryptsetup").len(), 1);
+    }
+
+    #[test]
+    fn command_plan_streaming_replays_output_when_stdin_is_needed() {
+        let runner = crate::testkit::MockRunner::new();
+        runner.on_ok("cryptsetup", "one\ntwo\n");
+        let plan = CommandPlan::new("cryptsetup", vec!["reencrypt".into(), "/dev/sda2".into()])
+            .with_stdin(b"secret".to_vec());
+        let mut lines = Vec::new();
+        let output = plan.run_streaming(&runner, &mut |line| lines.push(line.to_string()));
+        assert!(output.success);
+        assert_eq!(lines, ["one", "two"]);
+        let calls = runner.calls_for("cryptsetup");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].stdin.as_deref(), Some(b"secret".as_slice()));
     }
 }

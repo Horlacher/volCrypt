@@ -16,6 +16,7 @@ type Handler = Box<dyn Fn(&[String], Option<&[u8]>) -> CommandOutput + Send + Sy
 pub struct MockRunner {
     handlers: Mutex<HashMap<String, Handler>>,
     calls: Mutex<Vec<Call>>,
+    streaming: Mutex<HashMap<String, Vec<String>>>,
 }
 
 impl MockRunner {
@@ -32,6 +33,14 @@ impl MockRunner {
             .lock()
             .expect("mock handlers lock")
             .insert(program.to_string(), Box::new(handler));
+    }
+
+    /// Script the lines that `run_streaming` forwards for `program`.
+    pub fn on_streaming(&self, program: &str, lines: Vec<String>) {
+        self.streaming
+            .lock()
+            .expect("mock streaming lock")
+            .insert(program.to_string(), lines);
     }
 
     /// Convenience: always print `stdout` and succeed for `program`.
@@ -78,6 +87,34 @@ impl CommandRunner for MockRunner {
             Some(handler) => handler(&args, stdin.as_deref()),
             None => CommandOutput::not_found(program),
         }
+    }
+
+    fn run_streaming(
+        &self,
+        program: &str,
+        args: &[&str],
+        on_line: &mut dyn FnMut(&str),
+    ) -> CommandOutput {
+        let output = self.run(program, args);
+        let scripted = self
+            .streaming
+            .lock()
+            .expect("mock streaming lock")
+            .get(program)
+            .cloned();
+        match scripted {
+            Some(lines) => {
+                for line in lines {
+                    on_line(&line);
+                }
+            }
+            None => {
+                for line in output.stdout.lines().chain(output.stderr.lines()) {
+                    on_line(line);
+                }
+            }
+        }
+        output
     }
 }
 

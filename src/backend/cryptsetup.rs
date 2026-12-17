@@ -611,6 +611,68 @@ pub fn status_container(runner: &dyn CommandRunner, mapper: &str) -> Option<Stri
     status.loop_backing.or(status.device)
 }
 
+/// One line of `cryptsetup reencrypt` progress output.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReencryptProgress {
+    /// Parsed percentage, when the line clearly carries one.
+    pub percent: Option<f64>,
+    /// The line as printed, kept because the format is not a stable API.
+    pub raw: String,
+}
+
+/// Parse one reencryption progress line.
+///
+/// Never trust the percentage for correctness: keep the raw line and extract
+/// a number only when it is unambiguous (0-100, followed by `%`).
+pub fn parse_reencrypt_progress(line: &str) -> ReencryptProgress {
+    let percent = json_percent(line).or_else(|| text_percent(line));
+    ReencryptProgress {
+        percent,
+        raw: line.to_string(),
+    }
+}
+
+fn json_percent(line: &str) -> Option<f64> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let percent = value.get("percent")?;
+    let percent = match percent {
+        serde_json::Value::Number(number) => number.as_f64()?,
+        serde_json::Value::String(text) => text.trim().trim_end_matches('%').parse().ok()?,
+        _ => return None,
+    };
+    (0.0..=100.0).contains(&percent).then_some(percent)
+}
+
+fn text_percent(line: &str) -> Option<f64> {
+    let bytes = line.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte != b'%' {
+            continue;
+        }
+        let mut start = index;
+        while start > 0
+            && (bytes[start - 1].is_ascii_digit()
+                || bytes[start - 1] == b'.'
+                || bytes[start - 1] == b'-')
+        {
+            start -= 1;
+        }
+        if start == index {
+            continue;
+        }
+        if let Ok(percent) = line[start..index].parse::<f64>() {
+            if (0.0..=100.0).contains(&percent) {
+                return Some(percent);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -781,5 +843,40 @@ container is active.
         assert_eq!(token.kind, "systemd-fido2");
         assert!(token.keyslots.is_empty());
         assert!(parse_token_string("garbage").is_none());
+    }
+
+    #[test]
+    fn reencrypt_progress_reads_a_text_percentage() {
+        let progress = parse_reencrypt_progress("Reencryption:  42.5%, ETA 00:10:00");
+        assert_eq!(progress.percent, Some(42.5));
+        assert_eq!(progress.raw, "Reencryption:  42.5%, ETA 00:10:00");
+
+        assert_eq!(parse_reencrypt_progress("  7% done").percent, Some(7.0));
+        assert_eq!(parse_reencrypt_progress("100%").percent, Some(100.0));
+    }
+
+    #[test]
+    fn reencrypt_progress_rejects_garbage_and_out_of_range() {
+        assert_eq!(parse_reencrypt_progress("no percentage here").percent, None);
+        assert_eq!(parse_reencrypt_progress("%").percent, None);
+        assert_eq!(parse_reencrypt_progress("101%").percent, None);
+        assert_eq!(parse_reencrypt_progress("-5%").percent, None);
+        assert_eq!(parse_reencrypt_progress("").percent, None);
+    }
+
+    #[test]
+    fn reencrypt_progress_reads_json_progress() {
+        let progress = parse_reencrypt_progress(r#"{"percent": 12.5, "raw": "x"}"#);
+        assert_eq!(progress.percent, Some(12.5));
+        assert_eq!(
+            parse_reencrypt_progress(r#"{"percent": "33%"}"#).percent,
+            Some(33.0)
+        );
+        assert_eq!(parse_reencrypt_progress(r#"{"foo": 1}"#).percent, None);
+        assert_eq!(
+            parse_reencrypt_progress(r#"{"percent": 250}"#).percent,
+            None
+        );
+        assert_eq!(parse_reencrypt_progress("{not json").percent, None);
     }
 }
