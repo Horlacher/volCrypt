@@ -5891,6 +5891,96 @@ fn inspect_r_on_last_keyslot_row_refuses_without_form() {
         "This is the only usable key slot. Create another key first."
     );
 }
+
+#[test]
+fn keys_screen_r_opens_the_restore_form_without_a_parsed_header() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Keys {
+        device: "data".into(),
+        header: None,
+        selected: 0,
+        backup_exists: false,
+        backup_check: None,
+    };
+
+    press(&mut app, KeyCode::Char('R'));
+
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected restore form, got {:?}", app.screen);
+    };
+    assert!(matches!(
+        &form.purpose,
+        FormPurpose::HeaderRestore { device } if device == "data"
+    ));
+}
+
+#[test]
+fn keys_screen_r_refuses_while_reencrypting() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    let mut header = luks_header(2, None, None);
+    header.requirements = vec!["online-reencrypt".into()];
+    device.header = HeaderProbe::Valid(header);
+    app.devices = vec![device];
+    app.screen = Screen::Keys {
+        device: "data".into(),
+        header: None,
+        selected: 0,
+        backup_exists: false,
+        backup_check: None,
+    };
+
+    press(&mut app, KeyCode::Char('R'));
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected a guard message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "reencryption in progress");
+    assert!(
+        text.contains("Resume it before restoring a header."),
+        "{text}"
+    );
+}
+
+#[test]
+fn keys_screen_refresh_replaces_the_header_snapshot_after_restore() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.header = HeaderProbe::Valid(luks_header(2, None, None));
+    app.devices = vec![device];
+    let mut screen = Screen::Keys {
+        device: "data".into(),
+        header: None,
+        selected: 5,
+        backup_exists: false,
+        backup_check: None,
+    };
+
+    app.refresh_keys_screen(&mut screen);
+
+    let Screen::Keys {
+        header,
+        selected,
+        backup_check,
+        ..
+    } = &screen
+    else {
+        panic!("expected keys screen");
+    };
+    assert!(header.is_some(), "header snapshot was not refreshed");
+    assert_eq!(*selected, 0);
+    assert!(backup_check.is_none());
+}
+
 #[test]
 fn keys_screen_r_with_empty_keyslots_is_noop() {
     let runner = MockRunner::new();
