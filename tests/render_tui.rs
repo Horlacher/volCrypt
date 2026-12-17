@@ -3751,6 +3751,63 @@ fn add_key_and_convert_key_advanced_options_hint_mentions_slot_and_pbkdf() {
         );
     }
 }
+
+#[test]
+fn add_key_advanced_group_renders_one_caption_and_indented_fields() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let keyfile_dir = app.settings.keyfile_dir.clone();
+    let mut form = Form::new(
+        "add key",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+        },
+        Vec::new(),
+    );
+    volcrypt::app::sync_key_form(&mut form, &keyfile_dir);
+    form.fields
+        .iter_mut()
+        .find(|field| field.label == "advanced options")
+        .unwrap()
+        .value = "yes".into();
+    volcrypt::app::sync_key_form(&mut form, &keyfile_dir);
+    app.screen = Screen::Form(form);
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 50)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert_eq!(
+        text.matches("── advanced ──").count(),
+        1,
+        "group caption must render once:\n{text}"
+    );
+    let slot_line = text
+        .lines()
+        .find(|line| line.contains("slot (empty = next)"))
+        .unwrap_or_else(|| panic!("no slot field:\n{text}"));
+    let pbkdf_line = text
+        .lines()
+        .find(|line| line.contains(" pbkdf"))
+        .unwrap_or_else(|| panic!("no pbkdf field:\n{text}"));
+    assert!(
+        slot_line.contains("│    slot"),
+        "slot field is not indented into the group: {slot_line:?}"
+    );
+    assert!(
+        pbkdf_line.contains("│    pbkdf"),
+        "pbkdf field is not indented into the group: {pbkdf_line:?}"
+    );
+    assert!(
+        !text.contains("advanced: "),
+        "old label prefix remains:\n{text}"
+    );
+}
+
 #[test]
 fn convert_key_form_renders_current_and_live_target() {
     let dir = TempDir::new().unwrap();

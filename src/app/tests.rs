@@ -2182,6 +2182,62 @@ fn sync_change_key_form_keeps_source_selection_and_slot() {
         .iter()
         .any(|f| f.label == "repeat new passphrase"));
 }
+
+#[test]
+fn add_key_slot_lives_in_the_advanced_group_and_survives_toggles() {
+    let mut form = Form::new(
+        "add",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+        },
+        Vec::new(),
+    );
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    assert!(!form.fields.iter().any(|f| f.label == "slot (empty = next)"));
+    assert!(!form.fields.iter().any(|f| f.label == ADVANCED_PBKDF_LABEL));
+
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == ADVANCED_OPTIONS_LABEL)
+        .unwrap()
+        .value = ADVANCED_OPTIONS_YES.into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    let labels: Vec<&str> = form.fields.iter().map(|f| f.label.as_str()).collect();
+    let slot = labels
+        .iter()
+        .position(|label| *label == "slot (empty = next)")
+        .unwrap();
+    let pbkdf = labels
+        .iter()
+        .position(|label| *label == ADVANCED_PBKDF_LABEL)
+        .unwrap();
+    assert!(
+        slot < pbkdf,
+        "slot must come first in the group: {labels:?}"
+    );
+    assert_eq!(form.fields[slot].group, Some("advanced"));
+    assert_eq!(form.fields[pbkdf].group, Some("advanced"));
+
+    // Changing the PBKDF choice rebuilds the form but keeps the typed slot.
+    form.fields[slot].value = "4".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == ADVANCED_PBKDF_LABEL)
+        .unwrap()
+        .value = PBKDF_ARGON2ID.into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    assert_eq!(form.value_by_label("slot (empty = next)"), "4");
+
+    // Collapsing advanced drops the hidden values.
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == ADVANCED_OPTIONS_LABEL)
+        .unwrap()
+        .value = CREATE_KEYFILE_NO.into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    assert!(!form.fields.iter().any(|f| f.label == "slot (empty = next)"));
+}
+
 #[test]
 fn convert_key_status_line_tracks_benchmark_and_advanced_choices() {
     let mut form = Form::new(
