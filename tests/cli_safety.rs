@@ -590,3 +590,65 @@ fn convert_requires_a_key_source_unless_no_verify() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn convert_key_requires_yes_and_rejects_a_dash_key_file() {
+    let dir = private_tempdir();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "convert-key",
+            device.to_str().unwrap(),
+            "--key-slot",
+            "0",
+            "--key-file",
+            "/tmp/key",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--yes"));
+
+    let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+        .args([
+            "convert-key",
+            device.to_str().unwrap(),
+            "--key-slot",
+            "0",
+            "--key-file",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("real key file"));
+}
+
+#[test]
+fn convert_key_rejects_conflicting_pbkdf_flags() {
+    for args in [
+        vec!["--iterations", "1000", "--memory-kib", "1024"],
+        vec!["--iterations", "1000", "--iter-time", "100"],
+        vec!["--iterations", "1000", "--threads", "2"],
+        vec!["--benchmark", "--iterations", "1000"],
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_volcrypt"));
+        command.args([
+            "convert-key",
+            "/dev/does-not-exist",
+            "--key-slot",
+            "0",
+            "--key-file",
+            "/tmp/key",
+        ]);
+        command.args(&args);
+        let out = command.output().unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("cannot be combined"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
