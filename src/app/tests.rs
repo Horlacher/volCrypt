@@ -442,6 +442,23 @@ fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
         plan.args
     );
 }
+
+#[test]
+fn test_key_form_without_a_slot_uses_the_short_scope_note() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let Screen::Form(form) = app.test_key_form("/dev/sda1".into(), None) else {
+        panic!("expected test form");
+    };
+    assert_eq!(
+        form.note.as_deref(),
+        Some("Tests the key against all key slots.")
+    );
+}
+
 #[test]
 fn failed_key_test_reports_the_slot_scope_and_verdict_in_a_dialog() {
     let runner = MockRunner::new();

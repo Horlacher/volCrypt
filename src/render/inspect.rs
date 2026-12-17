@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
@@ -1015,13 +1015,15 @@ fn render_inspect(
     let sections = build_sections(report, &volume_actions);
     let grid = Grid::compute(&sections);
     let area = frame.area();
-    let mut title = truncate_end(
-        &summary_strip(report),
-        area.width.saturating_sub(4) as usize,
-    );
-    if loading {
-        title = format!("{title} · ⟳ refreshing");
-    }
+    let loading_suffix = " · ⟳ refreshing";
+    let budget = area.width.saturating_sub(4) as usize;
+    let summary = summary_strip(report);
+    let title = if loading {
+        let summary_budget = budget.saturating_sub(loading_suffix.chars().count());
+        format!("{}{loading_suffix}", truncate_end(&summary, summary_budget))
+    } else {
+        truncate_end(&summary, budget)
+    };
     let block = Block::default()
         .title(Span::styled(
             format!(" {title} "),
@@ -1205,6 +1207,14 @@ fn render_keys(
     backup_check: Option<&crate::model::HeaderBackupCheck>,
 ) {
     let area = centered_area(frame.area(), 86, 72);
+    // The footer needs 75 cells; the percentage width gets too narrow on an
+    // 80-column terminal, so widen the dialog up to its usual 86 cells there.
+    let width = area.width.max(frame.area().width.saturating_sub(2).min(86));
+    let area = Rect {
+        x: frame.area().width.saturating_sub(width) / 2,
+        width,
+        ..area
+    };
     frame.render_widget(Clear, area);
     let header_path = app
         .devices
@@ -1345,12 +1355,12 @@ fn render_keys(
             line1.push(sep());
         }
         if is_destructive {
-            let marker = if !app.settings.color {
-                format!("!{k}")
+            line1.push(Span::styled(k.to_string(), destructive_key));
+            let label = if app.settings.color {
+                label.to_string()
             } else {
-                k.to_string()
+                format!("!{label}")
             };
-            line1.push(Span::styled(marker, destructive_key));
             line1.push(Span::styled(format!(" {label}"), destructive));
         } else {
             line1.push(Span::styled(k.to_string(), normal_key));
@@ -1376,12 +1386,12 @@ fn render_keys(
             line2.push(sep());
         }
         if is_destructive {
-            let marker = if !app.settings.color {
-                format!("!{k}")
+            line2.push(Span::styled(k.to_string(), destructive_key));
+            let label = if app.settings.color {
+                label.to_string()
             } else {
-                k.to_string()
+                format!("!{label}")
             };
-            line2.push(Span::styled(marker, destructive_key));
             line2.push(Span::styled(format!(" {label}"), destructive));
         } else {
             line2.push(Span::styled(k.to_string(), normal_key));

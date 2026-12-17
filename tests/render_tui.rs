@@ -601,6 +601,89 @@ fn two_slot_header() -> LuksHeader {
         requirements: Vec::new(),
     }
 }
+
+#[test]
+fn keys_footer_scopes_entry_actions_to_the_selected_slot() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Keys {
+        device: "/dev/sda1".into(),
+        header: Some(two_slot_header()),
+        selected: 1,
+        backup_exists: false,
+        backup_check: None,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let entry = text
+        .lines()
+        .find(|line| line.contains("slot 1"))
+        .unwrap_or_else(|| panic!("no slot-scoped footer line:\n{text}"));
+    for needle in ["edit", "test", "re-derive", "remove", "create"] {
+        assert!(entry.contains(needle), "missing {needle}:\n{entry}");
+    }
+    let screen_line = text
+        .lines()
+        .find(|line| line.contains("backup header"))
+        .unwrap_or_else(|| panic!("no screen-scoped footer line:\n{text}"));
+    assert!(
+        !screen_line.contains("slot "),
+        "screen actions must not carry a slot prefix:\n{screen_line}"
+    );
+
+    if let Screen::Keys { selected, .. } = &mut app.screen {
+        *selected = 0;
+    }
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(
+        text.lines().any(|line| line.contains("slot 0")),
+        "slot prefix did not follow the selection:\n{text}"
+    );
+
+    // Both footer lines still fit an 80-column terminal.
+    let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("restore header"), "80-column clip:\n{text}");
+    assert!(text.contains("Esc back"), "80-column clip:\n{text}");
+}
+
+#[test]
+fn keys_footer_marks_destructive_actions_when_color_is_off() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.settings.color = false;
+    app.screen = Screen::Keys {
+        device: "/dev/sda1".into(),
+        header: Some(two_slot_header()),
+        selected: 0,
+        backup_exists: false,
+        backup_check: None,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    for needle in ["!remove", "!restore header", "!wipe all slots"] {
+        assert!(text.contains(needle), "missing {needle}:\n{text}");
+    }
+}
+
 #[test]
 fn color_off_disables_colored_cells() {
     let dir = TempDir::new().unwrap();
@@ -729,6 +812,81 @@ fn inspect_screen_for(device: Device, loading: bool) -> Screen {
         loading,
     }
 }
+
+#[test]
+fn inspect_title_truncates_instead_of_overwriting_the_border() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    if let HeaderProbe::Valid(header) = &mut device.header {
+        header.label = Some("a-very-long-volume-label-that-cannot-fit-in-a-narrow-terminal".into());
+    }
+    app.screen = inspect_screen_for(device, false);
+    let mut terminal = Terminal::new(TestBackend::new(40, 20)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let first = text.lines().next().unwrap();
+    assert!(first.contains('…'), "{first}");
+    assert!(
+        first.starts_with('┌') && first.trim_end().ends_with('┐'),
+        "title overwrote the border: {first}"
+    );
+    assert!(
+        !first.contains("a-very-long-volume-label-that-cannot-fit"),
+        "{first}"
+    );
+}
+
+#[test]
+fn inspect_title_shows_the_refreshing_marker() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = inspect_screen_for(sample_device(), true);
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let first = text.lines().next().unwrap();
+    assert!(first.contains("⟳ refreshing"), "{first}");
+    assert!(first.trim_end().ends_with('┐'), "{first}");
+}
+
+#[test]
+fn inspect_title_does_not_repeat_the_warning_count() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.warnings = vec![Warning {
+        code: "x".into(),
+        severity: Severity::Warn,
+        message: "x".into(),
+    }];
+    app.screen = inspect_screen_for(device, false);
+    let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let first = text.lines().next().unwrap();
+    assert!(
+        !first.contains("WARN") && !first.contains("ERROR"),
+        "{first}"
+    );
+    assert!(text.contains("WARN 1"), "Findings badge missing:\n{text}");
+}
+
 #[test]
 fn info_only_device_shows_ok_in_the_warn_column() {
     let dir = TempDir::new().unwrap();
