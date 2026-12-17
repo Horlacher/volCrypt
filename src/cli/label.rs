@@ -21,10 +21,17 @@ pub(super) fn run_label(
     if *clear && label.is_some() {
         bail!("--clear cannot be combined with a label argument");
     }
-    let device = actions::resolve_target_device(ctx, target)?;
-    let header = match cryptsetup::probe_header(ctx.runner, ctx.fs, &device) {
+    let (device, header_source) = actions::resolve_header_target(ctx, target)?;
+    let header_target = header_source
+        .detached
+        .as_deref()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| device.clone());
+    let header = match cryptsetup::probe_header(ctx.runner, ctx.fs, &header_target) {
         HeaderProbe::Valid(header) if header.version == 2 => header,
-        _ => bail!("'{device}' is not a LUKS2 volume; label/subsystem are only supported on LUKS2"),
+        _ => bail!(
+            "'{header_target}' is not a LUKS2 volume; label/subsystem are only supported on LUKS2"
+        ),
     };
     let current_label = header.label.clone();
     let current_subsystem = header.subsystem.clone();
@@ -51,7 +58,8 @@ pub(super) fn run_label(
     if change.is_empty() {
         bail!("nothing to change: the requested values already match");
     }
-    let plan = actions::label_plan(&device, &change)?;
+    let mut plan = actions::label_plan(&device, &change)?;
+    header_source.apply(&mut plan);
     if !cli.json {
         if let Some(label) = &change.label {
             println!(

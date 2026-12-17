@@ -2564,6 +2564,7 @@ fn confirm_dialog_styles_destructive_actions_from_the_action() {
         action: volcrypt::app::ConfirmAction::RestoreHeader {
             device: "/dev/sda1".into(),
             input: "/tmp/header.bak".into(),
+            header: volcrypt::actions::HeaderSource::default(),
         },
     };
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();

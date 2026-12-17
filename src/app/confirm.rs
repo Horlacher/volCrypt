@@ -30,10 +30,12 @@ pub enum ConfirmAction {
     },
     Wipe {
         device: String,
+        header: crate::actions::HeaderSource,
     },
     RestoreHeader {
         device: String,
         input: PathBuf,
+        header: crate::actions::HeaderSource,
     },
     ConvertToLuks2 {
         device: String,
@@ -41,6 +43,7 @@ pub enum ConfirmAction {
         key_file: PathBuf,
         secrets: Vec<std::sync::Arc<SecretFile>>,
         entry: Option<crate::model::CrypttabEntry>,
+        header: crate::actions::HeaderSource,
     },
     ConvertKeyPbkdf {
         device: String,
@@ -50,6 +53,7 @@ pub enum ConfirmAction {
         key_file: PathBuf,
         secrets: Vec<std::sync::Arc<SecretFile>>,
         token: String,
+        header: crate::actions::HeaderSource,
     },
     Format {
         options: FormatOptions,

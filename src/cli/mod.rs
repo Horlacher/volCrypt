@@ -650,12 +650,16 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             if existing_key_file.as_os_str() == "-" || new_key_file.as_os_str() == "-" {
                 bail!("'-' is not a supported key file path here; pass a real key file path");
             }
-            let device = actions::resolve_target_device(ctx, device)?;
+            let (device, header) = actions::resolve_header_target(ctx, device)?;
             let options = actions::KeySlotOptions {
                 slot: *key_slot,
                 ..Default::default()
             };
-            let steps = actions::add_key_steps(&device, existing_key_file, new_key_file, &options);
+            let mut steps =
+                actions::add_key_steps(&device, existing_key_file, new_key_file, &options);
+            for step in &mut steps {
+                header.apply(&mut step.plan);
+            }
             execute::execute_steps_or_preview(ctx.runner, &steps, cli.dry_run, cli.json)?;
             if !cli.dry_run && !cli.json {
                 println!(
@@ -678,7 +682,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 bail!("refusing to remove a key without --yes");
             }
             require_root_for_mutation("remove-key", cli.dry_run)?;
-            let device = actions::resolve_target_device(ctx, device)?;
+            let (device, header) = actions::resolve_header_target(ctx, device)?;
             if !force && !cli.dry_run {
                 match actions::enabled_slot_count(ctx.runner, &device) {
                     Some(1) => bail!("refusing to remove the last usable key slot; use --force"),
@@ -688,13 +692,14 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                     _ => {}
                 }
             }
-            let plan = actions::remove_key_plan(&device, key_file, *key_slot);
+            let mut plan = actions::remove_key_plan(&device, key_file, *key_slot);
+            header.apply(&mut plan);
             execute::execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::Wipe { device, confirm } => {
             require_root_for_mutation("wipe", cli.dry_run)?;
             let original = device.clone();
-            let resolved = actions::resolve_target_device(ctx, device)?;
+            let (resolved, header) = actions::resolve_header_target(ctx, device)?;
             if !cli.dry_run {
                 if original != resolved && confirm.trim() == original {
                     bail!(
@@ -718,7 +723,8 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                     );
                 }
             }
-            let plan = actions::wipe_plan(&resolved);
+            let mut plan = actions::wipe_plan(&resolved);
+            header.apply(&mut plan);
             execute::execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::ChangeKey {
@@ -731,14 +737,15 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             if key_file.as_os_str() == "-" || new_key_file.as_os_str() == "-" {
                 bail!("'-' is not a supported key file path here; pass a real key file path");
             }
-            let device = actions::resolve_target_device(ctx, device)?;
-            let plan = actions::change_key_plan(&device, key_file, new_key_file, *key_slot);
+            let (device, header) = actions::resolve_header_target(ctx, device)?;
+            let mut plan = actions::change_key_plan(&device, key_file, new_key_file, *key_slot);
+            header.apply(&mut plan);
             execute::execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::BackupHeader { device, output } => {
             require_root_for_mutation("backup-header", cli.dry_run)?;
             let original = device.clone();
-            let device = actions::resolve_target_device(ctx, device)?;
+            let (device, header) = actions::resolve_header_target(ctx, device)?;
             let name = if original.contains('/')
                 || original.starts_with("UUID=")
                 || original.starts_with("LABEL=")
@@ -750,12 +757,14 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             let output = output
                 .clone()
                 .unwrap_or_else(|| actions::default_header_backup_path(&name));
-            let plan = actions::header_backup_plan(&device, &output);
+            let mut plan = actions::header_backup_plan(&device, &output);
+            header.apply(&mut plan);
             if cli.dry_run {
                 execute::execute_or_preview(ctx.runner, &plan, true, cli.json)?;
             } else {
                 actions::prepare_header_dir(&output)?;
-                let output_result = actions::run_header_backup(ctx.runner, &device, &output)?;
+                let output_result =
+                    actions::run_header_backup_with_header(ctx.runner, &device, &output, &header)?;
                 if cli.json {
                     let value = execute::plan_value(&plan, false, Some(&output_result));
                     println!("{}", serde_json::to_string_pretty(&value)?);
@@ -781,9 +790,15 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 bail!("restoring a header requires --i-know-this-device");
             }
             require_root_for_mutation("restore-header", cli.dry_run)?;
-            let device = actions::resolve_target_device(ctx, device)?;
+            let (device, header) = actions::resolve_header_target(ctx, device)?;
+            let header_target = header
+                .detached
+                .as_deref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|| device.clone());
             if !cli.dry_run {
-                let preflight = actions::preflight_header_restore(ctx.runner, &device, input)?;
+                let preflight =
+                    actions::preflight_header_restore(ctx.runner, &header_target, input)?;
                 if let Some(warning) = &preflight.warning {
                     if !cli.json {
                         eprintln!(
@@ -794,8 +809,18 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 }
                 let typed = if std::io::stdin().is_terminal() {
                     rpassword::prompt_password(format!(
-                        "Type the device path to confirm restore into {}: ",
-                        crate::render::table::sanitize_controls(&device)
+                        "Type the device path to confirm restore into {}{}: ",
+                        crate::render::table::sanitize_controls(&device),
+                        header
+                            .detached
+                            .as_deref()
+                            .map(|path| format!(
+                                " (header {})",
+                                crate::render::table::sanitize_controls(
+                                    &path.display().to_string()
+                                )
+                            ))
+                            .unwrap_or_default()
                     ))?
                 } else if *yes {
                     let mut line = String::new();
@@ -808,7 +833,8 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                     bail!("device path read-back did not match");
                 }
             }
-            let plan = actions::header_restore_plan(&device, input);
+            let mut plan = actions::header_restore_plan(&device, input);
+            header.apply(&mut plan);
             execute::execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
         }
         Command::VerifyHeader {
@@ -817,7 +843,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             strict,
         } => {
             let original = device.clone();
-            let resolved = actions::resolve_target_device(ctx, device)?;
+            let (resolved, header) = actions::resolve_header_target(ctx, device)?;
             let name = if original.contains('/')
                 || original.starts_with("UUID=")
                 || original.starts_with("LABEL=")
@@ -829,7 +855,12 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             let input_path = input
                 .clone()
                 .unwrap_or_else(|| actions::default_header_backup_path(&name));
-            let check = actions::verify_header_backup(ctx.runner, &resolved, &input_path);
+            let header_target = header
+                .detached
+                .as_deref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|| resolved.clone());
+            let check = actions::verify_header_backup(ctx.runner, &header_target, &input_path);
             if let Some(warning) = &check.permission_warning {
                 if !cli.json {
                     eprintln!(
@@ -861,7 +892,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
         } => {
             require_root_for_mutation("repair-header", cli.dry_run)?;
             let original = device.clone();
-            let resolved = actions::resolve_target_device(ctx, device)?;
+            let (resolved, header) = actions::resolve_header_target(ctx, device)?;
             let name = if original.contains('/')
                 || original.starts_with("UUID=")
                 || original.starts_with("LABEL=")
@@ -875,7 +906,8 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             let backup = header_backup
                 .clone()
                 .unwrap_or_else(|| actions::available_header_backup_path(&backup_base));
-            let plan = actions::repair_plan(&resolved);
+            let mut plan = actions::repair_plan(&resolved);
+            header.apply(&mut plan);
             if cli.dry_run {
                 if cli.json {
                     println!(
@@ -901,7 +933,8 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             if !*yes {
                 bail!("repair-header is destructive; pass --yes to execute");
             }
-            let outcome = actions::run_header_repair(ctx.runner, ctx.fs, &resolved, &backup)?;
+            let outcome =
+                actions::run_header_repair(ctx.runner, ctx.fs, &resolved, &header, &backup)?;
             if cli.json {
                 println!(
                     "{}",

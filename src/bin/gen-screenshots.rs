@@ -863,6 +863,7 @@ fn main() {
         typed: "WIPE".into(),
         action: ConfirmAction::Wipe {
             device: "/dev/sde1".into(),
+            header: volcrypt::actions::HeaderSource::default(),
         },
     };
     shot(&out_dir, &app, "confirm");

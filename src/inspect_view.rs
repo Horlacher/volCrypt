@@ -1309,6 +1309,14 @@ fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) 
     let device = &report.device;
     let id = SectionId::VolumeHeader;
     let mut rows: Vec<InspectRow> = Vec::new();
+    if let Some(entry) = &device.crypttab {
+        if let Some(header_path) = entry.header_path() {
+            if let Some(data) = &device.device_path {
+                rows.push(field_row(id, "data_device", "Data device", data));
+            }
+            rows.push(field_row(id, "header_file", "Header file", header_path));
+        }
+    }
     let summary: String;
     match &device.header {
         HeaderProbe::Valid(header) => {

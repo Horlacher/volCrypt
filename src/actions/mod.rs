@@ -143,6 +143,43 @@ fn shell_single_quote(value: &str) -> String {
     out
 }
 
+/// Where the LUKS header lives for a header-targeting command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeaderSource {
+    /// `None` = header on the data device.
+    pub detached: Option<PathBuf>,
+}
+
+impl HeaderSource {
+    pub fn from_path(path: Option<&str>) -> Self {
+        Self {
+            detached: path.map(PathBuf::from),
+        }
+    }
+
+    pub fn is_detached(&self) -> bool {
+        self.detached.is_some()
+    }
+
+    /// Insert `--header <path>` before the `--` terminator (or at the end).
+    pub fn push_args(&self, args: &mut Vec<String>) {
+        let Some(path) = &self.detached else {
+            return;
+        };
+        let at = args
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(args.len());
+        args.insert(at, path.to_string_lossy().into_owned());
+        args.insert(at, "--header".into());
+    }
+
+    /// Apply `--header` to an already-built plan.
+    pub fn apply(&self, plan: &mut CommandPlan) {
+        self.push_args(&mut plan.args);
+    }
+}
+
 /// A named step in a workflow (e.g. verify -> add -> verify).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanStep {
@@ -742,5 +779,32 @@ mod tests {
         luks1.label = Some("ignored".into());
         let plan = format_plan(&luks1);
         assert!(!plan.args.iter().any(|arg| arg == "--label"));
+    }
+
+    #[test]
+    fn header_source_inserts_before_the_terminator() {
+        let source = HeaderSource::from_path(Some("/mnt/usb/hdr.img"));
+        let mut plan = CommandPlan::new(
+            "cryptsetup",
+            vec!["luksAddKey".into(), "--".into(), "-disk".into()],
+        );
+        source.apply(&mut plan);
+        assert_eq!(
+            plan.args,
+            ["luksAddKey", "--header", "/mnt/usb/hdr.img", "--", "-disk",]
+        );
+
+        let mut no_terminator =
+            CommandPlan::new("cryptsetup", vec!["luksDump".into(), "/dev/sda1".into()]);
+        source.apply(&mut no_terminator);
+        assert_eq!(
+            no_terminator.args,
+            ["luksDump", "/dev/sda1", "--header", "/mnt/usb/hdr.img"]
+        );
+
+        let mut unchanged =
+            CommandPlan::new("cryptsetup", vec!["luksDump".into(), "/dev/sda1".into()]);
+        HeaderSource::default().apply(&mut unchanged);
+        assert_eq!(unchanged.args, ["luksDump", "/dev/sda1"]);
     }
 }

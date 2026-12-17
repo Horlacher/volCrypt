@@ -164,6 +164,39 @@ pub fn resolve_target_device(ctx: &Context<'_>, target: &str) -> Result<String> 
     )
 }
 
+/// Resolve a target for a header operation: the data device plus where the
+/// header lives (a detached `header=` file or the data device itself).
+pub fn resolve_header_target(
+    ctx: &Context<'_>,
+    target: &str,
+) -> Result<(String, super::HeaderSource)> {
+    let data = resolve_target_device(ctx, target)?;
+    let entry = ctx
+        .entries()?
+        .into_iter()
+        .find(|entry| entry.name == target || entry.device == target || entry.device == data);
+    let source = match entry {
+        Some(entry) => match entry.header_option() {
+            Some(raw) if entry.header_path().is_none() => bail!(
+                "crypttab entry '{}' has an invalid header= path '{raw}'; it must be absolute with no control characters",
+                entry.name
+            ),
+            Some(_) => super::HeaderSource::from_path(entry.header_path()),
+            None => super::HeaderSource::default(),
+        },
+        None => super::HeaderSource::default(),
+    };
+    if let Some(header) = &source.detached {
+        if !ctx.fs.path_exists(&header.to_string_lossy()) {
+            bail!(
+                "detached header {} is missing; restore it before running a header operation",
+                header.display()
+            );
+        }
+    }
+    Ok((data, source))
+}
+
 /// Mount an fstab target (uses the existing fstab entry, if any).
 pub fn mount_plan(target: &str) -> CommandPlan {
     CommandPlan::new("mount", vec!["--".into(), target.to_string()])

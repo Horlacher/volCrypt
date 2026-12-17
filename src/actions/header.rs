@@ -11,7 +11,7 @@ use crate::model::{
     CrypttabEntry, HeaderBackupCheck, HeaderBackupVerdict, LuksHeader, MetadataDifference,
 };
 
-use super::CommandPlan;
+use super::{CommandPlan, HeaderSource};
 
 pub fn default_header_backup_path(name: &str) -> PathBuf {
     PathBuf::from("/var/backups/disk-headers").join(format!("{name}.bak"))
@@ -248,6 +248,16 @@ pub fn run_header_backup(
     device: &str,
     output: &Path,
 ) -> Result<CommandOutput> {
+    run_header_backup_with_header(runner, device, output, &HeaderSource::default())
+}
+
+/// [`run_header_backup`] with an explicit header location (`--header`).
+pub fn run_header_backup_with_header(
+    runner: &dyn CommandRunner,
+    device: &str,
+    output: &Path,
+    header: &HeaderSource,
+) -> Result<CommandOutput> {
     if std::fs::symlink_metadata(output)
         .map(|meta| meta.file_type().is_symlink())
         .unwrap_or(false)
@@ -267,7 +277,8 @@ pub fn run_header_backup(
             return Err(err).with_context(|| format!("clearing stale {}", temp.display()));
         }
     }
-    let plan = header_backup_plan(device, &temp);
+    let mut plan = header_backup_plan(device, &temp);
+    header.apply(&mut plan);
     let command_output = plan.run(runner);
     if !command_output.success {
         let _ = std::fs::remove_file(&temp);
@@ -803,8 +814,13 @@ pub fn preflight_header_repair(
     runner: &dyn CommandRunner,
     fs: &dyn crate::backend::FsProbe,
     device: &str,
+    header: &HeaderSource,
 ) -> Result<RepairPreflight> {
-    let dump = cryptsetup::luks_dump(runner, device);
+    let header_target = match &header.detached {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => device.to_string(),
+    };
+    let dump = cryptsetup::luks_dump(runner, &header_target);
     let mut pre = RepairPreflight {
         device: device.to_string(),
         version: None,
@@ -862,9 +878,14 @@ pub fn run_header_repair(
     runner: &dyn CommandRunner,
     fs: &dyn crate::backend::FsProbe,
     device: &str,
+    header: &HeaderSource,
     backup: &Path,
 ) -> Result<RepairOutcome> {
-    let pre = preflight_header_repair(runner, fs, device)?;
+    let pre = preflight_header_repair(runner, fs, device, header)?;
+    let header_target = match &header.detached {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => device.to_string(),
+    };
     let mut outcome = RepairOutcome {
         backup: backup.to_path_buf(),
         backup_output: None,
@@ -874,18 +895,18 @@ pub fn run_header_repair(
         problems: Vec::new(),
     };
     // Capture before state when readable.
-    let before_dump = cryptsetup::luks_dump(runner, device);
+    let before_dump = cryptsetup::luks_dump(runner, &header_target);
     if before_dump.success {
         outcome.before = cryptsetup::parse_luks_dump(&before_dump.stdout);
     }
 
     // Backup + verify.
-    let backup_out = run_header_backup(runner, device, backup)?;
+    let backup_out = run_header_backup_with_header(runner, device, backup, header)?;
     if !backup_out.success {
         outcome.backup_output = Some(backup_out);
         bail!("header backup failed; repair was not started");
     }
-    let backup_check = verify_header_backup(runner, device, backup);
+    let backup_check = verify_header_backup(runner, &header_target, backup);
     outcome.backup_output = Some(backup_out);
     if backup_check.verdict != HeaderBackupVerdict::Match {
         outcome.problems.push(format!(
@@ -900,7 +921,9 @@ pub fn run_header_repair(
     }
 
     // Repair.
-    let repair_out = repair_plan(device).run(runner);
+    let mut repair = repair_plan(device);
+    header.apply(&mut repair);
+    let repair_out = repair.run(runner);
     let repair_ok = repair_out.success;
     outcome.repair_output = Some(repair_out);
     if !repair_ok {
@@ -911,7 +934,7 @@ pub fn run_header_repair(
     }
 
     // Verify after.
-    let after_dump = cryptsetup::luks_dump(runner, device);
+    let after_dump = cryptsetup::luks_dump(runner, &header_target);
     if !after_dump.success {
         outcome
             .problems
@@ -1018,6 +1041,7 @@ pub fn preflight_luks2_conversion(
     entry: Option<&CrypttabEntry>,
 ) -> Result<ConvertPreflight> {
     let mut crypttab_options = Vec::new();
+    let mut header_device: Option<String> = None;
     if let Some(entry) = entry {
         let mode = super::parse_crypttab_mode(&entry.options);
         if mode.kind != crate::crypttab::OpenKind::Luks {
@@ -1027,20 +1051,25 @@ pub fn preflight_luks2_conversion(
                 mode.kind.label()
             );
         }
-        if let Some(option) = entry
-            .options
-            .iter()
-            .find(|option| option.starts_with("header="))
-        {
-            bail!(
-                "crypttab entry '{}' uses a detached header ({option}); detached headers are not supported by convert yet",
-                entry.name
-            );
+        if let Some(raw) = entry.header_option() {
+            match entry.header_path() {
+                Some(path) => {
+                    if !fs.path_exists(path) {
+                        bail!("detached header {path} is missing; restore it before converting");
+                    }
+                    header_device = Some(path.to_string());
+                }
+                None => bail!(
+                    "crypttab entry '{}' has an invalid header= path '{raw}'; it must be absolute with no control characters",
+                    entry.name
+                ),
+            }
         }
         crypttab_options = entry.options.clone();
     }
 
-    let dump = cryptsetup::luks_dump(runner, device);
+    let header_target = header_device.as_deref().unwrap_or(device);
+    let dump = cryptsetup::luks_dump(runner, header_target);
     if !dump.success {
         bail!(
             "cannot read a LUKS header on {}: {}; repair or restore the header first",
@@ -1115,16 +1144,21 @@ pub struct ConvertVerification {
 pub fn verify_luks2_conversion(
     runner: &dyn CommandRunner,
     device: &str,
+    header: &HeaderSource,
     before: &ConvertPreflight,
     key_file: Option<&Path>,
 ) -> ConvertVerification {
+    let header_target = match &header.detached {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => device.to_string(),
+    };
     let mut verification = ConvertVerification {
         keyslots_before: before.keyslots.clone(),
         payload_offset_before: before.payload_offset,
         ..Default::default()
     };
 
-    let dump = cryptsetup::luks_dump(runner, device);
+    let dump = cryptsetup::luks_dump(runner, &header_target);
     if !dump.success {
         verification
             .problems
@@ -1163,7 +1197,7 @@ pub fn verify_luks2_conversion(
             .push("header is unreadable after conversion".into()),
     }
 
-    if let Some(json) = cryptsetup::luks_dump_json(runner, device) {
+    if let Some(json) = cryptsetup::luks_dump_json(runner, &header_target) {
         verification.payload_offset_after = luks2_payload_offset(&json);
     }
     if let (Some(before_offset), Some(after_offset)) = (
@@ -1178,7 +1212,9 @@ pub fn verify_luks2_conversion(
     }
 
     if let Some(key_file) = key_file {
-        let output = super::verify_key_plan(device, key_file).run(runner);
+        let mut plan = super::verify_key_plan(device, key_file);
+        header.apply(&mut plan);
+        let output = plan.run(runner);
         verification.key_test = Some(output.success);
         if !output.success {
             verification.problems.push(format!(
@@ -1208,22 +1244,27 @@ pub fn run_luks2_conversion(
     fs: &dyn crate::backend::FsProbe,
     device: &str,
     entry: Option<&CrypttabEntry>,
+    header: &HeaderSource,
     backup: &Path,
     key_file: Option<&Path>,
 ) -> Result<ConvertOutcome> {
     let preflight = preflight_luks2_conversion(runner, fs, device, entry)?;
+    let header_target = match &header.detached {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => device.to_string(),
+    };
     let mut outcome = ConvertOutcome {
         backup: backup.to_path_buf(),
         preflight: preflight.clone(),
         ..Default::default()
     };
 
-    let backup_output = run_header_backup(runner, device, backup)?;
+    let backup_output = run_header_backup_with_header(runner, device, backup, header)?;
     if !backup_output.success {
         outcome.backup_output = Some(backup_output);
         bail!("header backup failed; conversion was not started");
     }
-    let check = verify_header_backup(runner, device, backup);
+    let check = verify_header_backup(runner, &header_target, backup);
     outcome.backup_output = Some(backup_output);
     if check.verdict != HeaderBackupVerdict::Match {
         bail!(
@@ -1233,7 +1274,9 @@ pub fn run_luks2_conversion(
         );
     }
 
-    let convert_output = convert_to_luks2_plan(device).run(runner);
+    let mut convert_plan = convert_to_luks2_plan(device);
+    header.apply(&mut convert_plan);
+    let convert_output = convert_plan.run(runner);
     let convert_ok = convert_output.success;
     let convert_stderr = first_nonempty_line(&convert_output.stderr);
     outcome.convert_output = Some(convert_output);
@@ -1247,7 +1290,7 @@ pub fn run_luks2_conversion(
         );
     }
 
-    outcome.verification = verify_luks2_conversion(runner, device, &preflight, key_file);
+    outcome.verification = verify_luks2_conversion(runner, device, header, &preflight, key_file);
     outcome.problems = outcome.verification.problems.clone();
     Ok(outcome)
 }
@@ -1573,7 +1616,13 @@ Keyslots:
             payload_offset: Some(4096),
             ..Default::default()
         };
-        let verification = verify_luks2_conversion(&runner, "/dev/sda1", &before, None);
+        let verification = verify_luks2_conversion(
+            &runner,
+            "/dev/sda1",
+            &HeaderSource::default(),
+            &before,
+            None,
+        );
         assert_eq!(verification.version, Some(2));
         assert_eq!(verification.keyslots_after, vec![0]);
         assert_eq!(verification.payload_offset_after, Some(8192));
@@ -1604,8 +1653,13 @@ Keyslots:
             keyslots: vec![0],
             ..Default::default()
         };
-        let verification =
-            verify_luks2_conversion(&runner, "/dev/sda1", &before, Some(Path::new("/tmp/key")));
+        let verification = verify_luks2_conversion(
+            &runner,
+            "/dev/sda1",
+            &HeaderSource::default(),
+            &before,
+            Some(Path::new("/tmp/key")),
+        );
         assert_eq!(verification.key_test, Some(false));
         assert!(verification
             .problems

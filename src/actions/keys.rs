@@ -388,19 +388,26 @@ pub fn convert_key_steps(
     key_file: &Path,
     slot: u32,
     pbkdf: &KeySlotPbkdf,
+    header: &super::HeaderSource,
 ) -> Vec<PlanStep> {
+    let mut verify_before = verify_key_plan_for_slot(device, key_file, slot);
+    header.apply(&mut verify_before);
+    let mut convert = convert_key_plan(device, key_file, slot, pbkdf);
+    header.apply(&mut convert);
+    let mut verify_after = verify_key_plan_for_slot(device, key_file, slot);
+    header.apply(&mut verify_after);
     vec![
         PlanStep {
             label: "verify existing key".into(),
-            plan: verify_key_plan_for_slot(device, key_file, slot),
+            plan: verify_before,
         },
         PlanStep {
             label: "convert keyslot".into(),
-            plan: convert_key_plan(device, key_file, slot, pbkdf),
+            plan: convert,
         },
         PlanStep {
             label: "verify converted key".into(),
-            plan: verify_key_plan_for_slot(device, key_file, slot),
+            plan: verify_after,
         },
     ]
 }
@@ -443,10 +450,15 @@ fn requested_is_stronger(current: &KeySlot, requested: &KeySlotPbkdf) -> bool {
 pub fn preflight_key_conversion(
     runner: &dyn CommandRunner,
     device: &str,
+    header: &super::HeaderSource,
     slot_id: u32,
     requested: &KeySlotPbkdf,
 ) -> Result<ConvertKeyPreflight> {
-    let dump = cryptsetup::luks_dump(runner, device);
+    let header_target = match &header.detached {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => device.to_string(),
+    };
+    let dump = cryptsetup::luks_dump(runner, &header_target);
     if !dump.success {
         let reason = dump
             .stderr
@@ -594,16 +606,18 @@ fn compare_converted_slot(
 
 /// Backup (unique path), verify the backup, verify-convert-verify the slot,
 /// then compare the slot parameters.
+#[allow(clippy::too_many_arguments)]
 pub fn run_key_conversion(
     runner: &dyn CommandRunner,
     device: &str,
+    header: &super::HeaderSource,
     slot: u32,
     requested: &KeySlotPbkdf,
     key_file: &Path,
     backup: &Path,
     force: bool,
 ) -> Result<ConvertKeyOutcome> {
-    let preflight = preflight_key_conversion(runner, device, slot, requested)?;
+    let preflight = preflight_key_conversion(runner, device, header, slot, requested)?;
     if preflight.already_modern && !force {
         bail!(
             "keyslot {slot} already uses argon2id ({}); pass explicit stronger parameters or --force",
@@ -625,11 +639,15 @@ pub fn run_key_conversion(
         before: preflight.slot.clone(),
         ..Default::default()
     };
-    let backup_output = super::run_header_backup(runner, device, backup)?;
+    let header_target = match &header.detached {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => device.to_string(),
+    };
+    let backup_output = super::run_header_backup_with_header(runner, device, backup, header)?;
     if !backup_output.success {
         bail!("header backup failed; keyslot conversion was not started");
     }
-    let check = super::verify_header_backup(runner, device, backup);
+    let check = super::verify_header_backup(runner, &header_target, backup);
     if check.verdict != crate::model::HeaderBackupVerdict::Match {
         bail!(
             "backup verification failed ({}); keyslot conversion was not started. Backup: {}",
@@ -638,7 +656,7 @@ pub fn run_key_conversion(
         );
     }
 
-    let steps = convert_key_steps(device, key_file, slot, requested);
+    let steps = convert_key_steps(device, key_file, slot, requested, header);
     match super::run_steps(runner, &steps) {
         Ok(results) => outcome.step_results = results,
         Err(err) => {
@@ -649,7 +667,7 @@ pub fn run_key_conversion(
         }
     }
 
-    let dump = cryptsetup::luks_dump(runner, device);
+    let dump = cryptsetup::luks_dump(runner, &header_target);
     if dump.success {
         if let Some(header) = cryptsetup::parse_luks_dump(&dump.stdout) {
             outcome.after = header
@@ -880,6 +898,7 @@ Keyslots:
                 memory_kib: Some(1024),
                 threads: None,
             },
+            &crate::actions::HeaderSource::default(),
         );
         assert_eq!(
             steps
@@ -906,13 +925,25 @@ Keyslots:
     #[test]
     fn preflight_refuses_luks1_and_missing_slots() {
         let luks1 = slot_runner("Version:        1\nUUID:           uuid-1\n");
-        let err =
-            preflight_key_conversion(&luks1, "/dev/sda1", 0, &KeySlotPbkdf::default()).unwrap_err();
+        let err = preflight_key_conversion(
+            &luks1,
+            "/dev/sda1",
+            &crate::actions::HeaderSource::default(),
+            0,
+            &KeySlotPbkdf::default(),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("LUKS2"), "{err}");
 
         let runner = slot_runner(LUKS2_DUMP);
-        let err = preflight_key_conversion(&runner, "/dev/sda1", 9, &KeySlotPbkdf::default())
-            .unwrap_err();
+        let err = preflight_key_conversion(
+            &runner,
+            "/dev/sda1",
+            &crate::actions::HeaderSource::default(),
+            9,
+            &KeySlotPbkdf::default(),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("not enabled"), "{err}");
         assert!(err.to_string().contains("0,1"), "{err}");
     }
@@ -923,6 +954,7 @@ Keyslots:
         let weak = preflight_key_conversion(
             &runner,
             "/dev/sda1",
+            &crate::actions::HeaderSource::default(),
             0,
             &KeySlotPbkdf::Argon2id {
                 iter_time_ms: None,
@@ -937,6 +969,7 @@ Keyslots:
         let stronger = preflight_key_conversion(
             &runner,
             "/dev/sda1",
+            &crate::actions::HeaderSource::default(),
             0,
             &KeySlotPbkdf::Argon2id {
                 iter_time_ms: None,
@@ -950,8 +983,14 @@ Keyslots:
         let one_slot = slot_runner(
             "Version:        2\nUUID:           uuid-2\n\nKeyslots:\n  0: luks2\n\tPBKDF:      pbkdf2\n",
         );
-        let last =
-            preflight_key_conversion(&one_slot, "/dev/sda1", 0, &KeySlotPbkdf::default()).unwrap();
+        let last = preflight_key_conversion(
+            &one_slot,
+            "/dev/sda1",
+            &crate::actions::HeaderSource::default(),
+            0,
+            &KeySlotPbkdf::default(),
+        )
+        .unwrap();
         assert!(last.is_last_enabled_slot);
     }
 

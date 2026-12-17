@@ -177,12 +177,14 @@ fn destructive_classification_covers_data_loss_actions_only() {
     }
 
     assert!(ConfirmAction::Wipe {
-        device: "/dev/sda1".into()
+        device: "/dev/sda1".into(),
+        header: crate::actions::HeaderSource::default(),
     }
     .is_destructive());
     assert!(ConfirmAction::RestoreHeader {
         device: "/dev/sda1".into(),
         input: "/tmp/header.bak".into(),
+        header: crate::actions::HeaderSource::default(),
     }
     .is_destructive());
     assert!(ConfirmAction::Format {
@@ -2929,6 +2931,7 @@ fn destructive_success_stays_modal_without_a_status() {
         typed: "WIPE".into(),
         action: ConfirmAction::Wipe {
             device: "/dev/sda1".into(),
+            header: crate::actions::HeaderSource::default(),
         },
     };
 
@@ -3462,6 +3465,7 @@ fn help_does_not_open_while_typing() {
         typed: String::new(),
         action: ConfirmAction::Wipe {
             device: "/dev/sda1".into(),
+            header: crate::actions::HeaderSource::default(),
         },
     };
     app.back_stack.clear();

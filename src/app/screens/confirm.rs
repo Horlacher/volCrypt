@@ -19,17 +19,21 @@ impl<'a> App<'a> {
             ConfirmAction::ForceClose { mapping, force } => {
                 self.confirm_force_close(mapping, force, typed)
             }
-            ConfirmAction::Wipe { device } => self.confirm_wipe(device, typed),
-            ConfirmAction::RestoreHeader { device, input } => {
-                self.confirm_restore_header(device, input, typed)
-            }
+            ConfirmAction::Wipe { device, header } => self.confirm_wipe(device, header, typed),
+            ConfirmAction::RestoreHeader {
+                device,
+                input,
+                header,
+            } => self.confirm_restore_header(device, input, header, typed),
             ConfirmAction::ConvertToLuks2 {
                 device,
                 backup,
                 key_file,
                 secrets,
                 entry,
-            } => self.confirm_convert_to_luks2(device, backup, key_file, secrets, entry, typed),
+                header,
+            } => self
+                .confirm_convert_to_luks2(device, backup, key_file, secrets, entry, header, typed),
             ConfirmAction::ConvertKeyPbkdf {
                 device,
                 slot,
@@ -38,8 +42,10 @@ impl<'a> App<'a> {
                 key_file,
                 secrets,
                 token,
-            } => self
-                .confirm_convert_key(device, slot, backup, pbkdf, key_file, secrets, token, typed),
+                header,
+            } => self.confirm_convert_key(
+                device, slot, backup, pbkdf, key_file, secrets, token, header, typed,
+            ),
             ConfirmAction::RunPlan {
                 title,
                 plan,
@@ -134,11 +140,17 @@ impl<'a> App<'a> {
         }
     }
 
-    pub(in crate::app) fn confirm_wipe(&mut self, device: String, typed: &str) -> Result<Screen> {
+    pub(in crate::app) fn confirm_wipe(
+        &mut self,
+        device: String,
+        header: crate::actions::HeaderSource,
+        typed: &str,
+    ) -> Result<Screen> {
         if typed.trim() != "WIPE" {
             return Ok(self.message("not wiped", "confirmation text did not match"));
         }
-        let plan = actions::wipe_plan(&device);
+        let mut plan = actions::wipe_plan(&device);
+        header.apply(&mut plan);
         let output = self.run_plan("Wiping keys...", &plan);
         self.refresh();
         if output.success {
@@ -159,12 +171,14 @@ impl<'a> App<'a> {
         &mut self,
         device: String,
         input: PathBuf,
+        header: crate::actions::HeaderSource,
         typed: &str,
     ) -> Result<Screen> {
         if typed.trim() != "RESTORE" {
             return Ok(self.message("not restored", "confirmation text did not match"));
         }
-        let plan = actions::header_restore_plan(&device, &input);
+        let mut plan = actions::header_restore_plan(&device, &input);
+        header.apply(&mut plan);
         let output = self.run_plan("Restoring header...", &plan);
         self.refresh();
         if output.success {
@@ -181,6 +195,7 @@ impl<'a> App<'a> {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::app) fn confirm_convert_to_luks2(
         &mut self,
         device: String,
@@ -188,6 +203,7 @@ impl<'a> App<'a> {
         key_file: PathBuf,
         secrets: Vec<std::sync::Arc<SecretFile>>,
         entry: Option<crate::model::CrypttabEntry>,
+        header: crate::actions::HeaderSource,
         typed: &str,
     ) -> Result<Screen> {
         let _secrets = secrets;
@@ -204,6 +220,7 @@ impl<'a> App<'a> {
                 fs,
                 &run_device,
                 entry.as_ref(),
+                &header,
                 &run_backup,
                 Some(&key_file),
             )
@@ -268,6 +285,7 @@ impl<'a> App<'a> {
         key_file: PathBuf,
         secrets: Vec<std::sync::Arc<SecretFile>>,
         token: String,
+        header: crate::actions::HeaderSource,
         typed: &str,
     ) -> Result<Screen> {
         let _secrets = secrets;
@@ -282,6 +300,7 @@ impl<'a> App<'a> {
             actions::run_key_conversion(
                 runner,
                 &run_device,
+                &header,
                 slot,
                 &run_pbkdf,
                 &key_file,

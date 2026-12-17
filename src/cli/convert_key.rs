@@ -43,7 +43,7 @@ pub(super) fn run_convert_key(
     }
 
     let original = device.to_string();
-    let resolved = actions::resolve_target_device(ctx, device)?;
+    let (resolved, header) = actions::resolve_header_target(ctx, device)?;
     let requested = if run_benchmark {
         let target_seconds = resolve_target_seconds(target_seconds)?;
         let bench = run_benchmark_raw(ctx.runner)?;
@@ -79,10 +79,11 @@ pub(super) fn run_convert_key(
     let backup = header_backup
         .clone()
         .unwrap_or_else(|| actions::available_header_backup_path(&backup_base));
-    let steps = actions::convert_key_steps(&resolved, key_file, key_slot, &requested);
+    let steps = actions::convert_key_steps(&resolved, key_file, key_slot, &requested, &header);
 
     if cli.dry_run {
-        let (preflight, current) = guarded_preflight(ctx, &resolved, key_slot, &requested, force)?;
+        let (preflight, current) =
+            guarded_preflight(ctx, &resolved, &header, key_slot, &requested, force)?;
         if cli.json {
             println!(
                 "{}",
@@ -118,9 +119,9 @@ pub(super) fn run_convert_key(
         bail!("convert-key requires root privileges");
     }
 
-    let (_, current) = guarded_preflight(ctx, &resolved, key_slot, &requested, force)?;
+    let (_, current) = guarded_preflight(ctx, &resolved, &header, key_slot, &requested, force)?;
     let outcome = actions::run_key_conversion(
-        ctx.runner, &resolved, key_slot, &requested, key_file, &backup, force,
+        ctx.runner, &resolved, &header, key_slot, &requested, key_file, &backup, force,
     )?;
     let after = outcome
         .after
@@ -160,11 +161,12 @@ pub(super) fn run_convert_key(
 fn guarded_preflight(
     ctx: &Context<'_>,
     device: &str,
+    header: &crate::actions::HeaderSource,
     slot: u32,
     requested: &KeySlotPbkdf,
     force: bool,
 ) -> Result<(ConvertKeyPreflight, String)> {
-    let preflight = actions::preflight_key_conversion(ctx.runner, device, slot, requested)?;
+    let preflight = actions::preflight_key_conversion(ctx.runner, device, header, slot, requested)?;
     let current = preflight
         .slot
         .as_ref()

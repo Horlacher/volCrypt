@@ -157,7 +157,11 @@ fn build_inspect_report(
             hint = Some(active);
         }
     }
-    let header = match &probe_dev {
+    let header_probe_dev = entry
+        .and_then(|entry| entry.header_path())
+        .map(str::to_string)
+        .or_else(|| probe_dev.clone());
+    let header = match &header_probe_dev {
         Some(device) if ctx.fs.path_exists(device) => {
             cryptsetup::detect_format(ctx.runner, ctx.fs, device, hint)
         }
@@ -342,6 +346,47 @@ fn build_inspect_report(
             .extend(thin_pool_warnings(lvm_report));
     }
     if let Some(entry) = entry {
+        if let Some(raw) = entry.header_option() {
+            match entry.header_path() {
+                Some(path) => {
+                    if !ctx.fs.path_exists(path) {
+                        report.device.warnings.push(crate::model::Warning {
+                            code: "missing-header-file".into(),
+                            severity: crate::model::Severity::Error,
+                            message: format!(
+                                "detached header {path} is missing; header actions are refused"
+                            ),
+                        });
+                    } else if let Some(meta) = ctx.fs.path_metadata(path) {
+                        if meta.is_symlink {
+                            report.device.warnings.push(crate::model::Warning {
+                                code: "header-file-symlink".into(),
+                                severity: crate::model::Severity::Warn,
+                                message: format!(
+                                    "detached header {path} is a symlink; it is resolved for probing but displayed as configured"
+                                ),
+                            });
+                        } else if meta.mode & 0o077 != 0 {
+                            report.device.warnings.push(crate::model::Warning {
+                                code: "insecure-header-file".into(),
+                                severity: crate::model::Severity::Warn,
+                                message: format!(
+                                    "detached header {path} is readable by group/others (mode {:04o}); it contains key material",
+                                    meta.mode & 0o777
+                                ),
+                            });
+                        }
+                    }
+                }
+                None => report.device.warnings.push(crate::model::Warning {
+                    code: "missing-header-file".into(),
+                    severity: crate::model::Severity::Error,
+                    message: format!(
+                        "crypttab header= option '{raw}' is not a usable path (absolute, no control characters)"
+                    ),
+                }),
+            }
+        }
         let token_opts = crate::crypttab::parse_token_options(&entry.options);
         let (header_tokens, header_version) = match &report.device.header {
             crate::model::HeaderProbe::Valid(h) => (h.tokens.clone(), Some(h.version)),

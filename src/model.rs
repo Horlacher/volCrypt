@@ -26,6 +26,23 @@ impl CrypttabEntry {
     pub fn has_keyfile(&self) -> bool {
         !is_disabled_keyfile(&self.keyfile)
     }
+
+    /// Raw `header=` option value, if present.
+    pub fn header_option(&self) -> Option<&str> {
+        self.options
+            .iter()
+            .find_map(|option| option.strip_prefix("header="))
+    }
+
+    /// Validated detached-header path: absolute, non-empty, no control chars.
+    /// Existence is not required (an offline USB header is a normal state).
+    pub fn header_path(&self) -> Option<&str> {
+        self.header_option().filter(|path| {
+            !path.is_empty()
+                && path.starts_with('/')
+                && !path.chars().any(|ch| ch == '\0' || ch.is_control())
+        })
+    }
 }
 
 /// Where a listed row came from.
@@ -1259,5 +1276,31 @@ mod tests {
         let mut locked = device_with(Some("fs-label"), Some("header-label"));
         locked.name = "-".into();
         assert_eq!(locked.display_name(), "-");
+    }
+
+    #[test]
+    fn crypttab_header_path_requires_an_absolute_control_free_value() {
+        let mut entry = CrypttabEntry {
+            name: "data".into(),
+            device: "/dev/sda1".into(),
+            keyfile: "-".into(),
+            options: vec!["luks".into()],
+        };
+        assert_eq!(entry.header_option(), None);
+        assert_eq!(entry.header_path(), None);
+
+        entry.options.push("header=/mnt/usb/hdr.img".into());
+        assert_eq!(entry.header_option(), Some("/mnt/usb/hdr.img"));
+        assert_eq!(entry.header_path(), Some("/mnt/usb/hdr.img"));
+
+        entry.options = vec!["header=hdr.img".into()];
+        assert_eq!(entry.header_option(), Some("hdr.img"));
+        assert_eq!(entry.header_path(), None, "relative paths are rejected");
+
+        entry.options = vec!["header=/mnt/usb/hdr\n.img".into()];
+        assert_eq!(entry.header_path(), None, "control characters are rejected");
+
+        entry.options = vec!["header=".into()];
+        assert_eq!(entry.header_path(), None, "empty values are rejected");
     }
 }

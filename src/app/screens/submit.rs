@@ -322,6 +322,16 @@ impl<'a> App<'a> {
         }))
     }
 
+    fn header_source_for(&self, key: &str) -> crate::actions::HeaderSource {
+        self.devices
+            .iter()
+            .find(|row| row.key == key)
+            .and_then(|row| row.crypttab.as_ref())
+            .and_then(|entry| entry.header_path())
+            .map(|path| crate::actions::HeaderSource::from_path(Some(path)))
+            .unwrap_or_default()
+    }
+
     fn resolve_header_device(&self, key: &str) -> String {
         let row = self.devices.iter().find(|row| row.key == key);
         if let Some(row) = row {
@@ -381,11 +391,13 @@ impl<'a> App<'a> {
         let output = PathBuf::from(form.value(0));
         actions::prepare_header_dir(&output)?;
         let target_device = self.resolve_header_device(&device);
-        let plan = actions::header_backup_plan(&target_device, &output);
+        let header = self.header_source_for(&device);
+        let mut plan = actions::header_backup_plan(&target_device, &output);
+        header.apply(&mut plan);
         let runner = self.ctx.runner;
         let output_path = output.clone();
         let result = self.run_animated("Backing up header...", move || {
-            actions::run_header_backup(runner, &target_device, &output_path)
+            actions::run_header_backup_with_header(runner, &target_device, &output_path, &header)
         })?;
         self.after_command(
             "backup header",
@@ -410,8 +422,14 @@ impl<'a> App<'a> {
             )));
         }
         let target_device = self.resolve_header_device(&device);
+        let header = self.header_source_for(&device);
+        let header_target = header
+            .detached
+            .as_deref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| target_device.clone());
         let preflight =
-            match actions::preflight_header_restore(self.ctx.runner, &target_device, &input) {
+            match actions::preflight_header_restore(self.ctx.runner, &header_target, &input) {
                 Ok(preflight) => preflight,
                 Err(err) => return Ok(Some(form_error(form, err.to_string()))),
             };
@@ -433,6 +451,7 @@ impl<'a> App<'a> {
             action: ConfirmAction::RestoreHeader {
                 device: target_device,
                 input,
+                header,
             },
         }))
     }
@@ -452,6 +471,7 @@ impl<'a> App<'a> {
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
         let target_device = self.resolve_header_device(&device);
+        let header = self.header_source_for(&device);
         let entry = self.ctx.entries().ok().and_then(|entries| {
             entries
                 .into_iter()
@@ -504,6 +524,7 @@ impl<'a> App<'a> {
                 key_file,
                 secrets,
                 entry,
+                header,
             },
         }))
     }
@@ -524,6 +545,7 @@ impl<'a> App<'a> {
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
         let target_device = self.resolve_header_device(&device);
+        let header = self.header_source_for(&device);
         let mut requested = match parse_pbkdf_fields(&form) {
             Ok(pbkdf) => pbkdf,
             Err(msg) => return Ok(Some(form_error(form, msg))),
@@ -553,6 +575,7 @@ impl<'a> App<'a> {
         let preflight = match actions::preflight_key_conversion(
             self.ctx.runner,
             &target_device,
+            &header,
             slot,
             &requested,
         ) {
@@ -582,7 +605,8 @@ impl<'a> App<'a> {
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
         let secrets: Vec<std::sync::Arc<SecretFile>> = secret.into_iter().collect();
-        let steps = actions::convert_key_steps(&target_device, &key_file, slot, &requested);
+        let steps =
+            actions::convert_key_steps(&target_device, &key_file, slot, &requested, &header);
         let text = format!(
             "Re-derive keyslot {slot} of {target_device}?\n\
              current: {current}\n\
@@ -610,6 +634,7 @@ impl<'a> App<'a> {
                 key_file,
                 secrets,
                 token: token.into(),
+                header,
             },
         }))
     }
@@ -760,6 +785,7 @@ impl<'a> App<'a> {
             return Ok(Some(form_error(form, "confirmation text did not match")));
         }
         // Keyslots live on the LUKS container device, not on the opened mapper.
+        let header = self.header_source_for(&device);
         let device = self.resolve_header_device(&device);
         Ok(Some(Screen::Confirm {
             title: "Wipe keys".into(),
@@ -769,7 +795,7 @@ impl<'a> App<'a> {
                          Type 'WIPE' to confirm."
             ),
             typed: String::new(),
-            action: ConfirmAction::Wipe { device },
+            action: ConfirmAction::Wipe { device, header },
         }))
     }
 

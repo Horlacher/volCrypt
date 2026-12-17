@@ -45,7 +45,8 @@ Options fall into three groups:
 
 | Group | Examples | Behavior |
 | ----- | -------- | -------- |
-| Passed to `cryptsetup` | `discard`, `read-only`, `key-slot=`, `header=`, `keyfile-size=`, `sector-size=`, plain-mode `cipher=`/`size=`/`offset=`/`hash=` | Translated to cryptsetup arguments |
+| Passed to `cryptsetup` | `discard`, `read-only`, `key-slot=`, `keyfile-size=`, `sector-size=`, plain-mode `cipher=`/`size=`/`offset=`/`hash=` | Translated to cryptsetup arguments |
+| Detached header | `header=/path` | The header file is probed and targeted by header operations (`--header`); the data device is still opened/closed. Must be absolute; missing/unsafe files are reported. |
 | Ignored (boot, scheduling or UI) | `luks`, `noauto`, `nofail`, `noearly`, `late`, `_netdev`, `initramfs`, `loud`, `x-systemd.*`, `password-cache*`, `headless=` | No effect; volCrypt does its own scheduling and UI |
 | Token options (CLI open, MVP) | `tpm2-*`, `fido2-*`, `pkcs11-*`, `token-timeout=` | Recognized and passed to `systemd-cryptsetup attach` for `volcrypt open` when no explicit `--key-file`/`--passphrase-stdin` is used; not used by the TUI unlock flow |
 | Reported and ignored | `keyscript=`, `check=`, `checkargs=`, `try=`, `precheck`, `keyfile-erase`, unknown options | A warning is shown; the option is not executed |

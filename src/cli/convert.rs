@@ -37,7 +37,7 @@ pub(super) fn run_convert(
     }
 
     let original = device.to_string();
-    let resolved = actions::resolve_target_device(ctx, device)?;
+    let (resolved, header) = actions::resolve_header_target(ctx, device)?;
     let entry = crypttab_entry_for(ctx, &original);
     let name = backup_name(&original, &resolved);
     let backup_base = actions::default_header_backup_path(&name).with_extension("pre-convert.bak");
@@ -107,6 +107,7 @@ pub(super) fn run_convert(
         ctx.fs,
         &resolved,
         entry.as_ref(),
+        &header,
         &backup,
         key_path.as_deref(),
     ) {
