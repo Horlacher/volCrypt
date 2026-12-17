@@ -150,6 +150,59 @@ impl<'a> App<'a> {
         Screen::Form(form)
     }
 
+    pub(in crate::app) fn token_export_form(&self, device: String, token_id: u32) -> Screen {
+        let mut form = Form::new(
+            format!("Export token {token_id} of {device}"),
+            FormPurpose::TokenExport {
+                device: device.clone(),
+                token_id,
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        form.note = Some(
+            "The token payload may contain sensitive metadata; it is written 0600 and never \
+             overwrites an existing file."
+                .into(),
+        );
+        Screen::Form(form)
+    }
+
+    pub(in crate::app) fn token_import_form(&self, device: String) -> Screen {
+        let mut form = Form::new(
+            format!("Import a token into {device}"),
+            FormPurpose::TokenImport {
+                device: device.clone(),
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        form.note = Some(
+            "The JSON file must be a regular file. An imported token may not unlock anything \
+             until its keyslot exists."
+                .into(),
+        );
+        Screen::Form(form)
+    }
+
+    pub(in crate::app) fn token_remove_form(&self, device: String, token_id: u32) -> Screen {
+        let mut form = Form::new(
+            format!("Remove token {token_id} of {device}"),
+            FormPurpose::TokenRemove {
+                device: device.clone(),
+                token_id,
+            },
+            Vec::new(),
+        );
+        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        form.note = Some(
+            "A verified header backup is taken and the token is exported before removal. This \
+             removes the token only, not its keyslot."
+                .into(),
+        );
+        Screen::Form(form)
+    }
+
     pub(in crate::app) fn header_restore_form(&self, device: String) -> Screen {
         Screen::Form(
             Form::new(

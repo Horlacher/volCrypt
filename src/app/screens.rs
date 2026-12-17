@@ -346,6 +346,34 @@ impl<'a> App<'a> {
                     self.convert_key_form(device, slot)
                 }
             }
+            InspectAction::ShowToken { device, token_id } => {
+                let tokens = crate::backend::cryptsetup::luks_tokens(self.ctx.runner, &device);
+                let detail = match tokens.iter().find(|token| token.id == token_id) {
+                    Some(token) => format!(
+                        "type    : {}\nkeyslots: {}",
+                        token.kind,
+                        if token.keyslots.is_empty() {
+                            "-".to_string()
+                        } else {
+                            token
+                                .keyslots
+                                .iter()
+                                .map(u32::to_string)
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        }
+                    ),
+                    None => "the token is no longer present on the device".into(),
+                };
+                self.message(format!("Token {token_id}"), detail)
+            }
+            InspectAction::ExportToken { device, token_id } => {
+                self.token_export_form(device, token_id)
+            }
+            InspectAction::RemoveToken { device, token_id } => {
+                self.token_remove_form(device, token_id)
+            }
+            InspectAction::ImportToken { device } => self.token_import_form(device),
             InspectAction::RemoveKey { device, slot } => {
                 // Reuse the Keys screen guard verbatim: refuse when this is the
                 // only enabled slot, with the same message screen.

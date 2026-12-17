@@ -201,6 +201,17 @@ pub enum FormPurpose {
         device: String,
         slot: u32,
     },
+    TokenExport {
+        device: String,
+        token_id: u32,
+    },
+    TokenImport {
+        device: String,
+    },
+    TokenRemove {
+        device: String,
+        token_id: u32,
+    },
     Wipe {
         device: String,
     },
@@ -729,6 +740,41 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
                 if benchmark == "no" { 1 } else { 0 },
             ));
             push_pbkdf_fields(&mut fields, &old);
+        }
+        FormPurpose::TokenExport { device, token_id } => {
+            let name = device.rsplit('/').next().unwrap_or(device);
+            let default = crate::actions::available_header_backup_path(
+                &crate::actions::default_header_backup_path(name)
+                    .with_extension(format!("token-{token_id}.json")),
+            )
+            .to_string_lossy()
+            .into_owned();
+            let output = preserved_value(&old, "output path").unwrap_or(default);
+            fields.push(FormField::text("output path", output).with_browse(Browse::SaveFile));
+        }
+        FormPurpose::TokenImport { .. } => {
+            let path = preserved_value(&old, "json file").unwrap_or_default();
+            fields.push(FormField::text("json file", path).with_browse(Browse::OpenFile));
+        }
+        FormPurpose::TokenRemove { device, token_id } => {
+            let name = device.rsplit('/').next().unwrap_or(device);
+            let backup = preserved_value(&old, "header backup path").unwrap_or_else(|| {
+                crate::actions::available_header_backup_path(
+                    &crate::actions::default_header_backup_path(name)
+                        .with_extension("pre-token.bak"),
+                )
+                .to_string_lossy()
+                .into_owned()
+            });
+            fields
+                .push(FormField::text("header backup path", backup).with_browse(Browse::SaveFile));
+            fields.push(
+                FormField::text(
+                    "confirmation",
+                    preserved_value(&old, "confirmation").unwrap_or_default(),
+                )
+                .with_placeholder(format!("REMOVE TOKEN {token_id}")),
+            );
         }
         FormPurpose::TestKey { .. } => {
             let source = old

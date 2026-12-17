@@ -15,6 +15,13 @@ impl<'a> App<'a> {
             FormPurpose::ConvertKeyPbkdf { device, slot } => {
                 self.submit_convert_key(form, device, slot)
             }
+            FormPurpose::TokenExport { device, token_id } => {
+                self.submit_token_export(form, device, token_id)
+            }
+            FormPurpose::TokenImport { device } => self.submit_token_import(form, device),
+            FormPurpose::TokenRemove { device, token_id } => {
+                self.submit_token_remove(form, device, token_id)
+            }
             FormPurpose::Wipe { device } => self.submit_wipe(form, device),
             FormPurpose::EditLabel { device } => self.submit_edit_label(form, device),
             FormPurpose::CrypttabEntry { original } => self.submit_crypttab_entry(form, original),
@@ -605,6 +612,141 @@ impl<'a> App<'a> {
                 token: token.into(),
             },
         }))
+    }
+
+    pub(in crate::app) fn submit_token_export(
+        &mut self,
+        form: Form,
+        device: String,
+        token_id: u32,
+    ) -> Result<Option<Screen>> {
+        let output = PathBuf::from(form.value_by_label("output path").trim());
+        if output.as_os_str().is_empty() {
+            return Ok(Some(form_error(form, "output path is required")));
+        }
+        let target = self.resolve_header_device(&device);
+        let plan = actions::token_export_plan(&target, token_id);
+        let command = plan.shell_line();
+        let runner = self.ctx.runner;
+        let result = self.run_animated("Exporting token...", move || plan.run(runner));
+        if !result.success {
+            return Ok(Some(self.message(
+                "token export failed",
+                format!("{command}\n\n{}", result.stderr.trim()),
+            )));
+        }
+        match actions::write_token_export(&output, result.stdout.trim()) {
+            Ok(()) => {
+                self.invalidate_inspect_cache(Some(&device));
+                Ok(Some(self.message(
+                    "token exported",
+                    format!("wrote token {token_id} to {}", output.display()),
+                )))
+            }
+            Err(err) => Ok(Some(self.message("token export failed", err.to_string()))),
+        }
+    }
+
+    pub(in crate::app) fn submit_token_import(
+        &mut self,
+        form: Form,
+        device: String,
+    ) -> Result<Option<Screen>> {
+        let json_file = PathBuf::from(form.value_by_label("json file").trim());
+        if json_file.as_os_str().is_empty() {
+            return Ok(Some(form_error(form, "json file is required")));
+        }
+        if let Err(err) = actions::validate_token_json_file(&json_file) {
+            return Ok(Some(form_error(form, err.to_string())));
+        }
+        let target = self.resolve_header_device(&device);
+        let plan = actions::token_import_plan(&target, &json_file);
+        let command = plan.shell_line();
+        let runner = self.ctx.runner;
+        let result = self.run_animated("Importing token...", move || plan.run(runner));
+        if !result.success {
+            return Ok(Some(self.message(
+                "token import failed",
+                format!("{command}\n\n{}", result.stderr.trim()),
+            )));
+        }
+        self.invalidate_inspect_cache(Some(&device));
+        Ok(Some(self.message(
+            "token imported",
+            "the token may not unlock anything until its keyslot exists",
+        )))
+    }
+
+    pub(in crate::app) fn submit_token_remove(
+        &mut self,
+        form: Form,
+        device: String,
+        token_id: u32,
+    ) -> Result<Option<Screen>> {
+        let expected = format!("REMOVE TOKEN {token_id}");
+        if form.value_by_label("confirmation").trim() != expected {
+            return Ok(Some(form_error(
+                form,
+                format!("type '{expected}' to confirm"),
+            )));
+        }
+        let backup = PathBuf::from(form.value_by_label("header backup path").trim());
+        if backup.as_os_str().is_empty() {
+            return Ok(Some(form_error(form, "header backup path is required")));
+        }
+        let target = self.resolve_header_device(&device);
+        let export = actions::available_header_backup_path(
+            &actions::default_header_backup_path(target.rsplit('/').next().unwrap_or(&target))
+                .with_extension(format!("token-{token_id}.json")),
+        );
+        let runner = self.ctx.runner;
+        let run_target = target.clone();
+        let run_backup = backup.clone();
+        let run_export = export.clone();
+        let result = self.run_animated("Removing token...", move || -> Result<String> {
+            let backup_output = actions::run_header_backup(runner, &run_target, &run_backup)?;
+            if !backup_output.success {
+                anyhow::bail!("header backup failed; token was not removed");
+            }
+            let check = actions::verify_header_backup(runner, &run_target, &run_backup);
+            if check.verdict != crate::model::HeaderBackupVerdict::Match {
+                anyhow::bail!(
+                    "backup verification failed ({}); token was not removed",
+                    actions::summarize_backup_check(&check)
+                );
+            }
+            let export_output = actions::token_export_plan(&run_target, token_id).run(runner);
+            if !export_output.success {
+                anyhow::bail!(
+                    "token export failed ({}); token was not removed",
+                    export_output.stderr.trim()
+                );
+            }
+            actions::write_token_export(&run_export, export_output.stdout.trim())?;
+            let remove_output = actions::token_remove_plan(&run_target, token_id).run(runner);
+            if !remove_output.success {
+                anyhow::bail!(
+                    "token removal failed ({}); the header backup is at {}",
+                    remove_output.stderr.trim(),
+                    run_backup.display()
+                );
+            }
+            Ok(format!(
+                "backup: {}\nexport: {}",
+                run_backup.display(),
+                run_export.display()
+            ))
+        });
+        match result {
+            Ok(details) => {
+                self.invalidate_inspect_cache(Some(&device));
+                Ok(Some(self.message(
+                    "token removed",
+                    format!("token {token_id} removed; its keyslot is unchanged.\n{details}"),
+                )))
+            }
+            Err(err) => Ok(Some(self.message("token removal failed", err.to_string()))),
+        }
     }
 
     pub(in crate::app) fn submit_wipe(

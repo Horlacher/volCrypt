@@ -164,6 +164,25 @@ pub enum InspectAction {
         device: String,
         slot: u32,
     },
+    /// Show one token's type and linked keyslots.
+    ShowToken {
+        device: String,
+        token_id: u32,
+    },
+    /// Export one token's JSON payload to a file.
+    ExportToken {
+        device: String,
+        token_id: u32,
+    },
+    /// Remove one token (destructive; backup + export + typed confirmation).
+    RemoveToken {
+        device: String,
+        token_id: u32,
+    },
+    /// Import a token JSON payload.
+    ImportToken {
+        device: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1951,23 +1970,71 @@ fn tokens_section(report: &InspectReport) -> Option<InspectSection> {
         return None;
     }
     let id = SectionId::Tokens;
+    let device = report.device.key.clone();
     let rows: Vec<InspectRow> = header
         .tokens
         .iter()
         .enumerate()
-        .map(|(i, token)| InspectRow::Item {
-            key: RowKey::Token(i as u32),
-            glyph: Glyph::Bullet,
-            text: format!("Token {i}: {token}"),
-            actions: Vec::new(),
+        .map(|(index, raw)| {
+            let (id, kind) = match raw.split_once(':') {
+                Some((id, kind)) => (
+                    id.trim().parse::<u32>().unwrap_or(index as u32),
+                    kind.trim().to_string(),
+                ),
+                None => (index as u32, raw.clone()),
+            };
+            InspectRow::Item {
+                key: RowKey::Token(id),
+                glyph: Glyph::Bullet,
+                text: format!("Token {id}: {kind}"),
+                actions: vec![
+                    row_action(
+                        KeyCode::Enter,
+                        "show",
+                        InspectAction::ShowToken {
+                            device: device.clone(),
+                            token_id: id,
+                        },
+                        false,
+                        true,
+                    ),
+                    row_action(
+                        KeyCode::Char('x'),
+                        "export",
+                        InspectAction::ExportToken {
+                            device: device.clone(),
+                            token_id: id,
+                        },
+                        false,
+                        false,
+                    ),
+                    row_action(
+                        KeyCode::Char('d'),
+                        "remove",
+                        InspectAction::RemoveToken {
+                            device: device.clone(),
+                            token_id: id,
+                        },
+                        true,
+                        false,
+                    ),
+                ],
+            }
         })
         .collect();
+    let header_actions = vec![row_action(
+        KeyCode::Char('i'),
+        "import",
+        InspectAction::ImportToken { device },
+        false,
+        false,
+    )];
     Some(section(
         id,
         Some(header.tokens.join(" · ")),
         dim_badge(format!("{}", header.tokens.len())),
         rows,
-        Vec::new(),
+        header_actions,
     ))
 }
 
