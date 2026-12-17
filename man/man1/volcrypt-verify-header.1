@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH volcrypt-verify-header 1  "verify-header "
+.SH NAME
+volcrypt\-verify\-header \- Verify a LUKS header backup against the live device
+.SH SYNOPSIS
+\fBvolcrypt verify\-header\fR [\fB\-\-crypttab\fR] [\fB\-\-input\fR] [\fB\-\-json\fR] [\fB\-\-strict\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIDEVICE\fR>
+.SH DESCRIPTION
+Verify a LUKS header backup against the live device
+.SH OPTIONS
+.TP
+\fB\-\-crypttab\fR \fI<PATH>\fR
+Alternate crypttab file (also honors $CRYPTTAB when not running as root)
+.TP
+\fB\-\-input\fR \fI<INPUT>\fR
+Backup file to verify (default: /var/backups/disk\-headers/<name>.bak)
+.TP
+\fB\-\-json\fR
+Emit JSON (no color)
+.TP
+\fB\-\-strict\fR
+Fail on stale as well as invalid/unreadable/missing
+.TP
+\fB\-\-no\-color\fR
+Disable color
+.TP
+\fB\-\-dry\-run\fR
+Preview mutating commands instead of executing them
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIDEVICE\fR>

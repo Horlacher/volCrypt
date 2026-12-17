@@ -3232,6 +3232,7 @@ fn help_opens_per_view_and_returns_to_the_origin() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: crate::inspect_view::RowKey::Section(crate::inspect_view::SectionId::Overview),
@@ -3513,6 +3514,7 @@ fn inspect_f_does_nothing_and_actions_never_offer_format() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: crate::inspect_view::RowKey::Section(crate::inspect_view::SectionId::Overview),
@@ -3565,6 +3567,7 @@ fn inspect_navigation_folds_jumps_and_survives_report_change() {
         fstab: Vec::new(),
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     };
     let sections =
         crate::inspect_view::build_sections(&report, &crate::app::action_items_for(&report.device));
@@ -3750,6 +3753,7 @@ fn duplicate_warning_codes_navigate_to_distinct_rows() {
         fstab: Vec::new(),
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     };
     let sections = crate::inspect_view::build_sections(&report, &[]);
     app.screen = Screen::Inspect {
@@ -3812,6 +3816,7 @@ fn edit_crypttab_from_inspect_targets_the_inspected_device() {
         fstab: Vec::new(),
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     };
     app.screen = Screen::Inspect {
         report: Box::new(report),
@@ -3988,6 +3993,7 @@ fn collapse_all_normalizes_the_selection() {
         fstab: Vec::new(),
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     };
     let sections = crate::inspect_view::build_sections(&report, &[]);
     app.screen = Screen::Inspect {
@@ -4046,6 +4052,7 @@ fn busy_unmount_offers_lazy_or_force_confirmation() {
         fstab: Vec::new(),
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     };
     let sections = crate::inspect_view::build_sections(&report, &[]);
     app.screen = Screen::Inspect {
@@ -4107,6 +4114,7 @@ fn browse_q_cancels_outside_filter_input() {
         fstab: Vec::new(),
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     };
     let sections = crate::inspect_view::build_sections(&report, &[]);
     app.screen = Screen::Inspect {
@@ -4172,6 +4180,7 @@ fn inspect_down_from_capacity_and_findings_headers_reaches_next_section() {
         }],
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     };
     let sections =
         crate::inspect_view::build_sections(&report, &crate::app::action_items_for(&report.device));
@@ -4278,6 +4287,7 @@ fn enter_on_mount_row_unmounts_and_fstab_row_mounts() {
             }],
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected,
@@ -4373,6 +4383,7 @@ fn lazy_report(name: &str) -> crate::model::InspectReport {
         fstab: Vec::new(),
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     }
 }
 
@@ -4588,6 +4599,7 @@ fn action_invalidates_cache_and_queues_probe() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         };
         *selected = RowKey::Mount {
             target: "/data".into(),
@@ -4744,6 +4756,7 @@ fn browse_mount_opens_picker_navigates_and_returns() {
             }],
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Mount {
@@ -4851,6 +4864,7 @@ fn available_row_opens_picker_and_mounts_chosen_dir() {
                 label: None,
                 size: Some("50G".into()),
             }],
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Available {
@@ -4915,6 +4929,7 @@ fn inspect_destructive_row_keys_open_typed_flows() {
         fstab: Vec::new(),
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     };
     let original_report = report.clone();
     app.screen = Screen::Inspect {
@@ -4979,6 +4994,7 @@ fn luks_inspect_report(name: &str, slots: &[u32]) -> crate::model::InspectReport
         fstab: Vec::new(),
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     }
 }
 

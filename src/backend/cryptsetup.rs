@@ -17,6 +17,22 @@ pub fn luks_dump(runner: &dyn CommandRunner, device: &str) -> CommandOutput {
     }
 }
 
+/// Run `cryptsetup luksDump --dump-json-metadata <device>` and parse JSON.
+pub fn luks_dump_json(runner: &dyn CommandRunner, device: &str) -> Option<serde_json::Value> {
+    let out = if device.starts_with('-') {
+        runner.run(
+            "cryptsetup",
+            &["luksDump", "--dump-json-metadata", "--", device],
+        )
+    } else {
+        runner.run("cryptsetup", &["luksDump", "--dump-json-metadata", device])
+    };
+    if !out.success {
+        return None;
+    }
+    serde_json::from_str(out.stdout.trim()).ok()
+}
+
 /// Run `cryptsetup bitlkDump <device>`. Metadata is readable without a key.
 pub fn bitlk_dump(runner: &dyn CommandRunner, device: &str) -> CommandOutput {
     if device.starts_with('-') {

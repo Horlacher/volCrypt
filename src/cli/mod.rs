@@ -131,6 +131,17 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Verify a LUKS header backup against the live device.
+    VerifyHeader {
+        device: String,
+        /// Backup file to verify (default: /var/backups/disk-headers/<name>.bak).
+        #[arg(long)]
+        input: Option<PathBuf>,
+        /// Fail on stale as well as invalid/unreadable/missing.
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Repair LUKS2 metadata (destructive; backs up header first).
     /// Inspect or edit crypttab entries.
     Crypttab {
         #[command(subcommand)]
@@ -692,6 +703,49 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             }
             let plan = actions::header_restore_plan(&device, input);
             execute::execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;
+        }
+        Command::VerifyHeader {
+            device,
+            input,
+            strict,
+        } => {
+            let original = device.clone();
+            let resolved = actions::resolve_target_device(ctx, device)?;
+            let name = if original.contains('/')
+                || original.starts_with("UUID=")
+                || original.starts_with("LABEL=")
+            {
+                resolved.rsplit('/').next().unwrap_or(&resolved).to_string()
+            } else {
+                original
+            };
+            let input_path = input
+                .clone()
+                .unwrap_or_else(|| actions::default_header_backup_path(&name));
+            let check = actions::verify_header_backup(ctx.runner, &resolved, &input_path);
+            if let Some(warning) = &check.permission_warning {
+                if !cli.json {
+                    eprintln!(
+                        "warning: {}",
+                        crate::render::table::sanitize_controls(warning)
+                    );
+                }
+            }
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&check)?);
+            } else {
+                render::print_header_backup_check(&check, &resolved);
+            }
+            let failed = match check.verdict {
+                crate::model::HeaderBackupVerdict::Match => false,
+                crate::model::HeaderBackupVerdict::Stale => *strict,
+                crate::model::HeaderBackupVerdict::Invalid
+                | crate::model::HeaderBackupVerdict::Unreadable
+                | crate::model::HeaderBackupVerdict::Missing => true,
+            };
+            if failed {
+                bail!("header backup verification failed ({:?})", check.verdict);
+            }
         }
         Command::Crypttab { command } => crypttab::run_crypttab(ctx, command, cli)?,
         Command::Label {

@@ -2,16 +2,19 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::{bail, Context as _, Result};
 
-use crate::backend::{CommandOutput, CommandRunner};
+use crate::backend::{cryptsetup, CommandOutput, CommandRunner};
+use crate::model::{HeaderBackupCheck, HeaderBackupVerdict, LuksHeader, MetadataDifference};
 
 use super::CommandPlan;
 
 pub fn default_header_backup_path(name: &str) -> PathBuf {
     PathBuf::from("/var/backups/disk-headers").join(format!("{name}.bak"))
 }
+
 
 pub fn prepare_header_dir(path: &Path) -> Result<()> {
     let parent = match path.parent() {
@@ -392,6 +395,381 @@ fn parse_uuid_from_luks_dump(text: &str) -> Option<String> {
     None
 }
 
+/// Verify a header backup file against the live device header.
+///
+/// Never panics and never returns a hard error for a bad backup: every outcome
+/// is represented as a verdict plus an optional message.
+pub fn verify_header_backup(
+    runner: &dyn CommandRunner,
+    device: &str,
+    input: &Path,
+) -> HeaderBackupCheck {
+    let mut check = HeaderBackupCheck {
+        path: input.to_path_buf(),
+        exists: false,
+        size: 0,
+        age_secs: None,
+        backup_header: None,
+        live_header: None,
+        uuid_match: None,
+        version_match: None,
+        metadata_limited: false,
+        differences: Vec::new(),
+        verdict: HeaderBackupVerdict::Missing,
+        permission_warning: None,
+        error: None,
+    };
+
+    let meta = match std::fs::symlink_metadata(input) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return check,
+        Err(err) => {
+            check.verdict = HeaderBackupVerdict::Unreadable;
+            check.error = Some(format!("cannot read backup metadata: {err}"));
+            return check;
+        }
+    };
+    check.exists = true;
+    check.size = meta.len();
+    check.age_secs = meta.modified().ok().and_then(|mtime| {
+        SystemTime::now()
+            .duration_since(mtime)
+            .ok()
+            .map(|d| d.as_secs())
+    });
+
+    if meta.file_type().is_symlink() {
+        check.verdict = HeaderBackupVerdict::Invalid;
+        check.error = Some("backup is a symlink; choose a real file".into());
+        return check;
+    }
+    if !meta.is_file() {
+        check.verdict = HeaderBackupVerdict::Invalid;
+        check.error = Some("backup is not a regular file".into());
+        return check;
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        check.permission_warning = Some(format!(
+            "backup permissions are too broad (mode {mode:04o}); contains key material"
+        ));
+    }
+
+    let backup_dump = cryptsetup::luks_dump(runner, &input.to_string_lossy());
+    if !backup_dump.success {
+        check.verdict = HeaderBackupVerdict::Invalid;
+        check.error = Some(
+            first_nonempty_line(&backup_dump.stderr)
+                .unwrap_or_else(|| "cryptsetup could not read the backup header".into()),
+        );
+        return check;
+    }
+    let Some(backup_header) = cryptsetup::parse_luks_dump(&backup_dump.stdout) else {
+        check.verdict = HeaderBackupVerdict::Invalid;
+        check.error = Some("backup is not a valid LUKS header".into());
+        return check;
+    };
+    check.backup_header = Some(backup_header.clone());
+
+    let live_dump = cryptsetup::luks_dump(runner, device);
+    if !live_dump.success {
+        check.verdict = HeaderBackupVerdict::Unreadable;
+        check.error = Some(
+            first_nonempty_line(&live_dump.stderr)
+                .unwrap_or_else(|| "cannot read the live device header".into()),
+        );
+        return check;
+    }
+    let Some(live_header) = cryptsetup::parse_luks_dump(&live_dump.stdout) else {
+        check.verdict = HeaderBackupVerdict::Unreadable;
+        check.error = Some("live device header is not a readable LUKS header".into());
+        return check;
+    };
+    check.live_header = Some(live_header.clone());
+
+    let uuid_match = !backup_header.uuid.is_empty() && backup_header.uuid == live_header.uuid;
+    let version_match = backup_header.version == live_header.version;
+    check.uuid_match = Some(uuid_match);
+    check.version_match = Some(version_match);
+    if !uuid_match || !version_match {
+        check.verdict = HeaderBackupVerdict::Invalid;
+        check.error = Some("backup belongs to a different header (UUID/version mismatch)".into());
+        return check;
+    }
+
+    let (differences, metadata_limited) =
+        compare_headers(runner, device, input, &live_header, &backup_header);
+    check.metadata_limited = metadata_limited;
+    check.differences = differences;
+    check.verdict = if check.differences.is_empty() {
+        HeaderBackupVerdict::Match
+    } else {
+        HeaderBackupVerdict::Stale
+    };
+    check
+}
+
+fn first_nonempty_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(|l| l.to_string())
+}
+
+fn compare_headers(
+    runner: &dyn CommandRunner,
+    device: &str,
+    backup: &Path,
+    live: &LuksHeader,
+    backup_header: &LuksHeader,
+) -> (Vec<MetadataDifference>, bool) {
+    if live.version == 2 && backup_header.version == 2 {
+        let live_json = cryptsetup::luks_dump_json(runner, device);
+        let backup_json = cryptsetup::luks_dump_json(runner, &backup.to_string_lossy());
+        if let (Some(live_json), Some(backup_json)) = (live_json, backup_json) {
+            return (compare_luks2_json(&live_json, &backup_json), false);
+        }
+    }
+    (compare_text_headers(live, backup_header), true)
+}
+
+fn compare_luks2_json(
+    live: &serde_json::Value,
+    backup: &serde_json::Value,
+) -> Vec<MetadataDifference> {
+    let mut diffs = Vec::new();
+    for (json_key, section) in [
+        ("keyslots", "keyslot"),
+        ("tokens", "token"),
+        ("digests", "digest"),
+        ("segments", "segment"),
+    ] {
+        compare_object_section(
+            &mut diffs,
+            section,
+            live.get(json_key),
+            backup.get(json_key),
+        );
+    }
+    compare_config_section(&mut diffs, live.get("config"), backup.get("config"));
+    diffs
+}
+
+fn compare_object_section(
+    diffs: &mut Vec<MetadataDifference>,
+    section: &str,
+    live: Option<&serde_json::Value>,
+    backup: Option<&serde_json::Value>,
+) {
+    let live_obj = live.and_then(|v| v.as_object());
+    let backup_obj = backup.and_then(|v| v.as_object());
+    let mut keys: Vec<String> = Vec::new();
+    if let Some(obj) = live_obj {
+        keys.extend(obj.keys().cloned());
+    }
+    if let Some(obj) = backup_obj {
+        for k in obj.keys() {
+            if !keys.contains(k) {
+                keys.push(k.clone());
+            }
+        }
+    }
+    keys.sort();
+    for key in keys {
+        let l = live_obj.and_then(|o| o.get(&key));
+        let b = backup_obj.and_then(|o| o.get(&key));
+        match (l, b) {
+            (Some(_), None) => diffs.push(MetadataDifference {
+                section: section.into(),
+                id: Some(key),
+                kind: "only_in_live".into(),
+            }),
+            (None, Some(_)) => diffs.push(MetadataDifference {
+                section: section.into(),
+                id: Some(key),
+                kind: "only_in_backup".into(),
+            }),
+            (Some(lv), Some(bv)) if lv != bv => diffs.push(MetadataDifference {
+                section: section.into(),
+                id: Some(key),
+                kind: "changed".into(),
+            }),
+            _ => {}
+        }
+    }
+}
+
+fn compare_config_section(
+    diffs: &mut Vec<MetadataDifference>,
+    live: Option<&serde_json::Value>,
+    backup: Option<&serde_json::Value>,
+) {
+    let live_obj = live.and_then(|v| v.as_object());
+    let backup_obj = backup.and_then(|v| v.as_object());
+    let mut keys: Vec<String> = Vec::new();
+    if let Some(obj) = live_obj {
+        keys.extend(obj.keys().cloned());
+    }
+    if let Some(obj) = backup_obj {
+        for k in obj.keys() {
+            if !keys.contains(k) {
+                keys.push(k.clone());
+            }
+        }
+    }
+    keys.sort();
+    for key in keys {
+        let l = live_obj.and_then(|o| o.get(&key));
+        let b = backup_obj.and_then(|o| o.get(&key));
+        match (l, b) {
+            (Some(_), None) => diffs.push(MetadataDifference {
+                section: "config".into(),
+                id: Some(key),
+                kind: "only_in_live".into(),
+            }),
+            (None, Some(_)) => diffs.push(MetadataDifference {
+                section: "config".into(),
+                id: Some(key),
+                kind: "only_in_backup".into(),
+            }),
+            (Some(lv), Some(bv)) if lv != bv => diffs.push(MetadataDifference {
+                section: "config".into(),
+                id: Some(key),
+                kind: "changed".into(),
+            }),
+            _ => {}
+        }
+    }
+}
+
+fn compare_text_headers(live: &LuksHeader, backup: &LuksHeader) -> Vec<MetadataDifference> {
+    let mut diffs = Vec::new();
+    let mut live_slots: Vec<u32> = live
+        .keyslots
+        .iter()
+        .filter(|s| s.enabled)
+        .map(|s| s.id)
+        .collect();
+    let mut backup_slots: Vec<u32> = backup
+        .keyslots
+        .iter()
+        .filter(|s| s.enabled)
+        .map(|s| s.id)
+        .collect();
+    live_slots.sort();
+    live_slots.dedup();
+    backup_slots.sort();
+    backup_slots.dedup();
+    for id in &live_slots {
+        if !backup_slots.contains(id) {
+            diffs.push(MetadataDifference {
+                section: "keyslot".into(),
+                id: Some(id.to_string()),
+                kind: "only_in_live".into(),
+            });
+        }
+    }
+    for id in &backup_slots {
+        if !live_slots.contains(id) {
+            diffs.push(MetadataDifference {
+                section: "keyslot".into(),
+                id: Some(id.to_string()),
+                kind: "only_in_backup".into(),
+            });
+        }
+    }
+    // Compare token ids if present.
+    let mut live_tokens = live.tokens.clone();
+    let mut backup_tokens = backup.tokens.clone();
+    live_tokens.sort();
+    backup_tokens.sort();
+    for t in &live_tokens {
+        if !backup_tokens.contains(t) {
+            diffs.push(MetadataDifference {
+                section: "token".into(),
+                id: Some(t.clone()),
+                kind: "only_in_live".into(),
+            });
+        }
+    }
+    for t in &backup_tokens {
+        if !live_tokens.contains(t) {
+            diffs.push(MetadataDifference {
+                section: "token".into(),
+                id: Some(t.clone()),
+                kind: "only_in_backup".into(),
+            });
+        }
+    }
+    // For LUKS1/text-limited mode, also compare basic fields as a coarse check.
+    if live.cipher != backup.cipher || live.key_size != backup.key_size {
+        diffs.push(MetadataDifference {
+            section: "segment".into(),
+            id: Some("0".into()),
+            kind: "changed".into(),
+        });
+    }
+    diffs
+}
+
+/// Human-readable one-line summary of verification differences.
+pub fn summarize_backup_check(check: &HeaderBackupCheck) -> String {
+    match check.verdict {
+        HeaderBackupVerdict::Missing => "backup missing".into(),
+        HeaderBackupVerdict::Match => "matches the current header".into(),
+        HeaderBackupVerdict::Unreadable => check
+            .error
+            .clone()
+            .unwrap_or_else(|| "cannot compare backup".into()),
+        HeaderBackupVerdict::Invalid => check
+            .error
+            .clone()
+            .unwrap_or_else(|| "backup is invalid".into()),
+        HeaderBackupVerdict::Stale => {
+            if check.differences.is_empty() {
+                return "backup differs from the current header".into();
+            }
+            let mut parts: Vec<String> = Vec::new();
+            for (section, kind, label) in [
+                ("keyslot", "only_in_live", "keyslot only in the live header"),
+                ("keyslot", "only_in_backup", "keyslot only in the backup"),
+                ("keyslot", "changed", "keyslot changed"),
+                ("token", "only_in_live", "token only in the live header"),
+                ("token", "only_in_backup", "token only in the backup"),
+                ("token", "changed", "token changed"),
+                ("digest", "only_in_live", "digest only in the live header"),
+                ("digest", "only_in_backup", "digest only in the backup"),
+                ("digest", "changed", "digest changed"),
+                ("segment", "only_in_live", "segment only in the live header"),
+                ("segment", "only_in_backup", "segment only in the backup"),
+                ("segment", "changed", "segment changed"),
+                (
+                    "config",
+                    "only_in_live",
+                    "config key only in the live header",
+                ),
+                ("config", "only_in_backup", "config key only in the backup"),
+                ("config", "changed", "config key changed"),
+            ] {
+                let ids: Vec<String> = check
+                    .differences
+                    .iter()
+                    .filter(|d| d.section == section && d.kind == kind)
+                    .filter_map(|d| d.id.clone())
+                    .collect();
+                if !ids.is_empty() {
+                    parts.push(format!("{} {} ({})", ids.len(), label, ids.join(", ")));
+                }
+            }
+            if parts.is_empty() {
+                format!("{} metadata difference(s)", check.differences.len())
+            } else {
+                parts.join("; ")
+            }
+        }
+    }
+}
+
 pub fn header_restore_plan(device: &str, input: &Path) -> CommandPlan {
     let input = input.to_string_lossy().into_owned();
     let args = if device.starts_with('-') {
@@ -434,5 +812,129 @@ mod tests {
         assert!(ancestor_owner_allows(0, 1000));
         assert!(!ancestor_owner_allows(1001, 1000));
         assert!(!ancestor_owner_allows(1000, 0));
+    }
+
+    #[test]
+    fn compare_text_headers_reports_slot_differences() {
+        let live = LuksHeader {
+            version: 1,
+            uuid: "u1".into(),
+            label: None,
+            subsystem: None,
+            cipher: Some("aes-xts-plain64".into()),
+            key_size: Some("256 bits".into()),
+            pbkdf: None,
+            keyslots: vec![
+                crate::model::KeySlot {
+                    id: 0,
+                    kind: "luks1".into(),
+                    enabled: true,
+                    pbkdf: None,
+                    iterations: None,
+                    memory_kib: None,
+                    threads: None,
+                },
+                crate::model::KeySlot {
+                    id: 2,
+                    kind: "luks1".into(),
+                    enabled: true,
+                    pbkdf: None,
+                    iterations: None,
+                    memory_kib: None,
+                    threads: None,
+                },
+            ],
+            tokens: vec![],
+            requirements: Vec::new(),
+        };
+        let backup = LuksHeader {
+            keyslots: vec![crate::model::KeySlot {
+                id: 0,
+                kind: "luks1".into(),
+                enabled: true,
+                pbkdf: None,
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            }],
+            ..live.clone()
+        };
+        let diffs = compare_text_headers(&live, &backup);
+        assert!(diffs.iter().any(|d| d.section == "keyslot"
+            && d.id.as_deref() == Some("2")
+            && d.kind == "only_in_live"));
+    }
+
+    #[test]
+    fn compare_luks2_json_reports_changed_and_missing_ids() {
+        let live: serde_json::Value = serde_json::json!({
+            "keyslots": {"0": {"type":"luks2"}, "1": {"type":"luks2"}},
+            "tokens": {"0": {"type":"systemd-tpm2"}},
+            "digests": {"0": {"type":"pbkdf2"}},
+            "segments": {"0": {"offset":"32768"}},
+            "config": {"json_size":"12288"}
+        });
+        let backup: serde_json::Value = serde_json::json!({
+            "keyslots": {"0": {"type":"luks2"}},
+            "tokens": {},
+            "digests": {"0": {"type":"pbkdf2"}},
+            "segments": {"0": {"offset":"4096"}},
+            "config": {"json_size":"12288"}
+        });
+        let diffs = compare_luks2_json(&live, &backup);
+        assert!(diffs.contains(&MetadataDifference {
+            section: "keyslot".into(),
+            id: Some("1".into()),
+            kind: "only_in_live".into()
+        }));
+        assert!(diffs.contains(&MetadataDifference {
+            section: "token".into(),
+            id: Some("0".into()),
+            kind: "only_in_live".into()
+        }));
+        assert!(diffs.contains(&MetadataDifference {
+            section: "segment".into(),
+            id: Some("0".into()),
+            kind: "changed".into()
+        }));
+        assert!(diffs.contains(&MetadataDifference {
+            section: "token".into(),
+            id: Some("0".into()),
+            kind: "only_in_live".into()
+        }));
+        assert!(diffs.contains(&MetadataDifference {
+            section: "segment".into(),
+            id: Some("0".into()),
+            kind: "changed".into()
+        }));
+    }
+
+    #[test]
+    fn summarize_backup_check_reports_match_and_stale() {
+        let mut check = HeaderBackupCheck {
+            path: PathBuf::from("/tmp/a.bak"),
+            exists: true,
+            size: 1,
+            age_secs: Some(0),
+            backup_header: None,
+            live_header: None,
+            uuid_match: Some(true),
+            version_match: Some(true),
+            metadata_limited: false,
+            differences: vec![MetadataDifference {
+                section: "keyslot".into(),
+                id: Some("2".into()),
+                kind: "only_in_live".into(),
+            }],
+            verdict: HeaderBackupVerdict::Stale,
+            permission_warning: None,
+            error: None,
+        };
+        let s = summarize_backup_check(&check);
+        assert!(s.contains("keyslot only in the live header"));
+        assert!(s.contains("2"));
+        check.verdict = HeaderBackupVerdict::Match;
+        check.differences.clear();
+        assert_eq!(summarize_backup_check(&check), "matches the current header");
     }
 }

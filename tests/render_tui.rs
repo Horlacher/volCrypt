@@ -236,6 +236,7 @@ fn inspect_offline_device_reports_findings_as_not_assessed() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -644,6 +645,7 @@ fn inspect_panel_renders_all_sections() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -702,6 +704,7 @@ fn inspect_fields_align_wrap_hanging_and_summary_stays_visible() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected,
@@ -845,6 +848,7 @@ fn capacity_groups_bars_align_and_thin_pool_shows_once() {
             }],
         }),
         available: Vec::new(),
+        header_backup: None,
     };
     let _ = &mut report;
     app.screen = Screen::Inspect {
@@ -969,6 +973,7 @@ fn capacity_lines_fit_the_list_width_at_every_ladder_step() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Section(SectionId::Capacity),
@@ -1069,6 +1074,7 @@ fn missing_df_keeps_the_percent_column_aligned_with_a_sibling() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Section(SectionId::Capacity),
@@ -1128,6 +1134,7 @@ fn footer_keeps_every_action_label_at_every_width() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Mount {
@@ -1182,6 +1189,7 @@ fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected,
@@ -1292,6 +1300,7 @@ fn overflow_keeps_keys_inline_and_moves_labels_to_the_footer() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Mount {
@@ -1347,6 +1356,7 @@ fn duplicate_warning_codes_render_exactly_one_selection_marker() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Finding {
@@ -1386,6 +1396,7 @@ fn browse_popup_renders_over_inspect() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Section(SectionId::Overview),
@@ -1451,6 +1462,7 @@ fn inspect_renders_bitlocker_and_plain_sections() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -1492,6 +1504,7 @@ fn inspect_renders_bitlocker_and_plain_sections() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -1536,6 +1549,7 @@ fn inspect_lists_warning_messages_with_severity() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -2707,6 +2721,7 @@ fn inspect_shows_luks2_label_and_subsystem() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -2755,6 +2770,7 @@ fn inspect_omits_label_fields_for_luks1() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -3540,6 +3556,7 @@ fn inspect_keyslot_grid_renders_aligned_columns_and_chips() {
         fstab: Vec::new(),
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     };
 
     for width in [80u16, 100u16] {
@@ -3768,6 +3785,7 @@ fn capacity_lines_fit_width_at_narrow_edges() {
                 fstab: Vec::new(),
                 lvm: None,
                 available: Vec::new(),
+                header_backup: None,
             }),
             device_key: "data".into(),
             selected: RowKey::Section(SectionId::Capacity),
@@ -3841,6 +3859,7 @@ fn capacity_multimount_long_fstype_header_fits() {
                 fstab: Vec::new(),
                 lvm: None,
                 available: Vec::new(),
+                header_backup: None,
             }),
             device_key: "data".into(),
             selected: RowKey::Section(SectionId::Capacity),
@@ -3911,6 +3930,7 @@ fn capacity_thin_pool_long_header_truncates() {
         open_mode: None,
         fstab: Vec::new(),
         available: Vec::new(),
+        header_backup: None,
     };
 
     let mut app = App::new(&ctx);

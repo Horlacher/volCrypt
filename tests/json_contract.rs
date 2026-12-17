@@ -223,6 +223,7 @@ fn inspect_report_round_trips_and_has_fstab_field() {
         }],
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     };
     let text = serde_json::to_string(&report).unwrap();
     let parsed: InspectReport = serde_json::from_str(&text).unwrap();
@@ -242,4 +243,46 @@ fn inspect_report_round_trips_and_has_fstab_field() {
     let parsed: volcrypt::model::KeyfileInfo = serde_json::from_str(legacy).unwrap();
     assert_eq!(parsed.kind, volcrypt::model::KeyfileKind::File);
     assert_eq!(parsed.secret_name, None);
+}
+
+#[test]
+fn header_backup_check_round_trips_and_is_additive() {
+    let check = volcrypt::model::HeaderBackupCheck {
+        path: std::path::PathBuf::from("/var/backups/disk-headers/data.bak"),
+        exists: true,
+        size: 123,
+        age_secs: Some(42),
+        backup_header: None,
+        live_header: None,
+        uuid_match: Some(true),
+        version_match: Some(true),
+        metadata_limited: false,
+        differences: vec![volcrypt::model::MetadataDifference {
+            section: "keyslot".into(),
+            id: Some("1".into()),
+            kind: "only_in_live".into(),
+        }],
+        verdict: volcrypt::model::HeaderBackupVerdict::Stale,
+        permission_warning: None,
+        error: None,
+    };
+    let text = serde_json::to_string(&check).unwrap();
+    let parsed: volcrypt::model::HeaderBackupCheck = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed, check);
+
+    // InspectReport without header_backup still parses (additive field).
+    let report = InspectReport {
+        device: device(),
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        lvm: None,
+        available: Vec::new(),
+        header_backup: Some(check),
+    };
+    let mut value = serde_json::to_value(&report).unwrap();
+    assert!(value.get("header_backup").is_some());
+    value.as_object_mut().unwrap().remove("header_backup");
+    let parsed2: volcrypt::model::InspectReport = serde_json::from_value(value).unwrap();
+    assert!(parsed2.header_backup.is_none());
 }

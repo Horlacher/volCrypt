@@ -1,5 +1,7 @@
 //! Typed model shared by the CLI (`--json`), the gather layer and the TUI.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 /// Whether a crypttab keyfile field means "no keyfile".
@@ -1014,6 +1016,56 @@ pub struct AvailableMount {
     pub size: Option<String>,
 }
 
+/// Verdict for a header backup verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderBackupVerdict {
+    Missing,
+    Unreadable,
+    Invalid,
+    Stale,
+    Match,
+}
+
+/// One structural difference between a live header and a backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataDifference {
+    /// "keyslot" | "token" | "digest" | "segment" | "config"
+    pub section: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// "only_in_live" | "only_in_backup" | "changed"
+    pub kind: String,
+}
+
+/// Read-only verification result for a header backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeaderBackupCheck {
+    pub path: PathBuf,
+    pub exists: bool,
+    pub size: u64,
+    /// Backup file age from mtime; `None` when the clock is unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub age_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_header: Option<LuksHeader>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_header: Option<LuksHeader>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uuid_match: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_match: Option<bool>,
+    /// True when the text dump had to be used instead of LUKS2 JSON.
+    pub metadata_limited: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub differences: Vec<MetadataDifference>,
+    pub verdict: HeaderBackupVerdict,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Full inspect payload for one volume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InspectReport {
@@ -1029,6 +1081,9 @@ pub struct InspectReport {
     /// Unmounted filesystems on this volume's stack that can be mounted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub available: Vec<AvailableMount>,
+    /// Header backup verification for the default backup path, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header_backup: Option<HeaderBackupCheck>,
 }
 
 #[cfg(test)]
@@ -1151,6 +1206,7 @@ mod tests {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         };
         let text = serde_json::to_string(&report).unwrap();
         assert!(!text.contains("\"vgs\""), "{text}");

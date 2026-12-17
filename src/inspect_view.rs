@@ -2185,6 +2185,7 @@ mod tests {
             }],
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }
     }
 

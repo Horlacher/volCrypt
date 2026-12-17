@@ -470,6 +470,65 @@ fn print_lvm(report: &InspectReport) {
     }
 }
 
+pub fn print_header_backup_check(check: &crate::model::HeaderBackupCheck, device: &str) {
+    use crate::model::HeaderBackupVerdict;
+    let age = check
+        .age_secs
+        .map(|secs| {
+            if secs >= 86_400 {
+                format!("{} days old", secs / 86_400)
+            } else if secs >= 3_600 {
+                format!("{} hours old", secs / 3_600)
+            } else {
+                format!("{} seconds old", secs)
+            }
+        })
+        .unwrap_or_else(|| "age unknown".to_string());
+    let size = if check.exists {
+        format!("{} bytes", check.size)
+    } else {
+        "missing".to_string()
+    };
+    println!(
+        "backup : {} ({}, {})",
+        crate::render::table::sanitize_controls(&check.path.display().to_string()),
+        age,
+        size
+    );
+    let live = check
+        .live_header
+        .as_ref()
+        .map(|h| format!("LUKS{}, UUID {}", h.version, h.uuid))
+        .unwrap_or_else(|| "unknown".to_string());
+    let backup = check
+        .backup_header
+        .as_ref()
+        .map(|h| format!("LUKS{}, UUID {}", h.version, h.uuid))
+        .unwrap_or_else(|| "unreadable".to_string());
+    println!(
+        "device : {} ({})",
+        crate::render::table::sanitize_controls(device),
+        crate::render::table::sanitize_controls(&live)
+    );
+    println!(
+        "backup : {}",
+        crate::render::table::sanitize_controls(&backup)
+    );
+    let summary = crate::actions::header::summarize_backup_check(check);
+    let verdict = match check.verdict {
+        HeaderBackupVerdict::Match => "MATCH",
+        HeaderBackupVerdict::Stale => "STALE",
+        HeaderBackupVerdict::Invalid => "INVALID",
+        HeaderBackupVerdict::Unreadable => "UNREADABLE",
+        HeaderBackupVerdict::Missing => "MISSING",
+    };
+    println!(
+        "verdict: {} - {}",
+        verdict,
+        crate::render::table::sanitize_controls(&summary)
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,6 +595,7 @@ mod tests {
                 }],
             }),
             available: Vec::new(),
+            header_backup: None,
         }
     }
 

@@ -325,6 +325,7 @@ fn build_inspect_report(
         fstab: Vec::new(),
         lvm: lvm_report,
         available,
+        header_backup: None,
     };
     report.device.uid = match &report.device.header {
         HeaderProbe::Valid(header) => Some(header.uuid.clone()),
@@ -381,6 +382,37 @@ fn build_inspect_report(
             }
         }
     }
+    // A3: verify default header backup when present (read-only; extra luksDump calls).
+    if report.device.luks_capable() {
+        if let Some(probe_dev_path) = report
+            .device
+            .container
+            .as_deref()
+            .or(report.device.device_path.as_deref())
+        {
+            let backup_path = crate::actions::default_header_backup_path(&report.device.name);
+            if backup_path.exists() {
+                let check =
+                    crate::actions::verify_header_backup(ctx.runner, probe_dev_path, &backup_path);
+                if check.verdict != crate::model::HeaderBackupVerdict::Match {
+                    report.device.warnings.push(crate::model::Warning {
+                        code: "header-backup".into(),
+                        severity: if check.verdict == crate::model::HeaderBackupVerdict::Stale {
+                            crate::model::Severity::Warn
+                        } else {
+                            crate::model::Severity::Error
+                        },
+                        message: format!(
+                            "header backup: {}",
+                            crate::actions::header::summarize_backup_check(&check)
+                        ),
+                    });
+                }
+                report.header_backup = Some(check);
+            }
+        }
+    }
+
     let fstab_entries = findmnt_df::read_fstab(&ctx.fstab_path.to_string_lossy());
     let mut related_fstab = findmnt_df::related_fstab(
         &fstab_entries,

@@ -141,6 +141,7 @@ fn bug13_cli_inspect_prints_keyfile_path_when_permissions_are_insecure() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         };
         volcrypt::cli::print_inspect(&report, false);
         return;
@@ -214,6 +215,7 @@ fn cli_inspect_prints_sections_in_model_order() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         };
         volcrypt::cli::print_inspect(&report, false);
         return;
@@ -317,6 +319,7 @@ fn cli_inspect_groups_btrfs_mounts_under_one_bar() {
                 pools: Vec::new(),
             }),
             available: Vec::new(),
+            header_backup: None,
         };
         volcrypt::cli::print_inspect(&report, false);
         return;
@@ -1778,6 +1781,7 @@ fn bug43_unlock_shortcuts_on_unreadable_crypttab_show_message_and_keep_tui_alive
         fstab: Vec::new(),
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     };
     app.screen = Screen::Inspect {
         report: Box::new(report),

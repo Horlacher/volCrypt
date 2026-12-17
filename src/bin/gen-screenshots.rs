@@ -772,6 +772,7 @@ fn main() {
         }],
         lvm: None,
         available: Vec::new(),
+        header_backup: None,
     };
     let sections = volcrypt::inspect_view::build_sections(
         &report,
@@ -817,6 +818,7 @@ fn main() {
             fstab: Vec::new(),
             lvm: None,
             available: Vec::new(),
+            header_backup: None,
         }),
         device_key: "backup".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
