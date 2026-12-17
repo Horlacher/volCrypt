@@ -300,6 +300,24 @@ impl InspectRow {
             RowKey::CapacityGroup { .. } | RowKey::Section(_)
         )
     }
+
+    /// Drop every action from this row (used while a reencryption is in
+    /// progress, where only the resume handoff may be offered).
+    pub fn clear_actions(&mut self) {
+        match self {
+            InspectRow::Field { actions, .. }
+            | InspectRow::Item { actions, .. }
+            | InspectRow::Gauge { actions, .. } => actions.clear(),
+        }
+    }
+
+    pub fn push_action(&mut self, action: RowAction) {
+        match self {
+            InspectRow::Field { actions, .. }
+            | InspectRow::Item { actions, .. }
+            | InspectRow::Gauge { actions, .. } => actions.push(action),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -2082,10 +2100,40 @@ pub fn build_sections(
     if let Some(s) = backing_section(report) {
         put(s);
     }
-    SECTION_ORDER
+    let mut sections: Vec<InspectSection> = SECTION_ORDER
         .iter()
         .filter_map(|id| by_id.remove(id))
-        .collect()
+        .collect();
+    if report.device.reencrypting() {
+        restrict_to_resume(&mut sections);
+    }
+    sections
+}
+
+/// A LUKS2 reencryption is in progress: suppress every mutating inspect
+/// action and keep only the resume handoff (Overview header and the
+/// reencryption finding row). `Enter` on the finding starts the handoff.
+fn restrict_to_resume(sections: &mut [InspectSection]) {
+    for section in sections.iter_mut() {
+        section.actions.clear();
+        for row in section.rows.iter_mut() {
+            let is_reencryption_finding = matches!(
+                row.key(),
+                RowKey::Finding { code, .. } if code == "reencryption-in-progress"
+            );
+            row.clear_actions();
+            if is_reencryption_finding {
+                let mut resume = volume_row_action(ActionItem::ResumeReencrypt);
+                resume.primary = true;
+                row.push_action(resume);
+            }
+        }
+        if section.id == SectionId::Overview {
+            section
+                .actions
+                .push(volume_row_action(ActionItem::ResumeReencrypt));
+        }
+    }
 }
 
 pub fn default_collapsed(sections: &[InspectSection]) -> BTreeSet<SectionId> {
@@ -2344,6 +2392,59 @@ mod tests {
             .map(|id| SECTION_ORDER.iter().position(|s| s == id).unwrap())
             .collect();
         assert!(positions.windows(2).all(|w| w[0] < w[1]), "{positions:?}");
+    }
+
+    #[test]
+    fn reencrypting_report_offers_only_the_resume_handoff() {
+        let mut report = report();
+        if let HeaderProbe::Valid(header) = &mut report.device.header {
+            header.requirements = vec!["online-reencrypt".into()];
+        }
+        report.device.warnings = vec![Warning {
+            code: "reencryption-in-progress".into(),
+            severity: Severity::Error,
+            message: "reencryption is in progress; resume it before any other operation".into(),
+        }];
+        let sections = build_sections(&report, &[ActionItem::ResumeReencrypt]);
+        let all_actions: Vec<&RowAction> = sections
+            .iter()
+            .flat_map(|section| {
+                section
+                    .actions
+                    .iter()
+                    .chain(section.rows.iter().flat_map(|row| row.actions()))
+            })
+            .collect();
+        assert_eq!(all_actions.len(), 2, "{all_actions:?}");
+        assert!(
+            all_actions.iter().all(|action| matches!(
+                &action.action,
+                InspectAction::Volume(ActionItem::ResumeReencrypt)
+            )),
+            "{all_actions:?}"
+        );
+        let overview = sections
+            .iter()
+            .find(|section| section.id == SectionId::Overview)
+            .unwrap();
+        assert_eq!(overview.actions.len(), 1);
+        let findings = sections
+            .iter()
+            .find(|section| section.id == SectionId::Findings)
+            .unwrap();
+        let finding = findings
+            .rows
+            .iter()
+            .find(|row| {
+                matches!(row.key(), RowKey::Finding { code, .. } if code == "reencryption-in-progress")
+            })
+            .unwrap();
+        assert!(
+            primary_action(finding.actions()).is_some_and(|action| matches!(
+                &action.action,
+                InspectAction::Volume(ActionItem::ResumeReencrypt)
+            ))
+        );
     }
 
     #[test]

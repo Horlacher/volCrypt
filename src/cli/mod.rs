@@ -671,7 +671,9 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             if existing_key_file.as_os_str() == "-" || new_key_file.as_os_str() == "-" {
                 bail!("'-' is not a supported key file path here; pass a real key file path");
             }
+            let original = device.clone();
             let (device, header) = actions::resolve_header_target(ctx, device)?;
+            actions::ensure_no_reencryption(ctx, &header.probe_target(&device), &original)?;
             let options = actions::KeySlotOptions {
                 slot: *key_slot,
                 ..Default::default()
@@ -703,7 +705,9 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 bail!("refusing to remove a key without --yes");
             }
             require_root_for_mutation("remove-key", cli.dry_run)?;
+            let original = device.clone();
             let (device, header) = actions::resolve_header_target(ctx, device)?;
+            actions::ensure_no_reencryption(ctx, &header.probe_target(&device), &original)?;
             if !force && !cli.dry_run {
                 match actions::enabled_slot_count(ctx.runner, &device) {
                     Some(1) => bail!("refusing to remove the last usable key slot; use --force"),
@@ -721,6 +725,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             require_root_for_mutation("wipe", cli.dry_run)?;
             let original = device.clone();
             let (resolved, header) = actions::resolve_header_target(ctx, device)?;
+            actions::ensure_no_reencryption(ctx, &header.probe_target(&resolved), &original)?;
             if !cli.dry_run {
                 if original != resolved && confirm.trim() == original {
                     bail!(
@@ -758,7 +763,9 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             if key_file.as_os_str() == "-" || new_key_file.as_os_str() == "-" {
                 bail!("'-' is not a supported key file path here; pass a real key file path");
             }
+            let original = device.clone();
             let (device, header) = actions::resolve_header_target(ctx, device)?;
+            actions::ensure_no_reencryption(ctx, &header.probe_target(&device), &original)?;
             let mut plan = actions::change_key_plan(&device, key_file, new_key_file, *key_slot);
             header.apply(&mut plan);
             execute::execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)?;

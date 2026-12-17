@@ -1605,6 +1605,26 @@ fn convert_action_is_offered_only_for_a_valid_luks1_header() {
 }
 
 #[test]
+fn reencrypting_volume_offers_only_resume() {
+    let mut device = test_device(None);
+    device.header = HeaderProbe::Valid(crate::model::LuksHeader {
+        version: 2,
+        uuid: "uuid-1".into(),
+        label: None,
+        subsystem: None,
+        cipher: None,
+        key_size: None,
+        pbkdf: None,
+        keyslots: Vec::new(),
+        tokens: Vec::new(),
+        requirements: vec!["online-reencrypt-v2".into()],
+    });
+    assert!(device.reencrypting());
+    assert_eq!(action_items_for(&device), vec![ActionItem::ResumeReencrypt]);
+    assert!(ActionItem::ResumeReencrypt.is_destructive());
+}
+
+#[test]
 fn crypttab_editor_delete_key_removes_selected_entry() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();

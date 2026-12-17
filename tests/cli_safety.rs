@@ -711,3 +711,96 @@ fn reencrypt_without_resume_is_refused() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("only --resume is supported"), "{stderr}");
 }
+
+fn euid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").unwrap().uid()
+}
+
+#[test]
+fn header_mutating_commands_refuse_an_interrupted_reencryption() {
+    use std::os::unix::fs::PermissionsExt;
+    if euid() == 0 {
+        // The root path sanitizer drops the fake tool directory.
+        return;
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    let device = dir.path().join("device.img");
+    std::fs::write(&device, b"").unwrap();
+    let key = dir.path().join("key");
+    std::fs::write(&key, b"secret").unwrap();
+    let new_key = dir.path().join("new.key");
+    std::fs::write(&new_key, b"new secret").unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(
+        &crypttab,
+        format!("data\t{}\tnone\tluks\n", device.display()),
+    )
+    .unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let script = bin.join("cryptsetup");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"luksDump\" ]; then\n\
+           printf 'LUKS header information\\nVersion:        2\\nUUID:           fake-uuid\\nRequirements:   online-reencrypt\\n'\n\
+           exit 0\n\
+         fi\n\
+         exit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let device_arg = device.to_str().unwrap();
+    let key_arg = key.to_str().unwrap();
+    let new_key_arg = new_key.to_str().unwrap();
+    let cases = [
+        vec![
+            "--dry-run",
+            "add-key",
+            device_arg,
+            "--existing-key-file",
+            key_arg,
+            "--new-key-file",
+            new_key_arg,
+        ],
+        vec![
+            "--dry-run",
+            "remove-key",
+            device_arg,
+            "--key-file",
+            key_arg,
+            "--key-slot",
+            "0",
+        ],
+        vec![
+            "--dry-run",
+            "change-key",
+            device_arg,
+            "--key-file",
+            key_arg,
+            "--new-key-file",
+            new_key_arg,
+        ],
+        vec!["--dry-run", "wipe", device_arg, "--confirm", device_arg],
+    ];
+    for args in cases {
+        let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
+            .env("PATH", &path)
+            .args(["--crypttab", crypttab.to_str().unwrap()])
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?} should be refused");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("reencryption is in progress"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
