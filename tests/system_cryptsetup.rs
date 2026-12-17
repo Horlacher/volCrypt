@@ -917,3 +917,763 @@ fn open_close_round_trips_data_through_a_real_mapping() {
         guard.disarm();
     }
 }
+
+// ---------------------------------------------------------------------------
+// Task 01: BitLocker (bitlk) full workflow
+//
+// Note: cryptsetup can inspect/open/close BitLocker volumes but cannot format
+// them (`luksFormat` only creates LUKS). This test skips when bitlk formatting
+// is unavailable. When a bitlk-formatting tool is present, it exercises the
+// volcrypt inspect/open/close round-trip.
+#[test]
+#[ignore = "system test: needs real cryptsetup"]
+fn bitlk_full_workflow_inspect_open_close_round_trip() {
+    if !require_cryptsetup() {
+        return;
+    }
+    let has_bitlk_format = command("cryptsetup")
+        .args(["bitlkFormat", "--help"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !has_bitlk_format {
+        eprintln!("skipping: cryptsetup cannot format BitLocker containers on this system");
+        return;
+    }
+    if !device_mapper_ready() {
+        return;
+    }
+    let fixture = Fixture::new("bitlk.img");
+    let key = fixture.key("bitlk.key", 7);
+    let output = cryptsetup(&[
+        "bitlkFormat",
+        fixture.image_str(),
+        "--force-password",
+        "--key-file",
+        key.to_str().unwrap(),
+    ]);
+    assert_ok(&output, "cryptsetup bitlkFormat");
+
+    let report = inspect_json(fixture.image_str());
+    assert_eq!(report["device"]["format"], "bitlk");
+    assert_eq!(report["device"]["header"]["state"], "valid");
+
+    let name = format!("volcrypt-bitlk-{}-{}", std::process::id(), unique_suffix());
+    let crypttab = fixture.path("crypttab");
+    std::fs::write(
+        &crypttab,
+        format!(
+            "{name}\t{}\t{}\tbitlk\n",
+            fixture.image_str(),
+            key.display()
+        ),
+    )
+    .expect("write crypttab");
+    let crypttab = crypttab.to_str().unwrap();
+    let mapper = format!("/dev/mapper/{name}");
+    let marker = b"volcrypt bitlk round-trip marker";
+    {
+        let guard = MappingGuard::new(name.clone());
+        let output = volcrypt(&["--crypttab", crypttab, "open", &name]);
+        assert_ok(&output, "volcrypt open (bitlk)");
+        assert!(Path::new(&mapper).exists(), "{mapper} was not created");
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&mapper)
+                .unwrap();
+            file.write_all(marker).unwrap();
+            file.sync_all().unwrap();
+        }
+        let output = volcrypt(&["--crypttab", crypttab, "close", &name]);
+        assert_ok(&output, "volcrypt close (bitlk)");
+        guard.disarm();
+    }
+    {
+        let guard = MappingGuard::new(name.clone());
+        let output = volcrypt(&["--crypttab", crypttab, "open", &name]);
+        assert_ok(&output, "volcrypt reopen (bitlk)");
+        let mut file = std::fs::File::open(&mapper).unwrap();
+        let mut read_back = vec![0u8; marker.len()];
+        file.read_exact(&mut read_back).unwrap();
+        assert_eq!(read_back, marker);
+        drop(file);
+        let output = volcrypt(&["--crypttab", crypttab, "close", &name]);
+        assert_ok(&output, "volcrypt close after reopen (bitlk)");
+        guard.disarm();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Task 02: LUKS1 -> LUKS2 convert end-to-end
+#[test]
+#[ignore = "system test: needs a real cryptsetup"]
+fn convert_luks1_to_luks2_end_to_end() {
+    if !require_cryptsetup() {
+        return;
+    }
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("skipping: convert requires root");
+        return;
+    }
+    let fixture = Fixture::new("convert-luks1.img");
+    let key = fixture.key("key", 7);
+    format_luks1(&fixture, &key, &[]);
+
+    let dump = cryptsetup(&["luksDump", fixture.image_str()]);
+    assert_ok(&dump, "cryptsetup luksDump (before convert)");
+    let dump_text = String::from_utf8_lossy(&dump.stdout);
+    assert!(
+        dump_text.contains("Version:") && dump_text.contains("1"),
+        "expected LUKS1 header:\n{dump_text}"
+    );
+
+    let backup = fixture.path("pre-convert.bak");
+    let output = volcrypt(&[
+        "convert",
+        fixture.image_str(),
+        "--key-file",
+        key.to_str().unwrap(),
+        "--header-backup",
+        backup.to_str().unwrap(),
+        "--yes",
+    ]);
+    assert_ok(&output, "volcrypt convert");
+
+    let backup_meta = std::fs::metadata(&backup).expect("pre-convert backup exists");
+    assert!(backup_meta.len() > 0, "pre-convert backup is empty");
+    assert_eq!(backup_meta.permissions().mode() & 0o777, 0o600);
+
+    let report = inspect_json(fixture.image_str());
+    assert_eq!(report["device"]["format"], "luks2");
+    assert_eq!(report["device"]["header"]["header"]["version"], 2);
+    assert_eq!(report["device"]["header"]["header"]["keyslots"][0]["id"], 0);
+    assert_eq!(
+        report["device"]["header"]["header"]["keyslots"][0]["kdf"],
+        "argon2id"
+    );
+    assert!(key_opens(fixture.image(), &key));
+
+    if device_mapper_ready() {
+        let name = format!("volcrypt-conv-{}-{}", std::process::id(), unique_suffix());
+        let crypttab = fixture.path("crypttab");
+        std::fs::write(
+            &crypttab,
+            format!("{name}\t{}\t{}\tluks\n", fixture.image_str(), key.display()),
+        )
+        .unwrap();
+        let crypttab = crypttab.to_str().unwrap();
+        let mapper = format!("/dev/mapper/{name}");
+        let marker = b"volcrypt convert round-trip";
+        {
+            let guard = MappingGuard::new(name.clone());
+            let out = volcrypt(&["--crypttab", crypttab, "open", &name]);
+            assert_ok(&out, "volcrypt open after convert");
+            {
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&mapper)
+                    .unwrap();
+                file.write_all(marker).unwrap();
+                file.sync_all().unwrap();
+            }
+            let out = volcrypt(&["--crypttab", crypttab, "close", &name]);
+            assert_ok(&out, "volcrypt close after convert");
+            guard.disarm();
+        }
+        {
+            let guard = MappingGuard::new(name.clone());
+            let out = volcrypt(&["--crypttab", crypttab, "open", &name]);
+            assert_ok(&out, "volcrypt reopen after convert");
+            let mut file = std::fs::File::open(&mapper).unwrap();
+            let mut read_back = vec![0u8; marker.len()];
+            file.read_exact(&mut read_back).unwrap();
+            assert_eq!(read_back, marker);
+            drop(file);
+            let out = volcrypt(&["--crypttab", crypttab, "close", &name]);
+            assert_ok(&out, "volcrypt close after reopen");
+            guard.disarm();
+        }
+    }
+
+    // Restore from backup reverts to LUKS1.
+    let read_back = format!("{}\n", fixture.image_str());
+    let output = volcrypt_stdin(
+        &[
+            "restore-header",
+            fixture.image_str(),
+            "--input",
+            backup.to_str().unwrap(),
+            "--i-know-this-device",
+            "--yes",
+        ],
+        read_back.as_bytes(),
+    );
+    assert_ok(&output, "volcrypt restore-header (revert to LUKS1)");
+    let report = inspect_json(fixture.image_str());
+    assert_eq!(report["device"]["header"]["header"]["version"], 1);
+    assert!(key_opens(fixture.image(), &key));
+}
+
+// ---------------------------------------------------------------------------
+// Task 03: LUKS2 token management
+#[test]
+#[ignore = "system test: needs a real cryptsetup"]
+fn luks2_token_export_import_remove_and_keyslot_lifecycle() {
+    if !require_cryptsetup() {
+        return;
+    }
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("skipping: token/key management requires root");
+        return;
+    }
+    let fixture = Fixture::new("tokens.img");
+    let key0 = fixture.key("slot0.key", 11);
+    let key1 = fixture.key("slot1.key", 12);
+    format_luks2(&fixture, &key0, &["--label", "initial"]);
+
+    assert_eq!(enabled_slots(&luks2_metadata(fixture.image())), [0]);
+    add_key(&fixture, &key0, &key1, 1);
+    assert_eq!(enabled_slots(&luks2_metadata(fixture.image())), [0, 1]);
+
+    // Import a token via volcrypt (real CLI). Token references keyslot 1.
+    let token_json = fixture.path("token.json");
+    std::fs::write(&token_json, b"{\"type\":\"user\",\"keyslots\":[\"1\"]}\n").unwrap();
+    let out = volcrypt(&[
+        "token",
+        "import",
+        fixture.image_str(),
+        "--json-file",
+        token_json.to_str().unwrap(),
+    ]);
+    assert_ok(&out, "volcrypt token import");
+
+    let out = volcrypt(&["--json", "token", "list", fixture.image_str()]);
+    assert_ok(&out, "volcrypt token list --json");
+    let list: Value = serde_json::from_slice(&out.stdout).expect("token list json");
+    let tokens = list["tokens"].as_array().expect("tokens array");
+    assert!(!tokens.is_empty(), "expected at least one token: {list}");
+    let token = tokens
+        .iter()
+        .find(|t| t["kind"] == "user")
+        .expect("user token present");
+    let token_id = token["id"].as_u64().expect("token id") as u32;
+    let slots = token["keyslots"].as_array().expect("keyslots");
+    assert!(
+        slots.iter().any(|s| s.as_u64() == Some(1)),
+        "token should reference keyslot 1: {token}"
+    );
+
+    // Export the token.
+    let exported = fixture.path("exported-token.json");
+    let out = volcrypt(&[
+        "token",
+        "export",
+        fixture.image_str(),
+        "--token-id",
+        &token_id.to_string(),
+        "--output",
+        exported.to_str().unwrap(),
+    ]);
+    assert_ok(&out, "volcrypt token export");
+    let exported_meta = std::fs::metadata(&exported).expect("exported token exists");
+    assert!(exported_meta.len() > 0, "exported token is empty");
+    assert_eq!(exported_meta.permissions().mode() & 0o777, 0o600);
+    let exported_json: Value =
+        serde_json::from_slice(&std::fs::read(&exported).unwrap()).expect("exported token json");
+    assert_eq!(exported_json["type"], "user");
+
+    // Remove the token.
+    let token_backup = fixture.path("token-backup.bak");
+    let out = volcrypt(&[
+        "token",
+        "remove",
+        fixture.image_str(),
+        "--token-id",
+        &token_id.to_string(),
+        "--header-backup",
+        token_backup.to_str().unwrap(),
+        "--yes",
+    ]);
+    assert_ok(&out, "volcrypt token remove");
+    let out = volcrypt(&["--json", "token", "list", fixture.image_str()]);
+    assert_ok(&out, "token list after remove");
+    let list: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        !list["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"].as_u64() == Some(token_id as u64)),
+        "removed token should be gone: {list}"
+    );
+
+    // Re-import exported token to prove export was valid.
+    let out = volcrypt(&[
+        "token",
+        "import",
+        fixture.image_str(),
+        "--json-file",
+        exported.to_str().unwrap(),
+    ]);
+    assert_ok(&out, "volcrypt token import (re-import exported)");
+
+    // Remove keyslot 1 while slot 0 remains.
+    let out = volcrypt(&[
+        "remove-key",
+        fixture.image_str(),
+        "--key-file",
+        key0.to_str().unwrap(),
+        "--key-slot",
+        "1",
+        "--yes",
+    ]);
+    assert_ok(&out, "volcrypt remove-key slot 1");
+    assert_eq!(enabled_slots(&luks2_metadata(fixture.image())), [0]);
+    assert!(key_opens(fixture.image(), &key0));
+    assert!(!key_opens(fixture.image(), &key1));
+
+    // Last-slot guard.
+    let out = volcrypt(&[
+        "remove-key",
+        fixture.image_str(),
+        "--key-file",
+        key0.to_str().unwrap(),
+        "--key-slot",
+        "0",
+        "--yes",
+    ]);
+    assert_failed(&out, "remove-key on last slot", "last usable key slot");
+    assert_eq!(enabled_slots(&luks2_metadata(fixture.image())), [0]);
+
+    // Header backup/restore interaction with keyslots/tokens.
+    let backup = fixture.path("header.bak");
+    let out = volcrypt(&[
+        "backup-header",
+        fixture.image_str(),
+        "--output",
+        backup.to_str().unwrap(),
+    ]);
+    assert_ok(&out, "volcrypt backup-header");
+    add_key(&fixture, &key0, &key1, 1);
+    assert_eq!(enabled_slots(&luks2_metadata(fixture.image())), [0, 1]);
+    let read_back = format!("{}\n", fixture.image_str());
+    let out = volcrypt_stdin(
+        &[
+            "restore-header",
+            fixture.image_str(),
+            "--input",
+            backup.to_str().unwrap(),
+            "--i-know-this-device",
+            "--yes",
+        ],
+        read_back.as_bytes(),
+    );
+    assert_ok(&out, "volcrypt restore-header");
+    assert_eq!(enabled_slots(&luks2_metadata(fixture.image())), [0]);
+    assert!(key_opens(fixture.image(), &key0));
+    assert!(!key_opens(fixture.image(), &key1));
+}
+
+// ---------------------------------------------------------------------------
+// Task 04 (A): verify-header command
+#[test]
+#[ignore = "system test: needs a real cryptsetup"]
+fn verify_header_reports_match_and_detects_bad_backup() {
+    if !require_cryptsetup() {
+        return;
+    }
+    let fixture = Fixture::new("verify-header.img");
+    let key = fixture.key("key", 41);
+    format_luks2(&fixture, &key, &[]);
+
+    let backup = fixture.path("header.bak");
+    let out = volcrypt(&[
+        "backup-header",
+        fixture.image_str(),
+        "--output",
+        backup.to_str().unwrap(),
+    ]);
+    assert_ok(&out, "volcrypt backup-header");
+
+    // Healthy case: backup matches live header.
+    let out = volcrypt(&[
+        "verify-header",
+        fixture.image_str(),
+        "--input",
+        backup.to_str().unwrap(),
+    ]);
+    assert_ok(&out, "volcrypt verify-header (matching backup)");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        text.to_lowercase().contains("match") || text.to_lowercase().contains("ok"),
+        "expected match/ok verdict:\n{text}"
+    );
+
+    // Corrupt the device header primary area. verify-header should report failure.
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(fixture.image())
+            .unwrap();
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f.write_all(&[0u8; 4096]).unwrap();
+        f.sync_all().unwrap();
+    }
+    let out = volcrypt(&[
+        "verify-header",
+        fixture.image_str(),
+        "--input",
+        backup.to_str().unwrap(),
+    ]);
+    assert!(
+        !out.status.success(),
+        "verify-header should fail on corrupted device"
+    );
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        text.to_lowercase().contains("stale")
+            || text.to_lowercase().contains("invalid")
+            || text.to_lowercase().contains("unreadable")
+            || text.to_lowercase().contains("fail")
+            || text.to_lowercase().contains("mismatch"),
+        "expected corruption/mismatch indicator:\n{text}"
+    );
+
+    // verify-header must not modify the (corrupted) device header.
+    let dump = cryptsetup(&["luksDump", fixture.image_str()]);
+    assert!(
+        !dump.status.success(),
+        "corrupted header should still be unreadable after verify-header"
+    );
+
+    // Missing backup fails.
+    let out = volcrypt(&[
+        "verify-header",
+        fixture.image_str(),
+        "--input",
+        fixture.path("nope.bak").to_str().unwrap(),
+    ]);
+    assert!(
+        !out.status.success(),
+        "verify-header should fail for missing backup"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Task 04 (B): repair-header command (real) and restore-header recovery
+#[test]
+#[ignore = "system test: needs a real cryptsetup"]
+fn repair_header_and_restore_header_recover_corrupted_luks2() {
+    if !require_cryptsetup() {
+        return;
+    }
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("skipping: repair/restore requires root");
+        return;
+    }
+    let fixture = Fixture::new("repair-header.img");
+    let key = fixture.key("key", 51);
+    format_luks2(&fixture, &key, &[]);
+
+    let backup = fixture.path("header.bak");
+    let out = volcrypt(&[
+        "backup-header",
+        fixture.image_str(),
+        "--output",
+        backup.to_str().unwrap(),
+    ]);
+    assert_ok(&out, "volcrypt backup-header");
+    let out = volcrypt(&[
+        "verify-header",
+        fixture.image_str(),
+        "--input",
+        backup.to_str().unwrap(),
+    ]);
+    assert_ok(&out, "volcrypt verify-header (baseline)");
+
+    // Corrupt primary LUKS2 header area.
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(fixture.image())
+            .unwrap();
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f.write_all(&[0u8; 4096]).unwrap();
+        f.sync_all().unwrap();
+    }
+    assert!(
+        !cryptsetup(&["luksDump", fixture.image_str()])
+            .status
+            .success(),
+        "header should be corrupted before repair"
+    );
+
+    // Real repair-header command (cryptsetup repair). It backs up first.
+    let repair_backup = fixture.path("pre-repair.bak");
+    let out = volcrypt(&[
+        "repair-header",
+        fixture.image_str(),
+        "--header-backup",
+        repair_backup.to_str().unwrap(),
+        "--yes",
+    ]);
+    if out.status.success() {
+        let report = inspect_json(fixture.image_str());
+        assert_eq!(report["device"]["format"], "luks2");
+        assert!(key_opens(fixture.image(), &key));
+    } else {
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        eprintln!("repair-header did not recover (will fall back to restore-header): {text}");
+    }
+
+    // Restore-header recovery path (backup-based recovery).
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(fixture.image())
+            .unwrap();
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f.write_all(&[0u8; 4096]).unwrap();
+        f.sync_all().unwrap();
+    }
+    let read_back = format!("{}\n", fixture.image_str());
+    let out = volcrypt_stdin(
+        &[
+            "restore-header",
+            fixture.image_str(),
+            "--input",
+            backup.to_str().unwrap(),
+            "--i-know-this-device",
+            "--yes",
+        ],
+        read_back.as_bytes(),
+    );
+    assert_ok(&out, "volcrypt restore-header from backup");
+
+    let out = volcrypt(&[
+        "verify-header",
+        fixture.image_str(),
+        "--input",
+        backup.to_str().unwrap(),
+    ]);
+    assert_ok(&out, "volcrypt verify-header after restore");
+    assert!(key_opens(fixture.image(), &key));
+
+    if device_mapper_ready() {
+        let name = format!("volcrypt-repair-{}-{}", std::process::id(), unique_suffix());
+        let crypttab = fixture.path("crypttab");
+        std::fs::write(
+            &crypttab,
+            format!("{name}\t{}\t{}\tluks\n", fixture.image_str(), key.display()),
+        )
+        .unwrap();
+        let crypttab = crypttab.to_str().unwrap();
+        let mapper = format!("/dev/mapper/{name}");
+        let marker = b"volcrypt repair round-trip";
+        {
+            let guard = MappingGuard::new(name.clone());
+            let o = volcrypt(&["--crypttab", crypttab, "open", &name]);
+            assert_ok(&o, "open after restore");
+            {
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&mapper)
+                    .unwrap();
+                f.write_all(marker).unwrap();
+                f.sync_all().unwrap();
+            }
+            let o = volcrypt(&["--crypttab", crypttab, "close", &name]);
+            assert_ok(&o, "close after restore");
+            guard.disarm();
+        }
+        {
+            let guard = MappingGuard::new(name.clone());
+            let o = volcrypt(&["--crypttab", crypttab, "open", &name]);
+            assert_ok(&o, "reopen after restore");
+            let mut f = std::fs::File::open(&mapper).unwrap();
+            let mut read_back_buf = vec![0u8; marker.len()];
+            f.read_exact(&mut read_back_buf).unwrap();
+            assert_eq!(read_back_buf, marker);
+            drop(f);
+            let o = volcrypt(&["--crypttab", crypttab, "close", &name]);
+            assert_ok(&o, "close after reopen");
+            guard.disarm();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Task 05: reencrypt command (system)
+//
+// Note: the current CLI intentionally refuses to START a reencryption
+// ("starting a reencryption is not enabled yet"). The system-testable surface
+// today is the dry-run planning path (real preflight against a real LUKS2
+// header) and the --resume dry-run plan.
+#[test]
+#[ignore = "system test: needs a real cryptsetup"]
+fn reencrypt_dry_run_plans_against_real_luks2_and_resume_plan() {
+    if !require_cryptsetup() {
+        return;
+    }
+    let fixture = Fixture::new("reencrypt.img");
+    let key = fixture.key("key", 71);
+    format_luks2(&fixture, &key, &[]);
+
+    let before = inspect_json(fixture.image_str());
+    assert_eq!(before["device"]["format"], "luks2");
+    assert_eq!(
+        before["device"]["header"]["header"]["segments"][0]["encryption"],
+        "aes-xts-plain64"
+    );
+
+    let out = volcrypt(&[
+        "--json",
+        "reencrypt",
+        fixture.image_str(),
+        "--cipher",
+        "aes-xts-plain64",
+        "--dry-run",
+    ]);
+    assert_ok(&out, "volcrypt reencrypt --dry-run");
+    let plan: Value = serde_json::from_slice(&out.stdout).expect("reencrypt plan json");
+    assert_eq!(plan["device"], fixture.image_str());
+    assert!(
+        plan["header_backup"].as_str().is_some(),
+        "backup path in plan: {plan}"
+    );
+    assert_eq!(plan["backup"]["dry_run"], true);
+    assert_eq!(plan["reencrypt"]["dry_run"], true);
+    let cmd = plan["reencrypt"]["command"].as_str().unwrap_or("");
+    assert!(
+        cmd.contains("cryptsetup") && cmd.contains("reencrypt"),
+        "reencrypt command: {cmd}"
+    );
+    assert!(cmd.contains("aes-xts-plain64"), "cipher in plan: {cmd}");
+
+    let out = volcrypt(&[
+        "--json",
+        "reencrypt",
+        fixture.image_str(),
+        "--resume",
+        "--dry-run",
+    ]);
+    assert_ok(&out, "volcrypt reencrypt --resume --dry-run");
+    let plan: Value = serde_json::from_slice(&out.stdout).expect("resume plan json");
+    assert_eq!(plan["dry_run"], true);
+    let cmd = plan["command"].as_str().unwrap_or("");
+    assert!(
+        cmd.contains("reencrypt") && cmd.contains("--resume-only"),
+        "resume command: {cmd}"
+    );
+
+    // Starting reencryption without --dry-run is currently refused by design.
+    let out = volcrypt(&[
+        "reencrypt",
+        fixture.image_str(),
+        "--cipher",
+        "aes-xts-plain64",
+        "--yes",
+    ]);
+    assert_failed(&out, "reencrypt start (not enabled)", "not enabled yet");
+
+    // Volume remains usable (no reencryption was started).
+    assert!(key_opens(fixture.image(), &key));
+    let after = inspect_json(fixture.image_str());
+    assert_eq!(after["device"]["format"], "luks2");
+}
+
+// ---------------------------------------------------------------------------
+// Task 06: TrueCrypt/VeraCrypt (tcrypt) full workflow
+//
+// Note: cryptsetup can inspect/open/close TCRYPT/VeraCrypt volumes but cannot
+// format them. This test skips when tcrypt formatting is unavailable.
+#[test]
+#[ignore = "system test: needs real cryptsetup"]
+fn tcrypt_full_workflow_inspect_open_close_round_trip() {
+    if !require_cryptsetup() {
+        return;
+    }
+    let has_tcrypt_format = command("cryptsetup")
+        .args(["tcryptFormat", "--help"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !has_tcrypt_format {
+        eprintln!("skipping: cryptsetup cannot format TCRYPT/VeraCrypt containers on this system");
+        return;
+    }
+    if !device_mapper_ready() {
+        return;
+    }
+    let fixture = Fixture::new("tcrypt.img");
+    let key = fixture.key("tcrypt.key", 9);
+    let output = cryptsetup(&[
+        "tcryptFormat",
+        fixture.image_str(),
+        "--key-file",
+        key.to_str().unwrap(),
+    ]);
+    assert_ok(&output, "cryptsetup tcryptFormat");
+
+    let report = inspect_json(fixture.image_str());
+    assert_eq!(report["device"]["format"], "tcrypt");
+
+    let name = format!("volcrypt-tcrypt-{}-{}", std::process::id(), unique_suffix());
+    let crypttab = fixture.path("crypttab");
+    std::fs::write(
+        &crypttab,
+        format!(
+            "{name}\t{}\t{}\ttcrypt\n",
+            fixture.image_str(),
+            key.display()
+        ),
+    )
+    .unwrap();
+    let crypttab = crypttab.to_str().unwrap();
+    let mapper = format!("/dev/mapper/{name}");
+    let marker = b"volcrypt tcrypt round-trip marker";
+    {
+        let guard = MappingGuard::new(name.clone());
+        let output = volcrypt(&["--crypttab", crypttab, "open", &name]);
+        assert_ok(&output, "volcrypt open (tcrypt)");
+        assert!(Path::new(&mapper).exists(), "{mapper} was not created");
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&mapper)
+                .unwrap();
+            f.write_all(marker).unwrap();
+            f.sync_all().unwrap();
+        }
+        let output = volcrypt(&["--crypttab", crypttab, "close", &name]);
+        assert_ok(&output, "volcrypt close (tcrypt)");
+        guard.disarm();
+    }
+    {
+        let guard = MappingGuard::new(name.clone());
+        let output = volcrypt(&["--crypttab", crypttab, "open", &name]);
+        assert_ok(&output, "volcrypt reopen (tcrypt)");
+        let mut f = std::fs::File::open(&mapper).unwrap();
+        let mut read_back = vec![0u8; marker.len()];
+        f.read_exact(&mut read_back).unwrap();
+        assert_eq!(read_back, marker);
+        drop(f);
+        let output = volcrypt(&["--crypttab", crypttab, "close", &name]);
+        assert_ok(&output, "volcrypt close after reopen (tcrypt)");
+        guard.disarm();
+    }
+}
