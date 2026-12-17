@@ -143,6 +143,14 @@ fn build_inspect_report(
         open,
         device_hint,
     } = state;
+    // Row key contract: mapper name or partition path. A closed standalone
+    // volume is identified by its device path, not by the basename mapping
+    // derived from it (that basename is not a resolvable target later).
+    let row_key = if in_crypttab || open == OpenState::Opened {
+        mapping.clone()
+    } else {
+        device.clone().unwrap_or_else(|| mapping.clone())
+    };
     let probe_dev = container;
     let status = if open == OpenState::Opened {
         cryptsetup::status(ctx.runner, &mapping)
@@ -296,7 +304,7 @@ fn build_inspect_report(
         });
 
     let device_model = Device {
-        key: mapping.clone(),
+        key: row_key,
         name: if device_hint.is_some() {
             device.clone().unwrap_or_else(|| mapping.clone())
         } else {

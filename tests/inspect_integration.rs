@@ -678,6 +678,23 @@ fn inspect_path_target_binds_by_device_not_basename() {
 }
 
 #[test]
+fn inspect_standalone_path_target_keeps_path_as_row_key() {
+    let world = World {
+        luks: HashMap::from([("/dev/sda1".into(), "DATA-UUID".into())]),
+        dump: Some(LUKS2.replace("ROOT-UUID-7", "DATA-UUID")),
+        block: vec!["/dev/sda1".into()],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+
+    let report = inspect_target(&ctx, "/dev/sda1").unwrap();
+    assert_eq!(report.device.source, DeviceSource::Standalone);
+    assert_eq!(report.device.open, OpenState::Closed);
+    assert_eq!(report.device.key, "/dev/sda1");
+}
+
+#[test]
 fn inspect_unknown_mapping_reports_configured_crypttab_path() {
     let built = World::default().build();
     let crypttab_path = built.crypttab.to_string_lossy().into_owned();

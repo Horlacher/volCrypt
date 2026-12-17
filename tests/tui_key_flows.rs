@@ -733,6 +733,43 @@ fn restore_header_success_closes_the_form() {
 }
 
 #[test]
+fn keys_action_from_inspect_opens_keys_for_standalone_path() {
+    let runner = MockRunner::new();
+    let dump = two_slot_luks_dump();
+    runner.on("cryptsetup", move |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            CommandOutput::ok(dump.clone())
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = TempDir::new().unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, "").unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    let mut app = App::new(&ctx);
+    let mut row = device();
+    row.key = "/dev/sda1".into();
+    row.name = "/dev/sda1".into();
+    row.source = DeviceSource::Standalone;
+    row.crypttab = None;
+    app.devices = vec![row];
+
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(app.screen, Screen::Inspect { .. }),
+        "Enter must open inspect, got {:?}",
+        app.screen
+    );
+    press(&mut app, KeyCode::Char('K'));
+    match &app.screen {
+        Screen::Keys { device, .. } => assert_eq!(device, "/dev/sda1"),
+        other => panic!("expected the keys screen, got {other:?}"),
+    }
+}
+
+#[test]
 fn remove_key_confirmation_escape_returns_to_the_form() {
     let runner = MockRunner::new();
     let dump = two_slot_luks_dump();
