@@ -1527,6 +1527,7 @@ fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) 
             ActionItem::EditLabel,
             ActionItem::RestoreHeader,
             ActionItem::RepairHeader,
+            ActionItem::ConvertToLuks2,
         ],
     );
     if device.luks_capable() {
