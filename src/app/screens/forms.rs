@@ -264,7 +264,7 @@ impl<'a> App<'a> {
         form.note = Some(
             "Repair rewrites damaged LUKS2 metadata from the remaining header copy. \
              A fresh header backup is taken and verified first; a failed repair may \
-             leave the volume unreadable, and the backup path is kept in every message."
+             leave the volume unreadable. The backup path is kept in every message."
                 .into(),
         );
         Screen::Form(form)
