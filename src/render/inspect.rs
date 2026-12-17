@@ -923,58 +923,80 @@ fn footer_lines(
     width: usize,
     actions: Option<&[crate::inspect_view::RowAction]>,
 ) -> Vec<Line<'static>> {
-    let mut segments: Vec<(String, String, bool)> = vec![
+    let nav: Vec<(String, String, bool)> = vec![
         ("Esc".into(), "back".into(), false),
         ("j/k".into(), "move".into(), false),
         ("Tab".into(), "section".into(), false),
         ("Space".into(), "fold".into(), false),
         ("h".into(), "help".into(), false),
     ];
+    let mut groups: Vec<Vec<(String, String, bool)>> = Vec::new();
     if let Some(actions) = actions {
+        let mut row: Vec<(String, String, bool)> = Vec::new();
         for action in actions {
-            segments.push((
+            row.push((
                 key_label(action.key),
                 action.label.to_string(),
                 action.destructive,
             ));
         }
+        if !row.is_empty() {
+            groups.push(row);
+        }
     }
+    groups.push(nav);
+
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
     let mut cur_w = 1usize;
     let mut first_in_line = true;
-    for (key, label, destructive) in segments {
-        let seg_w =
-            UnicodeWidthStr::width(key.as_str()) + 1 + UnicodeWidthStr::width(label.as_str());
-        let need = seg_w + if first_in_line { 0 } else { 3 };
-        if !first_in_line && cur_w + need > width {
-            lines.push(Line::from(std::mem::take(&mut spans)));
-            spans = vec![Span::raw(" ")];
-            cur_w = 1;
-            first_in_line = true;
-        }
-        if !first_in_line {
-            spans.push(Span::styled(" · ", colored(app, Color::DarkGray)));
-            cur_w += 3;
-        }
-        spans.push(Span::styled(
-            key.clone(),
-            if destructive {
-                colored(app, Color::Red).add_modifier(Modifier::BOLD)
+    for (gi, group) in groups.iter().enumerate() {
+        if gi > 0 && !first_in_line {
+            let sep = "  │  ";
+            let sep_w = UnicodeWidthStr::width(sep);
+            if cur_w + sep_w > width {
+                lines.push(Line::from(std::mem::take(&mut spans)));
+                spans = vec![Span::raw(" ")];
+                cur_w = 1;
+                first_in_line = true;
             } else {
-                colored(app, Color::Cyan).add_modifier(Modifier::BOLD)
-            },
-        ));
-        spans.push(Span::styled(
-            format!(" {label}"),
-            if destructive {
-                colored(app, Color::Red)
-            } else {
-                colored(app, Color::DarkGray)
-            },
-        ));
-        cur_w += seg_w;
-        first_in_line = false;
+                spans.push(Span::styled(sep.to_string(), colored(app, Color::DarkGray)));
+                cur_w += sep_w;
+            }
+        }
+        for (key, label, destructive) in group {
+            let seg_w =
+                UnicodeWidthStr::width(key.as_str()) + 1 + UnicodeWidthStr::width(label.as_str());
+            let need = seg_w + if first_in_line { 0 } else { 3 };
+            if !first_in_line && cur_w + need > width {
+                lines.push(Line::from(std::mem::take(&mut spans)));
+                spans = vec![Span::raw(" ")];
+                cur_w = 1;
+                first_in_line = true;
+            }
+            if !first_in_line {
+                spans.push(Span::styled(" · ", colored(app, Color::DarkGray)));
+                cur_w += 3;
+            }
+            spans.push(Span::styled(
+                key.clone(),
+                if *destructive {
+                    colored(app, Color::Red).add_modifier(Modifier::BOLD)
+                } else {
+                    colored(app, Color::Cyan).add_modifier(Modifier::BOLD)
+                },
+            ));
+            spans.push(Span::styled(
+                format!(" {label}"),
+                if *destructive {
+                    colored(app, Color::Red)
+                } else {
+                    colored(app, Color::DarkGray)
+                },
+            ));
+            cur_w += seg_w;
+            first_in_line = false;
+        }
     }
     lines.push(Line::from(spans));
     lines
@@ -1296,21 +1318,75 @@ fn render_keys(
     frame.render_stateful_widget(table, chunks[1], &mut state);
     let destructive_key = colored(app, Color::Red).add_modifier(Modifier::BOLD);
     let destructive = colored(app, Color::Red);
+    let normal_key = colored(app, Color::Cyan).add_modifier(Modifier::BOLD);
+    let normal = colored(app, Color::DarkGray);
+    let sep = || Span::styled(" · ", colored(app, Color::DarkGray));
+    let mut line1: Vec<Span<'static>> = vec![Span::raw(" ")];
+    if let Some(slot) = header.and_then(|h| h.keyslots.get(selected)).map(|s| s.id) {
+        line1.push(Span::styled(
+            format!("slot {slot}"),
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+        line1.push(Span::raw("   "));
+    }
+    for (i, (k, label, is_destructive)) in [
+        ("⏎", "edit", false),
+        ("t", "test", false),
+        ("d", "re-derive", false),
+        ("r", "remove", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i > 0 {
+            line1.push(sep());
+        }
+        if is_destructive {
+            let marker = if !app.settings.color {
+                format!("!{k}")
+            } else {
+                k.to_string()
+            };
+            line1.push(Span::styled(marker, destructive_key));
+            line1.push(Span::styled(format!(" {label}"), destructive));
+        } else {
+            line1.push(Span::styled(k.to_string(), normal_key));
+            line1.push(Span::styled(format!(" {label}"), normal));
+        }
+    }
+    line1.push(Span::raw("   "));
+    line1.push(Span::styled("+", normal_key));
+    line1.push(Span::styled(" c create", normal));
+
+    let mut line2: Vec<Span<'static>> = vec![Span::raw(" ")];
+    for (i, (k, label, is_destructive)) in [
+        ("↑↓", "move", false),
+        ("b", "backup header", false),
+        ("R", "restore header", true),
+        ("w", "wipe all slots", true),
+        ("Esc", "back", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i > 0 {
+            line2.push(sep());
+        }
+        if is_destructive {
+            let marker = if !app.settings.color {
+                format!("!{k}")
+            } else {
+                k.to_string()
+            };
+            line2.push(Span::styled(marker, destructive_key));
+            line2.push(Span::styled(format!(" {label}"), destructive));
+        } else {
+            line2.push(Span::styled(k.to_string(), normal_key));
+            line2.push(Span::styled(format!(" {label}"), normal));
+        }
+    }
     frame.render_widget(
-        Paragraph::new(vec![
-            hint_line(
-                app,
-                " c create · e edit · t test · P modernize PBKDF · b backup header · v verify backup · Esc back",
-            ),
-            Line::from(vec![
-                Span::raw(" "),
-                Span::styled("r", destructive_key),
-                Span::styled(" remove (destructive)", destructive),
-                Span::styled(" · ", colored(app, Color::DarkGray)),
-                Span::styled("w", destructive_key),
-                Span::styled(" wipe all (destructive)", destructive),
-            ]),
-        ]),
+        Paragraph::new(vec![Line::from(line1), Line::from(line2)]),
         chunks[2],
     );
 }

@@ -51,6 +51,22 @@ impl<'a> App<'a> {
             } => self.confirm_convert_key(
                 device, slot, backup, pbkdf, key_file, secrets, token, header, typed,
             ),
+            ConfirmAction::ChangePassphrase {
+                device,
+                slots,
+                old_key_file,
+                new_passphrase,
+                secrets,
+                header,
+            } => self.confirm_change_passphrase(
+                device,
+                slots,
+                old_key_file,
+                new_passphrase,
+                secrets,
+                header,
+                typed,
+            ),
             ConfirmAction::RunPlan {
                 title,
                 plan,
@@ -397,6 +413,55 @@ impl<'a> App<'a> {
                 format!("{err}\n\nbackup: {}", backup.display()),
             )),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app) fn confirm_change_passphrase(
+        &mut self,
+        device: String,
+        slots: Vec<u32>,
+        old_key_file: PathBuf,
+        new_passphrase: crate::app::form::SecretBytes,
+        secrets: Vec<std::sync::Arc<crate::actions::SecretFile>>,
+        header: crate::actions::HeaderSource,
+        _typed: &str,
+    ) -> Result<Screen> {
+        let _ = &secrets;
+        let mut changed: Vec<u32> = Vec::new();
+        for slot in &slots {
+            let mut plan = actions::change_key_plan_with_new_secret(
+                &device,
+                &old_key_file,
+                new_passphrase.as_slice(),
+                Some(*slot),
+            );
+            header.apply(&mut plan);
+            let out = self.run_plan("Changing passphrase...", &plan);
+            if !out.success {
+                self.refresh();
+                let mut msg = command_message_text(&plan.shell_line(), &out);
+                if !changed.is_empty() {
+                    msg.push_str(&format!(
+                        "\n\nUpdated before failure: slot(s) {}. Those slots now use the new password; verify before closing the volume.",
+                        changed.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+                    ));
+                }
+                return Ok(self.message("change passphrase failed", msg));
+            }
+            changed.push(*slot);
+        }
+        self.refresh();
+        let slot_list = changed
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let msg = if changed.len() == 1 {
+            format!("Updated key slot {slot_list}.")
+        } else {
+            format!("Updated key slot(s) {slot_list}. The same old password was in multiple slots - consider removing duplicates.")
+        };
+        Ok(self.message("passphrase changed", msg))
     }
 
     pub(in crate::app) fn confirm_run_plan(

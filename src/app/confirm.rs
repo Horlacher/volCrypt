@@ -61,6 +61,15 @@ pub enum ConfirmAction {
         token: String,
         header: crate::actions::HeaderSource,
     },
+
+    ChangePassphrase {
+        device: String,
+        slots: Vec<u32>,
+        old_key_file: PathBuf,
+        new_passphrase: SecretBytes,
+        secrets: Vec<std::sync::Arc<SecretFile>>,
+        header: crate::actions::HeaderSource,
+    },
     Format {
         options: FormatOptions,
         passphrase: Option<SecretBytes>,

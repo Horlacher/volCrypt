@@ -239,9 +239,10 @@ new key and `K` to open the full Keys screen.
 | `c`               | create key slot             |
 | `e` / `Enter`     | edit keyslot                |
 | `t`               | test key slot               |
-| `P`               | modernize PBKDF (LUKS2)     |
+| `d`               | re-derive PBKDF (LUKS2)     |
 | `r` / `Del`       | remove key (destructive)    |
 | `b`               | backup header               |
+| `R`               | restore header (destructive)|
 | `v`               | verify header backup        |
 | `w`               | wipe all keys (destructive) |
 | `M` / `m`         | last result details        |
@@ -252,14 +253,13 @@ to `yes`. That expands optional PBKDF fields (PBKDF, time cost, memory, parallel
 threads, or PBKDF2 iterations); collapsing the section drops the hidden values,
 so they are never passed to `cryptsetup`.
 
-Testing a key (`t`) opens a form for the selected slot. The form states that it
-tests that slot only (or all slots when no slot is selected), and the verdict is
-shown in a dialog with the `cryptsetup` output, for both pass and fail. Testing
-never changes the device.
+Testing a key (`t`) opens a form for the selected slot and shows the
+`cryptsetup` verdict in a dialog for both pass and fail.
 
-Modernizing a keyslot's PBKDF (`P`, LUKS2 only) re-derives the slot with new
-parameters without changing the passphrase. It takes a verified header backup
-first, verifies the key before and after, and needs the typed `CONVERT` token
+Re-deriving a keyslot's PBKDF (`d`, LUKS2 only) re-derives the slot with new
+parameters without changing the passphrase. The form shows the current slot KDF
+and the target before you confirm. It takes a verified header backup first,
+verifies the key before and after, and needs the typed `CONVERT` token
 (`CONVERT LAST` for the last enabled slot). Argon2id keyslots can make a volume
 unbootable with boot loaders that only support PBKDF2 (GRUB), so keep a recovery
 path.

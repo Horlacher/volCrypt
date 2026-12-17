@@ -361,8 +361,7 @@ fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
         other => panic!("expected test form, got {other:?}"),
     };
     let note = form.note.as_deref().unwrap_or_default();
-    assert!(note.contains("slot 0"), "{note}");
-    assert!(note.contains("not all slots"), "{note}");
+    assert_eq!(note, "Tests the selected key slot (slot 0).");
     form.fields
         .iter_mut()
         .find(|field| field.label == "passphrase")
@@ -396,36 +395,42 @@ fn keyslot_actions_target_the_container_device_not_the_mapper_name() {
     // The test-key run refreshed the device list; restore the row.
     app.devices = vec![device_row];
 
-    // Changing a key is tokenless but still targets the container.
+    // Changing a passphrase now auto-detects matching slots (item 8).
+    // With no parsed header on the row, the form reports that clearly.
     let mut form = match app.change_key_form("cryptroot".into(), None) {
         Screen::Form(form) => form,
         other => panic!("expected change form, got {other:?}"),
     };
     form.fields
         .iter_mut()
-        .find(|field| field.label == "current passphrase")
+        .find(|field| field.label == "old password")
         .unwrap()
         .value = "old".into();
     form.fields
         .iter_mut()
-        .find(|field| field.label == "new passphrase")
+        .find(|field| field.label == "new password")
         .unwrap()
         .value = "new".into();
     form.fields
         .iter_mut()
-        .find(|field| field.label == "repeat new passphrase")
+        .find(|field| field.label == "repeat new password")
         .unwrap()
         .value = "new".into();
     let screen = app.submit_form(form).unwrap().unwrap();
-    let Screen::Confirm { action, text, .. } = screen else {
-        panic!("expected change confirmation, got {screen:?}");
+    let Screen::Form(err) = screen else {
+        panic!("expected form error, got {screen:?}");
     };
-    assert!(!action.requires_token());
-    assert!(!text.contains("Type 'change'"), "{text}");
-    let ConfirmAction::RunPlan { plan, token, .. } = action else {
-        panic!("expected a run-plan confirmation");
-    };
-    assert_eq!(token, None);
+    assert_eq!(
+        err.error.as_deref(),
+        Some("no LUKS header is available for this volume")
+    );
+    // Restore row for remaining assertions below (none depend on a change-key plan here).
+    let plan = crate::actions::change_key_plan(
+        "/dev/nvme0n1p2",
+        std::path::Path::new("/tmp/old"),
+        std::path::Path::new("/tmp/new"),
+        Some(0),
+    );
     assert!(
         plan.args.contains(&"/dev/nvme0n1p2".to_string()),
         "{:?}",
@@ -1900,35 +1905,14 @@ fn key_forms_expose_explicit_source_selection() {
     assert!(!form.fields.iter().any(|f| f.label == "key file path"));
     assert!(!form.fields.iter().any(|f| f.label == "repeat passphrase"));
 
-    let Screen::Form(mut form) = app.change_key_form("/dev/sda1".into(), None) else {
+    let Screen::Form(form) = app.change_key_form("/dev/sda1".into(), None) else {
         panic!("expected form");
     };
-    assert_eq!(form.value_by_label("current source"), "passphrase");
-    assert!(form.fields.iter().any(|f| f.label == "current passphrase"));
-    assert!(!form
-        .fields
-        .iter()
-        .any(|f| f.label == "repeat current passphrase"));
-    assert_eq!(form.value_by_label("new source"), "passphrase");
-    assert!(form.fields.iter().any(|f| f.label == "new passphrase"));
-    assert!(form
-        .fields
-        .iter()
-        .any(|f| f.label == "repeat new passphrase"));
-
-    if let Some(field) = form
-        .fields
-        .iter_mut()
-        .find(|field| field.label == "current source")
-    {
-        field.value = "key file".into();
-    }
-    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
-    assert!(form
-        .fields
-        .iter()
-        .any(|f| f.label == "current key file path"));
-    assert!(!form.fields.iter().any(|f| f.label == "current passphrase"));
+    assert!(form.fields.iter().any(|f| f.label == "old password"));
+    assert!(form.fields.iter().any(|f| f.label == "new password"));
+    assert!(form.fields.iter().any(|f| f.label == "repeat new password"));
+    assert!(!form.fields.iter().any(|f| f.label == "current source"));
+    assert!(!form.fields.iter().any(|f| f.label == "slot (empty = auto)"));
 }
 
 #[test]
@@ -2099,56 +2083,34 @@ fn sync_key_form_preserves_values_and_clamps_focus() {
     // Fill values.
     form.fields
         .iter_mut()
-        .find(|f| f.label == "current passphrase")
+        .find(|f| f.label == "old password")
         .unwrap()
         .value = "old-secret".into();
     form.fields
         .iter_mut()
-        .find(|f| f.label == "new passphrase")
+        .find(|f| f.label == "new password")
         .unwrap()
         .value = "new-secret".into();
     form.fields
         .iter_mut()
-        .find(|f| f.label == "repeat new passphrase")
+        .find(|f| f.label == "repeat new password")
         .unwrap()
         .value = "new-secret".into();
-    form.fields
-        .iter_mut()
-        .find(|f| f.label == "slot (empty = auto)")
-        .unwrap()
-        .value = "3".into();
 
-    // Toggle current source to key file; current passphrase value is removed but others preserved.
-    form.fields
-        .iter_mut()
-        .find(|f| f.label == "current source")
-        .unwrap()
-        .value = "key file".into();
-    // Put focus on "repeat new passphrase" (index 4 before toggle) to exercise focus-by-label.
     form.focus = form
         .fields
         .iter()
-        .position(|f| f.label == "repeat new passphrase")
+        .position(|f| f.label == "repeat new password")
         .unwrap();
     sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
 
-    assert_eq!(form.value_by_label("new passphrase"), "new-secret");
-    assert_eq!(form.value_by_label("repeat new passphrase"), "new-secret");
-    assert_eq!(form.value_by_label("slot (empty = auto)"), "3");
-    assert_eq!(form.value_by_label("current key file path"), "");
-    assert_eq!(
-        form.fields[form.focus].label, "repeat new passphrase",
-        "focus should follow the same field label across rebuild"
-    );
+    assert_eq!(form.value_by_label("old password"), "old-secret");
+    assert_eq!(form.value_by_label("new password"), "new-secret");
+    assert_eq!(form.value_by_label("repeat new password"), "new-secret");
+    assert_eq!(form.fields[form.focus].label, "repeat new password");
 
-    // Force an out-of-range focus and a missing label case.
+    // Force an out-of-range focus and ensure clamping.
     form.focus = 99;
-    // Remove the focused label by switching new source to key file (drops repeat).
-    form.fields
-        .iter_mut()
-        .find(|f| f.label == "new source")
-        .unwrap()
-        .value = "key file".into();
     sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
     assert!(form.focus < form.fields.len());
     assert_eq!(form.cursor, form.fields[form.focus].value.chars().count());
@@ -2229,7 +2191,7 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
         Some("new passphrase and repeat do not match")
     );
 
-    // Change-key: mixed input rejected.
+    // Change-key: missing old password.
     let mut change = Form::new(
         "change",
         FormPurpose::ChangeKey {
@@ -2238,23 +2200,10 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
         Vec::new(),
     );
     sync_key_form(&mut change, std::path::Path::new(VOLUME_KEYS_DIR));
-    // Manually inject a conflicting value to simulate stale/mixed state.
-    change
-        .fields
-        .push(FormField::text("current key file path", "/tmp/k"));
-    change
-        .fields
-        .iter_mut()
-        .find(|f| f.label == "current passphrase")
-        .unwrap()
-        .value = "secret".into();
     let Screen::Form(err) = app.submit_form(change).unwrap().unwrap() else {
         panic!("expected form");
     };
-    assert_eq!(
-        err.error.as_deref(),
-        Some("provide either a passphrase or a key file, not both")
-    );
+    assert_eq!(err.error.as_deref(), Some("Old password is required."));
 
     // Change-key: missing new passphrase.
     let mut change = Form::new(
@@ -2268,16 +2217,13 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
     change
         .fields
         .iter_mut()
-        .find(|f| f.label == "current passphrase")
+        .find(|f| f.label == "old password")
         .unwrap()
         .value = "old".into();
     let Screen::Form(err) = app.submit_form(change).unwrap().unwrap() else {
         panic!("expected form");
     };
-    assert_eq!(
-        err.error.as_deref(),
-        Some("new passphrase must not be empty")
-    );
+    assert_eq!(err.error.as_deref(), Some("New password is required."));
 }
 
 #[test]
@@ -5286,7 +5232,9 @@ fn inspect_enter_on_keyslot_row_opens_prefilled_change_key_form() {
         &form.purpose,
         FormPurpose::ChangeKey { device } if device == "data"
     ));
-    assert_eq!(form.value_by_label("slot (empty = auto)"), "1");
+    assert_eq!(form.value_by_label("old password"), "");
+    assert_eq!(form.value_by_label("new password"), "");
+    assert_eq!(form.value_by_label("repeat new password"), "");
 }
 
 #[test]

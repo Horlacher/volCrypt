@@ -50,21 +50,16 @@ impl<'a> App<'a> {
         Screen::Form(form)
     }
 
-    pub(in crate::app) fn change_key_form(&self, device: String, slot: Option<u32>) -> Screen {
+    pub(in crate::app) fn change_key_form(&self, device: String, _slot: Option<u32>) -> Screen {
         let mut form = Form::new(
-            format!("Edit keyslot in {device}"),
+            format!("Change passphrase for {device}"),
             FormPurpose::ChangeKey { device },
             Vec::new(),
         );
-        if let Some(slot) = slot {
-            form.fields
-                .push(FormField::text("slot (empty = auto)", slot.to_string()));
-        }
         sync_key_form(&mut form, &self.settings.keyfile_dir);
-        // Fresh form: keep focus at the first field (the slot pre-seed above
-        // would otherwise make sync_key_form restore focus to the slot field).
-        form.focus = 0;
-        form.cursor = 0;
+        form.note = Some(
+            "Finds every key slot unlocked by the old password and updates them. Other slots are unchanged.".into(),
+        );
         Screen::Form(form)
     }
 
@@ -76,11 +71,8 @@ impl<'a> App<'a> {
         );
         sync_key_form(&mut form, &self.settings.keyfile_dir);
         form.note = Some(match slot {
-            Some(slot) => format!(
-                "Tests the selected key slot only (slot {slot}), not all slots. \
-                 The device is not changed."
-            ),
-            None => "Tests the key against all key slots. The device is not changed.".into(),
+            Some(slot) => format!("Tests the selected key slot (slot {slot})."),
+            None => "Tests the key against all key slots.".into(),
         });
         Screen::Form(form)
     }
@@ -131,20 +123,25 @@ impl<'a> App<'a> {
         )
     }
 
-    pub(in crate::app) fn convert_key_form(&self, device: String, slot: u32) -> Screen {
+    pub(in crate::app) fn convert_key_form(
+        &self,
+        device: String,
+        slot: u32,
+        current: Option<crate::model::KeySlot>,
+    ) -> Screen {
         let mut form = Form::new(
-            format!("Modernize keyslot {slot} of {device}"),
+            format!("Re-derive PBKDF of slot {slot}"),
             FormPurpose::ConvertKeyPbkdf {
                 device: device.clone(),
                 slot,
+                current,
             },
             Vec::new(),
         );
         sync_key_form(&mut form, &self.settings.keyfile_dir);
         form.note = Some(
-            "Re-derives the keyslot with new PBKDF parameters; the passphrase does not change. \
-             Argon2id keyslots can break boot loaders that only support PBKDF2 (GRUB). A verified \
-             header backup is taken first."
+            "Argon2id keyslots can break boot loaders that only support PBKDF2 (GRUB). \
+             A verified header backup is taken first; the key itself does not change."
                 .into(),
         );
         Screen::Form(form)

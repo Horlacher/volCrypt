@@ -1694,8 +1694,8 @@ fn keyslots_section(
                     false,
                 ),
                 row_action(
-                    KeyCode::Char('P'),
-                    "pbkdf",
+                    KeyCode::Char('d'),
+                    "re-derive",
                     InspectAction::ConvertKey {
                         device: report.device.key.clone(),
                         slot: slot.id,
@@ -3339,7 +3339,7 @@ mod tests {
         let convert = &actions[2];
         assert!(!convert.destructive);
         assert!(!convert.primary);
-        assert_eq!(convert.key, crossterm::event::KeyCode::Char('P'));
+        assert_eq!(convert.key, crossterm::event::KeyCode::Char('d'));
         assert!(matches!(
             &convert.action,
             InspectAction::ConvertKey { device, slot: 0 } if device == "cryptroot"

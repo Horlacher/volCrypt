@@ -88,6 +88,90 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
             colored(app, Color::Red),
         )));
     }
+    let mut status_lines: Vec<Line<'static>> = Vec::new();
+    if let crate::app::FormPurpose::ConvertKeyPbkdf { current, .. } = &form.purpose {
+        let current_text = current
+            .as_ref()
+            .map(|slot| {
+                let pbkdf = slot.pbkdf.as_deref().unwrap_or("-");
+                match (slot.iterations, slot.memory_kib, slot.threads) {
+                    (Some(t), Some(m), Some(p)) => format!("{pbkdf}, t={t}, m={m} KiB, p={p}"),
+                    (Some(t), _, _) => format!("{pbkdf}, t={t}"),
+                    _ => pbkdf.to_string(),
+                }
+            })
+            .unwrap_or_else(|| "unknown".into());
+        let benchmark = form
+            .fields
+            .iter()
+            .find(|f| f.label == "use benchmark")
+            .map(|f| f.value.as_str())
+            == Some("yes");
+        let target = if benchmark {
+            "argon2id tuned for target unlock time (benchmark)".to_string()
+        } else {
+            let pbkdf = form
+                .fields
+                .iter()
+                .find(|f| f.label == "advanced: PBKDF" || f.label == "PBKDF")
+                .map(|f| f.value.as_str())
+                .unwrap_or("argon2id");
+            if pbkdf == "pbkdf2" {
+                let iter = form
+                    .fields
+                    .iter()
+                    .find(|f| {
+                        f.label == "advanced: PBKDF2 iterations" || f.label == "PBKDF2 iterations"
+                    })
+                    .map(|f| f.value.as_str())
+                    .unwrap_or("");
+                if iter.trim().is_empty() {
+                    "pbkdf2 (cryptsetup default)".to_string()
+                } else {
+                    format!("pbkdf2, iterations={iter}")
+                }
+            } else {
+                let t = form
+                    .fields
+                    .iter()
+                    .find(|f| f.label == "advanced: time cost (ms)" || f.label == "time cost (ms)")
+                    .map(|f| f.value.as_str())
+                    .unwrap_or("");
+                let m = form
+                    .fields
+                    .iter()
+                    .find(|f| f.label == "advanced: memory (KiB)" || f.label == "memory (KiB)")
+                    .map(|f| f.value.as_str())
+                    .unwrap_or("");
+                let p = form
+                    .fields
+                    .iter()
+                    .find(|f| {
+                        f.label == "advanced: parallel threads" || f.label == "parallel threads"
+                    })
+                    .map(|f| f.value.as_str())
+                    .unwrap_or("");
+                if t.trim().is_empty() && m.trim().is_empty() && p.trim().is_empty() {
+                    "argon2id (cryptsetup default)".to_string()
+                } else {
+                    format!(
+                        "argon2id, t={}ms, m={} KiB, p={}",
+                        if t.is_empty() { "?" } else { t },
+                        if m.is_empty() { "?" } else { m },
+                        if p.is_empty() { "?" } else { p }
+                    )
+                }
+            }
+        };
+        status_lines.push(Line::from(Span::styled(
+            format!("current: {current_text}"),
+            colored(app, Color::DarkGray),
+        )));
+        status_lines.push(Line::from(Span::styled(
+            format!("target : {target}"),
+            colored(app, Color::DarkGray),
+        )));
+    }
     let can_browse = form
         .fields
         .get(form.focus)
@@ -104,10 +188,10 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
         " ⏎ submit · Esc cancel"
     };
 
-    // Focus-driven window over the field lines. The note, error and bottom
-    // hint stay pinned; only fields scroll.
+    // Focus-driven window over the field lines. The note, status, error and
+    // bottom hint stay pinned; only fields scroll.
     let inner_height = area.height.saturating_sub(2) as usize;
-    let reserved = note_lines.len() + error_lines.len() + 1;
+    let reserved = note_lines.len() + status_lines.len() + error_lines.len() + 1;
     let visible = inner_height.saturating_sub(reserved).max(1);
     let total: usize = field_lines.iter().map(Vec::len).sum();
     let focus_start: usize = field_lines
@@ -127,6 +211,7 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
         scroll = scroll.min(total - visible);
     }
     let mut lines = note_lines;
+    lines.extend(status_lines);
     lines.extend(field_lines.into_iter().flatten().skip(scroll).take(visible));
     lines.extend(error_lines);
     lines.push(hint_line(app, hint));
@@ -855,12 +940,13 @@ fn help_sections(
             (
                 "Key slots",
                 &[
-                    ("c", "create key slot"),
-                    ("e / ⏎", "edit keyslot"),
+                    ("⏎ / e", "edit keyslot"),
                     ("t", "test key slot"),
-                    ("P", "modernize PBKDF (LUKS2)"),
+                    ("d", "re-derive PBKDF (LUKS2)"),
                     ("r / Del", "remove key (destructive)"),
+                    ("c", "create key slot"),
                     ("b", "backup header"),
+                    ("R", "restore header (destructive)"),
                     ("v", "verify header backup"),
                     ("w", "wipe all keys (destructive)"),
                 ],

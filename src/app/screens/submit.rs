@@ -13,7 +13,7 @@ impl<'a> App<'a> {
             FormPurpose::HeaderRestore { device } => self.submit_header_restore(form, device),
             FormPurpose::HeaderRepair { device } => self.submit_header_repair(form, device),
             FormPurpose::ConvertToLuks2 { device } => self.submit_convert_to_luks2(form, device),
-            FormPurpose::ConvertKeyPbkdf { device, slot } => {
+            FormPurpose::ConvertKeyPbkdf { device, slot, .. } => {
                 self.submit_convert_key(form, device, slot)
             }
             FormPurpose::TokenExport { device, token_id } => {
@@ -314,54 +314,103 @@ impl<'a> App<'a> {
         form: Form,
         device: String,
     ) -> Result<Option<Screen>> {
-        let current_source = form.value_by_label("current source");
-        let new_source = form.value_by_label("new source");
-        let slot = form
-            .value_by_label("slot (empty = auto)")
-            .trim()
-            .parse()
-            .ok();
+        let old_pw = form.value_by_label("old password").to_string();
+        let new_pw = form.value_by_label("new password").to_string();
+        let repeat = form.value_by_label("repeat new password").to_string();
+        if old_pw.is_empty() {
+            return Ok(Some(form_error(form, "Old password is required.")));
+        }
+        if new_pw.is_empty() {
+            return Ok(Some(form_error(form, "New password is required.")));
+        }
+        if new_pw != repeat {
+            return Ok(Some(form_error(form, "New passwords do not match.")));
+        }
 
-        let (current_key, secret) =
-            match key_input(&form, current_source, "current ").and_then(KeyInput::into_key_file) {
-                Ok(key) => key,
-                Err(msg) => return Ok(Some(form_error(form, msg))),
-            };
-        let secrets: Vec<_> = secret.into_iter().collect();
-        let new_key = match new_key_input(&form, new_source) {
-            Ok(key) => key,
-            Err(msg) => return Ok(Some(form_error(form, msg))),
+        let Some(row) = self.devices.iter().find(|row| row.key == device) else {
+            return Ok(Some(form_error(form, "volume is no longer listed")));
         };
-        // Keyslots live on the LUKS container device, not on the opened mapper.
-        let header = self.header_source_for(&device);
-        let device = self.resolve_header_device(&device);
-        let mut plan = match &new_key {
-            KeyInput::File(new_key_path) => {
-                actions::change_key_plan(&device, &current_key, new_key_path, slot)
-            }
-            KeyInput::Passphrase(new_pass) => actions::change_key_plan_with_new_secret(
-                &device,
-                &current_key,
-                new_pass.as_bytes(),
-                slot,
-            ),
+        let Some(luks) = row.header.header().cloned() else {
+            return Ok(Some(form_error(
+                form,
+                "no LUKS header is available for this volume",
+            )));
         };
-        let header = match header {
+        let enabled: Vec<u32> = luks.enabled_slots().iter().map(|s| s.id).collect();
+        if enabled.is_empty() {
+            return Ok(Some(form_error(
+                form,
+                "No enabled key slots found on this device.",
+            )));
+        }
+
+        let header = match self.header_source_for(&device) {
             Ok(header) => header,
             Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
-        header.apply(&mut plan);
-        drop(new_key);
+        let target_device = self.resolve_header_device(&device);
+
+        // Materialize old password as temp keyfile for verification + change.
+        let (old_key, old_secret) = match KeyInput::Passphrase(old_pw.clone()).into_key_file() {
+            Ok(v) => v,
+            Err(err) => return Ok(Some(form_error(form, err))),
+        };
+        let secrets: Vec<_> = old_secret.into_iter().collect();
+
+        // Detect matching slots.
+        let runner = self.ctx.runner;
+        let target_for_check = target_device.clone();
+        let header_for_check = header.clone();
+        let old_key_for_check = old_key.clone();
+        let slots_to_check = enabled.clone();
+        let matched: Vec<u32> = self.run_animated("Checking key slots...", move || {
+            let mut out = Vec::new();
+            for slot in slots_to_check {
+                let mut plan =
+                    actions::verify_key_plan_for_slot(&target_for_check, &old_key_for_check, slot);
+                header_for_check.apply(&mut plan);
+                let res = plan.run(runner);
+                if res.success {
+                    out.push(slot);
+                }
+            }
+            out
+        });
+
+        if matched.is_empty() {
+            return Ok(Some(form_error(
+                form,
+                "Current password does not unlock any key slot on this device.",
+            )));
+        }
+
+        let mut text = format!(
+            "Changes key slot(s) {} - all opened by the old password. Other slots unchanged.\n\
+             The old password stops working for those slots. Update scripts, crypttab and initramfs that use it.",
+            matched.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+        );
+        if matched.len() == enabled.len() {
+            text.push_str(
+                "\nEvery enabled slot is affected - a wrong new password can lock you out.",
+            );
+        }
+        text.push_str(&format!(
+            "\nWill test {} slot(s) and change {}. Runs sequentially.",
+            enabled.len(),
+            matched.len()
+        ));
+
         Ok(Some(Screen::Confirm {
-            title: "Edit keyslot".into(),
-            text: plan.shell_line(),
+            title: "Change passphrase".into(),
+            text,
             typed: String::new(),
-            action: ConfirmAction::RunPlan {
-                title: "edit keyslot".into(),
-                plan,
-                token: None,
-                device: Some(device),
+            action: ConfirmAction::ChangePassphrase {
+                device: target_device,
+                slots: matched,
+                old_key_file: old_key,
+                new_passphrase: crate::app::form::SecretBytes::new(new_pw.into_bytes()),
                 secrets,
+                header,
             },
         }))
     }
@@ -775,7 +824,7 @@ impl<'a> App<'a> {
             steps[1].plan.shell_line(),
         );
         Ok(Some(Screen::Confirm {
-            title: "Convert keyslot PBKDF".into(),
+            title: "Re-derive keyslot PBKDF".into(),
             text,
             typed: String::new(),
             action: ConfirmAction::ConvertKeyPbkdf {

@@ -335,6 +335,11 @@ impl<'a> App<'a> {
             InspectAction::EditKey { device, slot } => self.change_key_form(device, Some(slot)),
             InspectAction::CreateKey { device } => self.add_key_form(device),
             InspectAction::ConvertKey { device, slot } => {
+                let current = report
+                    .device
+                    .header
+                    .header()
+                    .and_then(|h| h.keyslots.iter().find(|s| s.id == slot).cloned());
                 if report
                     .device
                     .header
@@ -346,7 +351,7 @@ impl<'a> App<'a> {
                         "keyslot PBKDF conversion needs a LUKS2 header; convert the header first.",
                     )
                 } else {
-                    self.convert_key_form(device, slot)
+                    self.convert_key_form(device, slot, current)
                 }
             }
             InspectAction::ShowToken { device, token_id } => {
@@ -671,7 +676,7 @@ impl<'a> App<'a> {
                     .map(|slot| slot.id);
                 next = Some(self.test_key_form(device.to_string(), slot));
             }
-            KeyCode::Char('P') => {
+            KeyCode::Char('d') => {
                 let Some(luks) = header.as_ref() else {
                     return Ok(next);
                 };
@@ -680,8 +685,8 @@ impl<'a> App<'a> {
                         "LUKS2 required",
                         "keyslot PBKDF conversion needs a LUKS2 header; convert the header first.",
                     ));
-                } else if let Some(slot) = luks.keyslots.get(*selected) {
-                    next = Some(self.convert_key_form(device.to_string(), slot.id));
+                } else if let Some(slot) = luks.keyslots.get(*selected).cloned() {
+                    next = Some(self.convert_key_form(device.to_string(), slot.id, Some(slot)));
                 }
             }
             KeyCode::Char('r') | KeyCode::Delete => {
@@ -704,6 +709,21 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('b') => {
                 next = Some(self.header_backup_form(device.to_string()));
+            }
+            KeyCode::Char('R') => {
+                if self
+                    .devices
+                    .iter()
+                    .find(|row| row.key == device)
+                    .is_some_and(|row| row.reencrypting())
+                {
+                    next = Some(self.message(
+                        "reencryption in progress",
+                        "Resume it before restoring a header.",
+                    ));
+                } else {
+                    next = Some(self.header_restore_form(device.to_string()));
+                }
             }
             KeyCode::Char('v') => {
                 let header_source = self.header_source_for(device);

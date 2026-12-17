@@ -203,6 +203,8 @@ pub enum FormPurpose {
     ConvertKeyPbkdf {
         device: String,
         slot: u32,
+        /// Parameters shown before the conversion; no secrets.
+        current: Option<crate::model::KeySlot>,
     },
     TokenExport {
         device: String,
@@ -640,40 +642,18 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
             );
         }
         FormPurpose::ChangeKey { .. } => {
-            let current_source = old
-                .iter()
-                .find(|field| field.label == "current source")
-                .map(|field| field.value.as_str())
-                .unwrap_or(SOURCE_PASSPHRASE);
-            let new_source = old
-                .iter()
-                .find(|field| field.label == "new source")
-                .map(|field| field.value.as_str())
-                .unwrap_or(SOURCE_PASSPHRASE);
-            push_source_fields(
-                &mut fields,
-                "current source",
-                current_source,
-                "current passphrase",
-                "current key file path",
-                Browse::OpenFile,
-                Some(keyfile_dir.to_path_buf()),
-                false,
-                "",
-            );
-            push_source_fields(
-                &mut fields,
-                "new source",
-                new_source,
-                "new passphrase",
-                "new key file path",
-                Browse::SaveFile,
-                Some(keyfile_dir.to_path_buf()),
-                true,
-                "repeat new passphrase",
-            );
-            let slot = preserved_value(&old, "slot (empty = auto)").unwrap_or_default();
-            fields.push(FormField::text("slot (empty = auto)", slot));
+            let old_pw = preserved_value(&old, "old password").unwrap_or_default();
+            let new_pw = preserved_value(&old, "new password").unwrap_or_default();
+            let repeat = preserved_value(&old, "repeat new password").unwrap_or_default();
+            let mut f1 = FormField::secret("old password");
+            f1.value = old_pw;
+            let mut f2 = FormField::secret("new password");
+            f2.value = new_pw;
+            let mut f3 = FormField::secret("repeat new password");
+            f3.value = repeat;
+            fields.push(f1);
+            fields.push(f2);
+            fields.push(f3);
         }
         FormPurpose::ConvertToLuks2 { device } => {
             let backup = preserved_value(&old, "header backup path").unwrap_or_else(|| {
