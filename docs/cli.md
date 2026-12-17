@@ -44,6 +44,9 @@ sudo volcrypt crypttab remove data
 sudo volcrypt reencrypt --resume /dev/sda2 --dry-run
 sudo volcrypt reencrypt --resume /dev/sda2 --yes
 
+# plan a LUKS2 reencryption (LUKS2-only, closed volume; dry-run only for now)
+sudo volcrypt reencrypt /dev/sda2 --cipher aes-xts-plain64 --key-size 512 --dry-run
+
 # LUKS2 label/subsystem (label is shown in the Label column)
 sudo volcrypt label /dev/sda1 backup --subsystem cryptsetup
 sudo volcrypt --dry-run label backup --clear
@@ -108,7 +111,16 @@ volCrypt refuses header-mutating commands and tells you to resume instead of
 restoring an old header. `reencrypt --resume` is the explicit resume path:
 `--dry-run` prints the exact `cryptsetup reencrypt --resume-only` command, and
 execution requires `--yes` plus the device path read-back and a `RESUME` token.
-Do not restore an old header over an interrupted reencryption.
+While it runs, cryptsetup's progress lines are streamed to stderr instead of
+being buffered until exit. Do not restore an old header over an interrupted
+reencryption.
+
+Starting a reencryption is planned but not executed yet:
+`reencrypt <device> --cipher C --key-size B --sector-size S --dry-run` validates
+the target (LUKS2, closed, not already reencrypting, parameters actually
+different), then prints the unique header-backup path, the backup command and
+the exact `cryptsetup reencrypt` command. Execution stays disabled until the
+argv and key handling are verified on a real host.
 
 `token remove` takes a verified header backup and exports the token to a unique
 `0600` JSON file before removing it, and asks for the typed confirmation

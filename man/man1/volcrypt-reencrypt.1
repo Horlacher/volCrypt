@@ -2,11 +2,11 @@
 .el .ds Aq '
 .TH volcrypt-reencrypt 1  "reencrypt "
 .SH NAME
-volcrypt\-reencrypt \- Resume an interrupted LUKS2 reencryption
+volcrypt\-reencrypt \- Start or resume a LUKS2 reencryption
 .SH SYNOPSIS
-\fBvolcrypt reencrypt\fR [\fB\-\-crypttab\fR] [\fB\-\-resume\fR] [\fB\-\-active\-name\fR] [\fB\-\-json\fR] [\fB\-\-no\-color\fR] [\fB\-\-yes\fR] [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIDEVICE\fR>
+\fBvolcrypt reencrypt\fR [\fB\-\-crypttab\fR] [\fB\-\-resume\fR] [\fB\-\-active\-name\fR] [\fB\-\-json\fR] [\fB\-\-cipher\fR] [\fB\-\-no\-color\fR] [\fB\-\-dry\-run\fR] [\fB\-\-key\-size\fR] [\fB\-\-sector\-size\fR] [\fB\-\-header\-backup\fR] [\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIDEVICE\fR>
 .SH DESCRIPTION
-Resume an interrupted LUKS2 reencryption
+Start or resume a LUKS2 reencryption
 .SH OPTIONS
 .TP
 \fB\-\-crypttab\fR \fI<PATH>\fR
@@ -21,14 +21,26 @@ Active mapping name for an online reencryption
 \fB\-\-json\fR
 Emit JSON (no color)
 .TP
+\fB\-\-cipher\fR \fI<CIPHER>\fR
+New data cipher (e.g. aes\-xts\-plain64)
+.TP
 \fB\-\-no\-color\fR
 Disable color
 .TP
-\fB\-\-yes\fR
-Execute the resume (requires confirmation)
-.TP
 \fB\-\-dry\-run\fR
 Preview mutating commands instead of executing them
+.TP
+\fB\-\-key\-size\fR \fI<KEY_SIZE>\fR
+New key size in bits
+.TP
+\fB\-\-sector\-size\fR \fI<SECTOR_SIZE>\fR
+New sector size in bytes
+.TP
+\fB\-\-header\-backup\fR \fI<HEADER_BACKUP>\fR
+Header backup path (default: /var/backups/disk\-headers/<name>.pre\-reencrypt.bak, made unique)
+.TP
+\fB\-\-yes\fR
+Execute the resume (requires confirmation)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
