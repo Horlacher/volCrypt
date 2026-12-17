@@ -243,6 +243,15 @@ fn sample_devices() -> Vec<Device> {
             format: VolumeFormat::Luks1,
             uid: Some("5555-6666-7777-8888".into()),
             backing: size("1.0T"),
+            // INFO-only: the Warn column still shows OK, while inspect exposes
+            // the badge (docs/screenshots.md covers the INFO tier).
+            warnings: vec![Warning {
+                code: "luks1-header".into(),
+                severity: Severity::Info,
+                message: "LUKS1 header; LUKS2 adds labels, tokens and keyslot PBKDF \
+                          re-derivation (X converts)"
+                    .into(),
+            }],
             ..base_device("media")
         },
         Device {
@@ -810,25 +819,30 @@ fn main() {
     app.screen = Screen::Main;
     shot(&out_dir, &app, "story-unlock-main");
 
+    let unlock_report = InspectReport {
+        device: device_by_key(&app.devices, "backup").clone(),
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        lvm: None,
+        available: Vec::new(),
+        header_backup: None,
+    };
+    let unlock_sections = volcrypt::inspect_view::build_sections(
+        &unlock_report,
+        &volcrypt::app::action_items_for(&unlock_report.device),
+    );
     app.back_stack = vec![Screen::Main];
     app.screen = Screen::Inspect {
-        report: Box::new(InspectReport {
-            device: device_by_key(&app.devices, "backup").clone(),
-            keyfile: None,
-            open_mode: None,
-            fstab: Vec::new(),
-            lvm: None,
-            available: Vec::new(),
-            header_backup: None,
-        }),
+        report: Box::new(unlock_report),
         device_key: "backup".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
             volcrypt::inspect_view::SectionId::Overview,
         ),
-        collapsed: Default::default(),
+        collapsed: volcrypt::inspect_view::default_collapsed(&unlock_sections),
         loading: false,
     };
-    shot(&out_dir, &app, "story-unlock-actions");
+    shot(&out_dir, &app, "story-unlock-inspect");
 
     let mut form = Form::new(
         "Unlock backup",

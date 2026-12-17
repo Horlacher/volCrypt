@@ -162,24 +162,17 @@
 <text x='270.00' y='14.00'>t</text>
 <text x='279.00' y='14.00'>a</text>
 <text x='288.00' y='14.00'>b</text>
-<text x='324.00' y='14.00'>3</text>
-<text x='342.00' y='14.00'>F</text>
-<text x='351.00' y='14.00'>o</text>
-<text x='360.00' y='14.00'>r</text>
-<text x='369.00' y='14.00'>m</text>
-<text x='378.00' y='14.00'>a</text>
-<text x='387.00' y='14.00'>t</text>
 </g>
 <g fill='rgb(146,146,146)' opacity='0.75'>
-<text x='432.00' y='14.00'>1</text>
-<text x='441.00' y='14.00'>0</text>
-<text x='459.00' y='14.00'>v</text>
-<text x='468.00' y='14.00'>o</text>
-<text x='477.00' y='14.00'>l</text>
-<text x='486.00' y='14.00'>u</text>
-<text x='495.00' y='14.00'>m</text>
-<text x='504.00' y='14.00'>e</text>
-<text x='513.00' y='14.00'>s</text>
+<text x='333.00' y='14.00'>1</text>
+<text x='342.00' y='14.00'>0</text>
+<text x='360.00' y='14.00'>v</text>
+<text x='369.00' y='14.00'>o</text>
+<text x='378.00' y='14.00'>l</text>
+<text x='387.00' y='14.00'>u</text>
+<text x='396.00' y='14.00'>m</text>
+<text x='405.00' y='14.00'>e</text>
+<text x='414.00' y='14.00'>s</text>
 </g>
 <g fill='rgb(176,176,176)' font-weight='bold' opacity='0.75'>
 <text x='783.00' y='14.00'>⇥</text>
@@ -1403,61 +1396,73 @@
 <text x='54.00' y='608.00'>p</text>
 </g>
 <g fill='rgb(79,140,128)' opacity='0.75'>
-<text x='189.00' y='608.00'>L</text>
-<text x='198.00' y='608.00'>U</text>
-<text x='207.00' y='608.00'>K</text>
-<text x='216.00' y='608.00'>S</text>
-<text x='225.00' y='608.00'>2</text>
+<text x='162.00' y='608.00'>L</text>
+<text x='171.00' y='608.00'>U</text>
+<text x='180.00' y='608.00'>K</text>
+<text x='189.00' y='608.00'>S</text>
+<text x='198.00' y='608.00'>2</text>
 </g>
 <g fill='rgb(104,104,104)' opacity='0.75'>
-<text x='252.00' y='608.00'>○</text>
-<text x='270.00' y='608.00'>n</text>
-<text x='279.00' y='608.00'>o</text>
-<text x='288.00' y='608.00'>t</text>
-<text x='306.00' y='608.00'>m</text>
-<text x='315.00' y='608.00'>o</text>
-<text x='324.00' y='608.00'>u</text>
-<text x='333.00' y='608.00'>n</text>
-<text x='342.00' y='608.00'>t</text>
-<text x='351.00' y='608.00'>e</text>
-<text x='360.00' y='608.00'>d</text>
+<text x='225.00' y='608.00'>○</text>
+<text x='243.00' y='608.00'>n</text>
+<text x='252.00' y='608.00'>o</text>
+<text x='261.00' y='608.00'>t</text>
+<text x='279.00' y='608.00'>m</text>
+<text x='288.00' y='608.00'>o</text>
+<text x='297.00' y='608.00'>u</text>
+<text x='306.00' y='608.00'>n</text>
+<text x='315.00' y='608.00'>t</text>
+<text x='324.00' y='608.00'>e</text>
+<text x='333.00' y='608.00'>d</text>
 </g>
 <g fill='rgb(176,176,176)' font-weight='bold' opacity='0.75'>
-<text x='486.00' y='608.00'>⏎</text>
+<text x='432.00' y='608.00'>⏎</text>
 </g>
 <g fill='rgb(104,104,104)' opacity='0.75'>
-<text x='504.00' y='608.00'>a</text>
-<text x='513.00' y='608.00'>c</text>
-<text x='522.00' y='608.00'>t</text>
-<text x='531.00' y='608.00'>i</text>
-<text x='540.00' y='608.00'>o</text>
-<text x='549.00' y='608.00'>n</text>
-<text x='558.00' y='608.00'>s</text>
-<text x='576.00' y='608.00'>·</text>
+<text x='450.00' y='608.00'>i</text>
+<text x='459.00' y='608.00'>n</text>
+<text x='468.00' y='608.00'>s</text>
+<text x='477.00' y='608.00'>p</text>
+<text x='486.00' y='608.00'>e</text>
+<text x='495.00' y='608.00'>c</text>
+<text x='504.00' y='608.00'>t</text>
+<text x='522.00' y='608.00'>·</text>
 </g>
 <g fill='rgb(176,176,176)' font-weight='bold' opacity='0.75'>
-<text x='594.00' y='608.00'>i</text>
+<text x='540.00' y='608.00'>u</text>
 </g>
 <g fill='rgb(104,104,104)' opacity='0.75'>
-<text x='612.00' y='608.00'>i</text>
-<text x='621.00' y='608.00'>n</text>
-<text x='630.00' y='608.00'>s</text>
-<text x='639.00' y='608.00'>p</text>
-<text x='648.00' y='608.00'>e</text>
-<text x='657.00' y='608.00'>c</text>
-<text x='666.00' y='608.00'>t</text>
-<text x='684.00' y='608.00'>·</text>
+<text x='558.00' y='608.00'>u</text>
+<text x='567.00' y='608.00'>n</text>
+<text x='576.00' y='608.00'>l</text>
+<text x='585.00' y='608.00'>o</text>
+<text x='594.00' y='608.00'>c</text>
+<text x='603.00' y='608.00'>k</text>
+<text x='621.00' y='608.00'>·</text>
 </g>
 <g fill='rgb(176,176,176)' font-weight='bold' opacity='0.75'>
-<text x='702.00' y='608.00'>u</text>
+<text x='639.00' y='608.00'>f</text>
 </g>
 <g fill='rgb(104,104,104)' opacity='0.75'>
-<text x='720.00' y='608.00'>u</text>
-<text x='729.00' y='608.00'>n</text>
-<text x='738.00' y='608.00'>l</text>
-<text x='747.00' y='608.00'>o</text>
-<text x='756.00' y='608.00'>c</text>
-<text x='765.00' y='608.00'>k</text>
+<text x='657.00' y='608.00'>f</text>
+<text x='666.00' y='608.00'>o</text>
+<text x='675.00' y='608.00'>r</text>
+<text x='684.00' y='608.00'>m</text>
+<text x='693.00' y='608.00'>a</text>
+<text x='702.00' y='608.00'>t</text>
+<text x='720.00' y='608.00'>·</text>
+</g>
+<g fill='rgb(176,176,176)' font-weight='bold' opacity='0.75'>
+<text x='738.00' y='608.00'>a</text>
+</g>
+<g fill='rgb(104,104,104)' opacity='0.75'>
+<text x='756.00' y='608.00'>a</text>
+<text x='765.00' y='608.00'>d</text>
+<text x='774.00' y='608.00'>d</text>
+<text x='792.00' y='608.00'>f</text>
+<text x='801.00' y='608.00'>i</text>
+<text x='810.00' y='608.00'>l</text>
+<text x='819.00' y='608.00'>e</text>
 </g>
 <g fill='rgb(176,176,176)' font-weight='bold' opacity='0.75'>
 <text x='9.00' y='626.00'>↑</text>
