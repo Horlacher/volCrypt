@@ -4,10 +4,15 @@ use std::path::Path;
 
 use anyhow::{bail, Context as _, Result};
 
-use super::CommandPlan;
+use super::{CommandPlan, HeaderSource};
 
-/// `cryptsetup token export` - the JSON payload goes to stdout.
+/// `cryptsetup token export` for an on-device header - the JSON payload goes to stdout.
 pub fn token_export_plan(device: &str, id: u32) -> CommandPlan {
+    token_export_plan_with_header(device, id, &HeaderSource::default())
+}
+
+/// `cryptsetup token export` with an explicit header location.
+pub fn token_export_plan_with_header(device: &str, id: u32, header: &HeaderSource) -> CommandPlan {
     let mut args = vec!["token".to_string(), "export".to_string()];
     if device.starts_with('-') {
         args.extend(["--token-id".into(), id.to_string(), "--".into()]);
@@ -16,12 +21,23 @@ pub fn token_export_plan(device: &str, id: u32) -> CommandPlan {
         args.push(device.to_string());
         args.extend(["--token-id".into(), id.to_string()]);
     }
-    CommandPlan::new("cryptsetup", args)
-        .with_note("exports the token payload; the JSON is captured, not printed")
+    let mut plan = CommandPlan::new("cryptsetup", args)
+        .with_note("exports the token payload; the JSON is captured, not printed");
+    header.apply(&mut plan);
+    plan
 }
 
-/// `cryptsetup token import --json-file <path>`.
+/// `cryptsetup token import --json-file <path>` for an on-device header.
 pub fn token_import_plan(device: &str, json_file: &Path) -> CommandPlan {
+    token_import_plan_with_header(device, json_file, &HeaderSource::default())
+}
+
+/// `cryptsetup token import` with an explicit header location.
+pub fn token_import_plan_with_header(
+    device: &str,
+    json_file: &Path,
+    header: &HeaderSource,
+) -> CommandPlan {
     let json_file = json_file.to_string_lossy().into_owned();
     let mut args = vec!["token".to_string(), "import".to_string()];
     if device.starts_with('-') {
@@ -31,11 +47,19 @@ pub fn token_import_plan(device: &str, json_file: &Path) -> CommandPlan {
         args.push(device.to_string());
         args.extend(["--json-file".into(), json_file]);
     }
-    CommandPlan::new("cryptsetup", args)
+    let mut plan = CommandPlan::new("cryptsetup", args);
+    header.apply(&mut plan);
+    plan
 }
 
-/// `cryptsetup token remove --token-id <id>` - removes the token, not its keyslot.
+/// `cryptsetup token remove --token-id <id>` for an on-device header.
 pub fn token_remove_plan(device: &str, id: u32) -> CommandPlan {
+    token_remove_plan_with_header(device, id, &HeaderSource::default())
+}
+
+/// `cryptsetup token remove` with an explicit header location; removes the
+/// token, not its keyslot.
+pub fn token_remove_plan_with_header(device: &str, id: u32, header: &HeaderSource) -> CommandPlan {
     let mut args = vec!["token".to_string(), "remove".to_string()];
     if device.starts_with('-') {
         args.extend(["--token-id".into(), id.to_string(), "--".into()]);
@@ -44,9 +68,11 @@ pub fn token_remove_plan(device: &str, id: u32) -> CommandPlan {
         args.push(device.to_string());
         args.extend(["--token-id".into(), id.to_string()]);
     }
-    CommandPlan::new("cryptsetup", args).with_note(format!(
+    let mut plan = CommandPlan::new("cryptsetup", args).with_note(format!(
         "removes token {id} only; the keyslot it referenced is not removed"
-    ))
+    ));
+    header.apply(&mut plan);
+    plan
 }
 
 /// Validate an import payload: a regular, non-symlink JSON file.
@@ -120,6 +146,48 @@ mod tests {
         assert_eq!(
             token_remove_plan("-disk.img", 1).args,
             ["token", "remove", "--token-id", "1", "--", "-disk.img"]
+        );
+    }
+
+    #[test]
+    fn plans_carry_a_detached_header() {
+        let header = HeaderSource::from_path(Some("/mnt/usb/hdr.img"));
+        assert_eq!(
+            token_export_plan_with_header("/dev/sda1", 3, &header).args,
+            [
+                "token",
+                "export",
+                "/dev/sda1",
+                "--token-id",
+                "3",
+                "--header",
+                "/mnt/usb/hdr.img"
+            ]
+        );
+        assert_eq!(
+            token_import_plan_with_header("/dev/sda1", Path::new("/tmp/t.json"), &header).args,
+            [
+                "token",
+                "import",
+                "/dev/sda1",
+                "--json-file",
+                "/tmp/t.json",
+                "--header",
+                "/mnt/usb/hdr.img"
+            ]
+        );
+        assert_eq!(
+            token_remove_plan_with_header("-disk.img", 1, &header).args,
+            [
+                "token",
+                "remove",
+                "--token-id",
+                "1",
+                "--header",
+                "/mnt/usb/hdr.img",
+                "--",
+                "-disk.img"
+            ]
         );
     }
 

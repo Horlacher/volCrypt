@@ -114,9 +114,10 @@ fn token_option_warnings(
 }
 
 fn token_list(ctx: &Context<'_>, device: &str, cli: &super::Cli) -> Result<()> {
-    let resolved = actions::resolve_target_device(ctx, device)?;
-    require_luks2_header(ctx, &resolved)?;
-    let tokens = cryptsetup::luks_tokens(ctx.runner, &resolved);
+    let (resolved, header) = actions::resolve_header_target(ctx, device)?;
+    let probe = header.probe_target(&resolved).into_owned();
+    require_luks2_header(ctx, &probe)?;
+    let tokens = cryptsetup::luks_tokens(ctx.runner, &probe);
     let warnings = token_option_warnings(ctx, device, &resolved, &tokens);
     if cli.json {
         println!(
@@ -157,9 +158,10 @@ fn token_export(
     stdout: bool,
     cli: &super::Cli,
 ) -> Result<()> {
-    let resolved = actions::resolve_target_device(ctx, device)?;
-    require_luks2_header(ctx, &resolved)?;
-    let tokens = cryptsetup::luks_tokens(ctx.runner, &resolved);
+    let (resolved, header) = actions::resolve_header_target(ctx, device)?;
+    let probe = header.probe_target(&resolved).into_owned();
+    require_luks2_header(ctx, &probe)?;
+    let tokens = cryptsetup::luks_tokens(ctx.runner, &probe);
     if !tokens.iter().any(|token| token.id == token_id) {
         bail!(
             "token {token_id} does not exist on {resolved}; tokens: {}",
@@ -177,7 +179,7 @@ fn token_export(
     if !stdout && output.is_none() {
         bail!("pass --output PATH or --stdout; the token payload is never written to the current directory silently");
     }
-    let plan = actions::token_export_plan(&resolved, token_id);
+    let plan = actions::token_export_plan_with_header(&resolved, token_id, &header);
     if cli.dry_run {
         if cli.json {
             println!(
@@ -221,17 +223,15 @@ fn token_export(
 }
 
 fn token_import(ctx: &Context<'_>, device: &str, json_file: &Path, cli: &super::Cli) -> Result<()> {
-    let resolved = actions::resolve_target_device(ctx, device)?;
-    require_luks2_header(ctx, &resolved)?;
-    let probe = actions::resolve_header_target(ctx, device)
-        .map(|(d, h)| h.probe_target(&d).into_owned())
-        .unwrap_or_else(|_| resolved.clone());
+    let (resolved, header) = actions::resolve_header_target(ctx, device)?;
+    let probe = header.probe_target(&resolved).into_owned();
+    require_luks2_header(ctx, &probe)?;
     actions::ensure_no_reencryption(ctx, &probe, device)?;
     actions::validate_token_json_file(json_file)?;
     if !cli.dry_run {
         super::require_root_for_mutation("token import", cli.dry_run)?;
     }
-    let plan = actions::token_import_plan(&resolved, json_file);
+    let plan = actions::token_import_plan_with_header(&resolved, json_file, &header);
     if !cli.json && !cli.dry_run {
         eprintln!("warning: an imported token may not unlock anything until its keyslot exists");
     }
@@ -252,17 +252,15 @@ fn token_remove(
         super::require_root_for_mutation("token remove", cli.dry_run)?;
     }
     let original = device.to_string();
-    let resolved = actions::resolve_target_device(ctx, device)?;
-    require_luks2_header(ctx, &resolved)?;
-    let probe = actions::resolve_header_target(ctx, device)
-        .map(|(d, h)| h.probe_target(&d).into_owned())
-        .unwrap_or_else(|_| resolved.clone());
+    let (resolved, header) = actions::resolve_header_target(ctx, device)?;
+    let probe = header.probe_target(&resolved).into_owned();
+    require_luks2_header(ctx, &probe)?;
     actions::ensure_no_reencryption(ctx, &probe, device)?;
-    let tokens = cryptsetup::luks_tokens(ctx.runner, &resolved);
+    let tokens = cryptsetup::luks_tokens(ctx.runner, &probe);
     if !tokens.iter().any(|token| token.id == token_id) {
         bail!("token {token_id} does not exist on {resolved}");
     }
-    let dump = cryptsetup::luks_dump(ctx.runner, &resolved);
+    let dump = cryptsetup::luks_dump(ctx.runner, &probe);
     let enabled_slots = if dump.success {
         cryptsetup::parse_luks_dump(&dump.stdout)
             .map(|header| header.enabled_slots().len())
@@ -291,9 +289,10 @@ fn token_remove(
     let export_base =
         actions::default_header_backup_path(&name).with_extension(format!("token-{token_id}.json"));
     let export = actions::available_header_backup_path(&export_base);
-    let export_plan = actions::token_export_plan(&resolved, token_id);
-    let backup_plan = actions::header_backup_plan(&resolved, &backup);
-    let remove_plan = actions::token_remove_plan(&resolved, token_id);
+    let export_plan = actions::token_export_plan_with_header(&resolved, token_id, &header);
+    let mut backup_plan = actions::header_backup_plan(&resolved, &backup);
+    header.apply(&mut backup_plan);
+    let remove_plan = actions::token_remove_plan_with_header(&resolved, token_id, &header);
 
     if cli.dry_run {
         if cli.json {
@@ -323,11 +322,12 @@ fn token_remove(
         confirm_token_removal(token_id)?;
     }
 
-    let backup_output = actions::run_header_backup(ctx.runner, &resolved, &backup)?;
+    let backup_output =
+        actions::run_header_backup_with_header(ctx.runner, &resolved, &backup, &header)?;
     if !backup_output.success {
         bail!("header backup failed; token was not removed");
     }
-    let check = actions::verify_header_backup(ctx.runner, &resolved, &backup);
+    let check = actions::verify_header_backup(ctx.runner, &probe, &backup);
     if check.verdict != crate::model::HeaderBackupVerdict::Match {
         bail!(
             "backup verification failed ({}); token was not removed. Backup: {}",
