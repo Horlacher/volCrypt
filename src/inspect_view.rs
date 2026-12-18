@@ -1440,10 +1440,23 @@ fn header_backup_value(check: &crate::model::HeaderBackupCheck) -> String {
     }
 }
 
-fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) -> InspectSection {
+fn option_value<'a>(options: &'a [String], key: &str) -> Option<&'a str> {
+    options.iter().find_map(|option| option.strip_prefix(key))
+}
+
+fn yes_no_or_unknown(value: &str) -> &'static str {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "yes" | "1" | "true" => "yes",
+        "no" | "0" | "false" => "no",
+        _ => "?",
+    }
+}
+
+fn container_section(report: &InspectReport) -> InspectSection {
+    let id = SectionId::Container;
     let device = &report.device;
-    let id = SectionId::VolumeHeader;
     let mut rows: Vec<InspectRow> = Vec::new();
+
     if let Some(entry) = &device.crypttab {
         if let Some(header_path) = entry.header_path() {
             if let Some(data) = &device.device_path {
@@ -1452,10 +1465,247 @@ fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) 
             rows.push(field_row(id, "header_file", "Header file", header_path));
         }
     }
+
+    if let Some(file) = &report.container_file {
+        let value = match &file.resolved {
+            Some(resolved) if resolved != &file.path => format!("{} → {resolved}", file.path),
+            _ => file.path.clone(),
+        };
+        rows.push(field_row(id, "file", "File", value));
+    } else if let Some(path) = &device.device_path {
+        rows.push(field_row(id, "device", "Device", path.clone()));
+    }
+
+    if let Some(model) = device.backing.as_ref().and_then(|b| b.model.as_ref()) {
+        rows.push(field_row(id, "model", "Model", model));
+    }
+    if let Some(partname) = device.backing.as_ref().and_then(|b| b.partname.as_ref()) {
+        if !partname.is_empty() {
+            rows.push(field_row(id, "partname", "Partition name", partname));
+        }
+    }
+    if let Some(partlabel) = device.backing.as_ref().and_then(|b| b.partlabel.as_ref()) {
+        if !partlabel.is_empty() {
+            rows.push(field_row(id, "partlabel", "GPT label", partlabel));
+        }
+    }
+    if let Some(size) = device.backing.as_ref().and_then(|b| b.size.as_ref()) {
+        rows.push(field_row(id, "size", "Size", size));
+    }
+
+    if let Some(file) = &report.container_file {
+        let mut parts = Vec::new();
+        if let Some(mode) = &file.mode {
+            parts.push(mode.clone());
+        }
+        if let Some(uid) = file.uid {
+            parts.push(format!("owner uid {uid}"));
+        }
+        if file.has_acl {
+            parts.push("ACL".to_string());
+        }
+        if !parts.is_empty() {
+            rows.push(field_row(
+                id,
+                "permissions",
+                "Permissions",
+                parts.join(" · "),
+            ));
+        }
+    }
+
+    if report.container_file.is_some() {
+        if let Some(loop_device) = report.open_mode.as_ref().and_then(|m| m.device.as_ref()) {
+            if loop_device.starts_with("/dev/loop") {
+                rows.push(field_row(id, "loop_device", "Loop device", loop_device));
+            }
+        }
+        if let Some(loop_backing) = report
+            .open_mode
+            .as_ref()
+            .and_then(|m| m.loop_backing.as_ref())
+        {
+            let file_path = report.container_file.as_ref().map(|f| f.path.as_str());
+            if Some(loop_backing.as_str()) != file_path {
+                rows.push(field_row(id, "loop_backing", "Loop backing", loop_backing));
+            }
+        }
+    }
+
+    // Folded backing-device details (6.4).
+    if let Some(backing) = &device.backing {
+        if let Some(sec) = backing.logical_sector {
+            rows.push(field_row(
+                id,
+                "logical_sector",
+                "Logical sector",
+                format!("{sec} B"),
+            ));
+        }
+        if let Some(sec) = backing.physical_sector {
+            rows.push(field_row(
+                id,
+                "physical_sector",
+                "Physical sector",
+                format!("{sec} B"),
+            ));
+        }
+        if backing.read_only {
+            rows.push(field_row(id, "read_only", "Read-only", "yes"));
+        }
+        if let Some(serial) = &backing.serial {
+            rows.push(field_row(id, "serial", "Serial", serial));
+        }
+        if let Some(wwn) = &backing.wwn {
+            rows.push(field_row(id, "wwn", "WWN", wwn));
+        }
+    }
+
+    let size = device.backing.as_ref().and_then(|b| b.size.as_deref());
+    let path = report
+        .container_file
+        .as_ref()
+        .map(|f| f.path.as_str())
+        .or(device.device_path.as_deref())
+        .or(device.container.as_deref())
+        .unwrap_or(&device.key);
+    let mut parts = Vec::new();
+    if let Some(model) = device.backing.as_ref().and_then(|b| b.model.as_deref()) {
+        let model = model.trim();
+        if !model.is_empty() {
+            parts.push(crate::render::table::truncate_end(model, 50));
+        }
+    }
+    if let Some(size) = size.filter(|size| !size.is_empty()) {
+        parts.push(size.to_string());
+    }
+    parts.push(path.to_string());
+    section(id, Some(parts.join(" · ")), None, rows, Vec::new())
+}
+
+fn hardware_sources_section(report: &InspectReport) -> Option<InspectSection> {
+    let id = SectionId::HardwareSources;
+    let mut rows: Vec<InspectRow> = Vec::new();
+    let options = report
+        .device
+        .crypttab
+        .as_ref()
+        .map(|e| e.options.as_slice())
+        .unwrap_or(&[]);
+
+    if let Some(device) = option_value(options, "fido2-device=") {
+        if !device.is_empty() {
+            let mut parts = vec![device.to_string()];
+            if let Some(v) = option_value(options, "fido2-with-client-pin=") {
+                parts.push(format!("client PIN {}", yes_no_or_unknown(v)));
+            }
+            if let Some(v) = option_value(options, "fido2-with-user-presence=") {
+                parts.push(format!("user presence {}", yes_no_or_unknown(v)));
+            }
+            if let Some(v) = option_value(options, "fido2-with-user-verification=") {
+                parts.push(format!("user verification {}", yes_no_or_unknown(v)));
+            }
+            rows.push(field_row(id, "fido2", "FIDO2", parts.join(" · ")));
+        }
+    }
+
+    if let Some(device) = option_value(options, "tpm2-device=") {
+        if !device.is_empty() {
+            let mut parts = vec![device.to_string()];
+            if let Some(v) = option_value(options, "tpm2-pcrs=") {
+                if !v.is_empty() {
+                    parts.push(format!("PCRs {v}"));
+                }
+            }
+            if let Some(v) = option_value(options, "tpm2-with-pin=") {
+                parts.push(format!("PIN {}", yes_no_or_unknown(v)));
+            }
+            rows.push(field_row(id, "tpm2", "TPM2", parts.join(" · ")));
+        }
+    }
+
+    let pkcs11 = option_value(options, "pkcs11-uri=")
+        .filter(|v| !v.is_empty())
+        .or_else(|| option_value(options, "pkcs11-token-uri=").filter(|v| !v.is_empty()));
+    if let Some(uri) = pkcs11 {
+        let mut value = uri.to_string();
+        if option_value(options, "pkcs11-pin=").is_some() {
+            value.push_str(" · PIN set");
+        }
+        rows.push(field_row(id, "pkcs11", "PKCS#11", value));
+    }
+
+    if let Some(script) = option_value(options, "keyscript=") {
+        if !script.is_empty() {
+            rows.push(field_row(id, "keyscript", "Keyscript", script));
+        }
+    }
+
+    if let Some(keyfile) = &report.keyfile {
+        match keyfile.kind {
+            crate::model::KeyfileKind::BlockDevice => {
+                rows.push(field_row(
+                    id,
+                    "key_device",
+                    "Key device",
+                    format!("{} (block device)", keyfile.path),
+                ));
+            }
+            crate::model::KeyfileKind::Keyscript
+                if option_value(options, "keyscript=").is_none() =>
+            {
+                rows.push(field_row(
+                    id,
+                    "keyscript",
+                    "Keyscript",
+                    keyfile.path.clone(),
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    if rows.is_empty() {
+        return None;
+    }
+    let summary = rows
+        .iter()
+        .filter_map(|row| match row {
+            InspectRow::Field { label, .. } => Some(label.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    Some(section(id, Some(summary), None, rows, Vec::new()))
+}
+
+fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) -> InspectSection {
+    let device = &report.device;
+    let id = SectionId::VolumeHeader;
+    let mut rows: Vec<InspectRow> = Vec::new();
+    rows.push(field_row(
+        id,
+        "type",
+        "Type",
+        device.volume_format().label(),
+    ));
     let summary: String;
     match &device.header {
         HeaderProbe::Valid(header) => {
-            summary = "VALID".to_string();
+            let parts: Vec<String> = [
+                Some(device.volume_format().label().to_string()),
+                header.cipher.clone(),
+                header.key_size.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .collect();
+            summary = if parts.is_empty() {
+                "VALID".to_string()
+            } else {
+                parts.join(" · ")
+            };
             rows.push(field_row(id, "header", "Header", "VALID"));
             rows.push(field_row(
                 id,
@@ -1463,32 +1713,40 @@ fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) 
                 "Version",
                 header.version.to_string(),
             ));
+            // LUKS1 has no label field; only LUKS2 carries one.
+            if header.version == 2 {
+                if let Some(label) = &header.label {
+                    if !label.is_empty() {
+                        rows.push(field_row(id, "label", "Label", label));
+                    }
+                }
+            }
+            if !header.uuid.is_empty() {
+                rows.push(field_row(id, "uuid", "UUID", header.uuid.clone()));
+            }
             if let Some(cipher) = &header.cipher {
                 rows.push(field_row(id, "cipher", "Cipher", cipher));
             }
             if let Some(key_size) = &header.key_size {
                 rows.push(field_row(id, "key_size", "Key size", key_size));
             }
-            if !header.uuid.is_empty() {
-                let uuid = header.uuid.clone();
-                rows.push(field_row(id, "uuid", "Volume UUID", uuid));
-            }
             if let Some(pbkdf) = &header.pbkdf {
                 rows.push(field_row(id, "pbkdf", "PBKDF", pbkdf));
             }
             if header.version == 2 {
-                rows.push(field_row(
-                    id,
-                    "label",
-                    "Label",
-                    header.label.as_deref().unwrap_or("(none)"),
-                ));
-                rows.push(field_row(
-                    id,
-                    "subsystem",
-                    "Subsystem",
-                    header.subsystem.as_deref().unwrap_or("(none)"),
-                ));
+                if let Some(subsystem) = &header.subsystem {
+                    if !subsystem.is_empty() {
+                        rows.push(field_row(id, "subsystem", "Subsystem", subsystem));
+                    }
+                }
+                if !header.requirements.is_empty() {
+                    rows.push(field_row(
+                        id,
+                        "requirements",
+                        "Requirements",
+                        header.requirements.join(", "),
+                    ));
+                }
             }
         }
         HeaderProbe::Bitlk(header) => {
@@ -2088,6 +2346,7 @@ pub fn build_sections(
         by_id.insert(section.id, section);
     };
     put(overview_section(report, volume_actions));
+    put(container_section(report));
     if let Some(s) = capacity_section(report) {
         put(s);
     }
@@ -2097,6 +2356,9 @@ pub fn build_sections(
         put(s);
     }
     if let Some(s) = tokens_section(report) {
+        put(s);
+    }
+    if let Some(s) = hardware_sources_section(report) {
         put(s);
     }
     put(crypttab_section(report, volume_actions));

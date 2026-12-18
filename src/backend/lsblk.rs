@@ -268,6 +268,26 @@ fn pair_value(line: &str, key: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+/// One `lsblk -P` line for `columns`, degrading to per-column calls.
+///
+/// Some lsblk builds reject the whole invocation when a single requested
+/// column is unknown (e.g. `PARTNAME` on an older util-linux), which would
+/// silently drop every backing detail. Retry the columns individually and
+/// merge the ones that succeed, so a limited lsblk still yields size,
+/// sectors, parent, serial and WWN.
+fn lsblk_pair_fields(runner: &dyn CommandRunner, device: &str, columns: &[&str]) -> Option<String> {
+    if let Some(line) = lsblk_pair_line(runner, device, &columns.join(",")) {
+        return Some(line);
+    }
+    let partial: Vec<String> = columns
+        .iter()
+        .filter_map(|column| lsblk_pair_line(runner, device, column))
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    (!partial.is_empty()).then(|| partial.join(" "))
+}
+
 /// Backing-device attributes in one batched `lsblk` call.
 ///
 /// `MODEL` (the full brand+model string, e.g. an NVMe model name) lives on
@@ -279,10 +299,21 @@ pub fn backing_info(runner: &dyn CommandRunner, fs: &dyn FsProbe, device: &str) 
     if !fs.is_block_device(device) {
         return LsblkInfo::default();
     }
-    let Some(line) = lsblk_pair_line(
+    let Some(line) = lsblk_pair_fields(
         runner,
         device,
-        "MODEL,SIZE,LOG-SEC,PHY-SEC,RO,PARTNAME,PKNAME,SERIAL,WWN",
+        &[
+            "MODEL",
+            "SIZE",
+            "LOG-SEC",
+            "PHY-SEC",
+            "RO",
+            "PARTNAME",
+            "PARTLABEL",
+            "PKNAME",
+            "SERIAL",
+            "WWN",
+        ],
     ) else {
         return LsblkInfo::default();
     };
@@ -293,6 +324,7 @@ pub fn backing_info(runner: &dyn CommandRunner, fs: &dyn FsProbe, device: &str) 
         physical_sector: pair_value(&line, "PHY-SEC").and_then(|v| v.parse().ok()),
         read_only: pair_value(&line, "RO").as_deref() == Some("1"),
         partname: pair_value(&line, "PARTNAME"),
+        partlabel: pair_value(&line, "PARTLABEL"),
         pkname: pair_value(&line, "PKNAME"),
         serial: pair_value(&line, "SERIAL"),
         wwn: pair_value(&line, "WWN"),
@@ -308,7 +340,8 @@ pub fn backing_info(runner: &dyn CommandRunner, fs: &dyn FsProbe, device: &str) 
             break;
         }
         let parent_path = format!("/dev/{pkname}");
-        let Some(parent_line) = lsblk_pair_line(runner, &parent_path, "MODEL,SERIAL,WWN,PKNAME")
+        let Some(parent_line) =
+            lsblk_pair_fields(runner, &parent_path, &["MODEL", "SERIAL", "WWN", "PKNAME"])
         else {
             break;
         };
@@ -856,7 +889,8 @@ mod tests {
             let line = match dev {
                 "/dev/sda2" => {
                     "MODEL=\"\" SIZE=\"500G\" LOG-SEC=\"512\" PHY-SEC=\"4096\" \
-                                RO=\"0\" PARTNAME=\"root\" PKNAME=\"sda\" SERIAL=\"\" WWN=\"\""
+                                RO=\"0\" PARTNAME=\"root\" PARTLABEL=\"rootfs\" PKNAME=\"sda\" \
+                                SERIAL=\"\" WWN=\"\""
                 }
                 "/dev/sda" => {
                     "MODEL=\"Samsung SSD 870\" SERIAL=\"S123\" WWN=\"0x5000\" PKNAME=\"\""
@@ -874,12 +908,50 @@ mod tests {
         assert_eq!(info.physical_sector, Some(4096));
         assert!(!info.read_only);
         assert_eq!(info.partname.as_deref(), Some("root"));
+        assert_eq!(info.partlabel.as_deref(), Some("rootfs"));
         assert_eq!(info.pkname.as_deref(), Some("sda"));
         assert_eq!(info.serial.as_deref(), Some("S123"));
         assert_eq!(info.wwn.as_deref(), Some("0x5000"));
         // One batched call for the partition plus one for its parent disk,
         // instead of nine per-field calls.
         assert_eq!(runner.calls_for("lsblk").len(), 2);
+    }
+
+    #[test]
+    fn backing_info_degrades_when_one_column_is_unsupported() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            let columns = args
+                .iter()
+                .position(|arg| arg == "-o")
+                .and_then(|index| args.get(index + 1))
+                .map(String::as_str)
+                .unwrap_or("");
+            // Limited lsblk builds reject the whole call when any requested
+            // column is unknown, then still answer single-column queries.
+            if columns.contains(',') || columns == "PARTNAME" {
+                return CommandOutput::fail(1, "lsblk: unknown column: PARTNAME");
+            }
+            let dev = args.last().map(String::as_str).unwrap_or("");
+            let value = match (dev, columns) {
+                ("/dev/sda2", "SIZE") => "500G",
+                ("/dev/sda2", "LOG-SEC") => "512",
+                ("/dev/sda2", "PHY-SEC") => "4096",
+                ("/dev/sda2", "RO") => "0",
+                ("/dev/sda2", "PKNAME") => "sda",
+                ("/dev/sda", "MODEL") => "Samsung SSD 870",
+                _ => "",
+            };
+            CommandOutput::ok(format!("{columns}=\"{value}\"\n"))
+        });
+        let fs = FakeFs::new().with_block("/dev/sda2");
+        let info = backing_info(&runner, &fs, "/dev/sda2");
+        assert_eq!(info.size.as_deref(), Some("500G"));
+        assert_eq!(info.logical_sector, Some(512));
+        assert_eq!(info.physical_sector, Some(4096));
+        assert_eq!(info.pkname.as_deref(), Some("sda"));
+        assert_eq!(info.model.as_deref(), Some("Samsung SSD 870"));
+        assert_eq!(info.partname, None);
     }
 
     #[test]

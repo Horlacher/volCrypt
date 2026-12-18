@@ -306,6 +306,36 @@ fn build_inspect_report(
             keyfile_info(ctx.runner, ctx.fs, &path, options)
         });
 
+    let container_file = device.as_deref().and_then(|path| {
+        if !ctx.fs.is_regular_file(path) {
+            return None;
+        }
+        let meta = ctx.fs.path_metadata(path)?;
+        let (resolved_path, resolved_meta) = if meta.is_symlink {
+            let resolved = ctx
+                .fs
+                .resolve_link(path)
+                .unwrap_or_else(|| path.to_string());
+            let rmeta = ctx.fs.path_metadata(&resolved).unwrap_or(meta);
+            (resolved, rmeta)
+        } else {
+            (path.to_string(), meta)
+        };
+        let size = backing
+            .as_ref()
+            .and_then(|b| b.size.clone())
+            .or_else(|| ctx.fs.file_size(path).map(human_size_string));
+        Some(crate::model::FileIdentity {
+            path: path.to_string(),
+            resolved: (resolved_path != path).then_some(resolved_path),
+            size,
+            mode: Some(format!("{:04o}", resolved_meta.mode & 0o777)),
+            uid: Some(resolved_meta.uid),
+            has_acl: resolved_meta.has_posix_acl,
+            is_symlink: meta.is_symlink,
+        })
+    });
+
     let device_model = Device {
         key: row_key,
         name: if device_hint.is_some() {
@@ -341,6 +371,7 @@ fn build_inspect_report(
         lvm: lvm_report,
         available,
         header_backup: None,
+        container_file,
     };
     report.device.uid = match &report.device.header {
         HeaderProbe::Valid(header) => Some(header.uuid.clone()),

@@ -390,6 +390,8 @@ pub struct LsblkInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partname: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub partlabel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pkname: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serial: Option<String>,
@@ -405,6 +407,7 @@ impl LsblkInfo {
             && self.physical_sector.is_none()
             && !self.read_only
             && self.partname.is_none()
+            && self.partlabel.is_none()
             && self.pkname.is_none()
             && self.serial.is_none()
             && self.wwn.is_none()
@@ -1111,6 +1114,24 @@ pub struct HeaderBackupCheck {
     pub error: Option<String>,
 }
 
+/// Identity and permission facts for a file-backed container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileIdentity {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_acl: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_symlink: bool,
+}
+
 /// Full inspect payload for one volume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InspectReport {
@@ -1129,6 +1150,9 @@ pub struct InspectReport {
     /// Header backup verification for the default backup path, when present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub header_backup: Option<HeaderBackupCheck>,
+    /// File-container identity/permissions, when the container is a regular file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container_file: Option<FileIdentity>,
 }
 
 #[cfg(test)]
