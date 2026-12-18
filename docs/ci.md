@@ -46,8 +46,8 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-The `release` job builds the binary once with `cargo build --release --locked`
-and reuses it for every artifact:
+The `release` job builds the binary once with `cargo build --profile dist
+--locked` and reuses it for every artifact:
 
 - `volcrypt-<version>-<target>.tar.gz` (binary, README, LICENSE, CHANGELOG and
   man pages) with a `.sha256` checksum.

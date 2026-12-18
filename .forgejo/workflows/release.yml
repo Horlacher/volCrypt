@@ -47,7 +47,7 @@ jobs:
           echo "version=$version" >> "$FORGEJO_OUTPUT"
 
       - name: Build release binary
-        run: cargo build --release --locked
+        run: cargo build --profile dist --locked
 
       - name: Package release assets
         run: |
@@ -57,7 +57,7 @@ jobs:
           NAME="volcrypt-${VERSION}-${TARGET}"
 
           mkdir -p "dist/${NAME}"
-          install -m755 target/release/volcrypt "dist/${NAME}/volcrypt"
+          install -m755 target/dist/volcrypt "dist/${NAME}/volcrypt"
           install -m644 README.md LICENSE CHANGELOG.md "dist/${NAME}/"
           cp -R man "dist/${NAME}/"
           (
@@ -89,9 +89,9 @@ jobs:
       - name: Build distribution packages
         run: |
           VERSION="${{ steps.meta.outputs.version }}"
-          ./scripts/package-deb.sh target/release/volcrypt "$VERSION" dist
-          ./scripts/package-arch.sh target/release/volcrypt "$VERSION" dist
-          ./scripts/package-rpm.sh target/release/volcrypt "$VERSION" dist
+          ./scripts/package-deb.sh target/dist/volcrypt "$VERSION" dist
+          ./scripts/package-arch.sh target/dist/volcrypt "$VERSION" dist
+          ./scripts/package-rpm.sh target/dist/volcrypt "$VERSION" dist
 
       - name: Release notes
         run: |
