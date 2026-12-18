@@ -162,7 +162,10 @@ impl<'a> App<'a> {
             self.refresh();
             return Ok(self.message(
                 "enroll failed",
-                command_message_text(&verify.shell_line(), &verify_out),
+                format!(
+                    "{}\n\nNote: keyfile offset/size options from crypttab are not applied to this verification/enrollment path.",
+                    command_message_text(&verify.shell_line(), &verify_out)
+                ),
             ));
         }
 

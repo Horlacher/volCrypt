@@ -142,17 +142,17 @@ impl<'a> App<'a> {
                 Ok(v) => v,
                 Err(msg) => return Ok(Some(form_error(form, msg))),
             };
-            // The PIN was extracted; zeroize secret form fields now.
-            form.zeroize_secrets();
 
             // Warnings via existing second-Enter flow.
             if new_source.as_str() == SOURCE_TPM2 {
                 if let crate::actions::enroll::HardwareEnrollOptions::Tpm2(ref tpm2) = options {
                     if tpm2.pcrs.is_empty() && !form.warning_confirmed {
-                        return Ok(Some(form_error(
-                            form,
-                            "Empty PCRs bind the TPM2 token without a PCR policy (weaker). Press Enter again to continue.",
-                        )));
+                        form.warning_confirmed = true;
+                        form.error = Some(
+                            "Empty PCRs bind the TPM2 token without a PCR policy (weaker). Press Enter again to continue."
+                                .into(),
+                        );
+                        return Ok(Some(Screen::Form(form)));
                     }
                 }
             }
@@ -162,10 +162,12 @@ impl<'a> App<'a> {
                         && !fido2.with_user_presence
                         && !form.warning_confirmed
                     {
-                        return Ok(Some(form_error(
-                            form,
-                            "FIDO2 enrollment without a client PIN and without user presence can unlock without any user interaction. Press Enter again to continue.",
-                        )));
+                        form.warning_confirmed = true;
+                        form.error = Some(
+                            "FIDO2 enrollment without a client PIN and without user presence can unlock without any user interaction. Press Enter again to continue."
+                                .into(),
+                        );
+                        return Ok(Some(Screen::Form(form)));
                     }
                 }
             }
@@ -249,6 +251,10 @@ impl<'a> App<'a> {
                 credential = Some(std::sync::Arc::new(cred));
             }
 
+            // Secrets have been extracted/moved; clear remaining form secret fields
+            // before building the confirm screen.
+            form.zeroize_secrets();
+
             let matches = self.matching_crypttab_entry_names(&device);
             let ambiguous = matches.len() > 1;
             let single = if matches.len() == 1 {
@@ -276,7 +282,7 @@ impl<'a> App<'a> {
             let enroll_shell = enroll_plan.shell_line();
 
             let mut text = format!(
-                "Device: {resolved_device}\nHeader: {probe_target}\nKind: {}\nOptions: {}\n\nVerify:\n  {}\nEnroll:\n  {}\n\nThe existing key stays valid. Keep a recovery path (passphrase or recovery key). The enrolled hardware may require touch/confirmation.",
+                "Device: {resolved_device}\nHeader: {probe_target}\nKind: {}\nOptions: {}\n\nVerify:\n  {}\nEnroll:\n  {}\n\nThe existing key stays valid. Keep a recovery path (passphrase or recovery key). The enrolled hardware may require touch/confirmation. If the FIDO2 token needs a PIN to be set first, do that with your vendor/system tool before enrolling here (interactive PIN-setup prompts are not supported inside the TUI).",
                 options.kind().label(),
                 options.describe(),
                 verify_plan.shell_line(),

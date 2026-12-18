@@ -120,7 +120,7 @@ pub fn resolve_systemd_cryptenroll(fs: &dyn FsProbe) -> Option<String> {
         "/run/current-system/sw/bin/systemd-cryptenroll",
     ];
     for candidate in CANDIDATES {
-        if fs.is_regular_file(candidate) || fs.path_exists(candidate) {
+        if fs.path_exists(candidate) {
             return Some((*candidate).to_string());
         }
     }
@@ -426,11 +426,183 @@ mod tests {
         assert!(is_valid_device_path("/dev/hidraw1"));
         assert!(!is_valid_device_path("-bad"));
         assert!(!is_valid_device_path("bad path"));
+        assert!(!is_valid_device_path(""));
+        assert!(!is_valid_device_path("/dev/has space"));
+        assert!(!is_valid_device_path("/dev/\nnewline"));
+        assert!(!is_valid_device_path("relative/path"));
         assert!(is_valid_pcrs("7"));
         assert!(is_valid_pcrs("7+11"));
         assert!(is_valid_pcrs("7:sha256"));
         assert!(is_valid_pcrs(""));
         assert!(!is_valid_pcrs("-7"));
         assert!(!is_valid_pcrs("7 11"));
+        assert!(!is_valid_pcrs("7\t11"));
+        assert!(!is_valid_pcrs("7\n11"));
+    }
+
+    #[test]
+    fn pin_validation() {
+        assert!(is_valid_pin("1234"));
+        assert!(is_valid_pin("pass phrase with spaces"));
+        assert!(is_valid_pin("unicode-✓"));
+        assert!(!is_valid_pin(""));
+        assert!(!is_valid_pin("has\0nul"));
+        assert!(!is_valid_pin("has\nnewline"));
+        assert!(!is_valid_pin("has\rreturn"));
+    }
+
+    #[test]
+    fn credential_names_match_systemd_contract() {
+        // Verified against systemd v256+ man page and systemd source
+        // (src/cryptenroll/cryptenroll-tpm2.c get_pin() uses
+        //  credential = "cryptenroll.new-tpm2-pin" for enrollment; unlock uses
+        //  "cryptenroll.tpm2-pin"). See
+        //  https://www.freedesktop.org/software/systemd/man/systemd-cryptenroll.html
+        //  "Credentials" section.
+        assert_eq!(TPM2_CREDENTIAL_NAME, "cryptenroll.new-tpm2-pin");
+        assert_eq!(FIDO2_CREDENTIAL_NAME, "cryptenroll.fido2-pin");
+        let tpm2 = HardwareEnrollOptions::Tpm2(Tpm2EnrollOptions {
+            device: "auto".into(),
+            pcrs: String::new(),
+            with_pin: true,
+        });
+        let fido2 = HardwareEnrollOptions::Fido2(Fido2EnrollOptions {
+            device: "auto".into(),
+            with_client_pin: true,
+            with_user_presence: true,
+            with_user_verification: false,
+        });
+        assert_eq!(credential_name(&tpm2), "cryptenroll.new-tpm2-pin");
+        assert_eq!(credential_name(&fido2), "cryptenroll.fido2-pin");
+    }
+
+    #[test]
+    fn crypttab_token_options_fido2_and_tpm2() {
+        let fido2 = HardwareEnrollOptions::Fido2(Fido2EnrollOptions {
+            device: "auto".into(),
+            with_client_pin: false,
+            with_user_presence: true,
+            with_user_verification: false,
+        });
+        assert_eq!(
+            crypttab_token_options(&fido2),
+            vec!["fido2-device=auto".to_string()]
+        );
+
+        let fido2_explicit = HardwareEnrollOptions::Fido2(Fido2EnrollOptions {
+            device: "/dev/hidraw1".into(),
+            with_client_pin: true,
+            with_user_presence: false,
+            with_user_verification: true,
+        });
+        assert_eq!(
+            crypttab_token_options(&fido2_explicit),
+            vec!["fido2-device=/dev/hidraw1".to_string()]
+        );
+
+        let tpm2_empty_pcrs = HardwareEnrollOptions::Tpm2(Tpm2EnrollOptions {
+            device: "auto".into(),
+            pcrs: String::new(),
+            with_pin: false,
+        });
+        assert_eq!(
+            crypttab_token_options(&tpm2_empty_pcrs),
+            vec!["tpm2-device=auto".to_string()]
+        );
+
+        let tpm2_pcrs_pin = HardwareEnrollOptions::Tpm2(Tpm2EnrollOptions {
+            device: "/dev/tpmrm0".into(),
+            pcrs: "7+14".into(),
+            with_pin: true,
+        });
+        assert_eq!(
+            crypttab_token_options(&tpm2_pcrs_pin),
+            vec![
+                "tpm2-device=/dev/tpmrm0".to_string(),
+                "tpm2-pcrs=7+14".to_string(),
+                "tpm2-pin=yes".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn merge_token_options_replaces_and_preserves_order() {
+        let merged = merge_token_options(
+            &[
+                "discard".into(),
+                "fido2-device=/dev/old".into(),
+                "nofail".into(),
+            ],
+            &["fido2-device=auto".into()],
+        );
+        assert_eq!(
+            merged,
+            vec![
+                "discard".to_string(),
+                "fido2-device=auto".to_string(),
+                "nofail".to_string(),
+            ]
+        );
+
+        let merged = merge_token_options(
+            &["discard".into(), "tpm2-pcrs=1".into(), "nofail".into()],
+            &["tpm2-pcrs=7+11".into()],
+        );
+        assert_eq!(
+            merged,
+            vec![
+                "discard".to_string(),
+                "tpm2-pcrs=7+11".to_string(),
+                "nofail".to_string(),
+            ]
+        );
+
+        // Exact duplicate not appended.
+        let merged = merge_token_options(
+            &["discard".into(), "tpm2-pin=yes".into()],
+            &["tpm2-pin=yes".into()],
+        );
+        assert_eq!(
+            merged,
+            vec!["discard".to_string(), "tpm2-pin=yes".to_string()]
+        );
+    }
+
+    #[test]
+    fn describe_and_plan_do_not_leak_pin() {
+        let secret = "supersecret-pin-value";
+        let opts = HardwareEnrollOptions::Tpm2(Tpm2EnrollOptions {
+            device: "auto".into(),
+            pcrs: "7".into(),
+            with_pin: true,
+        });
+        let desc = opts.describe();
+        assert!(!desc.contains(secret));
+        assert!(desc.contains("pin=yes"));
+
+        let plan = systemd_cryptenroll_plan(
+            "systemd-cryptenroll",
+            "/dev/sdX",
+            &opts,
+            Path::new("/run/key"),
+            Some(Path::new("/run/cred")),
+        );
+        let line = plan.shell_line();
+        assert!(!line.contains(secret));
+        assert!(!line.contains("CREDENTIALS_DIRECTORY"));
+        assert!(!line.contains("new-tpm2-pin"));
+    }
+
+    #[test]
+    fn version_command_none_on_failure() {
+        let runner = MockRunner::new();
+        runner.on("systemd-cryptenroll", |args, _| {
+            assert_eq!(args, ["--version"]);
+            CommandOutput::fail(1, "boom")
+        });
+        assert_eq!(
+            systemd_cryptenroll_version(&runner, "systemd-cryptenroll"),
+            None
+        );
     }
 }
