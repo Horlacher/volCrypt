@@ -95,6 +95,8 @@ Steps: target -> options -> confirm -> post-format.
 | Key              | Action                          |
 | ---------------- | ------------------------------- |
 | `↑`/`↓`, `j`/`k` | select target                   |
+| `PgUp` / `PgDn`  | jump 10 targets                 |
+| `Home` / `End`   | first / last target             |
 | `Enter`          | choose target / open options    |
 | `f`              | pick a file container           |
 | `r`              | rescan targets                  |

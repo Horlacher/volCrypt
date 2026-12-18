@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::format::{BlockKind, FormatTarget, TargetRow};
+use crate::app::format::{FormatTarget, TargetRow, FORMAT_PAGE_ROWS};
 
 impl<'a> App<'a> {
     pub(in crate::app) fn handle_format_screen(
@@ -18,16 +18,33 @@ impl<'a> App<'a> {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => return Ok(Some(Screen::Back)),
             KeyCode::Down | KeyCode::Char('j') if !state.targets.is_empty() => {
-                state.selected = (state.selected + 1).min(state.targets.len() - 1);
-                state.error = None;
-                self.sync_format_target(state);
-                self.probe_format_target(state);
+                let index = state.selected + 1;
+                self.move_format_selection(state, index);
+                return Ok(Some(Screen::Format(state.clone())));
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                state.selected = state.selected.saturating_sub(1);
-                state.error = None;
-                self.sync_format_target(state);
-                self.probe_format_target(state);
+                let index = state.selected.saturating_sub(1);
+                self.move_format_selection(state, index);
+                return Ok(Some(Screen::Format(state.clone())));
+            }
+            KeyCode::PageDown => {
+                let index = state.selected + FORMAT_PAGE_ROWS;
+                self.move_format_selection(state, index);
+                return Ok(Some(Screen::Format(state.clone())));
+            }
+            KeyCode::PageUp => {
+                let index = state.selected.saturating_sub(FORMAT_PAGE_ROWS);
+                self.move_format_selection(state, index);
+                return Ok(Some(Screen::Format(state.clone())));
+            }
+            KeyCode::Home => {
+                self.move_format_selection(state, 0);
+                return Ok(Some(Screen::Format(state.clone())));
+            }
+            KeyCode::End => {
+                let index = state.targets.len().saturating_sub(1);
+                self.move_format_selection(state, index);
+                return Ok(Some(Screen::Format(state.clone())));
             }
             KeyCode::Char('r') => {
                 // Rescan rebuilds the target list from lsblk alone; carry
@@ -64,7 +81,6 @@ impl<'a> App<'a> {
                         if let Some(index) = first_preserved {
                             new_state.selected = index;
                             self.sync_format_target(&mut new_state);
-                            self.probe_format_target(&mut new_state);
                         }
                         Ok(Some(Screen::Format(new_state)))
                     }
@@ -92,18 +108,22 @@ impl<'a> App<'a> {
                     _ => {}
                 }
                 self.sync_format_target(state);
-                self.probe_format_target(state);
-                if let Some(row) = state.targets.get(state.selected) {
-                    if !row.warnings.is_empty() {
-                        // Warnings are shown and also enforced at confirm; do not block selection.
-                    }
-                }
+                self.queue_format_probe(state);
                 state.error = None;
                 return Ok(Some(self.format_options_form(state)));
             }
             _ => {}
         }
         Ok(None)
+    }
+
+    fn move_format_selection(&mut self, state: &mut FormatState, index: usize) {
+        if state.targets.is_empty() {
+            return;
+        }
+        state.selected = index.min(state.targets.len() - 1);
+        state.error = None;
+        self.sync_format_target(state);
     }
 
     pub(in crate::app) fn format_file_picker(&self, state: &FormatState) -> Screen {
@@ -200,6 +220,7 @@ impl<'a> App<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::app) fn probe_format_target(&mut self, state: &mut FormatState) {
         let Some(idx) = state.targets.get(state.selected).map(|_| state.selected) else {
             return;
@@ -208,63 +229,15 @@ impl<'a> App<'a> {
             return;
         }
         let target = state.targets[idx].target.clone();
-        let runner = self.ctx.runner;
-        let fs = self.ctx.fs;
-        let (identity, warnings) = match &target {
-            FormatTarget::Block { path, kind } => {
-                let path_for_id = path.clone();
-                let identity = self
-                    .run_animated("Inspecting target...", move || {
-                        crate::backend::lsblk::fs_identity(runner, &path_for_id)
-                    })
-                    .map(|info| {
-                        let mut parts = vec![info.fstype];
-                        if let Some(label) = info.label.filter(|v| !v.is_empty()) {
-                            parts.push(format!("label={label}"));
-                        }
-                        if let Some(uuid) = info.uuid.filter(|v| !v.is_empty()) {
-                            parts.push(format!("uuid={uuid}"));
-                        }
-                        parts.join(" ")
-                    });
-                let child_paths = if matches!(kind, BlockKind::Disk) {
-                    crate::app::format::disk_child_paths(path, &state.targets)
-                } else {
-                    Vec::new()
-                };
-                let target_for_guard = target.clone();
-                let warnings = self.run_animated("Checking guards...", move || {
-                    crate::app::format::format_target_guard_reasons(
-                        runner,
-                        fs,
-                        &target_for_guard,
-                        &child_paths,
-                    )
-                });
-                (identity, warnings)
-            }
-            FormatTarget::File { path, exists, .. } => {
-                let identity = if *exists {
-                    let path_str = path.display().to_string();
-                    self.run_animated("Inspecting file...", move || {
-                        crate::backend::lsblk::fs_identity(runner, &path_str)
-                    })
-                    .map(|info| info.fstype)
-                } else {
-                    None
-                };
-                let target_for_guard = target.clone();
-                let warnings = self.run_animated("Checking guards...", move || {
-                    crate::app::format::format_target_guard_reasons(
-                        runner,
-                        fs,
-                        &target_for_guard,
-                        &[],
-                    )
-                });
-                (identity, warnings)
-            }
+        let child_paths = match &target {
+            FormatTarget::Block {
+                path,
+                kind: crate::app::format::BlockKind::Disk,
+            } => crate::app::format::disk_child_paths(path, &state.targets),
+            _ => Vec::new(),
         };
+        let (identity, warnings) =
+            crate::app::format::probe_format_target_work(&self.ctx, &target, &child_paths);
         if let Some(row) = state.targets.get_mut(idx) {
             row.identity = identity;
             row.warnings = warnings;

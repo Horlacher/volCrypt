@@ -3,6 +3,9 @@ use std::path::PathBuf;
 use crate::actions::{FormatOptions, LuksVersion};
 use crate::backend::lsblk;
 use crate::benchmark;
+use crate::gather::Context;
+
+pub const FORMAT_PAGE_ROWS: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockKind {
@@ -250,6 +253,43 @@ pub fn disk_child_paths_from_scan(
 ) -> Vec<String> {
     let blocks = lsblk::list_format_targets(runner, fs);
     lsblk::disk_child_paths(disk_path, &blocks)
+}
+
+/// Probe one format target for identity and guard warnings.
+///
+/// This is the shared work used by the synchronous wrapper and the background
+/// probe worker. It performs command/FS work and must not touch the terminal.
+pub(in crate::app) fn probe_format_target_work(
+    ctx: &Context<'_>,
+    target: &FormatTarget,
+    child_paths: &[String],
+) -> (Option<String>, Vec<String>) {
+    match target {
+        FormatTarget::Block { path, .. } => {
+            let identity = crate::backend::lsblk::fs_identity(ctx.runner, path).map(|info| {
+                let mut parts = vec![info.fstype];
+                if let Some(label) = info.label.filter(|v| !v.is_empty()) {
+                    parts.push(format!("label={label}"));
+                }
+                if let Some(uuid) = info.uuid.filter(|v| !v.is_empty()) {
+                    parts.push(format!("uuid={uuid}"));
+                }
+                parts.join(" ")
+            });
+            let warnings = format_target_guard_reasons(ctx.runner, ctx.fs, target, child_paths);
+            (identity, warnings)
+        }
+        FormatTarget::File { path, exists, .. } => {
+            let identity = if *exists {
+                let path_str = path.display().to_string();
+                crate::backend::lsblk::fs_identity(ctx.runner, &path_str).map(|info| info.fstype)
+            } else {
+                None
+            };
+            let warnings = format_target_guard_reasons(ctx.runner, ctx.fs, target, &[]);
+            (identity, warnings)
+        }
+    }
 }
 
 /// Short confirmation token for a guarded target.

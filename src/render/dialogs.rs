@@ -629,6 +629,16 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
         }
         let selected = idx == state.selected;
         let marker = if selected { "▶" } else { " " };
+        let probing = app.format_probe.as_ref().is_some_and(|probe| {
+            probe
+                .in_flight
+                .as_ref()
+                .is_some_and(|request| request.target == row.target)
+                || probe
+                    .queued
+                    .as_ref()
+                    .is_some_and(|request| request.target == row.target)
+        });
         let label = if row.is_file_picker() {
             "＋ file container…".to_string()
         } else {
@@ -646,8 +656,13 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
         } else {
             Style::default()
         };
+        let mut line = Line::from(vec![Span::styled(format!(" {marker} {label}"), style)]);
+        if probing {
+            line.spans
+                .push(Span::styled(" ⟳", colored(app, Color::DarkGray)));
+        }
         rows.push(R {
-            text: Line::from(Span::raw(format!(" {marker} {label}"))).style(style),
+            text: line,
             index: Some(idx),
         });
         if selected && !row.is_file_picker() {
@@ -693,7 +708,7 @@ fn render_format(frame: &mut Frame, app: &App, state: &crate::app::FormatState) 
     frame.render_widget(
         Paragraph::new(hint_line(
             app,
-            " j/k move · ⏎ choose · f file picker · r rescan · Esc cancel · ? help",
+            " j/k move · PgUp/PgDn · Home/End · ⏎ choose · f file picker · r rescan · Esc cancel · ? help",
         ))
         .wrap(Wrap { trim: false }),
         chunks[1],
@@ -824,6 +839,8 @@ fn help_sections(
                 "Navigation",
                 &[
                     ("↑↓ / j k", "select target"),
+                    ("PgUp / PgDn", "jump 10 targets"),
+                    ("Home / End", "first / last target"),
                     ("Esc / q", "back"),
                     ("h / F1 / ?", "this help"),
                 ],

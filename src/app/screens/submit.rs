@@ -1713,7 +1713,6 @@ impl<'a> App<'a> {
         }
         state.error = None;
         self.sync_format_target(&mut state);
-        self.probe_format_target(&mut state);
         // The picker was opened from the target list and replaces it: drop
         // the stale copy below so Esc from the updated list leaves the wizard.
         if matches!(self.back_stack.last(), Some(Screen::Format(_))) {
@@ -1876,7 +1875,6 @@ impl<'a> App<'a> {
                 state.targets.insert(insert_at, row);
                 state.selected = insert_at;
                 self.sync_format_target(&mut state);
-                self.probe_format_target(&mut state);
                 Ok(Some(Screen::Format(state)))
             }
             "add to crypttab" => Ok(Some(self.add_file_crypttab_form(&path, &header))),

@@ -6405,6 +6405,426 @@ fn format_guarded_target_rejects_format_token_and_accepts_target_name() {
         .any(|call| call.args.iter().any(|arg| arg == "luksFormat")));
 }
 
+fn install_format_probe<'a>(
+    app: &mut App<'a>,
+) -> (
+    std::sync::mpsc::Receiver<crate::app::FormatProbeJob<'a>>,
+    std::sync::mpsc::Sender<crate::app::FormatProbeResult>,
+) {
+    let (request_tx, request_rx) = std::sync::mpsc::channel();
+    let (result_tx, result_rx) = std::sync::mpsc::channel();
+    app.format_probe = Some(crate::app::FormatProbe {
+        in_flight: None,
+        queued: None,
+        request_tx,
+        result_rx,
+    });
+    (request_rx, result_tx)
+}
+
+fn format_probe_state(rows: usize) -> FormatState {
+    let mut targets: Vec<crate::app::format::TargetRow> = (0..rows)
+        .map(|i| crate::app::format::TargetRow {
+            target: crate::app::format::FormatTarget::Block {
+                path: format!("/dev/sd{}", (b'a' + i as u8) as char),
+                kind: crate::app::format::BlockKind::Partition,
+            },
+            size: Some("1G".into()),
+            identity: None,
+            warnings: Vec::new(),
+            probed: false,
+            pkname: None,
+        })
+        .collect();
+    targets.push(crate::app::format::TargetRow::file_picker());
+    FormatState {
+        targets,
+        selected: 0,
+        version: LuksVersion::Luks2,
+        options: FormatOptions::defaults("/dev/sda", LuksVersion::Luks2),
+        recommendation: None,
+        benchmark: None,
+        error: None,
+        target: Some(crate::app::format::FormatTarget::Block {
+            path: "/dev/sda".into(),
+            kind: crate::app::format::BlockKind::Partition,
+        }),
+    }
+}
+
+#[test]
+fn format_down_queues_instead_of_blocking() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let labels = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let labels2 = labels.clone();
+    app.progress = Some(Box::new(move |label: &str, _| {
+        if !label.is_empty() {
+            labels2.lock().unwrap().push(label.to_string());
+        }
+    }));
+    let (jobs, _results) = install_format_probe(&mut app);
+    let mut state = format_probe_state(3);
+    state.targets[0].probed = true;
+    state.targets[0].identity = Some("ext4".into());
+    app.screen = Screen::Format(state);
+
+    press(&mut app, KeyCode::Down);
+
+    let Screen::Format(state) = &app.screen else {
+        panic!("expected format screen");
+    };
+    assert_eq!(state.selected, 1);
+    assert!(!state.targets[1].probed);
+    let job = jobs.try_recv().expect("queued probe job");
+    assert_eq!(job.request.target.display_path(), "/dev/sdb");
+    assert!(jobs.try_recv().is_err(), "only one job should be queued");
+    assert!(
+        labels.lock().unwrap().is_empty(),
+        "navigation must not emit progress labels: {:?}",
+        labels.lock().unwrap()
+    );
+}
+
+#[test]
+fn format_probe_coalesces_to_the_latest_selection() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let (jobs, _results) = install_format_probe(&mut app);
+    let state = format_probe_state(5);
+    app.screen = Screen::Format(state);
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+
+    let first = jobs.try_recv().expect("first in-flight job");
+    assert_eq!(first.request.target.display_path(), "/dev/sdb");
+    assert!(jobs.try_recv().is_err(), "middle rows must not be sent");
+
+    let queued = app
+        .format_probe
+        .as_ref()
+        .and_then(|probe| probe.queued.as_ref())
+        .expect("latest request queued");
+    assert_eq!(queued.target.display_path(), "/dev/sdd");
+}
+
+#[test]
+fn format_probe_result_fills_the_row() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let (_jobs, _results) = install_format_probe(&mut app);
+    let state = format_probe_state(2);
+    let target = state.targets[0].target.clone();
+    app.screen = Screen::Format(state);
+    app.format_probe.as_mut().unwrap().in_flight = Some(crate::app::FormatProbeRequest {
+        target: target.clone(),
+        child_paths: Vec::new(),
+        generation: 7,
+    });
+
+    let changed = app.apply_format_probe_result(crate::app::FormatProbeResult {
+        target,
+        generation: 7,
+        identity: Some("ext4".into()),
+        warnings: vec!["mounted".into()],
+    });
+
+    assert!(changed);
+    let Screen::Format(state) = &app.screen else {
+        panic!("expected format screen");
+    };
+    assert!(state.targets[0].probed);
+    assert_eq!(state.targets[0].identity.as_deref(), Some("ext4"));
+    assert_eq!(state.targets[0].warnings, vec!["mounted".to_string()]);
+    assert!(app.format_probe.as_ref().unwrap().in_flight.is_none());
+}
+
+#[test]
+fn format_probe_result_updates_parked_copies() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let (_jobs, _results) = install_format_probe(&mut app);
+
+    let mut state = format_probe_state(2);
+    state.targets[0].probed = false;
+    let target = state.targets[0].target.clone();
+    let parked = state.clone();
+    app.back_stack.push(Screen::Format(parked));
+    app.screen = Screen::Form(Form::new(
+        "Format options",
+        FormPurpose::FormatOptions {
+            state: Box::new(state),
+            parked: Vec::new(),
+        },
+        vec![],
+    ));
+    app.format_probe.as_mut().unwrap().in_flight = Some(crate::app::FormatProbeRequest {
+        target: target.clone(),
+        child_paths: Vec::new(),
+        generation: 1,
+    });
+
+    let changed = app.apply_format_probe_result(crate::app::FormatProbeResult {
+        target,
+        generation: 1,
+        identity: Some("vfat".into()),
+        warnings: vec!["warn".into()],
+    });
+    assert!(changed);
+
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected form");
+    };
+    let FormPurpose::FormatOptions { state, .. } = &form.purpose else {
+        panic!("expected format options");
+    };
+    assert_eq!(state.targets[0].identity.as_deref(), Some("vfat"));
+    let Screen::Format(parked) = app.back_stack.last().unwrap() else {
+        panic!("expected parked format");
+    };
+    assert_eq!(parked.targets[0].identity.as_deref(), Some("vfat"));
+}
+
+#[test]
+fn format_probe_stale_result_is_ignored() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let (_jobs, _results) = install_format_probe(&mut app);
+    let state = format_probe_state(2);
+    let target = state.targets[0].target.clone();
+    let other = state.targets[1].target.clone();
+    app.screen = Screen::Format(state);
+    app.format_probe.as_mut().unwrap().in_flight = Some(crate::app::FormatProbeRequest {
+        target: target.clone(),
+        child_paths: Vec::new(),
+        generation: 2,
+    });
+
+    assert!(
+        !app.apply_format_probe_result(crate::app::FormatProbeResult {
+            target: other,
+            generation: 2,
+            identity: Some("xfs".into()),
+            warnings: vec![],
+        })
+    );
+    assert!(
+        !app.apply_format_probe_result(crate::app::FormatProbeResult {
+            target,
+            generation: 1,
+            identity: Some("xfs".into()),
+            warnings: vec![],
+        })
+    );
+
+    let Screen::Format(state) = &app.screen else {
+        panic!("expected format");
+    };
+    assert!(!state.targets[0].probed);
+    assert!(app.format_probe.as_ref().unwrap().in_flight.is_some());
+}
+
+#[test]
+fn format_probe_result_promotes_the_queued_request() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let (jobs, _results) = install_format_probe(&mut app);
+    let state = format_probe_state(3);
+    let t0 = state.targets[0].target.clone();
+    let t2 = state.targets[2].target.clone();
+    app.screen = Screen::Format(state);
+    {
+        let probe = app.format_probe.as_mut().unwrap();
+        probe.in_flight = Some(crate::app::FormatProbeRequest {
+            target: t0.clone(),
+            child_paths: Vec::new(),
+            generation: 1,
+        });
+        probe.queued = Some(crate::app::FormatProbeRequest {
+            target: t2.clone(),
+            child_paths: Vec::new(),
+            generation: 2,
+        });
+    }
+
+    let changed = app.apply_format_probe_result(crate::app::FormatProbeResult {
+        target: t0,
+        generation: 1,
+        identity: None,
+        warnings: vec![],
+    });
+    assert!(changed);
+
+    let promoted = jobs.try_recv().expect("queued request promoted");
+    assert_eq!(promoted.request.target, t2);
+    let probe = app.format_probe.as_ref().unwrap();
+    assert_eq!(
+        probe.in_flight.as_ref().unwrap().target.display_path(),
+        "/dev/sdc"
+    );
+    assert!(probe.queued.is_none());
+}
+
+#[test]
+fn format_probe_result_for_closed_wizard_is_dropped() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let (jobs, _results) = install_format_probe(&mut app);
+    let state = format_probe_state(2);
+    let t0 = state.targets[0].target.clone();
+    let t1 = state.targets[1].target.clone();
+    app.screen = Screen::Main;
+    {
+        let probe = app.format_probe.as_mut().unwrap();
+        probe.in_flight = Some(crate::app::FormatProbeRequest {
+            target: t0.clone(),
+            child_paths: Vec::new(),
+            generation: 1,
+        });
+        probe.queued = Some(crate::app::FormatProbeRequest {
+            target: t1,
+            child_paths: Vec::new(),
+            generation: 2,
+        });
+    }
+
+    let changed = app.apply_format_probe_result(crate::app::FormatProbeResult {
+        target: t0,
+        generation: 1,
+        identity: Some("ext4".into()),
+        warnings: vec![],
+    });
+    assert!(!changed);
+    assert!(jobs.try_recv().is_err());
+    let probe = app.format_probe.as_ref().unwrap();
+    assert!(probe.in_flight.is_none());
+    assert!(probe.queued.is_none());
+}
+
+#[test]
+fn format_jump_keys_clamp_and_move() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let (_jobs, _results) = install_format_probe(&mut app);
+    let mut state = format_probe_state(25);
+    // mark all probed so navigation doesn't queue (keeps test simple)
+    for row in &mut state.targets {
+        row.probed = true;
+    }
+    app.screen = Screen::Format(state);
+
+    press(&mut app, KeyCode::End);
+    assert_eq!(
+        match &app.screen {
+            Screen::Format(s) => s.selected,
+            _ => panic!(),
+        },
+        25
+    );
+    press(&mut app, KeyCode::Home);
+    assert_eq!(
+        match &app.screen {
+            Screen::Format(s) => s.selected,
+            _ => panic!(),
+        },
+        0
+    );
+    press(&mut app, KeyCode::PageDown);
+    assert_eq!(
+        match &app.screen {
+            Screen::Format(s) => s.selected,
+            _ => panic!(),
+        },
+        10
+    );
+    press(&mut app, KeyCode::PageDown);
+    assert_eq!(
+        match &app.screen {
+            Screen::Format(s) => s.selected,
+            _ => panic!(),
+        },
+        20
+    );
+    press(&mut app, KeyCode::PageDown);
+    assert_eq!(
+        match &app.screen {
+            Screen::Format(s) => s.selected,
+            _ => panic!(),
+        },
+        25
+    );
+    press(&mut app, KeyCode::PageUp);
+    assert_eq!(
+        match &app.screen {
+            Screen::Format(s) => s.selected,
+            _ => panic!(),
+        },
+        15
+    );
+    press(&mut app, KeyCode::PageUp);
+    assert_eq!(
+        match &app.screen {
+            Screen::Format(s) => s.selected,
+            _ => panic!(),
+        },
+        5
+    );
+    press(&mut app, KeyCode::PageUp);
+    assert_eq!(
+        match &app.screen {
+            Screen::Format(s) => s.selected,
+            _ => panic!(),
+        },
+        0
+    );
+}
+
+#[test]
+fn format_jump_keys_on_empty_list_are_safe() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let (_jobs, _results) = install_format_probe(&mut app);
+    app.screen = Screen::Format(FormatState {
+        targets: Vec::new(),
+        selected: 0,
+        version: LuksVersion::Luks2,
+        options: FormatOptions::defaults("", LuksVersion::Luks2),
+        recommendation: None,
+        benchmark: None,
+        error: None,
+        target: None,
+    });
+
+    press(&mut app, KeyCode::PageDown);
+    press(&mut app, KeyCode::PageUp);
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::End);
+    let Screen::Format(state) = &app.screen else {
+        panic!("expected format");
+    };
+    assert_eq!(state.selected, 0);
+}
+
 #[test]
 fn format_guard_change_between_summary_and_execution_aborts() {
     use std::sync::atomic::{AtomicBool, Ordering};

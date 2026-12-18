@@ -626,7 +626,7 @@ impl<'a> App<'a> {
                 Some(row.target.clone())
             }
         });
-        let mut state = FormatState {
+        let state = FormatState {
             targets,
             selected,
             version,
@@ -636,7 +636,6 @@ impl<'a> App<'a> {
             error: note,
             target,
         };
-        self.probe_format_target(&mut state);
         Ok(Some(Screen::Format(state)))
     }
 

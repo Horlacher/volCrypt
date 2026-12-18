@@ -73,17 +73,41 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
             request_tx,
             result_rx,
         });
+
+        let (format_tx, format_rx) = std::sync::mpsc::channel::<FormatProbeJob<'_>>();
+        let (format_result_tx, format_result_rx) = std::sync::mpsc::channel::<FormatProbeResult>();
+        scope.spawn(move || {
+            for job in format_rx {
+                let (identity, warnings) = format::probe_format_target_work(
+                    &job.ctx,
+                    &job.request.target,
+                    &job.request.child_paths,
+                );
+                let message = FormatProbeResult {
+                    target: job.request.target,
+                    generation: job.request.generation,
+                    identity,
+                    warnings,
+                };
+                if format_result_tx.send(message).is_err() {
+                    break;
+                }
+            }
+        });
+        app.format_probe = Some(FormatProbe {
+            in_flight: None,
+            queued: None,
+            request_tx: format_tx,
+            result_rx: format_result_rx,
+        });
+
         let loop_result = (|| -> Result<()> {
             guard
                 .terminal
                 .borrow_mut()
                 .draw(|frame| crate::render::render(frame, &app))?;
             loop {
-                let timeout = if app
-                    .inspect_probe
-                    .as_ref()
-                    .is_some_and(|probe| probe.pending.is_some())
-                {
+                let timeout = if app.probe_pending() {
                     std::time::Duration::from_millis(100)
                 } else {
                     // No probe in flight: block until the next event
@@ -119,6 +143,20 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
                         None => break,
                     }
                 }
+                loop {
+                    let message = app
+                        .format_probe
+                        .as_ref()
+                        .and_then(|probe| probe.result_rx.try_recv().ok());
+                    match message {
+                        Some(result) => {
+                            if app.apply_format_probe_result(result) {
+                                applied = true;
+                            }
+                        }
+                        None => break,
+                    }
+                }
                 if quit {
                     break;
                 }
@@ -131,9 +169,10 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
             }
             Ok(())
         })();
-        // Dropping the probe closes the request channel; the scoped worker
-        // finishes its current probe, fails to send, and the scope joins it.
+        // Dropping the probes closes the request channels; scoped workers
+        // finish their current probe, fail to send, and the scope joins them.
         app.inspect_probe = None;
+        app.format_probe = None;
         loop_result
     });
     settings::save_persisted_settings(&app);
@@ -629,6 +668,38 @@ pub struct InspectProbe<'a> {
     pub(crate) result_rx: std::sync::mpsc::Receiver<InspectResult>,
 }
 
+/// Background format-target probe request (target identity + generation guard).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatProbeRequest {
+    pub target: format::FormatTarget,
+    /// Disk child partitions captured when the probe was queued; the disk
+    /// guard aggregates over them.
+    pub child_paths: Vec<String>,
+    pub generation: u64,
+}
+
+#[derive(Debug)]
+pub struct FormatProbeResult {
+    pub target: format::FormatTarget,
+    pub generation: u64,
+    pub identity: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+pub(crate) struct FormatProbeJob<'a> {
+    pub(crate) request: FormatProbeRequest,
+    pub(crate) ctx: Context<'a>,
+}
+
+pub struct FormatProbe<'a> {
+    /// Request the worker is currently processing.
+    pub(crate) in_flight: Option<FormatProbeRequest>,
+    /// Latest request that arrived while `in_flight` was busy.
+    pub(crate) queued: Option<FormatProbeRequest>,
+    pub(crate) request_tx: std::sync::mpsc::Sender<FormatProbeJob<'a>>,
+    pub(crate) result_rx: std::sync::mpsc::Receiver<FormatProbeResult>,
+}
+
 type ProgressHook = Box<dyn FnMut(&str, usize)>;
 
 pub struct App<'a> {
@@ -651,6 +722,7 @@ pub struct App<'a> {
     pub inspect_cache: std::collections::HashMap<String, InspectCacheEntry>,
     pub inspect_cache_order: std::collections::VecDeque<String>,
     pub inspect_probe: Option<InspectProbe<'a>>,
+    pub format_probe: Option<FormatProbe<'a>>,
     pub next_generation: u64,
     progress: Option<ProgressHook>,
 }
@@ -813,6 +885,7 @@ impl<'a> App<'a> {
             inspect_cache: std::collections::HashMap::new(),
             inspect_cache_order: std::collections::VecDeque::new(),
             inspect_probe: None,
+            format_probe: None,
             next_generation: 0,
             progress: None,
         }
@@ -949,6 +1022,165 @@ impl<'a> App<'a> {
         probe.pending = Some(request.clone());
         let _ = probe.request_tx.send(InspectJob { request, ctx });
         true
+    }
+
+    pub(in crate::app) fn probe_pending(&self) -> bool {
+        self.inspect_probe
+            .as_ref()
+            .is_some_and(|probe| probe.pending.is_some())
+            || self
+                .format_probe
+                .as_ref()
+                .is_some_and(|probe| probe.in_flight.is_some())
+    }
+
+    pub(in crate::app) fn queue_format_probe(&mut self, state: &FormatState) {
+        let Some(row) = state.selected_row() else {
+            return;
+        };
+        if row.is_file_picker() || row.probed {
+            return;
+        }
+        if self.format_probe.is_none() {
+            return;
+        }
+        let target = row.target.clone();
+        let already_requested = self.format_probe.as_ref().is_some_and(|probe| {
+            probe
+                .in_flight
+                .as_ref()
+                .is_some_and(|request| request.target == target)
+                || probe
+                    .queued
+                    .as_ref()
+                    .is_some_and(|request| request.target == target)
+        });
+        if already_requested {
+            return;
+        }
+        let child_paths = match &target {
+            format::FormatTarget::Block {
+                path,
+                kind: format::BlockKind::Disk,
+            } => format::disk_child_paths(path, &state.targets),
+            _ => Vec::new(),
+        };
+        let generation = self.fresh_generation();
+        let ctx = self.ctx.clone();
+        let request = FormatProbeRequest {
+            target,
+            child_paths,
+            generation,
+        };
+        let job = FormatProbeJob {
+            request: request.clone(),
+            ctx,
+        };
+        let Some(probe) = self.format_probe.as_mut() else {
+            return;
+        };
+        if probe.in_flight.is_none() {
+            if probe.request_tx.send(job).is_ok() {
+                probe.in_flight = Some(request);
+            }
+        } else {
+            probe.queued = Some(request);
+        }
+    }
+
+    fn apply_format_probe_to_state(state: &mut FormatState, result: &FormatProbeResult) -> bool {
+        let Some(row) = state
+            .targets
+            .iter_mut()
+            .find(|row| row.target == result.target)
+        else {
+            return false;
+        };
+        if row.probed {
+            return false;
+        }
+        row.identity = result.identity.clone();
+        row.warnings = result.warnings.clone();
+        row.probed = true;
+        true
+    }
+
+    fn has_live_format_state(screen: &Screen, back_stack: &[Screen]) -> bool {
+        let current = match screen {
+            Screen::Format(_) => true,
+            Screen::Form(form) => matches!(
+                &form.purpose,
+                crate::app::form::FormPurpose::FormatOptions { .. }
+            ),
+            _ => false,
+        };
+        current || back_stack.iter().any(|s| matches!(s, Screen::Format(_)))
+    }
+
+    fn apply_format_probe_to_live_states(
+        screen: &mut Screen,
+        back_stack: &mut [Screen],
+        result: &FormatProbeResult,
+    ) -> bool {
+        let mut changed = false;
+        match screen {
+            Screen::Format(state) => {
+                changed |= Self::apply_format_probe_to_state(state, result);
+            }
+            Screen::Form(form) => {
+                if let crate::app::form::FormPurpose::FormatOptions { state, .. } =
+                    &mut form.purpose
+                {
+                    changed |= Self::apply_format_probe_to_state(state, result);
+                }
+            }
+            _ => {}
+        }
+        for screen in back_stack.iter_mut() {
+            if let Screen::Format(state) = screen {
+                changed |= Self::apply_format_probe_to_state(state, result);
+            }
+        }
+        changed
+    }
+
+    pub(in crate::app) fn apply_format_probe_result(&mut self, result: FormatProbeResult) -> bool {
+        let Some(mut probe) = self.format_probe.take() else {
+            return false;
+        };
+        let matched = probe.in_flight.as_ref().is_some_and(|pending| {
+            pending.generation == result.generation && pending.target == result.target
+        });
+        if !matched {
+            self.format_probe = Some(probe);
+            return false;
+        }
+        probe.in_flight = None;
+
+        let mut changed = Self::apply_format_probe_to_live_states(
+            &mut self.screen,
+            &mut self.back_stack,
+            &result,
+        );
+
+        let has_format_state = Self::has_live_format_state(&self.screen, &self.back_stack);
+        if has_format_state {
+            if let Some(next) = probe.queued.take() {
+                let job = FormatProbeJob {
+                    request: next.clone(),
+                    ctx: self.ctx.clone(),
+                };
+                if probe.request_tx.send(job).is_ok() {
+                    probe.in_flight = Some(next);
+                    changed = true;
+                }
+            }
+        } else {
+            probe.queued = None;
+        }
+
+        self.format_probe = Some(probe);
+        changed
     }
 
     /// Apply a background probe result; stale results are dropped without
@@ -1537,6 +1769,14 @@ impl<'a> App<'a> {
 
     /// Resolve a screen transition against the navigation stack.
     fn navigate(&mut self, previous: &Screen, next: Screen) -> Screen {
+        let resolved = self.resolve_navigation(previous, next);
+        if let Screen::Format(state) = &resolved {
+            self.queue_format_probe(state);
+        }
+        resolved
+    }
+
+    fn resolve_navigation(&mut self, previous: &Screen, next: Screen) -> Screen {
         if let Screen::Replace(inner) = next {
             // The current screen is discarded: nothing is pushed, so the
             // screen below it becomes the back target.

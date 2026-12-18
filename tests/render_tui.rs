@@ -2458,6 +2458,15 @@ fn help_overlay_uses_enter_tab_glyphs() {
 }
 
 #[test]
+fn format_help_lists_jump_keys() {
+    let format = render_help_text(HelpView::Format);
+    assert!(format.contains("PgUp / PgDn"), "{format}");
+    assert!(format.contains("jump 10 targets"), "{format}");
+    assert!(format.contains("Home / End"), "{format}");
+    assert!(format.contains("first / last target"), "{format}");
+}
+
+#[test]
 fn help_describes_change_passphrase_as_finding_matching_slots() {
     for view in [HelpView::Volumes, HelpView::Inspect] {
         let text = render_help_text(view);

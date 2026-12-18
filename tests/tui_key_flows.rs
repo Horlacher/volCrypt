@@ -1583,6 +1583,32 @@ fn format_flow_reaches_confirm_and_the_post_format_form() {
 }
 
 #[test]
+fn format_target_list_jump_keys_open_the_last_block_target() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    format_lsblk(&runner);
+    runner.on("findmnt", |_, _| volcrypt::backend::CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::End);
+    // End lands on the file-picker row; Up lands on the last block target.
+    press(&mut app, KeyCode::Up);
+    enter(&mut app);
+
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected options form, got {:?}", app.screen);
+    };
+    let volcrypt::app::FormPurpose::FormatOptions { state, .. } = &form.purpose else {
+        panic!("expected format options, got {:?}", form.purpose);
+    };
+    assert_eq!(state.target.as_ref().unwrap().display_path(), "/dev/sda1");
+}
+
+#[test]
 fn format_picker_submit_then_esc_returns_to_volumes_without_a_stale_picker() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("container.img");
