@@ -153,8 +153,8 @@ file container in the list.
 
 Inspect is an accordion under a fixed summary strip (volume label, or
 mapper/device key when unlabelled; full mount state; and the worst
-finding). Sections are grouped as Volume / Container / Encryption Volume / Storage contents. Overview
-and Filesystem start expanded; Findings starts expanded when there are
+finding). Sections are grouped as Volume / Container / Encryption Volume / Storage contents. Overview,
+Stack and Filesystem start expanded; Findings starts expanded when there are
 findings and collapsed when empty. The other sections start collapsed
 with a one-line summary.
 
@@ -164,12 +164,18 @@ and Mapper are shown only when the volume is opened; State includes
 source: a basename, `sops:<name>` / `agenix:<name>` / `cred:<name>` /
 `random` / `keyscript:<name>` / `initrd`, or `passphrase`.
 
+Stack lists each distinct device chain from the container down to the
+mount source (for example `sda2 → cryptroot → vg0-home`), one chain per
+line. It is omitted when nothing is mounted.
+
 Container groups the outside identity of the volume (device or file path,
 model/partition name/GPT label/size, file permissions when the container is a
 regular file, loop backing when relevant). The model is also part of the
 collapsed one-line summary, truncated to the available width. Volume header shows
 encryption/header details (type/version/label/UUID/cipher/key size/PBKDF/
-subsystem/requirements).
+subsystem/requirements); when the on-disk header has no cipher or key size,
+the live mapping values are shown as `Cipher (active)` / `Key size (active)`
+(and `Type (active)` when it differs from the format row).
 
 Inspect opens instantly from the cached report when one is available and
 refreshes in the background (the summary strip shows `⟳ refreshing`); the

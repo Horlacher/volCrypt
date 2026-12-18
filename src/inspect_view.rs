@@ -35,6 +35,7 @@ impl Group {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SectionId {
     Overview,
+    Stack,
     Container,
     Filesystem,
     Findings,
@@ -98,8 +99,9 @@ fn pad_cell(text: &str, width: usize, align: Align) -> String {
     out
 }
 
-pub const SECTION_ORDER: [SectionId; 11] = [
+pub const SECTION_ORDER: [SectionId; 12] = [
     SectionId::Overview,
+    SectionId::Stack,
     SectionId::Findings,
     SectionId::Container,
     SectionId::VolumeHeader,
@@ -116,6 +118,7 @@ impl SectionId {
     pub fn title(self) -> &'static str {
         match self {
             SectionId::Overview => "Overview",
+            SectionId::Stack => "Stack",
             SectionId::Container => "Container",
             SectionId::Filesystem => "Filesystem",
             SectionId::Findings => "Findings",
@@ -131,7 +134,7 @@ impl SectionId {
 
     pub fn group(self) -> Group {
         match self {
-            SectionId::Overview | SectionId::Findings => Group::Identity,
+            SectionId::Overview | SectionId::Stack | SectionId::Findings => Group::Identity,
             SectionId::Container => Group::Container,
             SectionId::VolumeHeader
             | SectionId::KeySlots
@@ -145,7 +148,7 @@ impl SectionId {
     pub fn default_open(self) -> bool {
         matches!(
             self,
-            SectionId::Overview | SectionId::Filesystem | SectionId::Findings
+            SectionId::Overview | SectionId::Stack | SectionId::Filesystem | SectionId::Findings
         )
     }
 }
@@ -1044,6 +1047,28 @@ fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
     )
 }
 
+fn stack_section(report: &InspectReport) -> Option<InspectSection> {
+    let id = SectionId::Stack;
+    let mut seen = BTreeSet::new();
+    let rows: Vec<InspectRow> = report
+        .device
+        .mounts
+        .iter()
+        .filter_map(|mount| {
+            if mount.stack.is_empty() {
+                return None;
+            }
+            let line = mount.stack.join(" → ");
+            seen.insert(line.clone())
+                .then(|| item_row(RowKey::Section(id), Glyph::None, line))
+        })
+        .collect();
+    if rows.is_empty() {
+        return None;
+    }
+    Some(section(id, None, None, rows, Vec::new()))
+}
+
 fn crypttab_section(report: &InspectReport, volume_actions: &[ActionItem]) -> InspectSection {
     let id = SectionId::Crypttab;
     let device = &report.device;
@@ -1556,7 +1581,17 @@ fn container_section(report: &InspectReport) -> InspectSection {
             rows.push(field_row(id, "partlabel", "GPT label", partlabel));
         }
     }
-    if let Some(size) = device.backing.as_ref().and_then(|b| b.size.as_ref()) {
+    let size = device
+        .backing
+        .as_ref()
+        .and_then(|b| b.size.as_deref())
+        .or_else(|| {
+            report
+                .container_file
+                .as_ref()
+                .and_then(|file| file.size.as_deref())
+        });
+    if let Some(size) = size {
         rows.push(field_row(id, "size", "Size", size));
     }
 
@@ -1628,7 +1663,6 @@ fn container_section(report: &InspectReport) -> InspectSection {
         }
     }
 
-    let size = device.backing.as_ref().and_then(|b| b.size.as_deref());
     let path = report
         .container_file
         .as_ref()
@@ -1908,6 +1942,32 @@ fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) 
         HeaderProbe::Na => {
             summary = "N/A".to_string();
             rows.push(field_row(id, "header", "Header", "N/A"));
+        }
+    }
+    // Live mapping parameters fill gaps in the on-disk header; a value the
+    // header already shows is not repeated.
+    if let Some(mode) = &report.open_mode {
+        for (field_id, label, active) in [
+            ("cipher", "Cipher (active)", mode.cipher.as_deref()),
+            ("key_size", "Key size (active)", mode.key_size.as_deref()),
+            ("type", "Type (active)", mode.r#type.as_deref()),
+        ] {
+            let Some(active) = active.filter(|value| !value.is_empty()) else {
+                continue;
+            };
+            let already_shown = rows.iter().any(|row| {
+                matches!(
+                    row,
+                    InspectRow::Field {
+                        key: RowKey::Field(SectionId::VolumeHeader, id),
+                        value,
+                        ..
+                    } if *id == field_id && value.text() == active
+                )
+            });
+            if !already_shown {
+                rows.push(field_row(id, field_id, label, active));
+            }
         }
     }
     if let Some(check) = &report.header_backup {
@@ -2413,6 +2473,9 @@ pub fn build_sections(
         by_id.insert(section.id, section);
     };
     put(overview_section(report, volume_actions));
+    if let Some(s) = stack_section(report) {
+        put(s);
+    }
     put(container_section(report));
     if let Some(s) = capacity_section(report) {
         put(s);
@@ -2576,8 +2639,9 @@ pub fn primary_action(actions: &[RowAction]) -> Option<&RowAction> {
 mod tests {
     use super::*;
     use crate::model::{
-        CrypttabEntry, Device, DeviceSource, FsInfo, HeaderBackupCheck, HeaderBackupVerdict,
-        HeaderProbe, KeySlot, LsblkInfo, LuksHeader, Severity, Warning,
+        CrypttabEntry, Device, DeviceSource, FileIdentity, FsInfo, HeaderBackupCheck,
+        HeaderBackupVerdict, HeaderProbe, KeySlot, LsblkInfo, LuksHeader, OpenMode, Severity,
+        Warning,
     };
 
     fn mount(target: &str, key: Option<&str>, df_percent: Option<(&str, &str)>) -> MountPoint {
@@ -2723,6 +2787,7 @@ mod tests {
         assert!(ids.contains(&SectionId::Crypttab));
         assert!(!ids.contains(&SectionId::Tokens));
         assert!(!ids.contains(&SectionId::HardwareSources));
+        assert!(!ids.contains(&SectionId::Stack)); // no mounts, no stack
         assert!(ids.contains(&SectionId::Filesystem));
         assert!(ids.contains(&SectionId::Fstab));
         // order follows SECTION_ORDER
@@ -2739,6 +2804,148 @@ mod tests {
         let closed_ids: Vec<SectionId> =
             build_sections(&closed, &[]).iter().map(|s| s.id).collect();
         assert!(!closed_ids.contains(&SectionId::Filesystem));
+    }
+
+    #[test]
+    fn stack_section_lists_each_unique_stack_once() {
+        let mut report = report();
+        report.device.mounts = vec![
+            mount("/home", Some("fs:8:2"), None),
+            mount("/var", Some("fs:8:2"), None),
+            mount("/data", Some("fs:8:3"), None),
+        ];
+        report.device.mounts[2].stack = vec!["sda3".into(), "cryptroot".into()];
+        let sections = build_sections(&report, &[]);
+        let stack = sections
+            .iter()
+            .find(|s| s.id == SectionId::Stack)
+            .expect("stack section");
+        let lines: Vec<&str> = stack
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                InspectRow::Item { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, vec!["sda2 → cryptroot", "sda3 → cryptroot"]);
+    }
+
+    #[test]
+    fn volume_header_shows_active_open_mode_values_missing_from_the_header() {
+        let mut report = report();
+        report.device.header = HeaderProbe::Plain;
+        report.device.format = crate::model::VolumeFormat::Plain;
+        report.open_mode = Some(OpenMode {
+            cipher: Some("aes-cbc-essiv:sha256".into()),
+            key_size: Some("256 bits".into()),
+            r#type: Some("PLAIN".into()),
+            ..Default::default()
+        });
+        let sections = build_sections(&report, &[]);
+        let header = sections
+            .iter()
+            .find(|s| s.id == SectionId::VolumeHeader)
+            .expect("volume header");
+        let field = |id: &str| {
+            header.rows.iter().find_map(|row| match row {
+                InspectRow::Field {
+                    key: RowKey::Field(SectionId::VolumeHeader, field),
+                    value,
+                    ..
+                } if *field == id => Some(value.text().to_string()),
+                _ => None,
+            })
+        };
+        let count = |id: &str| {
+            header
+                .rows
+                .iter()
+                .filter(|row| {
+                    matches!(
+                        row,
+                        InspectRow::Field {
+                            key: RowKey::Field(SectionId::VolumeHeader, field),
+                            ..
+                        } if *field == id
+                    )
+                })
+                .count()
+        };
+        assert_eq!(field("cipher").as_deref(), Some("aes-cbc-essiv:sha256"));
+        assert_eq!(field("key_size").as_deref(), Some("256 bits"));
+        // Type is already the format row; the active type is not repeated.
+        assert_eq!(field("type").as_deref(), Some("PLAIN"));
+        assert_eq!(count("type"), 1);
+    }
+
+    #[test]
+    fn volume_header_does_not_repeat_active_values_it_already_shows() {
+        let mut report = report();
+        report.open_mode = Some(OpenMode {
+            cipher: Some("aes-xts-plain64".into()),
+            key_size: Some("512 bits".into()),
+            r#type: Some("LUKS2".into()),
+            ..Default::default()
+        });
+        let sections = build_sections(&report, &[]);
+        let header = sections
+            .iter()
+            .find(|s| s.id == SectionId::VolumeHeader)
+            .expect("volume header");
+        for id in ["cipher", "key_size", "type"] {
+            let count = header
+                .rows
+                .iter()
+                .filter(|row| {
+                    matches!(
+                        row,
+                        InspectRow::Field {
+                            key: RowKey::Field(SectionId::VolumeHeader, field),
+                            ..
+                        } if *field == id
+                    )
+                })
+                .count();
+            assert_eq!(count, 1, "{id} repeated: {:#?}", header.rows);
+        }
+    }
+
+    #[test]
+    fn container_size_falls_back_to_the_container_file_size() {
+        let mut report = report();
+        report.device.backing = None;
+        report.container_file = Some(FileIdentity {
+            path: "/tmp/vault.img".into(),
+            resolved: None,
+            size: Some("32M".into()),
+            mode: None,
+            uid: None,
+            has_acl: false,
+            is_symlink: false,
+        });
+        let sections = build_sections(&report, &[]);
+        let container = sections
+            .iter()
+            .find(|s| s.id == SectionId::Container)
+            .expect("container section");
+        assert!(
+            container.rows.iter().any(|row| matches!(
+                row,
+                InspectRow::Field {
+                    key: RowKey::Field(SectionId::Container, "size"),
+                    value,
+                    ..
+                } if value.text() == "32M"
+            )),
+            "{:#?}",
+            container.rows
+        );
+        assert!(
+            container.summary.as_deref().unwrap_or("").contains("32M"),
+            "{:?}",
+            container.summary
+        );
     }
 
     #[test]

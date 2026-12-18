@@ -1145,6 +1145,10 @@ fn capacity_groups_bars_align_and_thin_pool_shows_once() {
             "width {width}:\n{text}"
         );
         assert!(
+            text.contains("sda2 → cryptroot → vg0-home"),
+            "width {width} missing stack:\n{text}"
+        );
+        assert!(
             text.contains("VG vg0"),
             "width {width} missing LVM:\n{text}"
         );

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use tempfile::TempDir;
-use volcrypt::backend::CommandOutput;
+use volcrypt::backend::{CommandOutput, PathMetadata};
 use volcrypt::gather::{inspect_target, Context};
 use volcrypt::model::{DeviceSource, HeaderProbe, LvmInfo, OpenState, VolumeFormat};
 use volcrypt::testkit::{FakeFs, MockRunner};
@@ -21,6 +21,7 @@ struct World {
     losetup_backing: HashMap<String, String>,
     regular: Vec<String>,
     file_sizes: HashMap<String, u64>,
+    metadata: HashMap<String, PathMetadata>,
     open: Vec<String>,
     block: Vec<String>,
     mappers: Vec<String>,
@@ -290,6 +291,9 @@ impl World {
         }
         for (path, size) in &self.file_sizes {
             fs = fs.with_file_size(path, *size);
+        }
+        for (path, metadata) in &self.metadata {
+            fs = fs.with_metadata(path, *metadata);
         }
         for mapper in &self.mappers {
             fs = fs.with_mapper(mapper);
@@ -1021,6 +1025,107 @@ fn open_file_container_reports_mapper_size_when_file_size_unavailable() {
     let report = inspect_target(&ctx, "vault").unwrap();
     let backing = report.device.backing.expect("backing info");
     assert_eq!(backing.size.as_deref(), Some("1G"));
+}
+
+#[test]
+fn container_file_records_mode_uid_and_size() {
+    let src = "/tmp/inspect-identity.img";
+    let world = World {
+        crypttab: format!("vault\t{src}\t-\tluks\n"),
+        regular: vec![src.into()],
+        file_sizes: HashMap::from([(src.to_string(), 4096)]),
+        metadata: HashMap::from([(
+            src.to_string(),
+            PathMetadata {
+                is_symlink: false,
+                is_dir: false,
+                mode: 0o640,
+                uid: 1000,
+                has_posix_acl: false,
+            },
+        )]),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(&built.crypttab);
+    let report = inspect_target(&ctx, "vault").unwrap();
+    let file = report.container_file.expect("container file identity");
+    assert_eq!(file.path, src);
+    assert_eq!(file.resolved, None);
+    assert_eq!(file.size.as_deref(), Some("4K"));
+    assert_eq!(file.mode.as_deref(), Some("0640"));
+    assert_eq!(file.uid, Some(1000));
+    assert!(!file.has_acl);
+    assert!(!file.is_symlink);
+}
+
+#[test]
+fn container_file_resolves_symlinks() {
+    let link = "/tmp/inspect-link.img";
+    let src = "/tmp/inspect-real.img";
+    let world = World {
+        crypttab: format!("vault\t{link}\t-\tluks\n"),
+        regular: vec![link.into(), src.into()],
+        file_sizes: HashMap::from([(link.to_string(), 1024 * 1024)]),
+        links: HashMap::from([(link.to_string(), src.to_string())]),
+        metadata: HashMap::from([
+            (
+                link.to_string(),
+                PathMetadata {
+                    is_symlink: true,
+                    is_dir: false,
+                    mode: 0o777,
+                    uid: 0,
+                    has_posix_acl: false,
+                },
+            ),
+            (
+                src.to_string(),
+                PathMetadata {
+                    is_symlink: false,
+                    is_dir: false,
+                    mode: 0o600,
+                    uid: 1000,
+                    has_posix_acl: false,
+                },
+            ),
+        ]),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(&built.crypttab);
+    let report = inspect_target(&ctx, "vault").unwrap();
+    let file = report.container_file.expect("container file identity");
+    assert_eq!(file.path, link);
+    assert_eq!(file.resolved.as_deref(), Some(src));
+    assert_eq!(file.mode.as_deref(), Some("0600"));
+    assert_eq!(file.uid, Some(1000));
+    assert!(file.is_symlink);
+}
+
+#[test]
+fn container_file_reports_acl() {
+    let src = "/tmp/inspect-acl.img";
+    let world = World {
+        crypttab: format!("vault\t{src}\t-\tluks\n"),
+        regular: vec![src.into()],
+        metadata: HashMap::from([(
+            src.to_string(),
+            PathMetadata {
+                is_symlink: false,
+                is_dir: false,
+                mode: 0o600,
+                uid: 0,
+                has_posix_acl: true,
+            },
+        )]),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(&built.crypttab);
+    let report = inspect_target(&ctx, "vault").unwrap();
+    let file = report.container_file.expect("container file identity");
+    assert!(file.has_acl);
 }
 
 #[test]

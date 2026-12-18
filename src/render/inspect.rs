@@ -590,8 +590,6 @@ fn render_capacity(
                     ]));
                 }
             }
-            // The device stack belongs to the Container section; keep only
-            // the filesystem UUID here.
             if let Some(uuid) = &group.uuid {
                 let text = truncate_end(
                     &format!("UUID={uuid}"),

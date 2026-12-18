@@ -368,7 +368,6 @@ fn print_capacity(
                     &format!("({identity}) shared by {} mounts", group.mounts.len())
                 )
             );
-            // The device stack belongs to the Container section.
             if let Some(uuid) = &group.uuid {
                 println!("    {}", sanitize_controls(&format!("UUID={uuid}")));
             }
