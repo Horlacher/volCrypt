@@ -237,8 +237,8 @@ fn cli_inspect_prints_sections_in_model_order() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let titles = [
         "Overview",
-        "Capacity",
         "Findings",
+        "Container",
         "Volume header",
         "Filesystem",
     ];

@@ -23,6 +23,7 @@ pub struct RawMount {
     pub options: Option<String>,
     pub fsroot: Option<String>,
     pub label: Option<String>,
+    pub uuid: Option<String>,
     /// Filesystem devno reported by findmnt (MAJ:MIN of `st_dev`); used as the
     /// runtime filesystem identity for capacity/df grouping. May be an anonymous
     /// btrfs devno (e.g. `0:33`) that is not a block-graph node.
@@ -134,6 +135,7 @@ impl MountInventory {
                 fstype: mount.fstype,
                 options: mount.options,
                 label: mount.label,
+                uuid: mount.uuid,
                 df: df_value,
                 capacity_key: Some(key),
                 fsroot: mount.fsroot,
@@ -210,6 +212,7 @@ fn scan_mounts(
         let options = opt(get("OPTIONS"));
         let fsroot = opt(get("FSROOT"));
         let label = opt(get("LABEL"));
+        let uuid = opt(get("UUID"));
         let devno_raw = get("MAJ:MIN");
         let fs_devno = if devno_raw.is_empty() || devno_raw == "-" || !devno_raw.contains(':') {
             String::new()
@@ -238,6 +241,7 @@ fn scan_mounts(
             options,
             fsroot,
             label,
+            uuid,
             fs_devno: if fs_devno.is_empty() {
                 block_devno.clone()
             } else {
@@ -580,6 +584,7 @@ TARGET=\"/home\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"btrfs\" OPTIONS=\"rw\
         assert_eq!(mounts[0].capacity_key, mounts[1].capacity_key);
         assert_eq!(mounts[0].df.as_ref().unwrap().used, "40G");
         assert_eq!(mounts[0].fsroot.as_deref(), Some("/@root"));
+        assert_eq!(mounts[0].uuid.as_deref(), Some("u1"));
     }
 
     #[test]

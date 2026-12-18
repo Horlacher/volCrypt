@@ -4305,6 +4305,7 @@ fn inspect_navigation_folds_jumps_and_survives_report_change() {
         fstype: Some("btrfs".into()),
         options: None,
         label: None,
+        uuid: None,
         df: None,
         capacity_key: Some("fs:8:2".into()),
         fsroot: None,
@@ -4732,6 +4733,7 @@ fn collapse_all_normalizes_the_selection() {
         fstype: Some("ext4".into()),
         options: None,
         label: None,
+        uuid: None,
         df: None,
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
@@ -4791,6 +4793,7 @@ fn busy_unmount_offers_lazy_or_force_confirmation() {
         fstype: Some("ext4".into()),
         options: None,
         label: None,
+        uuid: None,
         df: None,
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
@@ -4853,6 +4856,7 @@ fn browse_q_cancels_outside_filter_input() {
         fstype: Some("ext4".into()),
         options: None,
         label: None,
+        uuid: None,
         df: None,
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
@@ -4946,7 +4950,7 @@ fn inspect_down_from_capacity_and_findings_headers_reaches_next_section() {
         Screen::Inspect { selected, .. } => selected.clone(),
         other => panic!("expected inspect, got {other:?}"),
     };
-    // Down from the Capacity header must pass the "not mounted"
+    // Down from the Filesystem header must pass the "not mounted"
     // placeholder (here the unmounted fstab target is the first
     // available row) and keep moving, not loop in place.
     press(&mut app, KeyCode::Char('j'));
@@ -5039,6 +5043,7 @@ fn enter_on_mount_row_unmounts_and_fstab_row_mounts() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected,
@@ -5135,6 +5140,7 @@ fn lazy_report(name: &str) -> crate::model::InspectReport {
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     }
 }
 

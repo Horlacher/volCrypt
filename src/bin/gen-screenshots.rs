@@ -174,6 +174,7 @@ fn sample_devices() -> Vec<Device> {
                 fstype: Some("ext4".into()),
                 options: Some("rw,relatime".into()),
                 label: Some("root".into()),
+                uuid: None,
                 df: Some(DfUsage {
                     size: "64G".into(),
                     used: "21G".into(),
@@ -219,6 +220,7 @@ fn sample_devices() -> Vec<Device> {
                 fstype: Some("ext4".into()),
                 options: Some("rw,relatime".into()),
                 label: Some("data".into()),
+                uuid: None,
                 df: Some(DfUsage {
                     size: "500G".into(),
                     used: "120G".into(),

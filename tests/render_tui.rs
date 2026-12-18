@@ -237,6 +237,7 @@ fn inspect_offline_device_reports_findings_as_not_assessed() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -345,6 +346,7 @@ fn main_footer_shows_mountpoint_and_matching_state_action() {
         fstype: Some("ext4".into()),
         options: Some("rw".into()),
         label: None,
+        uuid: None,
         df: None,
         capacity_key: None,
         fsroot: None,
@@ -386,6 +388,7 @@ fn main_footer_columns_are_fixed_width_and_ellipsize() {
         fstype: Some("ext4".into()),
         options: Some("rw".into()),
         label: None,
+        uuid: None,
         df: None,
         capacity_key: None,
         fsroot: None,
@@ -496,6 +499,7 @@ fn main_footer_mount_column_fits_first_mount_and_overflow_count() {
         fstype: Some("ext4".into()),
         options: Some("rw".into()),
         label: None,
+        uuid: None,
         df: None,
         capacity_key: None,
         fsroot: None,
@@ -735,6 +739,7 @@ fn inspect_panel_renders_all_sections() {
             fstype: Some("ext4".into()),
             options: Some("rw".into()),
             label: Some("data".into()),
+            uuid: None,
             df: Some(DfUsage {
                 size: "100G".into(),
                 used: "40G".into(),
@@ -946,6 +951,7 @@ fn inspect_fields_align_wrap_hanging_and_summary_stays_visible() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected,
@@ -1090,6 +1096,7 @@ fn capacity_groups_bars_align_and_thin_pool_shows_once() {
         }),
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
     let _ = &mut report;
     app.screen = Screen::Inspect {
@@ -1197,6 +1204,7 @@ fn capacity_lines_fit_the_list_width_at_every_ladder_step() {
         fstype: Some("ext4".into()),
         options: None,
         label: None,
+        uuid: None,
         df: df(),
         capacity_key: Some(key.into()),
         fsroot: None,
@@ -1291,6 +1299,7 @@ fn missing_df_keeps_the_percent_column_aligned_with_a_sibling() {
         fstype: Some("ext4".into()),
         options: None,
         label: None,
+        uuid: None,
         df: Some(DfUsage {
             size: "100G".into(),
             used: "42G".into(),
@@ -1357,6 +1366,7 @@ fn footer_keeps_every_action_label_at_every_width() {
         fstype: Some("ext4".into()),
         options: None,
         label: None,
+        uuid: None,
         df: Some(DfUsage {
             size: "100G".into(),
             used: "42G".into(),
@@ -1412,6 +1422,7 @@ fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
         fstype: Some("ext4".into()),
         options: None,
         label: None,
+        uuid: None,
         df: Some(DfUsage {
             size: "100G".into(),
             used: "42G".into(),
@@ -4030,6 +4041,7 @@ fn inspect_keyslot_grid_renders_aligned_columns_and_chips() {
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
 
     for width in [80u16, 100u16] {
@@ -4171,7 +4183,7 @@ fn inspect_keyslot_grid_renders_aligned_columns_and_chips() {
             );
             // Marker stays at the indent; truncation must not wrap onto the marker column.
             assert!(
-                slot0_line.contains("    ▶ "),
+                slot0_line.contains("     ▶ "),
                 "selected marker not at expected column: {slot0_line:?}"
             );
         } else {
@@ -4241,6 +4253,7 @@ fn capacity_lines_fit_width_at_narrow_edges() {
             fstype: Some("ext4".into()),
             options: None,
             label: None,
+            uuid: None,
             df,
             capacity_key: Some("fs:8:2".into()),
             fsroot: None,
@@ -4259,9 +4272,10 @@ fn capacity_lines_fit_width_at_narrow_edges() {
                 lvm: None,
                 available: Vec::new(),
                 header_backup: None,
+                container_file: None,
             }),
             device_key: "data".into(),
-            selected: RowKey::Section(SectionId::Capacity),
+            selected: RowKey::Section(SectionId::Filesystem),
             collapsed: Default::default(),
             loading: false,
         };
@@ -4315,6 +4329,7 @@ fn capacity_multimount_long_fstype_header_fits() {
             fstype: Some(long_fstype),
             options: None,
             label: None,
+            uuid: None,
             df,
             capacity_key: Some("fs:8:1".into()),
             fsroot: None,

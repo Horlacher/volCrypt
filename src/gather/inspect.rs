@@ -789,7 +789,7 @@ fn mountable_fstype(fstype: &str) -> bool {
     )
 }
 
-/// Unmounted filesystems on this volume's stack that Capacity can offer
+/// Unmounted filesystems on this volume's stack that Filesystem can offer
 /// for mounting: the opened mapper's own filesystem (when it is a real
 /// filesystem, not an LVM PV) and relevant LVs with a mountable
 /// filesystem. Thin pools themselves, the LUKS-container LV, mounted

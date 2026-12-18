@@ -442,6 +442,8 @@ pub struct MountPoint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub df: Option<DfUsage>,
     /// Runtime filesystem identity: "fs:<MAJ:MIN>".
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1190,6 +1192,7 @@ mod tests {
                 fstype: Some("ext4".into()),
                 options: None,
                 label: None,
+                uuid: None,
                 df: Some(DfUsage {
                     size: "100G".into(),
                     used: "95G".into(),

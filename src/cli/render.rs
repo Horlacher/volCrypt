@@ -218,7 +218,7 @@ fn section(color: bool, title: &str) -> String {
 // CLI inspect output consumes the same section model as the TUI; formatting
 // stays plain text, but content and order come from `build_sections`.
 pub fn print_inspect(report: &InspectReport, color: bool) {
-    use crate::inspect_view::{build_sections, InspectRow, RowKey, SectionId};
+    use crate::inspect_view::{build_sections, InspectRow, SectionId};
 
     println!();
     println!(
@@ -238,7 +238,7 @@ pub fn print_inspect(report: &InspectReport, color: bool) {
     let sections = build_sections(report, &[]);
     for sec in &sections {
         println!("{}", section(color, sec.title));
-        if sec.id == SectionId::Capacity {
+        if sec.id == SectionId::Filesystem {
             print_capacity(color, report, &sec.rows);
             continue;
         }
@@ -251,14 +251,9 @@ pub fn print_inspect(report: &InspectReport, color: bool) {
                 InspectRow::Field { label, value, .. } => {
                     println!("{}", field(color, label, value.text()));
                 }
-                InspectRow::Item { key, text, .. } => match key {
-                    RowKey::Fstab { target } => {
-                        println!("{}", field(color, target, text));
-                    }
-                    _ => {
-                        println!("    {}", sanitize_controls(text));
-                    }
-                },
+                InspectRow::Item { text, .. } => {
+                    println!("    {}", sanitize_controls(text));
+                }
                 InspectRow::Gauge {
                     percent_label,
                     used,

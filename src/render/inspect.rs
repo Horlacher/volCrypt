@@ -230,7 +230,8 @@ fn field_lines(
 }
 
 fn item_lines(width: usize, glyph: Glyph, text: &str, selected: bool) -> Vec<Line<'static>> {
-    let text_col = ROW_INDENT + MARKER_W;
+    let marker_col = ROW_INDENT + MARKER_W;
+    let text_col = marker_col + MARKER_W;
     let avail = width.saturating_sub(text_col).max(1);
     let wrapped = wrap_text(&sanitize_controls(text), avail, avail);
     let mut lines = Vec::new();
@@ -238,7 +239,7 @@ fn item_lines(width: usize, glyph: Glyph, text: &str, selected: bool) -> Vec<Lin
         if index == 0 {
             let marker = if selected { "▶" } else { glyph_char(glyph) };
             lines.push(Line::from(vec![
-                Span::raw(" ".repeat(ROW_INDENT)),
+                Span::raw(" ".repeat(marker_col)),
                 Span::styled(
                     format!("{marker} "),
                     Style::default().add_modifier(Modifier::BOLD),
@@ -664,7 +665,9 @@ fn render_capacity(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_keyslots_rows(
+/// Preformatted grid rows (key slots, fstab): keep the text verbatim instead
+/// of word-wrapping, which would collapse the column padding.
+fn render_grid_rows(
     app: &App,
     section: &InspectSection,
     width: usize,
@@ -673,7 +676,8 @@ fn render_keyslots_rows(
     keys: &mut Vec<Option<RowKey>>,
     footer_actions: &mut Option<Vec<crate::inspect_view::RowAction>>,
 ) {
-    let text_col = ROW_INDENT + MARKER_W;
+    let marker_col = ROW_INDENT + MARKER_W;
+    let text_col = marker_col + MARKER_W;
     let avail = width.saturating_sub(text_col).max(1);
     for row in &section.rows {
         let InspectRow::Item {
@@ -686,7 +690,7 @@ fn render_keyslots_rows(
         let marker = if is_sel { "▶" } else { glyph_char(*glyph) };
         let content = truncate_end(&sanitize_controls(text), avail);
         let mut spans = vec![
-            Span::raw(" ".repeat(ROW_INDENT)),
+            Span::raw(" ".repeat(marker_col)),
             Span::styled(
                 format!("{marker} "),
                 Style::default().add_modifier(Modifier::BOLD),
@@ -1043,12 +1047,7 @@ fn render_inspect(
     let mut previous_group: Option<Group> = None;
     for section in &sections {
         if previous_group.is_some() && previous_group != Some(section.group) {
-            let label = match section.group {
-                Group::Identity => "Identity",
-                Group::Encryption => "Encryption",
-                Group::Storage => "Storage",
-                Group::Diagnostics => "Diagnostics",
-            };
+            let label = section.group.label();
             keys.push(None);
             items.push(ListItem::new(Line::from(Span::styled(
                 format!(" {label}"),
@@ -1060,7 +1059,7 @@ fn render_inspect(
         let header_key = RowKey::Section(section.id);
         let is_sel = &header_key == selected;
         let mut header_spans: Vec<Span<'static>> = vec![
-            Span::raw("  "),
+            Span::raw(" "),
             if is_sel {
                 Span::styled("▶ ", Style::default().add_modifier(Modifier::BOLD))
             } else {
@@ -1096,7 +1095,7 @@ fn render_inspect(
         if !expanded {
             continue;
         }
-        if section.id == SectionId::Capacity {
+        if section.id == SectionId::Filesystem {
             render_capacity(
                 app,
                 report,
@@ -1122,8 +1121,8 @@ fn render_inspect(
             );
             continue;
         }
-        if section.id == SectionId::KeySlots {
-            render_keyslots_rows(
+        if section.id == SectionId::KeySlots || section.id == SectionId::Fstab {
+            render_grid_rows(
                 app,
                 section,
                 list_width,
@@ -1175,7 +1174,10 @@ fn render_inspect(
     let list_chunks =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(1)]).split(chunks[0]);
     let item_count = items.len();
-    let list = List::new(items).highlight_style(Style::default().add_modifier(Modifier::BOLD));
+    let padding = scroll_padding(chunks[0].height as usize);
+    let list = List::new(items)
+        .highlight_style(Style::default().add_modifier(Modifier::BOLD))
+        .scroll_padding(padding);
     let mut state = ListState::default().with_selected(Some(selected_index));
     frame.render_stateful_widget(list, list_chunks[0], &mut state);
     let mut scrollbar_state =
@@ -1192,9 +1194,18 @@ fn render_inspect(
 /// Scrollbar thumb position from the list's scroll offset, viewport height and
 /// total item count.
 fn scrollbar_state(offset: usize, viewport: usize, len: usize) -> ScrollbarState {
-    ScrollbarState::new(len)
-        .position(offset)
+    let content_length = if len == 0 {
+        0
+    } else {
+        len - viewport.min(len) + 1
+    };
+    ScrollbarState::new(content_length)
+        .position(offset.min(content_length.saturating_sub(1)))
         .viewport_content_length(viewport)
+}
+
+pub(crate) fn scroll_padding(viewport: usize) -> usize {
+    (viewport / 10).clamp(1, 5)
 }
 
 fn render_keys(
