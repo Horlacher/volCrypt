@@ -1282,63 +1282,104 @@ fn stack_section(report: &InspectReport) -> Option<InspectSection> {
     }
     let mut rows = Vec::new();
     for root in &roots {
-        push_stack_rows(root, "", None, &mut rows, id);
+        push_stack_rows(root, "", None, None, &mut rows, id);
     }
     Some(section(id, None, None, rows, Vec::new()))
 }
 
-/// Emit one row for the longest unbranched run starting at `node`, then a row
-/// per branch. `connector` is `None` for a root, `Some(is_last)` below it.
+/// Prefix for the rows below a rendered row.
+fn children_prefix(prefix: &str, connector: Option<bool>) -> String {
+    match connector {
+        Some(is_last) => format!("{prefix}{}", if is_last { "   " } else { "│  " }),
+        None => prefix.to_string(),
+    }
+}
+
+/// Emit rows for `node` and its subtree. `connector` is `None` for a root,
+/// `Some(is_last)` below it; `inherited_size` is the nearest ancestor size.
+///
+/// The unbranched spine stays on one row (`disk → part → LUKS`). When the
+/// spine ends in a branch point, that node moves to its own row so the
+/// branches indent under it instead of under the first layer of the spine.
 fn push_stack_rows(
     node: &StackTreeNode,
     prefix: &str,
     connector: Option<bool>,
+    inherited_size: Option<&str>,
     rows: &mut Vec<InspectRow>,
     id: SectionId,
 ) {
-    let mut chain = vec![&node.entry];
-    let mut last = node;
-    while last.children.len() == 1 {
-        last = &last.children[0];
-        chain.push(&last.entry);
+    let mut chain: Vec<&StackTreeNode> = vec![node];
+    let mut end = node;
+    while end.children.len() == 1 {
+        end = &end.children[0];
+        chain.push(end);
     }
-    let text = match connector {
-        Some(is_last) => format!(
-            "{prefix}{}{}",
-            if is_last { "└─ " } else { "├─ " },
-            chain_text(&chain)
-        ),
-        None => chain_text(&chain),
-    };
-    rows.push(item_row(RowKey::Section(id), Glyph::None, text));
-    let child_prefix = match connector {
-        Some(is_last) => format!("{prefix}{}", if is_last { "   " } else { "│  " }),
-        None => prefix.to_string(),
-    };
-    for (index, child) in last.children.iter().enumerate() {
+    let below = children_prefix(prefix, connector);
+    if end.children.len() > 1 && chain.len() > 1 {
+        chain.pop();
+        let baseline = push_chain_row(rows, id, prefix, connector, &chain, inherited_size);
+        let baseline = push_chain_row(rows, id, &below, Some(true), &[end], baseline.as_deref());
+        push_children(end, &format!("{below}   "), baseline.as_deref(), rows, id);
+        return;
+    }
+    let baseline = push_chain_row(rows, id, prefix, connector, &chain, inherited_size);
+    push_children(end, &below, baseline.as_deref(), rows, id);
+}
+
+fn push_children(
+    node: &StackTreeNode,
+    prefix: &str,
+    inherited_size: Option<&str>,
+    rows: &mut Vec<InspectRow>,
+    id: SectionId,
+) {
+    for (index, child) in node.children.iter().enumerate() {
         push_stack_rows(
             child,
-            &child_prefix,
-            Some(index + 1 == last.children.len()),
+            prefix,
+            Some(index + 1 == node.children.len()),
+            inherited_size,
             rows,
             id,
         );
     }
 }
 
-fn chain_text(entries: &[&StackEntry]) -> String {
+/// Push one row for `chain` and return the size baseline for rows below it.
+fn push_chain_row(
+    rows: &mut Vec<InspectRow>,
+    id: SectionId,
+    prefix: &str,
+    connector: Option<bool>,
+    chain: &[&StackTreeNode],
+    inherited_size: Option<&str>,
+) -> Option<String> {
+    let entries: Vec<&StackEntry> = chain.iter().map(|node| &node.entry).collect();
+    let (text, baseline) = chain_text(&entries, inherited_size);
+    let text = match connector {
+        Some(is_last) => format!("{prefix}{}{text}", if is_last { "└─ " } else { "├─ " }),
+        None => text,
+    };
+    rows.push(item_row(RowKey::Section(id), Glyph::None, text));
+    baseline
+}
+
+/// Render a chain and return the last known size, inherited when the chain
+/// has no sized layer of its own.
+fn chain_text(entries: &[&StackEntry], inherited_size: Option<&str>) -> (String, Option<String>) {
     let mut text = String::new();
-    let mut parent_size: Option<&str> = None;
+    let mut parent_size: Option<String> = inherited_size.map(str::to_string);
     for (index, entry) in entries.iter().enumerate() {
         if index > 0 {
             text.push_str(" → ");
         }
-        text.push_str(&entry_text(entry, parent_size));
+        text.push_str(&entry_text(entry, parent_size.as_deref()));
         if entry.size.is_some() {
-            parent_size = entry.size.as_deref();
+            parent_size = entry.size.clone();
         }
     }
-    text
+    (text, parent_size)
 }
 
 fn entry_text(entry: &StackEntry, parent_size: Option<&str>) -> String {
@@ -3197,9 +3238,10 @@ mod tests {
         assert_eq!(
             stack_lines(&report),
             [
-                "sda2 → ⚿ cryptroot · LUKS2 → ▩ btrfs",
-                "├─ ◇ @var",
-                "└─ ◇ @x",
+                "sda2 → ⚿ cryptroot · LUKS2",
+                "└─ ▩ btrfs",
+                "   ├─ ◇ @var",
+                "   └─ ◇ @x",
                 "sda3 → ⚿ cryptroot · LUKS2 → ▩ btrfs → ◇ @x",
             ]
         );
@@ -3288,10 +3330,51 @@ mod tests {
         assert_eq!(
             stack_lines(&report),
             [
-                "▣ nvme0n1 · ADATA SX8200PNP · 1.8T → ▤ nvme0n1p6 · shared · 824.8G → ⚿ shared · LUKS2 · shared-enc → ▩ btrfs · btrfs-shared",
-                "├─ ◇ llm_models",
-                "├─ ◇ sd_models",
-                "└─ ◇ user_data",
+                "▣ nvme0n1 · ADATA SX8200PNP · 1.8T → ▤ nvme0n1p6 · shared · 824.8G → ⚿ shared · LUKS2 · shared-enc",
+                "└─ ▩ btrfs · btrfs-shared",
+                "   ├─ ◇ llm_models",
+                "   ├─ ◇ sd_models",
+                "   └─ ◇ user_data",
+            ]
+        );
+    }
+
+    #[test]
+    fn stack_section_nests_lvm_branches_under_the_crypt_layer() {
+        use crate::model::StackNode;
+        let mut report = report();
+        let lv_mount = |target: &str, lv: &str| {
+            let mut mount = mount(target, Some("fs:8:2"), None);
+            mount.fstype = Some("ext4".into());
+            mount.fsroot = None;
+            mount.options = None;
+            mount.stack_nodes = vec![
+                StackNode {
+                    name: "sda2".into(),
+                    kind: StackKind::Partition,
+                    size: Some("500G".into()),
+                },
+                StackNode {
+                    name: "cryptroot".into(),
+                    kind: StackKind::Crypt,
+                    size: Some("500G".into()),
+                },
+                StackNode {
+                    name: lv.into(),
+                    kind: StackKind::Lvm,
+                    size: Some("250G".into()),
+                },
+            ];
+            mount
+        };
+        report.device.mounts = vec![lv_mount("/a", "vg0-root"), lv_mount("/b", "vg0-home")];
+        assert_eq!(
+            stack_lines(&report),
+            [
+                "▤ sda2 · 500G",
+                "└─ ⚿ cryptroot · LUKS2",
+                "   ├─ ⬡ vg0-home · 250G → ▩ ext4",
+                "   └─ ⬡ vg0-root · 250G → ▩ ext4",
             ]
         );
     }

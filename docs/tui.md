@@ -171,10 +171,12 @@ disk (or loop/file device) down to the mount source. Each layer carries a
 type marker (`▣` disk, `▤` partition, `⬡` LVM, `⚿` LUKS, `▩` filesystem,
 `◇` subvolume) and shows only the attributes it introduces: disk model,
 partition/GPT label, LUKS format and header label, filesystem label, and
-one branch per btrfs subvolume. A size is shown only when it differs from
-the layer above by more than 1%, so a LUKS header or a filesystem on the
-same block device does not repeat the partition size. It is omitted when
-no mount reports a device chain.
+one branch per btrfs subvolume. An unbranched chain stays on one row; a node
+with several children starts its own indented row, so branches hang under that
+node instead of under the first layer of the chain. A size is shown only when
+it differs from the layer above by more than 1%, so a LUKS header or a
+filesystem on the same block device does not repeat the partition size. It is
+omitted when no mount reports a device chain.
 
 Container groups the outside identity of the volume (device or file path,
 model/partition name/GPT label/size, file permissions when the container is a

@@ -1151,8 +1151,12 @@ fn capacity_groups_bars_align_and_thin_pool_shows_once() {
             "width {width}:\n{text}"
         );
         assert!(
-            text.contains("sda2 → cryptroot → vg0-home"),
+            text.contains("sda2 → cryptroot") && text.contains("└─ vg0-home"),
             "width {width} missing stack:\n{text}"
+        );
+        assert!(
+            text.contains("   ├─ ▩ btrfs") && text.contains("   └─ ▩ ext4"),
+            "width {width} missing stack branches:\n{text}"
         );
         assert!(
             text.contains("VG vg0"),

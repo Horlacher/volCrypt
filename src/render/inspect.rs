@@ -233,7 +233,15 @@ fn item_lines(width: usize, glyph: Glyph, text: &str, selected: bool) -> Vec<Lin
     let marker_col = ROW_INDENT + MARKER_W;
     let text_col = marker_col + MARKER_W;
     let avail = width.saturating_sub(text_col).max(1);
-    let wrapped = wrap_text(&sanitize_controls(text), avail, avail);
+    let text = sanitize_controls(text);
+    // Tree rows are indented with leading spaces; the word wrap would drop
+    // them, so keep the indent on every wrapped line.
+    let indent = " ".repeat(text.len() - text.trim_start_matches(' ').len());
+    let wrapped = wrap_text(
+        text.trim_start_matches(' '),
+        avail.saturating_sub(indent.len()).max(1),
+        avail.saturating_sub(indent.len()).max(1),
+    );
     let mut lines = Vec::new();
     for (index, chunk) in wrapped.iter().enumerate() {
         if index == 0 {
@@ -244,12 +252,12 @@ fn item_lines(width: usize, glyph: Glyph, text: &str, selected: bool) -> Vec<Lin
                     format!("{marker} "),
                     Style::default().add_modifier(Modifier::BOLD),
                 ),
-                Span::raw(chunk.clone()),
+                Span::raw(format!("{indent}{chunk}")),
             ]));
         } else {
             lines.push(Line::from(vec![
                 Span::raw(" ".repeat(text_col)),
-                Span::raw(chunk.clone()),
+                Span::raw(format!("{indent}{chunk}")),
             ]));
         }
     }
