@@ -62,6 +62,7 @@ pub struct Call {
     pub program: String,
     pub args: Vec<String>,
     pub stdin: Option<Vec<u8>>,
+    pub env: Vec<(String, String)>,
 }
 
 impl fmt::Display for Call {
@@ -81,6 +82,24 @@ pub trait CommandRunner: Send + Sync {
     fn run_with_stdin(&self, program: &str, args: &[&str], stdin: &[u8]) -> CommandOutput {
         let _ = stdin;
         self.run(program, args)
+    }
+
+    /// Run with extra environment variables. Default ignores `env`.
+    fn run_with_env(&self, program: &str, args: &[&str], env: &[(&str, &str)]) -> CommandOutput {
+        let _ = env;
+        self.run(program, args)
+    }
+
+    /// Run with stdin and extra environment variables. Default ignores `env`.
+    fn run_with_env_and_stdin(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+        stdin: &[u8],
+    ) -> CommandOutput {
+        let _ = env;
+        self.run_with_stdin(program, args, stdin)
     }
 
     /// Run with inherited stdio (for handlers that prompt on the terminal).

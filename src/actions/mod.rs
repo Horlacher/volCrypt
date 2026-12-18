@@ -13,6 +13,7 @@ use crate::backend::{CommandOutput, CommandRunner};
 pub use crate::crypttab::parse_crypttab_mode;
 
 mod close;
+pub mod enroll;
 mod format;
 pub(crate) mod header;
 mod keys;
@@ -39,16 +40,24 @@ pub struct CommandPlan {
     pub note: Option<String>,
     /// Run with inherited stdio (for token handlers that prompt on the terminal).
     pub interactive: bool,
+    /// Environment variables added for this command only.
+    pub env: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for CommandPlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: Vec<(&str, &str)> = self
+            .env
+            .iter()
+            .map(|(key, _)| (key.as_str(), "<set>"))
+            .collect();
         f.debug_struct("CommandPlan")
             .field("program", &self.program)
             .field("args", &self.args)
             .field("stdin", &self.stdin.as_ref().map(|_| "<redacted>"))
             .field("note", &self.note)
             .field("interactive", &self.interactive)
+            .field("env", &env)
             .finish()
     }
 }
@@ -70,6 +79,7 @@ impl CommandPlan {
             stdin: None,
             note: None,
             interactive: false,
+            env: Vec::new(),
         }
     }
 
@@ -80,6 +90,11 @@ impl CommandPlan {
 
     pub fn with_stdin(mut self, stdin: Vec<u8>) -> Self {
         self.stdin = Some(stdin);
+        self
+    }
+
+    pub fn with_env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.push((name.into(), value.into()));
         self
     }
 
@@ -117,23 +132,30 @@ impl CommandPlan {
         if self.interactive {
             return runner.run_interactive(&self.program, &args);
         }
+        let env: Vec<(&str, &str)> = self
+            .env
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
         match &self.stdin {
-            Some(stdin) => runner.run_with_stdin(&self.program, &args, stdin),
-            None => runner.run(&self.program, &args),
+            Some(stdin) if env.is_empty() => runner.run_with_stdin(&self.program, &args, stdin),
+            Some(stdin) => runner.run_with_env_and_stdin(&self.program, &args, &env, stdin),
+            None if env.is_empty() => runner.run(&self.program, &args),
+            None => runner.run_with_env(&self.program, &args, &env),
         }
     }
 
     /// Run while forwarding output lines to `on_line`.
     ///
-    /// Plans that need stdin or an interactive terminal run buffered and
-    /// replay their lines; others stream live through the runner.
+    /// Plans that need stdin, extra env, or an interactive terminal run
+    /// buffered and replay their lines; others stream live through the runner.
     pub fn run_streaming(
         &self,
         runner: &dyn CommandRunner,
         on_line: &mut dyn FnMut(&str),
     ) -> CommandOutput {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        if self.interactive || self.stdin.is_some() {
+        if self.interactive || self.stdin.is_some() || !self.env.is_empty() {
             let output = self.run(runner);
             for line in output.stdout.lines().chain(output.stderr.lines()) {
                 on_line(line);
@@ -358,6 +380,101 @@ impl Drop for SecretFile {
     }
 }
 
+/// Temporary 0700 directory holding one named credential file (0600), removed on drop.
+#[derive(Debug)]
+pub struct SecretCredentialDir {
+    dir: PathBuf,
+    file: PathBuf,
+}
+
+impl SecretCredentialDir {
+    /// Create a private credential directory containing one named secret file.
+    ///
+    /// The file contains the exact secret bytes with no trailing newline.
+    pub fn create(file_name: &str, secret: &[u8]) -> Result<Self> {
+        if file_name.is_empty()
+            || file_name.contains('/')
+            || file_name.contains('\0')
+            || file_name.chars().any(|ch| ch == '\0' || ch.is_control())
+        {
+            bail!("invalid credential file name");
+        }
+        use std::os::unix::fs::DirBuilderExt;
+        let base = secret_base_dir();
+        for _ in 0..8 {
+            let mut random = [0u8; 16];
+            std::fs::File::open("/dev/urandom")
+                .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut random))
+                .with_context(|| "reading /dev/urandom for credential directory name")?;
+            let suffix = random
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            let dir = base.join(format!("volcrypt-cred-{suffix}"));
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!("creating credential directory {}", dir.display())
+                    })
+                }
+            }
+            let file_path = dir.join(file_name);
+            let result = (|| -> Result<()> {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&file_path)
+                    .with_context(|| format!("creating credential file {}", file_path.display()))?;
+                file.write_all(secret)?;
+                file.sync_all()?;
+                Ok(())
+            })();
+            match result {
+                Ok(()) => {
+                    return Ok(Self {
+                        dir,
+                        file: file_path,
+                    });
+                }
+                Err(err)
+                    if err
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists) =>
+                {
+                    let _ = SecretFile::wipe_file(&file_path);
+                    let _ = std::fs::remove_dir(&dir);
+                    continue;
+                }
+                Err(err) => {
+                    let _ = SecretFile::wipe_file(&file_path);
+                    let _ = std::fs::remove_dir(&dir);
+                    return Err(err);
+                }
+            }
+        }
+        bail!("could not create a unique credential directory");
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn file_path(&self) -> &Path {
+        &self.file
+    }
+}
+
+impl Drop for SecretCredentialDir {
+    fn drop(&mut self) {
+        let _ = SecretFile::wipe_file(&self.file);
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
 fn append_note(plan: &mut CommandPlan, note: &str) {
     plan.note = Some(match plan.note.take() {
         Some(existing) => format!("{existing}\n{note}"),
@@ -407,6 +524,24 @@ pub fn run_steps(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn secret_credential_dir_is_private_and_wiped_on_drop() {
+        let dir = SecretCredentialDir::create("cryptenroll.fido2-pin", b"secret-pin").unwrap();
+        let dir_meta = std::fs::metadata(dir.dir()).unwrap();
+        let file_meta = std::fs::metadata(dir.file_path()).unwrap();
+        assert!(dir_meta.is_dir());
+        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+        assert!(file_meta.is_file());
+        assert_eq!(file_meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(dir.file_path()).unwrap(), b"secret-pin");
+        let dir_path = dir.dir().to_path_buf();
+        let file_path = dir.file_path().to_path_buf();
+        drop(dir);
+        assert!(!file_path.exists());
+        assert!(!dir_path.exists());
+    }
 
     #[test]
     fn translates_crypttab_options() {

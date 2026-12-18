@@ -1,0 +1,436 @@
+//! Hardware token enrollment planning (`systemd-cryptenroll`).
+
+use std::path::Path;
+
+use crate::actions::CommandPlan;
+use crate::backend::{CommandRunner, FsProbe};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum HardwareTokenKind {
+    Fido2,
+    Tpm2,
+}
+
+impl HardwareTokenKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fido2 => "fido2",
+            Self::Tpm2 => "tpm2",
+        }
+    }
+
+    pub fn token_type_prefix(self) -> &'static str {
+        match self {
+            Self::Fido2 => "systemd-fido2",
+            Self::Tpm2 => "systemd-tpm2",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fido2EnrollOptions {
+    pub device: String,
+    pub with_client_pin: bool,
+    pub with_user_presence: bool,
+    pub with_user_verification: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tpm2EnrollOptions {
+    pub device: String,
+    pub pcrs: String,
+    pub with_pin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HardwareEnrollOptions {
+    Fido2(Fido2EnrollOptions),
+    Tpm2(Tpm2EnrollOptions),
+}
+
+impl HardwareEnrollOptions {
+    pub fn kind(&self) -> HardwareTokenKind {
+        match self {
+            Self::Fido2(_) => HardwareTokenKind::Fido2,
+            Self::Tpm2(_) => HardwareTokenKind::Tpm2,
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Fido2(options) => {
+                let mut parts = vec![format!("device={}", options.device)];
+                parts.push(format!("client-pin={}", yes_no(options.with_client_pin)));
+                parts.push(format!(
+                    "user-presence={}",
+                    yes_no(options.with_user_presence)
+                ));
+                parts.push(format!(
+                    "user-verification={}",
+                    yes_no(options.with_user_verification)
+                ));
+                parts.join(", ")
+            }
+            Self::Tpm2(options) => {
+                let mut parts = vec![format!("device={}", options.device)];
+                let pcrs = if options.pcrs.is_empty() {
+                    "<none>".to_string()
+                } else {
+                    options.pcrs.clone()
+                };
+                parts.push(format!("pcrs={pcrs}"));
+                parts.push(format!("pin={}", yes_no(options.with_pin)));
+                parts.join(", ")
+            }
+        }
+    }
+
+    pub fn needs_pin(&self) -> bool {
+        match self {
+            Self::Fido2(options) => options.with_client_pin,
+            Self::Tpm2(options) => options.with_pin,
+        }
+    }
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+pub const FIDO2_CREDENTIAL_NAME: &str = "cryptenroll.fido2-pin";
+pub const TPM2_CREDENTIAL_NAME: &str = "cryptenroll.new-tpm2-pin";
+
+pub fn credential_name(options: &HardwareEnrollOptions) -> &'static str {
+    match options {
+        HardwareEnrollOptions::Fido2(_) => FIDO2_CREDENTIAL_NAME,
+        HardwareEnrollOptions::Tpm2(_) => TPM2_CREDENTIAL_NAME,
+    }
+}
+
+pub fn resolve_systemd_cryptenroll(fs: &dyn FsProbe) -> Option<String> {
+    const CANDIDATES: &[&str] = &[
+        "/usr/bin/systemd-cryptenroll",
+        "/bin/systemd-cryptenroll",
+        "/usr/sbin/systemd-cryptenroll",
+        "/sbin/systemd-cryptenroll",
+        "/run/current-system/sw/bin/systemd-cryptenroll",
+    ];
+    for candidate in CANDIDATES {
+        if fs.is_regular_file(candidate) || fs.path_exists(candidate) {
+            return Some((*candidate).to_string());
+        }
+    }
+    None
+}
+
+pub fn parse_systemd_cryptenroll_version(output: &str) -> Option<u32> {
+    let line = output.lines().next()?.trim();
+    let rest = line.strip_prefix("systemd ")?;
+    let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+pub fn systemd_cryptenroll_version(runner: &dyn CommandRunner, program: &str) -> Option<u32> {
+    let out = runner.run(program, &["--version"]);
+    if !out.success {
+        return None;
+    }
+    parse_systemd_cryptenroll_version(&out.stdout)
+}
+
+pub fn systemd_cryptenroll_plan(
+    program: &str,
+    device: &str,
+    options: &HardwareEnrollOptions,
+    unlock_key_file: &Path,
+    credentials_dir: Option<&Path>,
+) -> CommandPlan {
+    let mut args: Vec<String> = vec![
+        "--unlock-key-file".into(),
+        unlock_key_file.to_string_lossy().into_owned(),
+    ];
+    match options {
+        HardwareEnrollOptions::Fido2(options) => {
+            args.push(format!("--fido2-device={}", options.device));
+            args.push(format!(
+                "--fido2-with-client-pin={}",
+                yes_no(options.with_client_pin)
+            ));
+            args.push(format!(
+                "--fido2-with-user-presence={}",
+                yes_no(options.with_user_presence)
+            ));
+            args.push(format!(
+                "--fido2-with-user-verification={}",
+                yes_no(options.with_user_verification)
+            ));
+        }
+        HardwareEnrollOptions::Tpm2(options) => {
+            args.push(format!("--tpm2-device={}", options.device));
+            args.push(format!("--tpm2-pcrs={}", options.pcrs));
+            args.push(format!("--tpm2-with-pin={}", yes_no(options.with_pin)));
+        }
+    }
+    if device.starts_with('-') {
+        args.push("--".into());
+    }
+    args.push(device.to_string());
+    let mut plan = CommandPlan::new(program, args)
+        .with_note(format!("enroll {} token", options.kind().label()));
+    if let Some(dir) = credentials_dir {
+        plan = plan.with_env("CREDENTIALS_DIRECTORY", dir.to_string_lossy().into_owned());
+    }
+    plan
+}
+
+pub fn crypttab_token_options(options: &HardwareEnrollOptions) -> Vec<String> {
+    match options {
+        HardwareEnrollOptions::Fido2(options) => {
+            vec![format!("fido2-device={}", options.device)]
+        }
+        HardwareEnrollOptions::Tpm2(options) => {
+            let mut out = vec![format!("tpm2-device={}", options.device)];
+            if !options.pcrs.is_empty() {
+                out.push(format!("tpm2-pcrs={}", options.pcrs));
+            }
+            if options.with_pin {
+                out.push("tpm2-pin=yes".into());
+            }
+            out
+        }
+    }
+}
+
+fn option_key(option: &str) -> &str {
+    option.split_once('=').map(|(key, _)| key).unwrap_or(option)
+}
+
+fn is_replaced_key(key: &str) -> bool {
+    matches!(
+        key,
+        "fido2-device" | "tpm2-device" | "tpm2-pcrs" | "pkcs11-uri"
+    )
+}
+
+pub fn merge_token_options(existing: &[String], additions: &[String]) -> Vec<String> {
+    let mut merged = existing.to_vec();
+    for addition in additions {
+        let add_key = option_key(addition);
+        if is_replaced_key(add_key) {
+            if let Some(pos) = merged
+                .iter()
+                .position(|existing| option_key(existing) == add_key)
+            {
+                merged[pos] = addition.clone();
+                continue;
+            }
+        } else if merged.iter().any(|existing| existing == addition) {
+            continue;
+        }
+        merged.push(addition.clone());
+    }
+    merged
+}
+
+pub fn is_valid_device_path(value: &str) -> bool {
+    value == "auto"
+        || (value.starts_with('/')
+            && !value.starts_with('-')
+            && !value
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control()))
+}
+
+pub fn is_valid_pcrs(value: &str) -> bool {
+    !value.starts_with('-')
+        && !value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+}
+
+pub fn is_valid_pin(value: &str) -> bool {
+    !value.is_empty()
+        && !value
+            .chars()
+            .any(|ch| ch == '\0' || ch == '\n' || ch == '\r')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::CommandOutput;
+    use crate::testkit::MockRunner;
+
+    #[test]
+    fn version_parser_handles_common_forms() {
+        assert_eq!(
+            parse_systemd_cryptenroll_version("systemd 252 (252.5-2ubuntu3)"),
+            Some(252)
+        );
+        assert_eq!(
+            parse_systemd_cryptenroll_version("systemd 255 (255.4-1)"),
+            Some(255)
+        );
+        assert_eq!(
+            parse_systemd_cryptenroll_version("systemd 256~rc1"),
+            Some(256)
+        );
+        assert_eq!(parse_systemd_cryptenroll_version("garbage"), None);
+        assert_eq!(parse_systemd_cryptenroll_version("systemd "), None);
+        assert_eq!(parse_systemd_cryptenroll_version(""), None);
+    }
+
+    #[test]
+    fn version_command_parses_stdout() {
+        let runner = MockRunner::new();
+        runner.on("systemd-cryptenroll", |args, _| {
+            assert_eq!(args, ["--version"]);
+            CommandOutput::ok("systemd 256 (256-1)\n")
+        });
+        assert_eq!(
+            systemd_cryptenroll_version(&runner, "systemd-cryptenroll"),
+            Some(256)
+        );
+    }
+
+    #[test]
+    fn fido2_plan_builds_expected_argv() {
+        let plan = systemd_cryptenroll_plan(
+            "systemd-cryptenroll",
+            "/dev/sdX",
+            &HardwareEnrollOptions::Fido2(Fido2EnrollOptions {
+                device: "auto".into(),
+                with_client_pin: true,
+                with_user_presence: false,
+                with_user_verification: true,
+            }),
+            Path::new("/run/key"),
+            Some(Path::new("/run/cred")),
+        );
+        assert_eq!(
+            plan.args,
+            vec![
+                "--unlock-key-file",
+                "/run/key",
+                "--fido2-device=auto",
+                "--fido2-with-client-pin=yes",
+                "--fido2-with-user-presence=no",
+                "--fido2-with-user-verification=yes",
+                "/dev/sdX",
+            ]
+        );
+        assert_eq!(plan.program, "systemd-cryptenroll");
+        assert_eq!(
+            plan.env,
+            vec![("CREDENTIALS_DIRECTORY".to_string(), "/run/cred".to_string())]
+        );
+    }
+
+    #[test]
+    fn tpm2_plan_handles_empty_pcrs_and_dashed_device() {
+        let plan = systemd_cryptenroll_plan(
+            "systemd-cryptenroll",
+            "-dev",
+            &HardwareEnrollOptions::Tpm2(Tpm2EnrollOptions {
+                device: "/dev/tpmrm0".into(),
+                pcrs: String::new(),
+                with_pin: false,
+            }),
+            Path::new("/run/key"),
+            None,
+        );
+        assert_eq!(
+            plan.args,
+            vec![
+                "--unlock-key-file",
+                "/run/key",
+                "--tpm2-device=/dev/tpmrm0",
+                "--tpm2-pcrs=",
+                "--tpm2-with-pin=no",
+                "--",
+                "-dev",
+            ]
+        );
+        assert!(plan.env.is_empty());
+    }
+
+    #[test]
+    fn plan_shell_line_never_contains_pin() {
+        let plan = systemd_cryptenroll_plan(
+            "systemd-cryptenroll",
+            "/dev/sdX",
+            &HardwareEnrollOptions::Fido2(Fido2EnrollOptions {
+                device: "auto".into(),
+                with_client_pin: true,
+                with_user_presence: true,
+                with_user_verification: false,
+            }),
+            Path::new("/run/key"),
+            Some(Path::new("/run/cred")),
+        );
+        let line = plan.shell_line();
+        assert!(!line.contains("supersecret"));
+        assert!(!line.contains("CREDENTIALS_DIRECTORY"));
+    }
+
+    #[test]
+    fn crypttab_options_and_merge() {
+        let opts = HardwareEnrollOptions::Tpm2(Tpm2EnrollOptions {
+            device: "auto".into(),
+            pcrs: "7+11".into(),
+            with_pin: true,
+        });
+        assert_eq!(
+            crypttab_token_options(&opts),
+            vec![
+                "tpm2-device=auto".to_string(),
+                "tpm2-pcrs=7+11".to_string(),
+                "tpm2-pin=yes".to_string()
+            ]
+        );
+        let merged = merge_token_options(
+            &[
+                "discard".into(),
+                "tpm2-device=/dev/tpmrm0".into(),
+                "nofail".into(),
+            ],
+            &["tpm2-device=auto".into(), "tpm2-pcrs=7".into()],
+        );
+        assert_eq!(
+            merged,
+            vec![
+                "discard".to_string(),
+                "tpm2-device=auto".to_string(),
+                "nofail".to_string(),
+                "tpm2-pcrs=7".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn merge_does_not_duplicate_plain_options() {
+        let merged = merge_token_options(&["discard".into()], &["discard".into(), "nofail".into()]);
+        assert_eq!(merged, vec!["discard".to_string(), "nofail".to_string()]);
+    }
+
+    #[test]
+    fn device_and_pcr_validation() {
+        assert!(is_valid_device_path("auto"));
+        assert!(is_valid_device_path("/dev/hidraw1"));
+        assert!(!is_valid_device_path("-bad"));
+        assert!(!is_valid_device_path("bad path"));
+        assert!(is_valid_pcrs("7"));
+        assert!(is_valid_pcrs("7+11"));
+        assert!(is_valid_pcrs("7:sha256"));
+        assert!(is_valid_pcrs(""));
+        assert!(!is_valid_pcrs("-7"));
+        assert!(!is_valid_pcrs("7 11"));
+    }
+}

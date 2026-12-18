@@ -63,6 +63,36 @@ impl MockRunner {
     pub fn clear_calls(&self) {
         self.calls.lock().expect("mock calls lock").clear();
     }
+
+    fn record_and_run(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+        stdin: &[u8],
+    ) -> CommandOutput {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let stdin = if stdin.is_empty() {
+            None
+        } else {
+            Some(stdin.to_vec())
+        };
+        let env = env
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        self.calls.lock().expect("mock calls lock").push(Call {
+            program: program.to_string(),
+            args: args.clone(),
+            stdin: stdin.clone(),
+            env,
+        });
+        let handlers = self.handlers.lock().expect("mock handlers lock");
+        match handlers.get(program) {
+            Some(handler) => handler(&args, stdin.as_deref()),
+            None => CommandOutput::not_found(program),
+        }
+    }
 }
 
 impl CommandRunner for MockRunner {
@@ -71,22 +101,21 @@ impl CommandRunner for MockRunner {
     }
 
     fn run_with_stdin(&self, program: &str, args: &[&str], stdin: &[u8]) -> CommandOutput {
-        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-        let stdin = if stdin.is_empty() {
-            None
-        } else {
-            Some(stdin.to_vec())
-        };
-        self.calls.lock().expect("mock calls lock").push(Call {
-            program: program.to_string(),
-            args: args.clone(),
-            stdin: stdin.clone(),
-        });
-        let handlers = self.handlers.lock().expect("mock handlers lock");
-        match handlers.get(program) {
-            Some(handler) => handler(&args, stdin.as_deref()),
-            None => CommandOutput::not_found(program),
-        }
+        self.record_and_run(program, args, &[], stdin)
+    }
+
+    fn run_with_env(&self, program: &str, args: &[&str], env: &[(&str, &str)]) -> CommandOutput {
+        self.record_and_run(program, args, env, &[])
+    }
+
+    fn run_with_env_and_stdin(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+        stdin: &[u8],
+    ) -> CommandOutput {
+        self.record_and_run(program, args, env, stdin)
     }
 
     fn run_streaming(
@@ -302,5 +331,28 @@ impl FsProbe for RealFs {
             uid: meta.uid(),
             has_posix_acl: crate::actions::header::has_posix_acl(path),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mock_runner_records_env() {
+        let runner = MockRunner::new();
+        runner.on_ok("tool", "");
+        let out = runner.run_with_env(
+            "tool",
+            &["--flag"],
+            &[("CREDENTIALS_DIRECTORY", "/run/cred")],
+        );
+        assert!(out.success);
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].env,
+            vec![("CREDENTIALS_DIRECTORY".to_string(), "/run/cred".to_string())]
+        );
     }
 }

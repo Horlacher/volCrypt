@@ -10,11 +10,25 @@ pub struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
     fn run(&self, program: &str, args: &[&str]) -> CommandOutput {
-        run_command(program, args, None)
+        run_command(program, args, &[], None)
     }
 
     fn run_with_stdin(&self, program: &str, args: &[&str], stdin: &[u8]) -> CommandOutput {
-        run_command(program, args, Some(stdin))
+        run_command(program, args, &[], Some(stdin))
+    }
+
+    fn run_with_env(&self, program: &str, args: &[&str], env: &[(&str, &str)]) -> CommandOutput {
+        run_command(program, args, env, None)
+    }
+
+    fn run_with_env_and_stdin(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+        stdin: &[u8],
+    ) -> CommandOutput {
+        run_command(program, args, env, Some(stdin))
     }
 
     fn run_interactive(&self, program: &str, args: &[&str]) -> CommandOutput {
@@ -146,9 +160,17 @@ fn read_until_any(reader: &mut impl BufRead, buffer: &mut Vec<u8>) -> std::io::R
     }
 }
 
-fn run_command(program: &str, args: &[&str], stdin: Option<&[u8]>) -> CommandOutput {
+fn run_command(
+    program: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+    stdin: Option<&[u8]>,
+) -> CommandOutput {
     let mut cmd = Command::new(program);
     cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if !env.is_empty() {
+        cmd.envs(env.iter().copied());
+    }
     if stdin.is_some() {
         cmd.stdin(Stdio::piped());
     } else {
@@ -213,6 +235,17 @@ mod tests {
         let (lines, output) = collect(&SystemRunner, "printf '10%%\\r50%%\\r100%%\\n'");
         assert_eq!(lines, ["10%", "50%", "100%"]);
         assert_eq!(output.stdout, "10%\r50%\r100%\n");
+    }
+
+    #[test]
+    fn env_reaches_child_command() {
+        let output = SystemRunner.run_with_env(
+            "sh",
+            &["-c", "printf '%s' \"$VOLCRYPT_TEST_ENV\""],
+            &[("VOLCRYPT_TEST_ENV", "secret-value")],
+        );
+        assert!(output.success);
+        assert_eq!(output.stdout, "secret-value");
     }
 
     #[test]
