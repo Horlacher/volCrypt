@@ -153,14 +153,23 @@ file container in the list.
 
 Inspect is an accordion under a fixed summary strip (volume label, or
 mapper/device key when unlabelled; full mount state; and the worst
-finding). Overview and Capacity start expanded; Findings starts expanded
-when there are findings and collapsed when empty. The other sections
-start collapsed with a one-line summary. Overview rows are
-Device/State/Mountpoint/Mapper/In-crypttab (the status row carries the
-keyfile source: a basename, `sops:<name>` / `agenix:<name>` / `cred:<name>` /
-`random` / `keyscript:<name>` / `initrd`, or `passphrase`); crypttab details
-live in the collapsed `crypttab` section and show the source kind for managed
-secrets (for example a SOPS secret name and its `/run/secrets/...` path).
+finding). Sections are grouped as Volume / Container / Encryption Volume / Storage contents. Overview
+and Filesystem start expanded; Findings starts expanded when there are
+findings and collapsed when empty. The other sections start collapsed
+with a one-line summary.
+
+Overview rows are State / Mountpoint / Mapper / In crypttab (Mountpoint
+and Mapper are shown only when the volume is opened; State includes
+`read-only` when the volume is opened read-only). The In-crypttab row carries the keyfile
+source: a basename, `sops:<name>` / `agenix:<name>` / `cred:<name>` /
+`random` / `keyscript:<name>` / `initrd`, or `passphrase`.
+
+Container groups the outside identity of the volume (device or file path,
+model/partition name/GPT label/size, file permissions when the container is a
+regular file, loop backing when relevant). The model is also part of the
+collapsed one-line summary, truncated to the available width. Volume header shows
+encryption/header details (type/version/label/UUID/cipher/key size/PBKDF/
+subsystem/requirements).
 
 Inspect opens instantly from the cached report when one is available and
 refreshes in the background (the summary strip shows `⟳ refreshing`); the
@@ -168,29 +177,28 @@ first open of a volume still probes once. Actions invalidate the cached
 report and re-probe automatically, preserving folds and selection. `r`
 forces a background refresh.
 
-Capacity groups mounts by filesystem instance: btrfs subvolumes and bind
-mounts share one bar (with the storage stack above it), separate partitions
-each get their own aligned bar, and a missing `df` result shows a placeholder
-bar without shifting the other rows. When a mounted LV is thin-provisioned,
-the pool's data/metadata usage is shown once per pool. The LVM section lists
-the volume groups, logical volumes and thin pools that intersect the
-inspected volume's stack; a thin pool at 90% or more also appears in Findings.
+Filesystem is shown only for opened volumes. It groups mounts by filesystem
+instance: btrfs subvolumes and bind mounts share one bar, separate
+partitions each get their own aligned bar, and a
+missing `df` result shows a placeholder bar without shifting the other
+rows. Each filesystem group also shows its UUID and label on a dim detail
+line when known. When a mounted LV is thin-provisioned, the pool's data/metadata
+usage is shown once per pool. The LVM section lists the volume groups,
+logical volumes and thin pools that intersect the inspected volume's
+stack; a thin pool at 90% or more also appears in Findings.
 
-Collapsed chapter previews carry the gist without expanding: Overview shows
-the backing (container) size and Capacity shows the filesystem size and free
-percentage — with several filesystems mounted it shows the worst (least-free)
-one, not an average, so a full partition cannot hide behind an empty one. A
-filesystem at 90% or more used also raises a finding (error at 98% or more).
-The Backing device section shows the disk model (`MODEL`, e.g. an NVMe model
-string with brand), taken from the parent disk when the volume sits on a
-partition or mapper.
+Collapsed chapter previews carry the gist without expanding: Filesystem
+shows the filesystem size and free percentage — with several filesystems
+mounted it shows the worst (least-free) one, not an average, so a full
+partition cannot hide behind an empty one. A filesystem at 90% or more
+used also raises a finding (error at 98% or more).
 
 When a LUKS2 reencryption is interrupted, mutating actions are suppressed and
 inspect shows an `reencryption-in-progress` finding. The only volume action is
 `E` (resume), which shows the `volcrypt reencrypt --resume ...` command to run
 in a terminal (the TUI does not auto-resume).
 
-Capacity also lists what is not mounted yet: unmounted LVs (and the opened
+Filesystem also lists what is not mounted yet: unmounted LVs (and the opened
 mapper's own filesystem) with a known filesystem, plus unmounted fstab
 targets for this volume. `Enter` on such a row mounts it — via its fstab
 target when one matches, otherwise the directory picker opens (starting at
@@ -198,6 +206,14 @@ target when one matches, otherwise the directory picker opens (starting at
 is mounted at the chosen target with an explicit `mount <device> <target>`;
 inspect then refreshes. The CLI prints the same available rows (no action)
 and `inspect --json` carries them in the additive `available` field.
+
+Hardware sources (when present) lists configured FIDO2/TPM2/PKCS#11
+options, keyscript and block-device key sources; secret PIN values are
+never shown.
+
+The fstab section is an aligned grid (`Target | Spec | Type | Options`).
+Mounted entries show a check marker and have no action (browse them from
+Filesystem); unmounted entries keep `Enter` to mount.
 
 The Key slots section shows enabled slots as an aligned grid (slot, kind,
 PBKDF, iterations, memory, threads; missing values as `--`). `Enter` on a
@@ -224,7 +240,8 @@ new key and `K` to open the full Keys screen.
 | `L` / `R`        | edit label / restore header (destructive flows keep their typed confirmations) |
 | `G`              | repair header metadata (VolumeHeader / invalid-header finding; backup first, typed `REPAIR`) |
 | `X`              | upgrade a LUKS1 header to LUKS2 (destructive; backup + convert + verify) |
-| `c`              | edit crypttab entry, or create a key on the Key slots header |
+| `e` / `c`        | edit crypttab entry / add crypttab entry (`e` is shown, `c` is a hidden alias) |
+| `c`              | create a key on the Key slots header |
 | `Enter` / `x` / `d` | on a token row: show / export / remove |
 | `i`              | on the Tokens header: import a token JSON file |
 | `M`              | last result details             |

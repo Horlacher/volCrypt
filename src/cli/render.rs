@@ -350,20 +350,27 @@ fn print_capacity(
                 "{}",
                 field(color, &mount.target, &format!("({fstype}) {label}{usage}"))
             );
+            // The label is already on the line above; only the UUID is new.
+            if let Some(uuid) = &group.uuid {
+                println!("    UUID={uuid}");
+            }
         } else {
             let fstype = group.fstype.as_deref().unwrap_or("?");
+            let identity = match &group.label {
+                Some(label) if !label.is_empty() => format!("{label} · {fstype}"),
+                _ => fstype.to_string(),
+            };
             println!(
                 "{}",
                 field(
                     color,
                     &group.source,
-                    &format!("({fstype}) shared by {} mounts", group.mounts.len())
+                    &format!("({identity}) shared by {} mounts", group.mounts.len())
                 )
             );
-            if let Some(first) = group.mounts.first() {
-                if !first.stack.is_empty() {
-                    println!("    {}", sanitize_controls(&first.stack.join(" → ")));
-                }
+            // The device stack belongs to the Container section.
+            if let Some(uuid) = &group.uuid {
+                println!("    UUID={uuid}");
             }
             println!("    {}", sanitize_controls(&usage));
             for mount in &group.mounts {
@@ -592,6 +599,7 @@ mod tests {
             }),
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }
     }
 

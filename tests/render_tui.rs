@@ -15,8 +15,9 @@ use volcrypt::app::{
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
 use volcrypt::model::{
-    BitlkHeader, BitlkKeyslot, Device, DeviceSource, DfUsage, FsInfo, HeaderProbe, InspectReport,
-    KeySlot, LsblkInfo, LuksHeader, MountPoint, OpenState, Severity, VolumeFormat, Warning,
+    BitlkHeader, BitlkKeyslot, Device, DeviceSource, DfUsage, FsInfo, FstabRef, HeaderProbe,
+    InspectReport, KeySlot, LsblkInfo, LuksHeader, MountPoint, OpenState, Severity, VolumeFormat,
+    Warning,
 };
 use volcrypt::picker::{Browse, Picker};
 use volcrypt::testkit::{FakeFs, MockRunner, RealFs};
@@ -756,6 +757,7 @@ fn inspect_panel_renders_all_sections() {
             fstype: Some("btrfs".into()),
             options: Some("rw".into()),
             label: None,
+            uuid: None,
             df: None,
             capacity_key: None,
             fsroot: None,
@@ -771,6 +773,7 @@ fn inspect_panel_renders_all_sections() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -786,10 +789,9 @@ fn inspect_panel_renders_all_sections() {
     let text = render_to_text(&terminal);
     for needle in [
         "data · mounted /data (and 1 more)",
-        "Backing device",
+        "Container",
         "Volume header",
         "Filesystem",
-        "Capacity",
         "Samsung SSD",
         "ext4",
         "/data",
@@ -810,6 +812,7 @@ fn inspect_screen_for(device: Device, loading: bool) -> Screen {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Section(SectionId::Overview),
@@ -1032,6 +1035,7 @@ fn capacity_groups_bars_align_and_thin_pool_shows_once() {
             fstype: Some(fstype.into()),
             options: None,
             label: None,
+            uuid: None,
             df,
             capacity_key: Some(key.into()),
             fsroot: Some("/".into()),
@@ -1141,10 +1145,6 @@ fn capacity_groups_bars_align_and_thin_pool_shows_once() {
             "width {width}:\n{text}"
         );
         assert!(
-            text.contains("sda2 → cryptroot → vg0-home"),
-            "width {width}:\n{text}"
-        );
-        assert!(
             text.contains("VG vg0"),
             "width {width} missing LVM:\n{text}"
         );
@@ -1223,9 +1223,10 @@ fn capacity_lines_fit_the_list_width_at_every_ladder_step() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
-        selected: RowKey::Section(SectionId::Capacity),
+        selected: RowKey::Section(SectionId::Filesystem),
         collapsed: Default::default(),
         loading: false,
     };
@@ -1325,9 +1326,10 @@ fn missing_df_keeps_the_percent_column_aligned_with_a_sibling() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
-        selected: RowKey::Section(SectionId::Capacity),
+        selected: RowKey::Section(SectionId::Filesystem),
         collapsed: Default::default(),
         loading: false,
     };
@@ -1386,6 +1388,7 @@ fn footer_keeps_every_action_label_at_every_width() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Mount {
@@ -1442,6 +1445,7 @@ fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected,
@@ -1540,6 +1544,7 @@ fn overflow_keeps_keys_inline_and_moves_labels_to_the_footer() {
         fstype: Some("ext4".into()),
         options: None,
         label: None,
+        uuid: None,
         df: Some(DfUsage {
             size: "100G".into(),
             used: "42G".into(),
@@ -1559,6 +1564,7 @@ fn overflow_keeps_keys_inline_and_moves_labels_to_the_footer() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Mount {
@@ -1615,6 +1621,7 @@ fn duplicate_warning_codes_render_exactly_one_selection_marker() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Finding {
@@ -1655,6 +1662,7 @@ fn browse_popup_renders_over_inspect() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Section(SectionId::Overview),
@@ -1721,6 +1729,7 @@ fn inspect_renders_bitlocker_and_plain_sections() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -1763,6 +1772,7 @@ fn inspect_renders_bitlocker_and_plain_sections() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -1808,6 +1818,7 @@ fn inspect_lists_warning_messages_with_severity() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -3037,6 +3048,7 @@ fn inspect_shows_luks2_label_and_subsystem() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -3086,6 +3098,7 @@ fn inspect_omits_label_fields_for_luks1() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::Section(
@@ -4242,6 +4255,7 @@ fn capacity_lines_fit_width_at_narrow_edges() {
             fstype: Some("ext4".into()),
             options: None,
             label: None,
+            uuid: None,
             df: df.clone(),
             capacity_key: Some("fs:8:1".into()),
             fsroot: None,
@@ -4318,6 +4332,7 @@ fn capacity_multimount_long_fstype_header_fits() {
             fstype: Some(long_fstype.clone()),
             options: None,
             label: None,
+            uuid: None,
             df: df.clone(),
             capacity_key: Some("fs:8:1".into()),
             fsroot: None,
@@ -4348,9 +4363,10 @@ fn capacity_multimount_long_fstype_header_fits() {
                 lvm: None,
                 available: Vec::new(),
                 header_backup: None,
+                container_file: None,
             }),
             device_key: "data".into(),
-            selected: RowKey::Section(SectionId::Capacity),
+            selected: RowKey::Section(SectionId::Filesystem),
             collapsed: Default::default(),
             loading: false,
         };
@@ -4390,6 +4406,7 @@ fn capacity_thin_pool_long_header_truncates() {
         fstype: Some("ext4".into()),
         options: None,
         label: None,
+        uuid: None,
         df: Some(DfUsage {
             size: "10G".into(),
             used: "1G".into(),
@@ -4419,13 +4436,14 @@ fn capacity_thin_pool_long_header_truncates() {
         fstab: Vec::new(),
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
 
     let mut app = App::new(&ctx);
     app.screen = Screen::Inspect {
         report: Box::new(report),
         device_key: "data".into(),
-        selected: RowKey::Section(SectionId::Capacity),
+        selected: RowKey::Section(SectionId::Filesystem),
         collapsed: Default::default(),
         loading: false,
     };
@@ -4444,4 +4462,124 @@ fn capacity_thin_pool_long_header_truncates() {
         text.contains('…'),
         "long pool header should be truncated:\n{text}"
     );
+}
+
+#[test]
+fn collapsed_container_summary_fits_the_viewport() {
+    use volcrypt::inspect_view::{RowKey, SectionId};
+
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.backing = Some(LsblkInfo {
+        model: Some("M".repeat(80)),
+        size: Some("1T".into()),
+        ..Default::default()
+    });
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+            available: Vec::new(),
+            header_backup: None,
+            container_file: None,
+        }),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Container),
+        collapsed: [SectionId::Container].into_iter().collect(),
+        loading: false,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let line = text
+        .lines()
+        .find(|line| line.contains("▸ Container"))
+        .expect("container header");
+    assert!(line.contains('…'), "summary not truncated: {line}");
+    assert!(
+        !line.contains(&"M".repeat(80)),
+        "model not truncated: {line}"
+    );
+}
+
+#[test]
+fn fstab_renders_as_an_aligned_grid() {
+    use unicode_width::UnicodeWidthStr;
+    use volcrypt::inspect_view::{RowKey, SectionId, SECTION_ORDER};
+
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device: sample_device(),
+            keyfile: None,
+            open_mode: None,
+            fstab: vec![
+                FstabRef {
+                    spec: "UUID=aaaa".into(),
+                    target: "/data".into(),
+                    fstype: "ext4".into(),
+                    options: "defaults".into(),
+                },
+                FstabRef {
+                    spec: "UUID=longer-spec".into(),
+                    target: "/srv".into(),
+                    fstype: "xfs".into(),
+                    options: "noatime".into(),
+                },
+            ],
+            lvm: None,
+            available: Vec::new(),
+            header_backup: None,
+            container_file: None,
+        }),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Fstab),
+        collapsed: SECTION_ORDER
+            .iter()
+            .copied()
+            .filter(|id| *id != SectionId::Fstab)
+            .collect(),
+        loading: false,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let header = text
+        .lines()
+        .find(|line| line.contains("Target") && line.contains("Options"))
+        .unwrap_or_else(|| panic!("missing fstab header:\n{text}"));
+    let data = text
+        .lines()
+        .find(|line| line.contains("/data") && line.contains("UUID=aaaa"))
+        .unwrap_or_else(|| panic!("missing fstab row:\n{text}"));
+    let column = |line: &str, needle: &str| {
+        let byte = line.find(needle).unwrap();
+        UnicodeWidthStr::width(&line[..byte])
+    };
+    for (heading, value) in [
+        ("Spec", "UUID=aaaa"),
+        ("Type", "ext4"),
+        ("Options", "defaults"),
+    ] {
+        assert_eq!(
+            column(header, heading),
+            column(data, value),
+            "{heading} column is not aligned:\n{header}\n{data}"
+        );
+    }
 }

@@ -241,6 +241,8 @@ pub enum InspectAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowAction {
     pub key: KeyCode,
+    /// Hidden second key that triggers the same action (never shown in chips).
+    pub alias: Option<KeyCode>,
     pub label: &'static str,
     pub action: InspectAction,
     pub destructive: bool,
@@ -256,6 +258,7 @@ pub fn row_action(
 ) -> RowAction {
     RowAction {
         key,
+        alias: None,
         label,
         action,
         destructive,
@@ -277,16 +280,21 @@ pub fn volume_row_action(item: ActionItem) -> RowAction {
         ActionItem::RestoreHeader => (KeyCode::Char('R'), "restore"),
         ActionItem::RepairHeader => (KeyCode::Char('G'), "repair"),
         ActionItem::Wipe => (KeyCode::Char('w'), "wipe"),
-        ActionItem::EditCrypttab => (KeyCode::Char('c'), "crypttab"),
+        ActionItem::EditCrypttab => (KeyCode::Char('e'), "edit crypttab entry"),
         ActionItem::ResumeReencrypt => (KeyCode::Char('E'), "resume"),
     };
-    row_action(
+    let mut action = row_action(
         key,
         label,
         InspectAction::Volume(item),
         item.is_destructive(),
         false,
-    )
+    );
+    if item == ActionItem::EditCrypttab {
+        // `e` is the visible key; `c` stays a hidden alias.
+        action.alias = Some(KeyCode::Char('c'));
+    }
+    action
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -431,9 +439,25 @@ pub struct CapacityGroup {
     pub key: String,
     pub fstype: Option<String>,
     pub source: String,
+    pub uuid: Option<String>,
+    pub label: Option<String>,
     pub df: Option<DfUsage>,
     pub mounts: Vec<MountPoint>,
     pub pool: Option<ThinPoolRef>,
+}
+
+impl CapacityGroup {
+    /// `UUID=… · LABEL=…` for the filesystem on this group, when known.
+    pub fn identity_detail(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(uuid) = &self.uuid {
+            parts.push(format!("UUID={uuid}"));
+        }
+        if let Some(label) = &self.label {
+            parts.push(format!("LABEL={label}"));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
 }
 
 /// View-side reference to a thin pool on one of this group's LVs.
@@ -465,10 +489,18 @@ pub fn capacity_groups(mounts: &[MountPoint]) -> Vec<CapacityGroup> {
                 .map(|m| m.source.clone())
                 .unwrap_or_default();
             let df = group_mounts.iter().find_map(|m| m.df.clone());
+            let uuid = group_mounts
+                .iter()
+                .find_map(|m| m.uuid.clone().filter(|uuid| !uuid.is_empty()));
+            let label = group_mounts
+                .iter()
+                .find_map(|m| m.label.clone().filter(|label| !label.is_empty()));
             CapacityGroup {
                 key,
                 fstype,
                 source,
+                uuid,
+                label,
                 df,
                 mounts: group_mounts,
                 pool: None,
@@ -809,10 +841,14 @@ pub fn summary_strip(report: &InspectReport) -> String {
         .or_else(|| device.mapper.clone())
         .unwrap_or_else(|| device.key.clone());
     let mut parts = vec![identity];
-    parts.push(match device.mounts.first() {
+    let mut mount = match device.mounts.first() {
         Some(_) => format!("mounted {}", mountpoint_text(report)),
         None => "not mounted".to_string(),
-    });
+    };
+    if report.open_mode.as_ref().is_some_and(|m| m.read_only) {
+        mount.push_str(" · read-only");
+    }
+    parts.push(mount);
     parts.join(" · ")
 }
 
@@ -868,17 +904,35 @@ fn keyfile_gist(keyfile: &crate::model::KeyfileInfo) -> String {
 }
 
 fn keyfile_detail_value(keyfile: &crate::model::KeyfileInfo) -> String {
-    let kind_label = match (keyfile.kind, keyfile.secret_name.as_deref()) {
-        (crate::model::KeyfileKind::Sops, Some(name)) => Some(format!("SOPS {name}")),
-        (crate::model::KeyfileKind::Agenix, Some(name)) => Some(format!("agenix {name}")),
-        (crate::model::KeyfileKind::SystemdCredential, Some(name)) => {
-            Some(format!("credential {name}"))
-        }
-        (crate::model::KeyfileKind::Random, _) => Some("random".to_string()),
-        (crate::model::KeyfileKind::BlockDevice, _) => Some("block device".to_string()),
-        (crate::model::KeyfileKind::Keyscript, Some(name)) => Some(format!("keyscript {name}")),
-        (crate::model::KeyfileKind::Initrd, _) => Some("initrd".to_string()),
-        _ => None,
+    use crate::model::KeyfileKind;
+    // The secret name is often just the tail of the path (for example
+    // `luks/shared` under /run/secrets/luks/shared); showing both wastes a
+    // whole row in narrow views.
+    let name = keyfile
+        .secret_name
+        .as_deref()
+        .filter(|name| !name.is_empty() && !keyfile.path.ends_with(name));
+    let kind_label = match keyfile.kind {
+        KeyfileKind::Sops => Some(match name {
+            Some(name) => format!("SOPS {name}"),
+            None => "SOPS".to_string(),
+        }),
+        KeyfileKind::Agenix => Some(match name {
+            Some(name) => format!("agenix {name}"),
+            None => "agenix".to_string(),
+        }),
+        KeyfileKind::SystemdCredential => Some(match name {
+            Some(name) => format!("credential {name}"),
+            None => "credential".to_string(),
+        }),
+        KeyfileKind::Random => Some("random".to_string()),
+        KeyfileKind::BlockDevice => Some("block device".to_string()),
+        KeyfileKind::Keyscript => Some(match name {
+            Some(name) => format!("keyscript {name}"),
+            None => "keyscript".to_string(),
+        }),
+        KeyfileKind::Initrd => Some("initrd".to_string()),
+        KeyfileKind::File => None,
     };
 
     let mut value = if let Some(label) = kind_label {
@@ -935,31 +989,31 @@ fn keyfile_detail_value(keyfile: &crate::model::KeyfileInfo) -> String {
 fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> InspectSection {
     let device = &report.device;
     let id = SectionId::Overview;
-    let mut rows = vec![field_row(
-        id,
-        "device",
-        "Device",
-        device.device_path.as_deref().unwrap_or("(none)"),
-    )];
-    let state = match device.open {
-        OpenState::Opened => "OPENED",
-        OpenState::Closed => "CLOSED",
-        OpenState::Offline => "OFFLINE",
+    let mut state = match device.open {
+        OpenState::Opened => "OPENED".to_string(),
+        OpenState::Closed => "CLOSED".to_string(),
+        OpenState::Offline => "OFFLINE".to_string(),
     };
-    rows.push(field_row(id, "state", "State", state));
-    rows.push(field_row(
-        id,
-        "mountpoint",
-        "Mountpoint",
-        mountpoint_text(report),
-    ));
-    if let Some(mapper) = &device.mapper {
+    let read_only = report.open_mode.as_ref().is_some_and(|m| m.read_only);
+    if read_only {
+        state.push_str(" · read-only");
+    }
+    let mut rows = vec![field_row(id, "state", "State", &state)];
+    if device.open == OpenState::Opened {
         rows.push(field_row(
             id,
-            "mapper",
-            "Mapper",
-            format!("/dev/mapper/{mapper}"),
+            "mountpoint",
+            "Mountpoint",
+            mountpoint_text(report),
         ));
+        if let Some(mapper) = &device.mapper {
+            rows.push(field_row(
+                id,
+                "mapper",
+                "Mapper",
+                format!("/dev/mapper/{mapper}"),
+            ));
+        }
     }
     let in_crypttab = if !device.in_crypttab() {
         "NO".to_string()
@@ -969,14 +1023,7 @@ fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
         "YES · passphrase".to_string()
     };
     rows.push(field_row(id, "in_crypttab", "In crypttab", in_crypttab));
-    let mut summary = format!("{state} · {}", mountpoint_text(report));
-    if let Some(size) = device
-        .backing
-        .as_ref()
-        .and_then(|backing| backing.size.as_ref())
-    {
-        summary.push_str(&format!(" · {size}"));
-    }
+    let summary = format!("{state} · {}", mountpoint_text(report));
     let actions = volume_actions_filtered(
         volume_actions,
         &[
@@ -1039,7 +1086,17 @@ fn crypttab_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
         Some(entry) => format!("{} · {}", entry.device, entry.options.join(",")),
         None => "not in crypttab".to_string(),
     };
-    let actions = volume_actions_filtered(volume_actions, &[ActionItem::EditCrypttab]);
+    let mut actions = volume_actions_filtered(volume_actions, &[ActionItem::EditCrypttab]);
+    if device.crypttab.is_none() {
+        for action in &mut actions {
+            if matches!(
+                action.action,
+                InspectAction::Volume(ActionItem::EditCrypttab)
+            ) {
+                action.label = "add crypttab entry";
+            }
+        }
+    }
     section(id, Some(summary), None, rows, actions)
 }
 
@@ -1170,6 +1227,16 @@ fn available_capacity_rows(report: &InspectReport) -> Vec<InspectRow> {
         let mut parts = vec![available.source.clone()];
         if let Some(fstype) = &available.fstype {
             parts.push(fstype.clone());
+        }
+        if let Some(uuid) = &available.uuid {
+            if !uuid.is_empty() {
+                parts.push(format!("UUID={uuid}"));
+            }
+        }
+        if let Some(label) = &available.label {
+            if !label.is_empty() {
+                parts.push(format!("LABEL={label}"));
+            }
         }
         if let Some(size) = &available.size {
             if !size.is_empty() {
@@ -2830,7 +2897,7 @@ mod tests {
         let collapsed = default_collapsed(&sections);
         assert!(collapsed.contains(&SectionId::Findings));
         assert!(!collapsed.contains(&SectionId::Overview));
-        assert!(!collapsed.contains(&SectionId::Capacity));
+        assert!(!collapsed.contains(&SectionId::Filesystem));
 
         let mut with_warnings = report();
         with_warnings.device.warnings = vec![Warning {
@@ -2896,7 +2963,7 @@ mod tests {
         let sections = build_sections(&report, &[]);
         let capacity = sections
             .iter()
-            .find(|s| s.id == SectionId::Capacity)
+            .find(|s| s.id == SectionId::Filesystem)
             .unwrap();
         // One group gauge + one item per mount, plus the fixture's
         // unmounted fstab target (/data) as an available row.
@@ -2934,7 +3001,7 @@ mod tests {
         let sections = build_sections(&report, &[]);
         let capacity = sections
             .iter()
-            .find(|s| s.id == SectionId::Capacity)
+            .find(|s| s.id == SectionId::Filesystem)
             .unwrap();
         match &capacity.rows[0] {
             InspectRow::Gauge { key, percent, .. } => {
@@ -3123,7 +3190,7 @@ mod tests {
             }
         }
         let keys = selectable_keys(&sections, &collapsed);
-        for id in [SectionId::Capacity, SectionId::Findings] {
+        for id in [SectionId::Filesystem, SectionId::Findings] {
             assert_eq!(
                 keys.iter().filter(|k| **k == RowKey::Section(id)).count(),
                 1,

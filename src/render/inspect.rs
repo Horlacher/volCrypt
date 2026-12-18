@@ -388,6 +388,23 @@ fn gauge_spans(
     spans
 }
 
+/// Dim, non-selectable `UUID=… · LABEL=…` line under a capacity group.
+fn push_identity_detail(
+    app: &App,
+    group: &crate::inspect_view::CapacityGroup,
+    items: &mut Vec<ListItem<'static>>,
+    keys: &mut Vec<Option<RowKey>>,
+) {
+    let Some(detail) = group.identity_detail() else {
+        return;
+    };
+    keys.push(None);
+    items.push(ListItem::new(Line::from(vec![
+        Span::raw(" ".repeat(ROW_INDENT + MARKER_W)),
+        Span::styled(detail, colored(app, Color::DarkGray)),
+    ])));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_capacity(
     app: &App,
@@ -517,34 +534,40 @@ fn render_capacity(
             }
             keys.push(Some(key));
             items.push(ListItem::new(lines));
+            push_identity_detail(app, group, &mut *items, &mut *keys);
         } else {
             let fstype = group.fstype.as_deref().unwrap_or("?");
+            let identity = match &group.label {
+                Some(label) if !label.is_empty() => format!("{label} · {fstype}"),
+                _ => fstype.to_string(),
+            };
             let mut header_lines: Vec<Line<'static>> = Vec::new();
             let short_suffix = format!(" ×{}", group.mounts.len());
             let long_suffix = format!("  shared by {} mounts", group.mounts.len());
             if cols.form == CapacityForm::TwoLine {
-                let avail = width
-                    .saturating_sub(ROW_INDENT + UnicodeWidthStr::width(short_suffix.as_str()));
-                let fstype_text = truncate_end(fstype, avail.max(1));
+                let avail = width.saturating_sub(
+                    ROW_INDENT + MARKER_W + UnicodeWidthStr::width(short_suffix.as_str()),
+                );
+                let identity_text = truncate_end(&identity, avail.max(1));
                 header_lines.push(Line::from(vec![
-                    Span::raw(" ".repeat(ROW_INDENT)),
+                    Span::raw(" ".repeat(ROW_INDENT + MARKER_W)),
                     Span::styled(
-                        format!("{fstype_text}{short_suffix}"),
+                        format!("{identity_text}{short_suffix}"),
                         colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
                     ),
                 ]));
             } else {
-                let avail = width.saturating_sub(ROW_INDENT);
-                let full_fixed = UnicodeWidthStr::width(fstype)
+                let avail = width.saturating_sub(ROW_INDENT + MARKER_W);
+                let full_fixed = UnicodeWidthStr::width(identity.as_str())
                     + 3
-                    + UnicodeWidthStr::width(long_suffix.as_str()); // "fstype · " + suffix, source fills rest
+                    + UnicodeWidthStr::width(long_suffix.as_str()); // "identity · " + suffix, source fills rest
                 if avail > full_fixed {
                     let source_w = avail.saturating_sub(full_fixed);
                     header_lines.push(Line::from(vec![
-                        Span::raw(" ".repeat(ROW_INDENT)),
+                        Span::raw(" ".repeat(ROW_INDENT + MARKER_W)),
                         Span::styled(
                             format!(
-                                "{fstype} · {}",
+                                "{identity} · {}",
                                 pad_right(&truncate_middle(&group.source, source_w), source_w)
                             ),
                             colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
@@ -552,33 +575,30 @@ fn render_capacity(
                         Span::styled(long_suffix, colored(app, Color::DarkGray)),
                     ]));
                 } else {
-                    // Fall back to short form; truncate fstype to fit.
-                    let fstype_avail =
+                    // Fall back to short form; truncate identity to fit.
+                    let identity_avail =
                         avail.saturating_sub(UnicodeWidthStr::width(short_suffix.as_str()));
-                    let fstype_text = truncate_end(fstype, fstype_avail.max(1));
+                    let identity_text = truncate_end(&identity, identity_avail.max(1));
                     header_lines.push(Line::from(vec![
-                        Span::raw(" ".repeat(ROW_INDENT)),
+                        Span::raw(" ".repeat(ROW_INDENT + MARKER_W)),
                         Span::styled(
-                            format!("{fstype_text}{short_suffix}"),
+                            format!("{identity_text}{short_suffix}"),
                             colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
                         ),
                     ]));
                 }
             }
-            if let Some(first) = group.mounts.first() {
-                if !first.stack.is_empty() {
-                    header_lines.push(Line::from(Span::styled(
-                        format!(
-                            "{}{}",
-                            " ".repeat(ROW_INDENT + MARKER_W),
-                            truncate_middle(
-                                &first.stack.join(" → "),
-                                width.saturating_sub(ROW_INDENT + MARKER_W)
-                            )
-                        ),
-                        colored(app, Color::DarkGray),
-                    )));
-                }
+            // The device stack belongs to the Container section; keep only
+            // the filesystem UUID here.
+            if let Some(uuid) = &group.uuid {
+                let text = truncate_end(
+                    &format!("UUID={uuid}"),
+                    width.saturating_sub(ROW_INDENT + MARKER_W),
+                );
+                header_lines.push(Line::from(Span::styled(
+                    format!("{}{}", " ".repeat(ROW_INDENT + MARKER_W), text),
+                    colored(app, Color::DarkGray),
+                )));
             }
             let detail_w = width.saturating_sub(ROW_INDENT + MARKER_W + bar_w + 1 + percent_w + 2);
             let mut gauge_line = vec![Span::raw(" ".repeat(ROW_INDENT + MARKER_W))];
@@ -1079,10 +1099,18 @@ fn render_inspect(
         }
         if !expanded {
             if let Some(summary) = &section.summary {
-                header_spans.push(Span::styled(
-                    format!("   {}", sanitize_controls(summary)),
-                    colored(app, Color::DarkGray),
-                ));
+                let used: usize = header_spans
+                    .iter()
+                    .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
+                    .sum();
+                let budget = list_width.saturating_sub(used + 3);
+                if budget > 0 {
+                    let summary = truncate_end(&sanitize_controls(summary), budget);
+                    header_spans.push(Span::styled(
+                        format!("   {summary}"),
+                        colored(app, Color::DarkGray),
+                    ));
+                }
             }
         }
         keys.push(Some(header_key));

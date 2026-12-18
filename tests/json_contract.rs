@@ -233,6 +233,7 @@ fn inspect_report_round_trips_and_has_fstab_field() {
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
     let text = serde_json::to_string(&report).unwrap();
     let parsed: InspectReport = serde_json::from_str(&text).unwrap();
@@ -288,6 +289,7 @@ fn header_backup_check_round_trips_and_is_additive() {
         lvm: None,
         available: Vec::new(),
         header_backup: Some(check),
+        container_file: None,
     };
     let mut value = serde_json::to_value(&report).unwrap();
     assert!(value.get("header_backup").is_some());

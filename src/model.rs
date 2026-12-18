@@ -1277,6 +1277,7 @@ mod tests {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         };
         let text = serde_json::to_string(&report).unwrap();
         assert!(!text.contains("\"vgs\""), "{text}");

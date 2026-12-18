@@ -3982,6 +3982,7 @@ fn help_opens_per_view_and_returns_to_the_origin() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: crate::inspect_view::RowKey::Section(crate::inspect_view::SectionId::Overview),
@@ -4266,6 +4267,7 @@ fn inspect_f_does_nothing_and_actions_never_offer_format() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: crate::inspect_view::RowKey::Section(crate::inspect_view::SectionId::Overview),
@@ -4320,6 +4322,7 @@ fn inspect_navigation_folds_jumps_and_survives_report_change() {
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
     let sections =
         crate::inspect_view::build_sections(&report, &crate::app::action_items_for(&report.device));
@@ -4388,7 +4391,7 @@ fn inspect_navigation_folds_jumps_and_survives_report_change() {
     press(&mut app, KeyCode::Char('j'));
     assert_eq!(
         selected(&app),
-        RowKey::Field(SectionId::Overview, "device"),
+        RowKey::Field(SectionId::Overview, "state"),
         "{:?}",
         app.screen
     );
@@ -4506,6 +4509,7 @@ fn duplicate_warning_codes_navigate_to_distinct_rows() {
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
     let sections = crate::inspect_view::build_sections(&report, &[]);
     app.screen = Screen::Inspect {
@@ -4569,6 +4573,7 @@ fn edit_crypttab_from_inspect_targets_the_inspected_device() {
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
     app.screen = Screen::Inspect {
         report: Box::new(report),
@@ -4747,6 +4752,7 @@ fn collapse_all_normalizes_the_selection() {
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
     let sections = crate::inspect_view::build_sections(&report, &[]);
     app.screen = Screen::Inspect {
@@ -4765,7 +4771,7 @@ fn collapse_all_normalizes_the_selection() {
     };
     assert_eq!(selected(&app), RowKey::Section(SectionId::Overview));
     press(&mut app, KeyCode::Char('j'));
-    assert_eq!(selected(&app), RowKey::Section(SectionId::Capacity));
+    assert_eq!(selected(&app), RowKey::Section(SectionId::Findings));
 }
 
 #[test]
@@ -4807,6 +4813,7 @@ fn busy_unmount_offers_lazy_or_force_confirmation() {
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
     let sections = crate::inspect_view::build_sections(&report, &[]);
     app.screen = Screen::Inspect {
@@ -4870,6 +4877,7 @@ fn browse_q_cancels_outside_filter_input() {
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
     let sections = crate::inspect_view::build_sections(&report, &[]);
     app.screen = Screen::Inspect {
@@ -4905,15 +4913,17 @@ fn browse_q_cancels_outside_filter_input() {
 }
 
 #[test]
-fn inspect_down_from_capacity_and_findings_headers_reaches_next_section() {
+fn inspect_down_from_filesystem_and_findings_headers_reaches_next_section() {
     use crate::inspect_view::{RowKey, SectionId};
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
-    // No mounts and no findings: Capacity renders "not mounted" and
-    // Findings renders "no findings" placeholder rows.
+    // No mounts and no findings: Filesystem renders "nothing mounted" (or
+    // available rows) and Findings renders "no findings" placeholder rows.
     let mut device = test_device(None);
+    device.open = OpenState::Opened;
+    device.mapper = Some("data".into());
     device.fs = Some(crate::model::FsInfo {
         fstype: "ext4".into(),
         uuid: None,
@@ -4936,13 +4946,14 @@ fn inspect_down_from_capacity_and_findings_headers_reaches_next_section() {
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
     let sections =
         crate::inspect_view::build_sections(&report, &crate::app::action_items_for(&report.device));
     app.screen = Screen::Inspect {
         report: Box::new(report),
         device_key: "data".into(),
-        selected: RowKey::Section(SectionId::Capacity),
+        selected: RowKey::Section(SectionId::Filesystem),
         collapsed: crate::inspect_view::default_collapsed(&sections),
         loading: false,
     };
@@ -4959,22 +4970,25 @@ fn inspect_down_from_capacity_and_findings_headers_reaches_next_section() {
         RowKey::Available {
             source: "UUID=fs-1:/data".into()
         },
-        "down from Capacity header: {:?}",
+        "down from Filesystem header: {:?}",
         app.screen
     );
     press(&mut app, KeyCode::Char('j'));
     assert_eq!(
         selected(&app),
-        RowKey::Section(SectionId::Findings),
+        RowKey::Section(SectionId::Fstab),
         "down past available row: {:?}",
         app.screen
     );
     // Down from the Findings header must pass "no findings" and land on
     // the next section header.
+    if let Screen::Inspect { selected, .. } = &mut app.screen {
+        *selected = RowKey::Section(SectionId::Findings);
+    }
     press(&mut app, KeyCode::Char('j'));
     assert_eq!(
         selected(&app),
-        RowKey::Section(SectionId::VolumeHeader),
+        RowKey::Section(SectionId::Container),
         "down from Findings header: {:?}",
         app.screen
     );
@@ -4988,8 +5002,8 @@ fn inspect_down_from_capacity_and_findings_headers_reaches_next_section() {
     assert!(
         visited
             .iter()
-            .any(|k| matches!(k, RowKey::Section(SectionId::Filesystem))),
-        "walk should reach past VolumeHeader: {visited:?}"
+            .any(|k| matches!(k, RowKey::Section(SectionId::Fstab))),
+        "walk should reach past Container: {visited:?}"
     );
     assert!(
         visited.windows(2).any(|w| w[0] != w[1]),
@@ -5022,6 +5036,7 @@ fn enter_on_mount_row_unmounts_and_fstab_row_mounts() {
         fstype: Some("ext4".into()),
         options: None,
         label: None,
+        uuid: None,
         df: None,
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
@@ -5132,6 +5147,8 @@ fn lazy_report(name: &str) -> crate::model::InspectReport {
     let mut device = test_device(None);
     device.key = "data".into();
     device.name = name.into();
+    device.open = OpenState::Opened;
+    device.mapper = Some(name.into());
     crate::model::InspectReport {
         device,
         keyfile: None,
@@ -5230,7 +5247,7 @@ fn apply_stale_and_other_device_results_are_dropped() {
     app.screen = Screen::Inspect {
         report: Box::new(lazy_report("before")),
         device_key: "data".into(),
-        selected: RowKey::Section(SectionId::Capacity),
+        selected: RowKey::Section(SectionId::Filesystem),
         collapsed: [SectionId::Filesystem].into_iter().collect(),
         loading: true,
     };
@@ -5261,7 +5278,7 @@ fn apply_stale_and_other_device_results_are_dropped() {
             assert!(collapsed.contains(&SectionId::Filesystem), "folds survive");
             assert_eq!(
                 *selected,
-                RowKey::Section(SectionId::Capacity),
+                RowKey::Section(SectionId::Filesystem),
                 "selection survives"
             );
             assert!(!loading);
@@ -5334,6 +5351,7 @@ fn action_invalidates_cache_and_queues_probe() {
         fstype: Some("ext4".into()),
         options: None,
         label: None,
+        uuid: None,
         df: None,
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
@@ -5357,6 +5375,7 @@ fn action_invalidates_cache_and_queues_probe() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         };
         *selected = RowKey::Mount {
             target: "/data".into(),
@@ -5493,6 +5512,7 @@ fn browse_mount_opens_picker_navigates_and_returns() {
         fstype: Some("ext4".into()),
         options: None,
         label: None,
+        uuid: None,
         df: None,
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
@@ -5514,6 +5534,7 @@ fn browse_mount_opens_picker_navigates_and_returns() {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Mount {
@@ -5622,6 +5643,7 @@ fn available_row_opens_picker_and_mounts_chosen_dir() {
                 size: Some("50G".into()),
             }],
             header_backup: None,
+            container_file: None,
         }),
         device_key: "data".into(),
         selected: RowKey::Available {
@@ -5687,6 +5709,7 @@ fn inspect_destructive_row_keys_open_typed_flows() {
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
     let original_report = report.clone();
     app.screen = Screen::Inspect {
@@ -5752,6 +5775,7 @@ fn luks_inspect_report(name: &str, slots: &[u32]) -> crate::model::InspectReport
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     }
 }
 

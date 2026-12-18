@@ -784,6 +784,7 @@ fn main() {
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
     let sections = volcrypt::inspect_view::build_sections(
         &report,
@@ -829,6 +830,7 @@ fn main() {
         lvm: None,
         available: Vec::new(),
         header_backup: None,
+        container_file: None,
     };
     let unlock_sections = volcrypt::inspect_view::build_sections(
         &unlock_report,

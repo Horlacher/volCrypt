@@ -255,7 +255,11 @@ impl<'a> App<'a> {
         // Row action keys win over global keys with the same code.
         if plain {
             let actions = crate::inspect_view::actions_for_key(&sections, selected);
-            if let Some(action) = actions.iter().find(|a| a.key == key.code).cloned() {
+            if let Some(action) = actions
+                .iter()
+                .find(|a| a.key == key.code || a.alias == Some(key.code))
+                .cloned()
+            {
                 return self.dispatch_inspect_action(
                     action.action,
                     report,

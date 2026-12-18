@@ -22,12 +22,13 @@ selected `data` volume is mounted, so the footer shows its format, mount point, 
 
 Opened with `Enter`, inspect shows everything known about one volume as a
 collapsible accordion under a fixed summary strip (volume label/mapper, full
-mount state, worst finding): Overview and Capacity are expanded by default, and
+mount state, worst finding): Overview and Filesystem are expanded by default, and
 Findings opens when it has findings but starts collapsed when empty. The other
-sections (volume header, key slots, LVM, filesystem, fstab, backing device)
-start collapsed with a one-line summary. Capacity groups mounts by filesystem
-(shared btrfs subvolumes get one bar), and the LVM section lists the relevant
-volume groups, logical volumes and thin pools.
+sections (Container, volume header, key slots, tokens, hardware sources,
+crypttab, LVM, fstab) start collapsed with a one-line summary.
+Filesystem groups mounts by filesystem (shared btrfs subvolumes get one bar) and
+shows UUID/label details; the LVM section lists the relevant volume groups,
+logical volumes and thin pools.
 
 ## Key slots
 
