@@ -48,7 +48,7 @@ Options fall into three groups:
 | Passed to `cryptsetup` | `discard`, `read-only`, `key-slot=`, `keyfile-size=`, `sector-size=`, plain-mode `cipher=`/`size=`/`offset=`/`hash=` | Translated to cryptsetup arguments |
 | Detached header | `header=/path` | The header file is probed and targeted by header operations (`--header`); the data device is still opened/closed. Must be absolute; missing/unsafe files are reported. |
 | Ignored (boot, scheduling or UI) | `luks`, `noauto`, `nofail`, `noearly`, `late`, `_netdev`, `initramfs`, `loud`, `x-systemd.*`, `password-cache*`, `headless=` | No effect; volCrypt does its own scheduling and UI |
-| Token options (CLI open, MVP) | `tpm2-*`, `fido2-*`, `pkcs11-*`, `token-timeout=` | Recognized and passed to `systemd-cryptsetup attach` for `volcrypt open` when no explicit `--key-file`/`--passphrase-stdin` is used; not used by the TUI unlock flow |
+| Token options (CLI open, MVP) | `tpm2-*`, `fido2-*`, `pkcs11-*`, `token-timeout=` | Recognized and passed to `systemd-cryptsetup attach` for `volcrypt open` when no explicit `--key-file`/`--passphrase-stdin` is used; not used by the TUI unlock flow. The TUI Create key flow can enroll FIDO2/TPM2 and suggest or add these options. |
 | Reported and ignored | `keyscript=`, `check=`, `checkargs=`, `try=`, `precheck`, `keyfile-erase`, unknown options | A warning is shown; the option is not executed |
 
 `keyscript=` is a Debian boot-script feature: volCrypt cannot execute arbitrary
@@ -63,6 +63,13 @@ Token unlock uses `systemd-cryptsetup attach` (not `cryptsetup luksOpen`) and is
 available from the CLI only; the TUI shows enrolled tokens but still unlocks via
 passphrase/keyfile. If `systemd-cryptsetup` is missing, `volcrypt open` reports
 an actionable error and you can fall back to `--passphrase-stdin` or a keyfile.
+
+The TUI can enroll FIDO2/TPM2 tokens from Create key (LUKS2, non-detached
+header). It verifies the existing passphrase/key file, runs
+`systemd-cryptenroll`, confirms a new `systemd-fido2`/`systemd-tpm2` token
+appeared, and can add the matching `fido2-*`/`tpm2-*` crypttab options to a
+single matching entry (opened dirty for explicit save). PINs are passed through
+systemd credentials, never argv/logs/JSON.
 
 `swap` and `tmp=` entries normally use an ephemeral random key at boot. volCrypt
 reports this and still requires a supplied key.

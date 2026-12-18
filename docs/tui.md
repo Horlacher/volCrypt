@@ -270,6 +270,17 @@ to `yes`. That expands optional PBKDF fields (PBKDF, time cost, memory, parallel
 threads, or PBKDF2 iterations); collapsing the section drops the hidden values,
 so they are never passed to `cryptsetup`.
 
+The new key source can be a passphrase, key file, FIDO2 token, or TPM2 chip
+(LUKS2 only). Hardware enrollment runs `systemd-cryptenroll` after verifying the
+existing passphrase/key file; slot and PBKDF settings are managed by systemd.
+FIDO2 PINs and TPM2 PINs are passed through systemd credentials (never argv,
+logs, or JSON). A missing systemd-cryptenroll, detached header, LUKS1 header, or
+too-old systemd is refused with an actionable error. After enrollment volCrypt
+confirms the new `systemd-fido2`/`systemd-tpm2` token appeared and can add the
+matching crypttab options to a single matching entry (opened dirty in the
+Crypttab tab; nothing is written without explicit save). Token unlock remains
+CLI-only (`volcrypt open`).
+
 Testing a key (`t`) opens a form for the selected slot and shows the
 `cryptsetup` verdict in a dialog for both pass and fail.
 

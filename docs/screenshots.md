@@ -64,10 +64,12 @@ The result message reports the outcome once the command ran.
 
 ![Add key dialog](media/add-key-dialog.svg)
 
-`c` creates a slot. The existing and the new key can each come from a passphrase or a key
-file, so a new key file can be written while authorizing with the old passphrase. The
-`slot` field is empty for the next free slot, and the optional PBKDF parameters stay hidden
-(cryptsetup defaults apply) until `advanced options` is set to `yes`.
+`c` creates a slot. The existing key is a passphrase or key file; the new source can be a
+passphrase, key file, FIDO2 token, or TPM2 chip. Hardware enrollment uses
+`systemd-cryptenroll` (LUKS2 only, no detached header) and can add matching crypttab token
+options. The `slot` field is empty for the next free slot, and the optional PBKDF
+parameters stay hidden (cryptsetup defaults apply) until `advanced options` is set to
+`yes`.
 
 ## File picker
 
