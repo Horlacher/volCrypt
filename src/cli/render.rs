@@ -352,7 +352,7 @@ fn print_capacity(
             );
             // The label is already on the line above; only the UUID is new.
             if let Some(uuid) = &group.uuid {
-                println!("    UUID={uuid}");
+                println!("    {}", sanitize_controls(&format!("UUID={uuid}")));
             }
         } else {
             let fstype = group.fstype.as_deref().unwrap_or("?");
@@ -370,7 +370,7 @@ fn print_capacity(
             );
             // The device stack belongs to the Container section.
             if let Some(uuid) = &group.uuid {
-                println!("    UUID={uuid}");
+                println!("    {}", sanitize_controls(&format!("UUID={uuid}")));
             }
             println!("    {}", sanitize_controls(&usage));
             for mount in &group.mounts {
@@ -391,7 +391,7 @@ fn print_capacity(
         .filter(|row| matches!(row.key(), crate::inspect_view::RowKey::Available { .. }))
         .collect();
     if groups.is_empty() && available_rows.is_empty() {
-        println!("    not mounted");
+        println!("    nothing mounted");
     }
     let mut seen = std::collections::BTreeSet::new();
     for group in &groups {

@@ -911,7 +911,7 @@ fn keyfile_detail_value(keyfile: &crate::model::KeyfileInfo) -> String {
     let name = keyfile
         .secret_name
         .as_deref()
-        .filter(|name| !name.is_empty() && !keyfile.path.ends_with(name));
+        .filter(|name| !name.is_empty() && !std::path::Path::new(&keyfile.path).ends_with(name));
     let kind_label = match keyfile.kind {
         KeyfileKind::Sops => Some(match name {
             Some(name) => format!("SOPS {name}"),
@@ -1696,7 +1696,7 @@ fn hardware_sources_section(report: &InspectReport) -> Option<InspectSection> {
         .or_else(|| option_value(options, "pkcs11-token-uri=").filter(|v| !v.is_empty()));
     if let Some(uri) = pkcs11 {
         let mut value = uri.to_string();
-        if option_value(options, "pkcs11-pin=").is_some() {
+        if option_value(options, "pkcs11-pin=").is_some_and(|v| !v.is_empty()) {
             value.push_str(" · PIN set");
         }
         rows.push(field_row(id, "pkcs11", "PKCS#11", value));
@@ -3185,8 +3185,8 @@ mod tests {
 
     #[test]
     fn placeholder_rows_sharing_header_key_are_not_selectable() {
-        // report() has no mounts and no warnings, so Capacity renders
-        // "not mounted" and Findings renders "no findings" placeholder
+        // report() has no mounts and no warnings, so Filesystem renders
+        // "nothing mounted" and Findings renders "no findings" placeholder
         // rows keyed by their section header. Those must not become
         // selectable rows, or j/k loops on the duplicated header key.
         let sections = build_sections(&report(), &[]);
@@ -4497,6 +4497,28 @@ mod tests {
         assert!(all.contains("PIN set"), "{all}");
         assert!(all.contains("TPM2"), "{all}");
         assert!(all.contains("PIN yes"), "{all}");
+
+        // Empty pin value must not be reported as "PIN set".
+        let mut r2 = report();
+        r2.device.crypttab.as_mut().unwrap().options =
+            vec!["pkcs11-uri=pkcs11:token=x".into(), "pkcs11-pin=".into()];
+        let sections = build_sections(&r2, &[]);
+        let hs = sections
+            .iter()
+            .find(|s| s.id == SectionId::HardwareSources)
+            .unwrap();
+        let all = hs
+            .rows
+            .iter()
+            .map(|row| match row {
+                InspectRow::Field { label, value, .. } => format!("{label}: {}", value.text()),
+                InspectRow::Item { text, .. } => text.clone(),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!all.contains("PIN set"), "{all}");
+        assert!(all.contains("PKCS#11"), "{all}");
     }
 
     #[test]
@@ -4636,6 +4658,14 @@ mod tests {
         keyfile.secret_name = Some("other-secret".into());
         assert!(
             keyfile_detail_value(&keyfile).starts_with("SOPS other-secret · "),
+            "{}",
+            keyfile_detail_value(&keyfile)
+        );
+
+        keyfile.path = "/run/secrets/metadata".into();
+        keyfile.secret_name = Some("data".into());
+        assert!(
+            keyfile_detail_value(&keyfile).starts_with("SOPS data · "),
             "{}",
             keyfile_detail_value(&keyfile)
         );

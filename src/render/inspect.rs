@@ -392,16 +392,18 @@ fn gauge_spans(
 fn push_identity_detail(
     app: &App,
     group: &crate::inspect_view::CapacityGroup,
+    width: usize,
     items: &mut Vec<ListItem<'static>>,
     keys: &mut Vec<Option<RowKey>>,
 ) {
     let Some(detail) = group.identity_detail() else {
         return;
     };
+    let avail = width.saturating_sub(ROW_INDENT + MARKER_W);
     keys.push(None);
     items.push(ListItem::new(Line::from(vec![
         Span::raw(" ".repeat(ROW_INDENT + MARKER_W)),
-        Span::styled(detail, colored(app, Color::DarkGray)),
+        Span::styled(truncate_end(&detail, avail), colored(app, Color::DarkGray)),
     ])));
 }
 
@@ -534,7 +536,7 @@ fn render_capacity(
             }
             keys.push(Some(key));
             items.push(ListItem::new(lines));
-            push_identity_detail(app, group, &mut *items, &mut *keys);
+            push_identity_detail(app, group, width, &mut *items, &mut *keys);
         } else {
             let fstype = group.fstype.as_deref().unwrap_or("?");
             let identity = match &group.label {
@@ -1066,7 +1068,7 @@ fn render_inspect(
     let mut keys: Vec<Option<RowKey>> = Vec::new();
     let mut previous_group: Option<Group> = None;
     for section in &sections {
-        if previous_group.is_some() && previous_group != Some(section.group) {
+        if previous_group != Some(section.group) {
             let label = section.group.label();
             keys.push(None);
             items.push(ListItem::new(Line::from(Span::styled(

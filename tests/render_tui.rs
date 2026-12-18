@@ -1210,10 +1210,10 @@ fn capacity_lines_fit_the_list_width_at_every_ladder_step() {
         fsroot: None,
         stack: Vec::new(),
     };
-    device.mounts = vec![
-        mount(target, source, "fs:8:1"),
-        mount("/short".into(), "/dev/sda3".into(), "fs:8:2"),
-    ];
+    let mut long = mount(target, source, "fs:8:1");
+    long.uuid = Some("12345678-1234-1234-1234-123456789abc".into());
+    long.label = Some("averylongfilesystemlabel-that-should-not-overflow".into());
+    device.mounts = vec![long, mount("/short".into(), "/dev/sda3".into(), "fs:8:2")];
     app.screen = Screen::Inspect {
         report: Box::new(InspectReport {
             device,
@@ -1257,7 +1257,7 @@ fn capacity_lines_fit_the_list_width_at_every_ladder_step() {
             if run > 0 {
                 bar_runs.push(run);
             }
-            if inner.contains('█') || inner.contains('░') {
+            if inner.contains('█') || inner.contains('░') || inner.contains("UUID=") {
                 assert!(
                     inner.chars().count() <= limit,
                     "width {width}: {} cells > {limit}: {inner:?}",
@@ -1282,6 +1282,86 @@ fn capacity_lines_fit_the_list_width_at_every_ladder_step() {
                 "width {width} clipped detail:\n{text}"
             );
         }
+    }
+}
+
+#[test]
+fn capacity_identity_detail_is_sanitized_and_fits() {
+    use volcrypt::inspect_view::{RowKey, SectionId};
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    let payload = "evil\x1b[31m\x07".to_string();
+    device.mounts = vec![MountPoint {
+        target: "/mnt/data".into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: None,
+        label: Some(format!("label-{payload}-{}", "x".repeat(80))),
+        uuid: Some(format!("uuid-{payload}-1234")),
+        df: Some(DfUsage {
+            size: "100G".into(),
+            used: "42G".into(),
+            avail: "58G".into(),
+            percent: "42%".into(),
+        }),
+        capacity_key: Some("fs:8:1".into()),
+        fsroot: None,
+        stack: Vec::new(),
+    }];
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+            available: Vec::new(),
+            header_backup: None,
+            container_file: None,
+        }),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Filesystem),
+        collapsed: Default::default(),
+        loading: false,
+    };
+    for width in [40u16, 60, 80] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
+        terminal
+            .draw(|frame| volcrypt::render::render(frame, &app))
+            .unwrap();
+        let text = render_to_text(&terminal);
+        assert!(
+            !text.contains('\x1b'),
+            "width {width}: raw ESC leaked:\n{text}"
+        );
+        assert!(
+            !text.contains('\x07'),
+            "width {width}: raw BEL leaked:\n{text}"
+        );
+        let limit = width as usize - 3;
+        for line in text.lines() {
+            let chars: Vec<char> = line.chars().collect();
+            if chars.len() < 2 {
+                continue;
+            }
+            let inner: String = chars[1..chars.len() - 1].iter().collect();
+            let inner = inner.trim_end_matches(['█', '║', '▲', '▼']).trim_end();
+            if inner.contains("UUID=") || inner.contains("LABEL=") {
+                assert!(
+                    inner.chars().count() <= limit,
+                    "width {width}: {} cells > {limit}: {inner:?}",
+                    inner.chars().count()
+                );
+            }
+        }
+        assert!(
+            text.contains("UUID="),
+            "width {width}: detail line missing:\n{text}"
+        );
     }
 }
 

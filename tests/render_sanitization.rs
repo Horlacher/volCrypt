@@ -239,7 +239,7 @@ fn bug50_cli_inspect_emits_no_terminal_controls() {
             fstype: Some(payload.clone()),
             options: Some(payload.clone()),
             label: Some(payload.clone()),
-            uuid: None,
+            uuid: Some(payload.clone()),
             df: None,
             capacity_key: None,
             fsroot: None,
