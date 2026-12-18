@@ -1070,6 +1070,47 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
     app.screen = Screen::Form(form);
     shot(&out_dir, &app, "add-key-dialog");
 
+    // 12b. Add-key dialog with TPM2 hardware source selected.
+    let mut hw_form = Form {
+        title: "Create key".into(),
+        fields: Vec::new(),
+        focus: 0,
+        purpose: FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+            crypttab_entry: Some("data".into()),
+        },
+        error: None,
+        note: None,
+        cursor: 0,
+        picker: None,
+        warning_confirmed: false,
+    };
+    volcrypt::app::sync_key_form(&mut hw_form, std::path::Path::new("/etc/volume-keys"));
+    if let Some(field) = hw_form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "existing source")
+    {
+        field.value = "passphrase".into();
+    }
+    if let Some(field) = hw_form.fields.iter_mut().find(|f| f.label == "new source") {
+        field.value = "tpm2".into();
+    }
+    volcrypt::app::sync_key_form(&mut hw_form, std::path::Path::new("/etc/volume-keys"));
+    if let Some(field) = hw_form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "existing passphrase")
+    {
+        field.value = "hunter2".into();
+    }
+    if let Some(field) = hw_form.fields.iter_mut().find(|f| f.label == "tpm2 pcrs") {
+        field.value = "7+14".into();
+    }
+    app.back_stack = vec![Screen::Main];
+    app.screen = Screen::Form(hw_form);
+    shot(&out_dir, &app, "add-key-hardware-dialog");
+
     // 13. Built-in file picker inside a form.
     let picker = Picker {
         mode: Browse::OpenFile,

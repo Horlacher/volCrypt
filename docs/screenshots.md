@@ -71,6 +71,11 @@ options. The `slot` field is empty for the next free slot, and the optional PBKD
 parameters stay hidden (cryptsetup defaults apply) until `advanced options` is set to
 `yes`.
 
+![Add key (TPM2) dialog](media/add-key-hardware-dialog.svg)
+
+With a hardware source selected, volCrypt shows the TPM2/FIDO2 device and policy fields
+and can add the matching crypttab token options.
+
 ## File picker
 
 ![File picker](media/picker.svg)

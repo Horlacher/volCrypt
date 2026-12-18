@@ -245,14 +245,14 @@ pub fn is_valid_device_path(value: &str) -> bool {
             && !value.starts_with('-')
             && !value
                 .chars()
-                .any(|ch| ch.is_whitespace() || ch.is_control()))
+                .any(|ch| ch.is_whitespace() || ch.is_control() || ch == ','))
 }
 
 pub fn is_valid_pcrs(value: &str) -> bool {
     !value.starts_with('-')
         && !value
             .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
+            .any(|ch| ch.is_whitespace() || ch.is_control() || ch == ',')
 }
 
 pub fn is_valid_pin(value: &str) -> bool {
@@ -430,6 +430,8 @@ mod tests {
         assert!(!is_valid_device_path("/dev/has space"));
         assert!(!is_valid_device_path("/dev/\nnewline"));
         assert!(!is_valid_device_path("relative/path"));
+        assert!(!is_valid_device_path("/dev/hidraw,1"));
+        assert!(!is_valid_device_path("/dev/tpmrm0,extra"));
         assert!(is_valid_pcrs("7"));
         assert!(is_valid_pcrs("7+11"));
         assert!(is_valid_pcrs("7:sha256"));
@@ -438,6 +440,8 @@ mod tests {
         assert!(!is_valid_pcrs("7 11"));
         assert!(!is_valid_pcrs("7\t11"));
         assert!(!is_valid_pcrs("7\n11"));
+        assert!(!is_valid_pcrs("7,11"));
+        assert!(!is_valid_pcrs("7=sha256,deadbeef"));
     }
 
     #[test]

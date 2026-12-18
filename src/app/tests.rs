@@ -6725,6 +6725,59 @@ fn format_probe_result_for_closed_wizard_is_dropped() {
 }
 
 #[test]
+fn format_probing_row_shows_marker() {
+    fn rendered(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> String {
+        let buffer = terminal.backend().buffer();
+        let area = buffer.area;
+        let mut out = String::new();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                if let Some(cell) = buffer.cell((x, y)) {
+                    out.push_str(cell.symbol());
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let (_jobs, _results) = install_format_probe(&mut app);
+    let mut state = format_probe_state(2);
+    state.selected = 1;
+    let target = state.targets[1].target.clone();
+    app.screen = Screen::Format(state);
+    app.format_probe.as_mut().unwrap().in_flight = Some(crate::app::FormatProbeRequest {
+        target: target.clone(),
+        child_paths: Vec::new(),
+        generation: 1,
+    });
+
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| crate::render::render(frame, &app))
+        .unwrap();
+    let probing = rendered(&terminal);
+    assert!(probing.contains('⟳'), "{probing}");
+
+    let changed = app.apply_format_probe_result(crate::app::FormatProbeResult {
+        target,
+        generation: 1,
+        identity: Some("ext4".into()),
+        warnings: vec![],
+    });
+    assert!(changed);
+    terminal
+        .draw(|frame| crate::render::render(frame, &app))
+        .unwrap();
+    let probed = rendered(&terminal);
+    assert!(!probed.contains('⟳'), "{probed}");
+}
+
+#[test]
 fn format_jump_keys_clamp_and_move() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
@@ -9809,6 +9862,137 @@ fn add_key_hardware_submit_refuses_detached_header_luks1_and_old_systemd_pin() {
         .as_deref()
         .unwrap_or("")
         .contains("PIN enrollment needs systemd 256+"));
+}
+
+#[test]
+fn add_key_hardware_submit_unknown_version_pin_refused_and_no_pin_reaches_confirm() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(luks2_dump());
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            return crate::backend::CommandOutput::fail(1, "not a systemd version");
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    let fs = FakeFs::new()
+        .with_regular("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let mut form = Form::new(
+        "add",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+            crypttab_entry: None,
+        },
+        Vec::new(),
+    );
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing source")
+        .unwrap()
+        .value = "passphrase".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing passphrase")
+        .unwrap()
+        .value = "old".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 client pin")
+        .unwrap()
+        .value = "yes".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing passphrase")
+        .unwrap()
+        .value = "old".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 pin")
+        .unwrap()
+        .value = "1234".into();
+    let screen = app.submit_form(form).unwrap().unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error");
+    };
+    assert!(form
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("PIN enrollment needs systemd 256+"));
+    let enroll_calls = runner.calls_for("/usr/bin/systemd-cryptenroll");
+    assert_eq!(enroll_calls.len(), 1, "{enroll_calls:?}");
+    assert_eq!(enroll_calls[0].args, vec!["--version"]);
+
+    // No PIN + unknown version: confirm is allowed, no enrollment has run yet.
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(luks2_dump());
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            return crate::backend::CommandOutput::fail(1, "not a systemd version");
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    let fs = FakeFs::new()
+        .with_regular("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut form = Form::new(
+        "add",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+            crypttab_entry: None,
+        },
+        Vec::new(),
+    );
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing source")
+        .unwrap()
+        .value = "passphrase".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing passphrase")
+        .unwrap()
+        .value = "old".into();
+    let screen = app.submit_form(form).unwrap().unwrap();
+    assert!(
+        matches!(screen, Screen::Confirm { .. }),
+        "expected confirm, got {screen:?}"
+    );
+    let enroll_calls = runner.calls_for("/usr/bin/systemd-cryptenroll");
+    assert_eq!(enroll_calls.len(), 1, "{enroll_calls:?}");
+    assert_eq!(enroll_calls[0].args, vec!["--version"]);
 }
 
 #[test]

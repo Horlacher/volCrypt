@@ -1728,3 +1728,117 @@ fn keys_screen_p_no_longer_opens_the_pbkdf_form() {
         app.screen
     );
 }
+
+#[test]
+fn add_key_hardware_tpm2_flow_enrolls_and_reports_the_new_token() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let runner = MockRunner::new();
+    let enrolled = Arc::new(AtomicBool::new(false));
+    let enrolled_for_dump = enrolled.clone();
+    let enrolled_for_enroll = enrolled.clone();
+    let dump = two_slot_luks_dump();
+    runner.on("cryptsetup", move |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump")
+            && args.iter().any(|a| a == "--dump-json-metadata")
+        {
+            return if enrolled_for_dump.load(Ordering::SeqCst) {
+                CommandOutput::ok(
+                    r#"{"tokens":{"3":{"type":"systemd-tpm2","keyslots":["1"]}},"keyslots":{},"segments":{},"config":{},"digests":{}}"#,
+                )
+            } else {
+                CommandOutput::ok(
+                    r#"{"tokens":{},"keyslots":{},"segments":{},"config":{},"digests":{}}"#,
+                )
+            };
+        }
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return CommandOutput::ok(dump.clone());
+        }
+        if args.first().map(String::as_str) == Some("open") {
+            return CommandOutput::ok("");
+        }
+        CommandOutput::fail(1, "unexpected")
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", move |args, _| {
+        if args == ["--version"] {
+            return CommandOutput::ok("systemd 256 (256)\n");
+        }
+        enrolled_for_enroll.store(true, Ordering::SeqCst);
+        CommandOutput::ok("")
+    });
+
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('c'));
+    tab(&mut app);
+    type_text(&mut app, "/tmp/old.key");
+    tab(&mut app);
+    choose_next(&mut app);
+    choose_next(&mut app);
+    choose_next(&mut app);
+    // tpm2 device (auto), tpm2 pcrs (7), tpm2 pin (no) - accept defaults
+    tab(&mut app);
+    tab(&mut app);
+    tab(&mut app);
+    tab(&mut app);
+    // update crypttab entry (yes) -> no
+    choose_next(&mut app);
+    enter(&mut app);
+
+    let Screen::Confirm { .. } = &app.screen else {
+        panic!("expected confirm screen, got {:?}", app.screen);
+    };
+    enter(&mut app);
+
+    let calls = runner.calls_for("cryptsetup");
+    let open = calls
+        .iter()
+        .find(|call| call.args.first().map(String::as_str) == Some("open"))
+        .unwrap_or_else(|| panic!("no open call: {calls:?}"));
+    assert!(
+        open.args
+            .windows(2)
+            .any(|w| w == ["--test-passphrase", "--key-file"]),
+        "{:?}",
+        open.args
+    );
+    assert!(
+        open.args.iter().any(|a| a == "/tmp/old.key"),
+        "{:?}",
+        open.args
+    );
+    assert_eq!(open.args.last().map(String::as_str), Some("/dev/sda1"));
+
+    let enroll_calls = runner.calls_for("/usr/bin/systemd-cryptenroll");
+    let enroll = enroll_calls
+        .iter()
+        .find(|call| call.args.first().map(String::as_str) != Some("--version"))
+        .unwrap_or_else(|| panic!("no enroll call: {enroll_calls:?}"));
+    assert!(enroll.args.iter().any(|a| a == "--unlock-key-file"));
+    assert!(enroll.args.iter().any(|a| a == "/tmp/old.key"));
+    assert!(enroll.args.iter().any(|a| a == "--tpm2-device=auto"));
+    assert!(enroll.args.iter().any(|a| a == "--tpm2-pcrs=7"));
+    assert!(enroll.args.iter().any(|a| a == "--tpm2-with-pin=no"));
+    assert_eq!(enroll.args.last().map(String::as_str), Some("/dev/sda1"));
+    assert!(enroll.env.is_empty(), "{:?}", enroll.env);
+
+    let status = app.status.as_ref().expect("status");
+    assert!(
+        status.title.starts_with("Enrolled tpm2 token 3"),
+        "{}",
+        status.title
+    );
+    assert!(status.title.contains("slot 1"), "{}", status.title);
+    assert!(
+        matches!(app.screen, Screen::Keys { .. }),
+        "{:?}",
+        app.screen
+    );
+}
