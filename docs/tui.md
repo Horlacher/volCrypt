@@ -166,7 +166,7 @@ source: a basename, `sops:<name>` / `agenix:<name>` / `cred:<name>` /
 
 Stack lists each distinct device chain from the container down to the
 mount source (for example `sda2 → cryptroot → vg0-home`), one chain per
-line. It is omitted when nothing is mounted.
+line. It is omitted when no mount reports a device chain.
 
 Container groups the outside identity of the volume (device or file path,
 model/partition name/GPT label/size, file permissions when the container is a

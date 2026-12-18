@@ -1945,12 +1945,28 @@ fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) 
         }
     }
     // Live mapping parameters fill gaps in the on-disk header; a value the
-    // header already shows is not repeated.
+    // header already shows is not repeated. Active rows get their own row key:
+    // reusing the header's key would duplicate a selectable row.
     if let Some(mode) = &report.open_mode {
-        for (field_id, label, active) in [
-            ("cipher", "Cipher (active)", mode.cipher.as_deref()),
-            ("key_size", "Key size (active)", mode.key_size.as_deref()),
-            ("type", "Type (active)", mode.r#type.as_deref()),
+        for (header_id, active_id, label, active) in [
+            (
+                "cipher",
+                "cipher_active",
+                "Cipher (active)",
+                mode.cipher.as_deref(),
+            ),
+            (
+                "key_size",
+                "key_size_active",
+                "Key size (active)",
+                mode.key_size.as_deref(),
+            ),
+            (
+                "type",
+                "type_active",
+                "Type (active)",
+                mode.r#type.as_deref(),
+            ),
         ] {
             let Some(active) = active.filter(|value| !value.is_empty()) else {
                 continue;
@@ -1962,11 +1978,11 @@ fn volume_header_section(report: &InspectReport, volume_actions: &[ActionItem]) 
                         key: RowKey::Field(SectionId::VolumeHeader, id),
                         value,
                         ..
-                    } if *id == field_id && value.text() == active
+                    } if *id == header_id && value.text() == active
                 )
             });
             if !already_shown {
-                rows.push(field_row(id, field_id, label, active));
+                rows.push(field_row(id, active_id, label, active));
             }
         }
     }
@@ -2872,11 +2888,52 @@ mod tests {
                 })
                 .count()
         };
-        assert_eq!(field("cipher").as_deref(), Some("aes-cbc-essiv:sha256"));
-        assert_eq!(field("key_size").as_deref(), Some("256 bits"));
+        assert_eq!(
+            field("cipher_active").as_deref(),
+            Some("aes-cbc-essiv:sha256")
+        );
+        assert_eq!(field("key_size_active").as_deref(), Some("256 bits"));
         // Type is already the format row; the active type is not repeated.
         assert_eq!(field("type").as_deref(), Some("PLAIN"));
         assert_eq!(count("type"), 1);
+        assert_eq!(count("type_active"), 0);
+    }
+
+    #[test]
+    fn volume_header_active_rows_do_not_duplicate_selectable_keys() {
+        let mut report = report();
+        report.open_mode = Some(OpenMode {
+            cipher: Some("aes-cbc-essiv:sha256".into()),
+            key_size: Some("256 bits".into()),
+            r#type: Some("LUKS1".into()),
+            ..Default::default()
+        });
+        let sections = build_sections(&report, &[]);
+        let keys = selectable_keys(&sections, &BTreeSet::new());
+        let unique: std::collections::HashSet<&RowKey> = keys.iter().collect();
+        assert_eq!(
+            unique.len(),
+            keys.len(),
+            "duplicate selectable keys: {keys:#?}"
+        );
+        let header = sections
+            .iter()
+            .find(|s| s.id == SectionId::VolumeHeader)
+            .expect("volume header");
+        let has = |id: &str| {
+            header.rows.iter().any(|row| {
+                matches!(
+                    row,
+                    InspectRow::Field {
+                        key: RowKey::Field(SectionId::VolumeHeader, field),
+                        ..
+                    } if *field == id
+                )
+            })
+        };
+        for id in ["cipher", "cipher_active", "key_size", "key_size_active"] {
+            assert!(has(id), "missing {id}: {:#?}", header.rows);
+        }
     }
 
     #[test]
@@ -2893,7 +2950,14 @@ mod tests {
             .iter()
             .find(|s| s.id == SectionId::VolumeHeader)
             .expect("volume header");
-        for id in ["cipher", "key_size", "type"] {
+        for id in [
+            "cipher",
+            "key_size",
+            "type",
+            "cipher_active",
+            "key_size_active",
+            "type_active",
+        ] {
             let count = header
                 .rows
                 .iter()
@@ -2907,7 +2971,8 @@ mod tests {
                     )
                 })
                 .count();
-            assert_eq!(count, 1, "{id} repeated: {:#?}", header.rows);
+            let expected = if id.ends_with("_active") { 0 } else { 1 };
+            assert_eq!(count, expected, "{id} repeated: {:#?}", header.rows);
         }
     }
 
