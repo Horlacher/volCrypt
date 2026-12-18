@@ -1052,7 +1052,10 @@ fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StackEntry {
     kind: StackKind,
+    /// Identity used to merge the same layer across mounts.
     name: String,
+    /// Optional rendered name when `name` is not the best label.
+    display: Option<String>,
     detail: Option<String>,
     size: Option<String>,
 }
@@ -1140,6 +1143,7 @@ fn stack_entries(report: &InspectReport, mount: &MountPoint) -> Vec<StackEntry> 
             .map(|name| StackEntry {
                 kind: StackKind::Other,
                 name: name.clone(),
+                display: None,
                 detail: None,
                 size: None,
             })
@@ -1151,6 +1155,7 @@ fn stack_entries(report: &InspectReport, mount: &MountPoint) -> Vec<StackEntry> 
             .map(|node| StackEntry {
                 kind: node.kind,
                 name: node.name.clone(),
+                display: None,
                 detail: None,
                 size: node.size.clone(),
             })
@@ -1236,11 +1241,11 @@ fn annotate_crypt(report: &InspectReport, entries: &mut [StackEntry]) {
     let label = device
         .luks_label()
         .map(str::trim)
-        .filter(|label| !label.is_empty() && *label != entry.name);
-    entry.detail = Some(match label {
-        Some(label) => format!("{} · {label}", device.format.label()),
-        None => device.format.label().to_string(),
-    });
+        .filter(|label| !label.is_empty());
+    // The mapper name is the runtime identity, not a label: lead with the
+    // format and show the header label (or the mapper when unlabelled).
+    entry.display = Some(device.format.label().to_string());
+    entry.detail = Some(label.unwrap_or(&entry.name).to_string());
 }
 
 fn append_filesystem(mount: &MountPoint, entries: &mut Vec<StackEntry>) {
@@ -1250,6 +1255,7 @@ fn append_filesystem(mount: &MountPoint, entries: &mut Vec<StackEntry>) {
     entries.push(StackEntry {
         kind: StackKind::Filesystem,
         name: fstype.to_string(),
+        display: None,
         detail: mount
             .label
             .as_deref()
@@ -1261,6 +1267,7 @@ fn append_filesystem(mount: &MountPoint, entries: &mut Vec<StackEntry>) {
         entries.push(StackEntry {
             kind: StackKind::Subvolume,
             name,
+            display: None,
             detail: None,
             size: None,
         });
@@ -1319,8 +1326,8 @@ fn push_stack_rows(
     if end.children.len() > 1 && chain.len() > 1 {
         chain.pop();
         let baseline = push_chain_row(rows, id, prefix, connector, &chain, inherited_size);
-        let baseline = push_chain_row(rows, id, &below, Some(true), &[end], baseline.as_deref());
-        push_children(end, &format!("{below}   "), baseline.as_deref(), rows, id);
+        let baseline = push_arrow_row(rows, id, &below, &[end], baseline.as_deref());
+        push_children(end, &format!("{below}  "), baseline.as_deref(), rows, id);
         return;
     }
     let baseline = push_chain_row(rows, id, prefix, connector, &chain, inherited_size);
@@ -1365,6 +1372,25 @@ fn push_chain_row(
     baseline
 }
 
+/// Push a continuation row for a branch point: `→ node`, so the branches
+/// below read as belonging to that node rather than to the start of the row.
+fn push_arrow_row(
+    rows: &mut Vec<InspectRow>,
+    id: SectionId,
+    prefix: &str,
+    chain: &[&StackTreeNode],
+    inherited_size: Option<&str>,
+) -> Option<String> {
+    let entries: Vec<&StackEntry> = chain.iter().map(|node| &node.entry).collect();
+    let (text, baseline) = chain_text(&entries, inherited_size);
+    rows.push(item_row(
+        RowKey::Section(id),
+        Glyph::None,
+        format!("{prefix}→ {text}"),
+    ));
+    baseline
+}
+
 /// Render a chain and return the last known size, inherited when the chain
 /// has no sized layer of its own.
 fn chain_text(entries: &[&StackEntry], inherited_size: Option<&str>) -> (String, Option<String>) {
@@ -1383,9 +1409,10 @@ fn chain_text(entries: &[&StackEntry], inherited_size: Option<&str>) -> (String,
 }
 
 fn entry_text(entry: &StackEntry, parent_size: Option<&str>) -> String {
+    let name = entry.display.as_deref().unwrap_or(&entry.name);
     let mut text = match stack_glyph(entry.kind) {
-        Some(glyph) => format!("{glyph} {}", entry.name),
-        None => entry.name.clone(),
+        Some(glyph) => format!("{glyph} {name}"),
+        None => name.to_string(),
     };
     if let Some(detail) = &entry.detail {
         text.push_str(" · ");
@@ -3238,11 +3265,11 @@ mod tests {
         assert_eq!(
             stack_lines(&report),
             [
-                "sda2 → ⚿ cryptroot · LUKS2",
-                "└─ ▩ btrfs",
-                "   ├─ ◇ @var",
-                "   └─ ◇ @x",
-                "sda3 → ⚿ cryptroot · LUKS2 → ▩ btrfs → ◇ @x",
+                "sda2 → ⚿ LUKS2 · cryptroot",
+                "→ ▩ btrfs",
+                "  ├─ ◇ @var",
+                "  └─ ◇ @x",
+                "sda3 → ⚿ LUKS2 · cryptroot → ▩ btrfs → ◇ @x",
             ]
         );
     }
@@ -3275,7 +3302,7 @@ mod tests {
         let lines = stack_lines(&report);
         assert_eq!(
             lines,
-            ["▣ nvme0n1 · SSD · 1.8T → ▤ nvme0n1p6 · 825G → ⚿ shared · LUKS2"]
+            ["▣ nvme0n1 · SSD · 1.8T → ▤ nvme0n1p6 · 825G → ⚿ LUKS2 · shared"]
         );
     }
 
@@ -3330,11 +3357,11 @@ mod tests {
         assert_eq!(
             stack_lines(&report),
             [
-                "▣ nvme0n1 · ADATA SX8200PNP · 1.8T → ▤ nvme0n1p6 · shared · 824.8G → ⚿ shared · LUKS2 · shared-enc",
-                "└─ ▩ btrfs · btrfs-shared",
-                "   ├─ ◇ llm_models",
-                "   ├─ ◇ sd_models",
-                "   └─ ◇ user_data",
+                "▣ nvme0n1 · ADATA SX8200PNP · 1.8T → ▤ nvme0n1p6 · shared · 824.8G → ⚿ LUKS2 · shared-enc",
+                "→ ▩ btrfs · btrfs-shared",
+                "  ├─ ◇ llm_models",
+                "  ├─ ◇ sd_models",
+                "  └─ ◇ user_data",
             ]
         );
     }
@@ -3372,9 +3399,9 @@ mod tests {
             stack_lines(&report),
             [
                 "▤ sda2 · 500G",
-                "└─ ⚿ cryptroot · LUKS2",
-                "   ├─ ⬡ vg0-home · 250G → ▩ ext4",
-                "   └─ ⬡ vg0-root · 250G → ▩ ext4",
+                "→ ⚿ LUKS2 · cryptroot",
+                "  ├─ ⬡ vg0-home · 250G → ▩ ext4",
+                "  └─ ⬡ vg0-root · 250G → ▩ ext4",
             ]
         );
     }
