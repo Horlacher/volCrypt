@@ -187,6 +187,7 @@ pub enum FormPurpose {
     },
     AddKey {
         device: String,
+        crypttab_entry: Option<String>,
     },
     RemoveKey {
         device: String,
@@ -381,6 +382,8 @@ pub fn parse_options_strict(raw: &str) -> Result<Vec<String>, String> {
 
 pub const SOURCE_PASSPHRASE: &str = "passphrase";
 pub const SOURCE_KEY_FILE: &str = "key file";
+pub const SOURCE_FIDO2: &str = "fido2";
+pub const SOURCE_TPM2: &str = "tpm2";
 pub const CREATE_KEYFILE_LABEL: &str = "create keyfile";
 pub const CREATE_KEYFILE_NO: &str = "no";
 pub const CREATE_KEYFILE_YES: &str = "yes";
@@ -683,7 +686,7 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
                 "",
             );
         }
-        FormPurpose::AddKey { .. } => {
+        FormPurpose::AddKey { crypttab_entry, .. } => {
             let existing_source = old
                 .iter()
                 .find(|field| field.label == "existing source")
@@ -705,21 +708,105 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
                 false,
                 "",
             );
-            push_source_fields(
-                &mut fields,
-                "new source",
-                new_source,
-                "new passphrase",
-                "new key file path",
-                Browse::SaveFile,
-                Some(keyfile_dir.to_path_buf()),
-                true,
-                "repeat new passphrase",
-            );
-            let slot = preserved_value(&old, "slot (empty = next)").unwrap_or_default();
-            if push_advanced_toggle(&mut fields, &old) {
-                fields.push(FormField::text("slot (empty = next)", slot).with_group("advanced"));
-                push_pbkdf_params(&mut fields, &old);
+
+            let new_choices = vec![
+                SOURCE_PASSPHRASE.to_string(),
+                SOURCE_KEY_FILE.to_string(),
+                SOURCE_FIDO2.to_string(),
+                SOURCE_TPM2.to_string(),
+            ];
+            let new_idx = new_choices
+                .iter()
+                .position(|choice| choice == new_source)
+                .unwrap_or(0);
+            fields.push(FormField::choice("new source", new_choices, new_idx));
+
+            match new_source {
+                SOURCE_KEY_FILE => {
+                    let mut field =
+                        FormField::text("new key file path", "").with_browse(Browse::SaveFile);
+                    field = field.with_browse_start(keyfile_dir.to_path_buf());
+                    fields.push(field);
+                }
+                SOURCE_FIDO2 => {
+                    let device =
+                        preserved_value(&old, "fido2 device").unwrap_or_else(|| "auto".into());
+                    let client_pin =
+                        preserved_value(&old, "fido2 client pin").unwrap_or_else(|| "no".into());
+                    let presence = preserved_value(&old, "fido2 user presence")
+                        .unwrap_or_else(|| "yes".into());
+                    let verification = preserved_value(&old, "fido2 user verification")
+                        .unwrap_or_else(|| "no".into());
+                    let mut dev = FormField::text("fido2 device", device);
+                    dev = dev.with_placeholder("/dev/hidrawN or auto");
+                    fields.push(dev);
+                    fields.push(FormField::choice(
+                        "fido2 client pin",
+                        vec!["no".into(), "yes".into()],
+                        if client_pin == "yes" { 1 } else { 0 },
+                    ));
+                    if client_pin == "yes" {
+                        fields.push(FormField::secret("fido2 pin"));
+                    }
+                    fields.push(FormField::choice(
+                        "fido2 user presence",
+                        vec!["yes".into(), "no".into()],
+                        if presence == "no" { 1 } else { 0 },
+                    ));
+                    fields.push(FormField::choice(
+                        "fido2 user verification",
+                        vec!["no".into(), "yes".into()],
+                        if verification == "yes" { 1 } else { 0 },
+                    ));
+                }
+                SOURCE_TPM2 => {
+                    let device =
+                        preserved_value(&old, "tpm2 device").unwrap_or_else(|| "auto".into());
+                    let pcrs = preserved_value(&old, "tpm2 pcrs").unwrap_or_else(|| "7".into());
+                    let pin = preserved_value(&old, "tpm2 pin").unwrap_or_else(|| "no".into());
+                    let mut dev = FormField::text("tpm2 device", device);
+                    dev = dev.with_placeholder("/dev/tpmrmN or auto");
+                    fields.push(dev);
+                    let mut pcrs_field = FormField::text("tpm2 pcrs", pcrs);
+                    pcrs_field = pcrs_field.with_placeholder("7");
+                    fields.push(pcrs_field);
+                    fields.push(FormField::choice(
+                        "tpm2 pin",
+                        vec!["no".into(), "yes".into()],
+                        if pin == "yes" { 1 } else { 0 },
+                    ));
+                    if pin == "yes" {
+                        fields.push(FormField::secret("tpm2 pin secret"));
+                    }
+                }
+                _ => {
+                    fields.push(FormField::secret("new passphrase"));
+                    fields.push(FormField::secret("repeat new passphrase"));
+                }
+            }
+
+            let is_hardware = matches!(new_source, SOURCE_FIDO2 | SOURCE_TPM2);
+            if is_hardware {
+                form.note = Some(
+                    "systemd-cryptenroll creates the keyslot and token; slot and PBKDF are managed by systemd.".into(),
+                );
+                if crypttab_entry.is_some() {
+                    let update = preserved_value(&old, "update crypttab entry")
+                        .unwrap_or_else(|| "yes".into());
+                    fields.push(FormField::choice(
+                        "update crypttab entry",
+                        vec!["yes".into(), "no".into()],
+                        if update == "no" { 1 } else { 0 },
+                    ));
+                }
+            } else {
+                form.note = None;
+                let slot = preserved_value(&old, "slot (empty = next)").unwrap_or_default();
+                if push_advanced_toggle(&mut fields, &old) {
+                    fields
+                        .push(FormField::text("slot (empty = next)", slot).with_group("advanced"));
+                    push_pbkdf_params(&mut fields, &old);
+                }
             }
         }
         FormPurpose::RemoveKey { .. } => {

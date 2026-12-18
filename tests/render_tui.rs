@@ -3743,6 +3743,7 @@ fn add_key_and_convert_key_advanced_options_hint_mentions_slot_and_pbkdf() {
     for purpose in [
         FormPurpose::AddKey {
             device: "/dev/sda1".into(),
+            crypttab_entry: None,
         },
         FormPurpose::ConvertKeyPbkdf {
             device: "/dev/sda1".into(),
@@ -3788,6 +3789,7 @@ fn add_key_advanced_group_renders_one_caption_and_indented_fields() {
         "add key",
         FormPurpose::AddKey {
             device: "/dev/sda1".into(),
+            crypttab_entry: None,
         },
         Vec::new(),
     );

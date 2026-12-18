@@ -1029,6 +1029,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         focus: 0,
         purpose: FormPurpose::AddKey {
             device: "/dev/sda1".into(),
+            crypttab_entry: None,
         },
         error: None,
         note: None,

@@ -31,9 +31,13 @@ impl<'a> App<'a> {
     }
 
     pub(in crate::app) fn add_key_form(&self, device: String) -> Screen {
+        let crypttab_entry = self.matching_crypttab_entry_name(&device);
         let mut form = Form::new(
             format!("Create key on {device}"),
-            FormPurpose::AddKey { device },
+            FormPurpose::AddKey {
+                device,
+                crypttab_entry,
+            },
             Vec::new(),
         );
         sync_key_form(&mut form, &self.settings.keyfile_dir);

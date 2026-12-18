@@ -5,7 +5,7 @@ impl<'a> App<'a> {
     pub(in crate::app) fn submit_form(&mut self, form: Form) -> Result<Option<Screen>> {
         match form.purpose.clone() {
             FormPurpose::Unlock { target } => self.submit_unlock(form, target),
-            FormPurpose::AddKey { device } => self.submit_add_key(form, device),
+            FormPurpose::AddKey { device, .. } => self.submit_add_key(form, device),
             FormPurpose::RemoveKey { device, slot } => self.submit_remove_key(form, device, slot),
             FormPurpose::TestKey { device, slot } => self.submit_test_key(form, device, slot),
             FormPurpose::ChangeKey { device } => self.submit_change_key(form, device),
@@ -2533,6 +2533,45 @@ impl<'a> App<'a> {
             }
         }
         accepted
+    }
+
+    pub(in crate::app) fn matching_crypttab_entry_name(&self, device: &str) -> Option<String> {
+        let mut names = self.matching_crypttab_entry_names(device);
+        if names.len() == 1 {
+            names.pop()
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::app) fn matching_crypttab_entry_names(&self, device: &str) -> Vec<String> {
+        let resolved = self.resolve_header_device(device);
+        let doc = match self.crypttab_doc_for_edit() {
+            Ok(doc) => doc,
+            Err(_) => return Vec::new(),
+        };
+        let resolved_spec =
+            crate::crypttab::resolve_device_spec(self.ctx.runner, self.ctx.fs, &resolved);
+        let device_spec =
+            crate::crypttab::resolve_device_spec(self.ctx.runner, self.ctx.fs, device);
+        doc.entries()
+            .iter()
+            .filter(|entry| {
+                if entry.name == device {
+                    return true;
+                }
+                if entry.device == resolved || entry.device == device {
+                    return true;
+                }
+                let entry_spec = crate::crypttab::resolve_device_spec(
+                    self.ctx.runner,
+                    self.ctx.fs,
+                    &entry.device,
+                );
+                entry_spec == resolved_spec || entry_spec == device_spec || entry_spec == resolved
+            })
+            .map(|entry| entry.name.clone())
+            .collect()
     }
 
     /// The crypttab document being edited, or the one on disk. A missing file

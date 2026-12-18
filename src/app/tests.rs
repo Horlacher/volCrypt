@@ -831,6 +831,7 @@ fn key_forms_mark_existing_and_new_key_files_for_browsing() {
         "Create key",
         FormPurpose::AddKey {
             device: "/dev/sda1".into(),
+            crypttab_entry: None,
         },
         Vec::new(),
     );
@@ -1995,6 +1996,7 @@ fn key_form_rejects_mixed_or_missing_source_input() {
         "add",
         FormPurpose::AddKey {
             device: "/dev/sda1".into(),
+            crypttab_entry: None,
         },
         Vec::new(),
     );
@@ -2053,6 +2055,7 @@ fn sync_key_form_sets_fields_per_purpose_and_source() {
         "add",
         FormPurpose::AddKey {
             device: "/dev/sda1".into(),
+            crypttab_entry: None,
         },
         Vec::new(),
     );
@@ -2189,6 +2192,7 @@ fn add_key_slot_lives_in_the_advanced_group_and_survives_toggles() {
         "add",
         FormPurpose::AddKey {
             device: "/dev/sda1".into(),
+            crypttab_entry: None,
         },
         Vec::new(),
     );
@@ -2647,6 +2651,7 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
         "add",
         FormPurpose::AddKey {
             device: "/dev/sda1".into(),
+            crypttab_entry: None,
         },
         Vec::new(),
     );
@@ -2677,6 +2682,7 @@ fn submit_validation_rejects_missing_mixed_and_mismatch() {
         "add",
         FormPurpose::AddKey {
             device: "/dev/sda1".into(),
+            crypttab_entry: None,
         },
         Vec::new(),
     );
@@ -5863,7 +5869,7 @@ fn inspect_c_on_keyslots_header_opens_add_key_form() {
     };
     assert!(matches!(
         &form.purpose,
-        FormPurpose::AddKey { device } if device == "data"
+        FormPurpose::AddKey { device, .. } if device == "data"
     ));
 }
 
@@ -8786,4 +8792,156 @@ fn format_post_key_file_field_starts_in_the_key_directory() {
         .find(|field| field.label == "key file")
         .unwrap();
     assert_eq!(field.browse_start, Some(app.settings.keyfile_dir.clone()));
+}
+
+#[test]
+fn add_key_form_shows_hardware_sources_only_for_add_key() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let Screen::Form(form) = app.add_key_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    let new_source = form
+        .fields
+        .iter()
+        .find(|f| f.label == "new source")
+        .unwrap();
+    assert_eq!(
+        new_source.choices.as_ref().unwrap(),
+        &vec![
+            "passphrase".to_string(),
+            "key file".to_string(),
+            "fido2".to_string(),
+            "tpm2".to_string()
+        ]
+    );
+    assert!(!form.fields.iter().any(|f| f.label == "fido2 device"));
+
+    let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    let labels: Vec<String> = form.fields.iter().map(|f| f.label.clone()).collect();
+    assert!(labels.contains(&"fido2 device".to_string()));
+    assert!(labels.contains(&"fido2 client pin".to_string()));
+    assert!(labels.contains(&"fido2 user presence".to_string()));
+    assert!(labels.contains(&"fido2 user verification".to_string()));
+    assert!(!labels.contains(&"fido2 pin".to_string()));
+    assert!(!labels.contains(&"slot (empty = next)".to_string()));
+    assert!(!labels.contains(&"advanced options".to_string()));
+    assert!(form
+        .note
+        .as_deref()
+        .unwrap_or("")
+        .contains("systemd-cryptenroll"));
+
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 client pin")
+        .unwrap()
+        .value = "yes".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    assert!(form
+        .fields
+        .iter()
+        .any(|f| f.label == "fido2 pin" && f.secret));
+
+    let Screen::Form(form) = app.change_key_form("/dev/sda1".into(), Some(0)) else {
+        panic!("expected form");
+    };
+    let new_source = form
+        .fields
+        .iter()
+        .find(|f| f.label == "new source")
+        .unwrap();
+    assert_eq!(
+        new_source.choices.as_ref().unwrap(),
+        &vec!["passphrase".to_string(), "key file".to_string()]
+    );
+}
+
+#[test]
+fn add_key_hardware_pin_field_zeroized_when_disabled() {
+    let mut form = Form::new(
+        "add",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+            crypttab_entry: None,
+        },
+        Vec::new(),
+    );
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 client pin")
+        .unwrap()
+        .value = "yes".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 pin")
+        .unwrap()
+        .value = "secret".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 client pin")
+        .unwrap()
+        .value = "no".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    assert!(!form.fields.iter().any(|f| f.label == "fido2 pin"));
+    // secret was in the old cloned fields and dropped/zeroized by FormField::drop.
+}
+
+#[test]
+fn add_key_tpm2_fields_and_crypttab_update_toggle() {
+    let mut form = Form::new(
+        "add",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+            crypttab_entry: Some("root".into()),
+        },
+        Vec::new(),
+    );
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "tpm2".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    let labels: Vec<String> = form.fields.iter().map(|f| f.label.clone()).collect();
+    assert!(labels.contains(&"tpm2 device".to_string()));
+    assert!(labels.contains(&"tpm2 pcrs".to_string()));
+    assert!(labels.contains(&"tpm2 pin".to_string()));
+    assert!(labels.contains(&"update crypttab entry".to_string()));
+    assert_eq!(form.value_by_label("update crypttab entry"), "yes");
+    assert!(!labels.contains(&"tpm2 pin secret".to_string()));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "tpm2 pin")
+        .unwrap()
+        .value = "yes".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    assert!(form
+        .fields
+        .iter()
+        .any(|f| f.label == "tpm2 pin secret" && f.secret));
+}
+
+fn luks2_dump() -> &'static str {
+    "LUKS header information\nVersion:        2\nUUID:           abc\n\nKeyslots:\n  0: luks2\n\tKey:        512 bits\n\tPriority:   normal\n\tCipher:     aes-xts-plain64\n\tPBKDF:      argon2id\n"
 }
