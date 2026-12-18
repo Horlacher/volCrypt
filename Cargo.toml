@@ -27,7 +27,15 @@ zeroize = "1"
 clap_mangen = "0.3"
 tempfile = "3"
 
+# Default optimized profile: thin LTO and parallel codegen keep builds fast.
 [profile.release]
+lto = "thin"
+codegen-units = 16
+strip = true
+
+# Distribution profile: maximum optimization at the cost of build time.
+# Use `cargo build --profile dist` for release artifacts.
+[profile.dist]
+inherits = "release"
 lto = true
 codegen-units = 1
-strip = true

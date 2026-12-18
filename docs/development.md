@@ -10,6 +10,12 @@ $ sudo ./target/release/volcrypt --json list
 $ sudo ./target/release/volcrypt inspect cryptroot
 ```
 
+`release` uses thin LTO and parallel codegen, so it rebuilds quickly. For
+release artifacts that should get the last bit of optimization, use the `dist`
+profile instead (`cargo build --profile dist`, binary in `target/dist/`). To skip
+the screenshot generator binary, build only the main binary with
+`cargo build --release --bin volcrypt`.
+
 With Nix:
 
 ```console

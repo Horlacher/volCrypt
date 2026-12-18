@@ -26,7 +26,7 @@
           cargoLock.lockFile = ./Cargo.lock;
 
           # The cargo checks are the test gate. Re-running the suite in the
-          # release+LTO build links every test target with fat LTO.
+          # release+LTO build links every test target with LTO, which is slow.
           doCheck = false;
 
           nativeBuildInputs = [ pkgs.makeWrapper pkgs.installShellFiles ];
