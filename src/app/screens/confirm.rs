@@ -67,6 +67,25 @@ impl<'a> App<'a> {
                 header,
                 typed,
             ),
+            ConfirmAction::EnrollToken {
+                device,
+                probe_target,
+                options,
+                existing_key,
+                existing_key_secret,
+                credential,
+                crypttab_entry,
+                crypttab_token_additions,
+            } => self.confirm_enroll_token(
+                device,
+                probe_target,
+                options,
+                existing_key,
+                existing_key_secret,
+                credential,
+                crypttab_entry,
+                crypttab_token_additions,
+            ),
             ConfirmAction::RunPlan {
                 title,
                 plan,
@@ -116,6 +135,149 @@ impl<'a> App<'a> {
                 typed,
             ),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app) fn confirm_enroll_token(
+        &mut self,
+        device: String,
+        probe_target: String,
+        options: crate::actions::enroll::HardwareEnrollOptions,
+        existing_key: PathBuf,
+        existing_key_secret: Option<std::sync::Arc<crate::actions::SecretFile>>,
+        credential: Option<std::sync::Arc<crate::actions::SecretCredentialDir>>,
+        crypttab_entry: Option<String>,
+        crypttab_token_additions: Vec<String>,
+    ) -> Result<Screen> {
+        let _existing_key_secret = existing_key_secret;
+        let credential_dir = credential.as_ref().map(|cred| cred.dir().to_path_buf());
+        let program = crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs)
+            .unwrap_or_else(|| "systemd-cryptenroll".to_string());
+
+        let before = crate::backend::cryptsetup::luks_tokens(self.ctx.runner, &probe_target);
+
+        let verify = crate::actions::verify_key_plan(&probe_target, &existing_key);
+        let verify_out = self.run_plan("Verifying existing key...", &verify);
+        if !verify_out.success {
+            self.refresh();
+            return Ok(self.message(
+                "enroll failed",
+                command_message_text(&verify.shell_line(), &verify_out),
+            ));
+        }
+
+        let enroll = crate::actions::enroll::systemd_cryptenroll_plan(
+            &program,
+            &probe_target,
+            &options,
+            &existing_key,
+            credential_dir.as_deref(),
+        );
+        let enroll_out = self.run_plan(
+            "Enrolling hardware token... Touch your key if needed.",
+            &enroll,
+        );
+        if !enroll_out.success {
+            self.refresh();
+            return Ok(self.message(
+                "enroll failed",
+                format!(
+                    "{}\n\nThe header may have changed during enrollment; inspect before retrying.",
+                    command_message_text(&enroll.shell_line(), &enroll_out)
+                ),
+            ));
+        }
+
+        let after = crate::backend::cryptsetup::luks_tokens(self.ctx.runner, &probe_target);
+        let new_token = after.iter().find(|token| {
+            !before.iter().any(|old| old.id == token.id)
+                && token.kind.starts_with(options.kind().token_type_prefix())
+        });
+        let Some(new_token) = new_token else {
+            self.refresh();
+            return Ok(self.message(
+                "enroll uncertain",
+                format!(
+                    "{}\n\nsystemd-cryptenroll exited successfully but no new {} token was found. A keyslot may exist; inspect the header before retrying.",
+                    command_message_text(&enroll.shell_line(), &enroll_out),
+                    options.kind().token_type_prefix()
+                ),
+            ));
+        };
+
+        self.refresh();
+        self.invalidate_inspect_cache(Some(&device));
+        self.invalidate_inspect_cache(Some(&probe_target));
+        self.discard_submitted_form();
+
+        let slot_text = if new_token.keyslots.is_empty() {
+            "unknown slot".to_string()
+        } else {
+            format!(
+                "slot {}",
+                new_token
+                    .keyslots
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
+        let suggested = crate::actions::enroll::crypttab_token_options(&options).join(",");
+        let status = format!(
+            "Enrolled {} token {} ({slot_text}) on {device}. Suggested crypttab option: {suggested}. The existing key still unlocks the volume; keep a recovery path.",
+            options.kind().label(),
+            new_token.id
+        );
+
+        if let Some(entry_name) = crypttab_entry {
+            match self.crypttab_doc_for_edit() {
+                Ok(mut doc) => {
+                    if let Some(existing) = doc
+                        .entries()
+                        .into_iter()
+                        .find(|entry| entry.name == entry_name)
+                        .cloned()
+                    {
+                        let mut updated = existing;
+                        updated.options = crate::actions::enroll::merge_token_options(
+                            &updated.options,
+                            &crypttab_token_additions,
+                        );
+                        let entry_name_owned = updated.name.clone();
+                        doc.upsert(updated);
+                        let selected = doc
+                            .entries()
+                            .iter()
+                            .position(|entry| entry.name == entry_name_owned)
+                            .unwrap_or(0);
+                        self.set_status(StatusKind::Success, status.clone(), None);
+                        return Ok(Screen::Crypttab {
+                            doc,
+                            selected,
+                            dirty: true,
+                        });
+                    }
+                    self.set_status(
+                        StatusKind::Success,
+                        format!("{status} Crypttab entry '{entry_name}' was not found; no crypttab change was made."),
+                        None,
+                    );
+                    return Ok(Screen::Back);
+                }
+                Err(err) => {
+                    self.set_status(
+                        StatusKind::Success,
+                        format!("{status} Crypttab could not be read ({err}); no crypttab change was made."),
+                        None,
+                    );
+                    return Ok(Screen::Back);
+                }
+            }
+        }
+
+        self.set_status(StatusKind::Success, status, None);
+        Ok(Screen::Back)
     }
 
     pub(in crate::app) fn confirm_force_close(

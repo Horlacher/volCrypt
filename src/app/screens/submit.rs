@@ -104,11 +104,234 @@ impl<'a> App<'a> {
 
     pub(in crate::app) fn submit_add_key(
         &mut self,
-        form: Form,
+        mut form: Form,
         device: String,
     ) -> Result<Option<Screen>> {
-        let existing_source = form.value_by_label("existing source");
-        let new_source = form.value_by_label("new source");
+        let existing_source = form.value_by_label("existing source").to_string();
+        let new_source = form.value_by_label("new source").to_string();
+        let is_hardware = matches!(new_source.as_str(), SOURCE_FIDO2 | SOURCE_TPM2);
+
+        let (existing, existing_secret) = match key_input(&form, &existing_source, "existing ")
+            .and_then(KeyInput::into_key_file)
+        {
+            Ok(key) => key,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
+
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
+        };
+        let resolved_device = self.resolve_header_device(&device);
+
+        if is_hardware {
+            if existing_source.as_str() == SOURCE_KEY_FILE && existing.as_os_str() == "-" {
+                return Ok(Some(form_error(
+                    form,
+                    "hardware enrollment needs a real existing key file path, not '-'",
+                )));
+            }
+            if header.detached.is_some() {
+                return Ok(Some(form_error(
+                    form,
+                    "hardware enrollment does not support detached headers; enroll with systemd-cryptenroll on the data device or reattach the header",
+                )));
+            }
+
+            let (options, pin_value) = match parse_hardware_enroll_options(&form, &new_source) {
+                Ok(v) => v,
+                Err(msg) => return Ok(Some(form_error(form, msg))),
+            };
+            // The PIN was extracted; zeroize secret form fields now.
+            form.zeroize_secrets();
+
+            // Warnings via existing second-Enter flow.
+            if new_source.as_str() == SOURCE_TPM2 {
+                if let crate::actions::enroll::HardwareEnrollOptions::Tpm2(ref tpm2) = options {
+                    if tpm2.pcrs.is_empty() && !form.warning_confirmed {
+                        return Ok(Some(form_error(
+                            form,
+                            "Empty PCRs bind the TPM2 token without a PCR policy (weaker). Press Enter again to continue.",
+                        )));
+                    }
+                }
+            }
+            if new_source.as_str() == SOURCE_FIDO2 {
+                if let crate::actions::enroll::HardwareEnrollOptions::Fido2(ref fido2) = options {
+                    if !fido2.with_client_pin
+                        && !fido2.with_user_presence
+                        && !form.warning_confirmed
+                    {
+                        return Ok(Some(form_error(
+                            form,
+                            "FIDO2 enrollment without a client PIN and without user presence can unlock without any user interaction. Press Enter again to continue.",
+                        )));
+                    }
+                }
+            }
+
+            let probe_target = header.probe_target(&resolved_device).into_owned();
+            let header_probe = crate::backend::cryptsetup::detect_format(
+                self.ctx.runner,
+                self.ctx.fs,
+                &probe_target,
+                None,
+            );
+            match header_probe {
+                crate::model::HeaderProbe::Valid(h) if h.version == 2 => {}
+                crate::model::HeaderProbe::Valid(_)
+                | crate::model::HeaderProbe::Bitlk(_)
+                | crate::model::HeaderProbe::Tcrypt(_)
+                | crate::model::HeaderProbe::Plain => {
+                    return Ok(Some(form_error(
+                        form,
+                        "hardware keys require LUKS2; convert the header first",
+                    )));
+                }
+                crate::model::HeaderProbe::Invalid | crate::model::HeaderProbe::Na => {
+                    return Ok(Some(form_error(
+                        form,
+                        "hardware keys require a valid LUKS2 header; convert the header first",
+                    )));
+                }
+            }
+
+            let Some(program) = crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs)
+            else {
+                return Ok(Some(form_error(
+                    form,
+                    "systemd-cryptenroll not found; install systemd-cryptenroll",
+                )));
+            };
+
+            let version =
+                crate::actions::enroll::systemd_cryptenroll_version(self.ctx.runner, &program);
+            let needs_pin = options.needs_pin();
+            match version {
+                Some(v) if v < 252 => {
+                    return Ok(Some(form_error(
+                        form,
+                        format!("hardware enrollment requires systemd 252+ (found {v})"),
+                    )));
+                }
+                None if needs_pin => {
+                    return Ok(Some(form_error(
+                        form,
+                        "PIN enrollment needs systemd 256+; set pin to no or enroll with systemd-cryptenroll manually",
+                    )));
+                }
+                Some(v) if needs_pin && v < 256 => {
+                    return Ok(Some(form_error(
+                        form,
+                        format!("PIN enrollment needs systemd 256+ (found {v}); set pin to no or enroll with systemd-cryptenroll manually"),
+                    )));
+                }
+                _ => {}
+            }
+
+            let mut credential = None;
+            if needs_pin {
+                let pin = pin_value.ok_or_else(|| "PIN is required".to_string());
+                let pin = match pin {
+                    Ok(pin) => pin,
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
+                };
+                let cred = crate::actions::SecretCredentialDir::create(
+                    crate::actions::enroll::credential_name(&options),
+                    pin.as_slice(),
+                )
+                .map_err(|err| anyhow::anyhow!(err.to_string()));
+                let cred = match cred {
+                    Ok(cred) => cred,
+                    Err(err) => return Ok(Some(form_error(form, err.to_string()))),
+                };
+                drop(pin);
+                credential = Some(std::sync::Arc::new(cred));
+            }
+
+            let matches = self.matching_crypttab_entry_names(&device);
+            let ambiguous = matches.len() > 1;
+            let single = if matches.len() == 1 {
+                matches.first().cloned()
+            } else {
+                None
+            };
+            let update_choice = form.value_by_label("update crypttab entry");
+            let update_crypttab = single.is_some() && update_choice != "no";
+            let crypttab_entry = if update_crypttab {
+                single.clone()
+            } else {
+                None
+            };
+            let crypttab_token_additions = crate::actions::enroll::crypttab_token_options(&options);
+
+            let verify_plan = crate::actions::verify_key_plan(&probe_target, &existing);
+            let enroll_plan = crate::actions::enroll::systemd_cryptenroll_plan(
+                &program,
+                &probe_target,
+                &options,
+                &existing,
+                credential.as_ref().map(|cred| cred.dir()),
+            );
+            let enroll_shell = enroll_plan.shell_line();
+
+            let mut text = format!(
+                "Device: {resolved_device}\nHeader: {probe_target}\nKind: {}\nOptions: {}\n\nVerify:\n  {}\nEnroll:\n  {}\n\nThe existing key stays valid. Keep a recovery path (passphrase or recovery key). The enrolled hardware may require touch/confirmation.",
+                options.kind().label(),
+                options.describe(),
+                verify_plan.shell_line(),
+                enroll_shell,
+            );
+            if let Some(name) = &single {
+                if update_crypttab {
+                    text.push_str(&format!("\n\nAfter enrollment: update crypttab entry '{name}' (opens Crypttab tab dirty; nothing is written without explicit save)."));
+                    text.push_str(&format!(
+                        "\nSuggested crypttab options: {}",
+                        crypttab_token_additions.join(",")
+                    ));
+                } else {
+                    text.push_str(&format!("\n\nCrypttab entry '{name}' will not be updated."));
+                    text.push_str(&format!(
+                        "\nSuggested crypttab options: {}",
+                        crypttab_token_additions.join(",")
+                    ));
+                }
+            } else if ambiguous {
+                text.push_str("\n\nMultiple crypttab entries match; update manually.");
+                text.push_str(&format!(
+                    "\nSuggested crypttab options: {}",
+                    crypttab_token_additions.join(",")
+                ));
+            } else {
+                text.push_str(&format!(
+                    "\n\nSuggested crypttab options: {}",
+                    crypttab_token_additions.join(",")
+                ));
+            }
+
+            let mut secrets: Vec<std::sync::Arc<crate::actions::SecretFile>> = Vec::new();
+            if let Some(secret) = existing_secret {
+                secrets.push(secret);
+            }
+
+            return Ok(Some(Screen::Confirm {
+                title: format!("Enroll {} token", options.kind().label()),
+                text,
+                typed: String::new(),
+                action: ConfirmAction::EnrollToken {
+                    device: resolved_device,
+                    probe_target,
+                    options,
+                    existing_key: existing,
+                    existing_key_secret: secrets.pop(),
+                    credential,
+                    crypttab_entry,
+                    crypttab_token_additions,
+                },
+            }));
+        }
+
+        // Passphrase/key-file path (existing behavior)
         let slot_raw = form.value_by_label("slot (empty = next)").trim();
         let slot = if slot_raw.is_empty() {
             None
@@ -140,40 +363,29 @@ impl<'a> App<'a> {
             return Ok(Some(form_error(form, "argon2 is only supported on LUKS2")));
         }
 
-        let (existing, existing_secret) = match key_input(&form, existing_source, "existing ")
-            .and_then(KeyInput::into_key_file)
-        {
-            Ok(key) => key,
-            Err(msg) => return Ok(Some(form_error(form, msg))),
-        };
-        let new_key = match new_key_input(&form, new_source) {
+        let new_key = match new_key_input(&form, &new_source) {
             Ok(key) => key,
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
 
-        // Keyslots live on the LUKS container device, not on the opened mapper.
-        let header = match self.header_source_for(&device) {
-            Ok(header) => header,
-            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
-        };
-        let device = self.resolve_header_device(&device);
         let options = actions::KeySlotOptions { slot, pbkdf };
         let screen = match &new_key {
             KeyInput::File(new_key_path) => {
-                let mut steps = actions::add_key_steps(&device, &existing, new_key_path, &options);
+                let mut steps =
+                    actions::add_key_steps(&resolved_device, &existing, new_key_path, &options);
                 for step in &mut steps {
                     header.apply(&mut step.plan);
                 }
                 self.run_steps_screen(
                     "create key",
-                    &format!("added key to '{device}'"),
+                    &format!("added key to '{resolved_device}'"),
                     &steps,
-                    &device,
+                    &resolved_device,
                 )
             }
             KeyInput::Passphrase(new_pass) => {
                 let mut steps = actions::add_key_steps_with_new_secret(
-                    &device,
+                    &resolved_device,
                     &existing,
                     new_pass.as_bytes(),
                     &options,
@@ -183,9 +395,9 @@ impl<'a> App<'a> {
                 }
                 self.run_steps_screen(
                     "create key",
-                    &format!("added key to '{device}'"),
+                    &format!("added key to '{resolved_device}'"),
                     &steps,
-                    &device,
+                    &resolved_device,
                 )
             }
         };
@@ -2726,6 +2938,100 @@ impl KeyInput {
                 Ok((path, Some(secret)))
             }
         }
+    }
+}
+
+fn parse_hardware_enroll_options(
+    form: &Form,
+    source: &str,
+) -> Result<
+    (
+        crate::actions::enroll::HardwareEnrollOptions,
+        Option<crate::app::form::SecretBytes>,
+    ),
+    String,
+> {
+    match source {
+        SOURCE_FIDO2 => {
+            let device = form.value_by_label("fido2 device").trim().to_string();
+            if !crate::actions::enroll::is_valid_device_path(&device) {
+                return Err(
+                    "fido2 device must be 'auto' or an absolute /dev path with no whitespace"
+                        .into(),
+                );
+            }
+            let with_client_pin = form.value_by_label("fido2 client pin") == "yes";
+            let with_user_presence = form.value_by_label("fido2 user presence") != "no";
+            let with_user_verification = form.value_by_label("fido2 user verification") == "yes";
+            let pin_value = form.value_by_label("fido2 pin");
+            let pin = if with_client_pin {
+                if !crate::actions::enroll::is_valid_pin(pin_value) {
+                    return Err(
+                        "fido2 pin is required when client pin is yes (no NUL/newlines)".into(),
+                    );
+                }
+                Some(crate::app::form::SecretBytes::new(
+                    pin_value.as_bytes().to_vec(),
+                ))
+            } else {
+                if !pin_value.is_empty() {
+                    return Err("fido2 pin must be empty when client pin is no".into());
+                }
+                None
+            };
+            Ok((
+                crate::actions::enroll::HardwareEnrollOptions::Fido2(
+                    crate::actions::enroll::Fido2EnrollOptions {
+                        device,
+                        with_client_pin,
+                        with_user_presence,
+                        with_user_verification,
+                    },
+                ),
+                pin,
+            ))
+        }
+        SOURCE_TPM2 => {
+            let device = form.value_by_label("tpm2 device").trim().to_string();
+            if !crate::actions::enroll::is_valid_device_path(&device) {
+                return Err(
+                    "tpm2 device must be 'auto' or an absolute /dev path with no whitespace".into(),
+                );
+            }
+            let pcrs = form.value_by_label("tpm2 pcrs").trim().to_string();
+            if !crate::actions::enroll::is_valid_pcrs(&pcrs) {
+                return Err(
+                    "tpm2 pcrs must not contain whitespace/control characters or start with '-'"
+                        .into(),
+                );
+            }
+            let with_pin = form.value_by_label("tpm2 pin") == "yes";
+            let pin_value = form.value_by_label("tpm2 pin secret");
+            let pin = if with_pin {
+                if !crate::actions::enroll::is_valid_pin(pin_value) {
+                    return Err("tpm2 pin is required when pin is yes (no NUL/newlines)".into());
+                }
+                Some(crate::app::form::SecretBytes::new(
+                    pin_value.as_bytes().to_vec(),
+                ))
+            } else {
+                if !pin_value.is_empty() {
+                    return Err("tpm2 pin must be empty when pin is no".into());
+                }
+                None
+            };
+            Ok((
+                crate::actions::enroll::HardwareEnrollOptions::Tpm2(
+                    crate::actions::enroll::Tpm2EnrollOptions {
+                        device,
+                        pcrs,
+                        with_pin,
+                    },
+                ),
+                pin,
+            ))
+        }
+        _ => Err("unsupported new key source".into()),
     }
 }
 

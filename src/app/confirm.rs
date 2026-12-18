@@ -70,6 +70,16 @@ pub enum ConfirmAction {
         secrets: Vec<std::sync::Arc<SecretFile>>,
         header: crate::actions::HeaderSource,
     },
+    EnrollToken {
+        device: String,
+        probe_target: String,
+        options: crate::actions::enroll::HardwareEnrollOptions,
+        existing_key: PathBuf,
+        existing_key_secret: Option<std::sync::Arc<SecretFile>>,
+        credential: Option<std::sync::Arc<crate::actions::SecretCredentialDir>>,
+        crypttab_entry: Option<String>,
+        crypttab_token_additions: Vec<String>,
+    },
     Format {
         options: FormatOptions,
         passphrase: Option<SecretBytes>,

@@ -8945,3 +8945,417 @@ fn add_key_tpm2_fields_and_crypttab_update_toggle() {
 fn luks2_dump() -> &'static str {
     "LUKS header information\nVersion:        2\nUUID:           abc\n\nKeyslots:\n  0: luks2\n\tKey:        512 bits\n\tPriority:   normal\n\tCipher:     aes-xts-plain64\n\tPBKDF:      argon2id\n"
 }
+
+#[test]
+fn add_key_hardware_submit_refuses_missing_tool_and_builds_confirm() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(luks2_dump());
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    let fs = FakeFs::new().with_regular("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let mut form = Form::new(
+        "add",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+            crypttab_entry: None,
+        },
+        Vec::new(),
+    );
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing source")
+        .unwrap()
+        .value = "passphrase".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    // preserve lost existing passphrase; set it
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing passphrase")
+        .unwrap()
+        .value = "old".into();
+
+    let screen = app.submit_form(form).unwrap().unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error");
+    };
+    assert!(form
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("systemd-cryptenroll not found"));
+
+    // Now with tool present and version ok.
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(luks2_dump());
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    runner.on("systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            return crate::backend::CommandOutput::ok("systemd 256 (256-1)\n");
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    let fs = FakeFs::new()
+        .with_regular("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    std::fs::write(
+        &ctx.crypttab_path,
+        "root /dev/sda1 none luks
+",
+    )
+    .unwrap();
+    let mut app = App::new(&ctx);
+
+    let mut form = Form::new(
+        "add",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+            crypttab_entry: Some("root".into()),
+        },
+        Vec::new(),
+    );
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "tpm2".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing source")
+        .unwrap()
+        .value = "passphrase".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing passphrase")
+        .unwrap()
+        .value = "old".into();
+
+    let screen = app.submit_form(form).unwrap().unwrap();
+    let Screen::Confirm { text, action, .. } = screen else {
+        panic!("expected confirm");
+    };
+    assert!(!text.contains("fido2"));
+    assert!(text.contains("tpm2"));
+    assert!(text.contains("tpm2-device=auto"));
+    assert!(!text.contains("old")); // no secret
+    match action {
+        ConfirmAction::EnrollToken {
+            crypttab_entry,
+            crypttab_token_additions,
+            ..
+        } => {
+            assert_eq!(crypttab_entry.as_deref(), Some("root"));
+            assert!(crypttab_token_additions
+                .iter()
+                .any(|o| o == "tpm2-device=auto"));
+            assert!(crypttab_token_additions.iter().any(|o| o == "tpm2-pcrs=7"));
+        }
+        other => panic!("unexpected action: {other:?}"),
+    }
+}
+
+#[test]
+fn add_key_hardware_submit_refuses_detached_header_luks1_and_old_systemd_pin() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(
+                "LUKS header information\nVersion:        1\nUUID: abc\n\nKey Slot 0: ENABLED\n",
+            );
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    runner.on("systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            return crate::backend::CommandOutput::ok("systemd 255 (255)\n");
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    let fs = FakeFs::new()
+        .with_regular("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let mut form = Form::new(
+        "add",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+            crypttab_entry: None,
+        },
+        Vec::new(),
+    );
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "tpm2".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing source")
+        .unwrap()
+        .value = "passphrase".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing passphrase")
+        .unwrap()
+        .value = "old".into();
+    let screen = app.submit_form(form).unwrap().unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error");
+    };
+    assert!(form.error.as_deref().unwrap_or("").contains("LUKS2"));
+
+    // old systemd + pin
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(luks2_dump());
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    runner.on("systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            return crate::backend::CommandOutput::ok("systemd 255 (255)\n");
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    let fs = FakeFs::new()
+        .with_regular("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut form = Form::new(
+        "add",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+            crypttab_entry: None,
+        },
+        Vec::new(),
+    );
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing source")
+        .unwrap()
+        .value = "passphrase".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing passphrase")
+        .unwrap()
+        .value = "old".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 client pin")
+        .unwrap()
+        .value = "yes".into();
+    sync_key_form(&mut form, std::path::Path::new(VOLUME_KEYS_DIR));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing passphrase")
+        .unwrap()
+        .value = "old".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 pin")
+        .unwrap()
+        .value = "1234".into();
+    let screen = app.submit_form(form).unwrap().unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error");
+    };
+    assert!(form
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("PIN enrollment needs systemd 256+"));
+}
+
+#[test]
+fn confirm_enroll_token_success_and_missing_token() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let runner = MockRunner::new();
+    let dumps = std::sync::Arc::new(AtomicUsize::new(0));
+    let dumps2 = dumps.clone();
+    runner.on("cryptsetup", move |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") && args.iter().any(|a| a == "--dump-json-metadata") {
+            let n = dumps2.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                return crate::backend::CommandOutput::ok(r#"{"tokens":{},"keyslots":{},"segments":{},"config":{},"digests":{}}"#);
+            }
+            return crate::backend::CommandOutput::ok(r#"{"tokens":{"3":{"type":"systemd-tpm2","keyslots":["1"]}},"keyslots":{},"segments":{},"config":{},"digests":{}}"#);
+        }
+        if args.first().map(String::as_str) == Some("open") {
+            return crate::backend::CommandOutput::ok("");
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            return crate::backend::CommandOutput::ok("systemd 256\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new()
+        .with_regular("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let action = ConfirmAction::EnrollToken {
+        device: "/dev/sda1".into(),
+        probe_target: "/dev/sda1".into(),
+        options: crate::actions::enroll::HardwareEnrollOptions::Tpm2(
+            crate::actions::enroll::Tpm2EnrollOptions {
+                device: "auto".into(),
+                pcrs: "7".into(),
+                with_pin: false,
+            },
+        ),
+        existing_key: std::path::PathBuf::from("/tmp/existing.key"),
+        existing_key_secret: None,
+        credential: None,
+        crypttab_entry: None,
+        crypttab_token_additions: vec!["tpm2-device=auto".into(), "tpm2-pcrs=7".into()],
+    };
+    let screen = app.run_confirmed(action, "").unwrap();
+    match screen {
+        Screen::Back => {}
+        other => panic!("expected Back, got {other:?}"),
+    }
+    assert!(app.status.as_ref().unwrap().title.contains("token 3"));
+    assert!(app.status.as_ref().unwrap().title.contains("slot 1"));
+
+    // Missing token case
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump")
+            && args.iter().any(|a| a == "--dump-json-metadata")
+        {
+            return crate::backend::CommandOutput::ok(
+                r#"{"tokens":{},"keyslots":{},"segments":{},"config":{},"digests":{}}"#,
+            );
+        }
+        if args.first().map(String::as_str) == Some("open") {
+            return crate::backend::CommandOutput::ok("");
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |_, _| {
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new()
+        .with_regular("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let action = ConfirmAction::EnrollToken {
+        device: "/dev/sda1".into(),
+        probe_target: "/dev/sda1".into(),
+        options: crate::actions::enroll::HardwareEnrollOptions::Tpm2(
+            crate::actions::enroll::Tpm2EnrollOptions {
+                device: "auto".into(),
+                pcrs: "7".into(),
+                with_pin: false,
+            },
+        ),
+        existing_key: std::path::PathBuf::from("/tmp/existing.key"),
+        existing_key_secret: None,
+        credential: None,
+        crypttab_entry: None,
+        crypttab_token_additions: vec![],
+    };
+    let screen = app.run_confirmed(action, "").unwrap();
+    let Screen::Message { title, text } = screen else {
+        panic!("expected message");
+    };
+    assert_eq!(title, "enroll uncertain");
+    assert!(text.contains("keyslot may exist"));
+}
+
+#[test]
+fn confirm_enroll_token_updates_crypttab_dirty() {
+    let runner = MockRunner::new();
+    let dumps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dumps2 = dumps.clone();
+    runner.on("cryptsetup", move |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") && args.iter().any(|a| a == "--dump-json-metadata") {
+            let n = dumps2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                return crate::backend::CommandOutput::ok(r#"{"tokens":{},"keyslots":{},"segments":{},"config":{},"digests":{}}"#);
+            }
+            return crate::backend::CommandOutput::ok(r#"{"tokens":{"7":{"type":"systemd-fido2","keyslots":["2"]}},"keyslots":{},"segments":{},"config":{},"digests":{}}"#);
+        }
+        if args.first().map(String::as_str) == Some("open") { return crate::backend::CommandOutput::ok(""); }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |_, _| {
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new()
+        .with_regular("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    std::fs::write(&ctx.crypttab_path, "root /dev/sda1 none luks,discard\n").unwrap();
+    let mut app = App::new(&ctx);
+
+    let action = ConfirmAction::EnrollToken {
+        device: "/dev/sda1".into(),
+        probe_target: "/dev/sda1".into(),
+        options: crate::actions::enroll::HardwareEnrollOptions::Fido2(
+            crate::actions::enroll::Fido2EnrollOptions {
+                device: "auto".into(),
+                with_client_pin: false,
+                with_user_presence: true,
+                with_user_verification: false,
+            },
+        ),
+        existing_key: std::path::PathBuf::from("/tmp/existing.key"),
+        existing_key_secret: None,
+        credential: None,
+        crypttab_entry: Some("root".into()),
+        crypttab_token_additions: vec!["fido2-device=auto".into()],
+    };
+    let screen = app.run_confirmed(action, "").unwrap();
+    let Screen::Crypttab { doc, dirty, .. } = screen else {
+        panic!("expected crypttab");
+    };
+    assert!(dirty);
+    let entry = doc
+        .entries()
+        .into_iter()
+        .find(|e| e.name == "root")
+        .unwrap();
+    assert!(entry.options.iter().any(|o| o == "discard"));
+    assert!(entry.options.iter().any(|o| o == "fido2-device=auto"));
+}
