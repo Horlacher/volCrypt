@@ -2662,6 +2662,7 @@ mod tests {
             lvm: None,
             available: Vec::new(),
             header_backup: None,
+            container_file: None,
         }
     }
 
@@ -2678,8 +2679,8 @@ mod tests {
         let section = |id: SectionId| sections.iter().find(|s| s.id == id).unwrap();
 
         let fs = section(SectionId::Filesystem);
-        assert_eq!(fs.badge.as_ref().map(|b| b.text.as_str()), Some("ext4"));
-        assert_eq!(fs.summary, None);
+        assert_eq!(fs.summary.as_deref(), Some("100G · 60% free"));
+        assert_eq!(fs.badge.as_ref().map(|b| b.text.as_str()), Some("1"));
 
         let slots = section(SectionId::KeySlots);
         assert_eq!(slots.summary.as_deref(), Some("1 enabled"));
@@ -2697,13 +2698,16 @@ mod tests {
         assert_eq!(fstab.summary, None);
 
         let header = section(SectionId::VolumeHeader);
-        assert_eq!(header.summary.as_deref(), Some("VALID"));
+        assert_eq!(
+            header.summary.as_deref(),
+            Some("LUKS2 · aes-xts-plain64 · 512 bits")
+        );
 
         // These keep different facts in badge and summary.
         let overview = section(SectionId::Overview);
         assert!(overview.badge.is_some());
         assert!(overview.summary.is_some());
-        let capacity = section(SectionId::Capacity);
+        let capacity = section(SectionId::Filesystem);
         assert!(capacity.badge.is_some());
         assert!(capacity.summary.is_some());
     }
@@ -2713,21 +2717,28 @@ mod tests {
         let sections = build_sections(&report(), &[]);
         let ids: Vec<SectionId> = sections.iter().map(|s| s.id).collect();
         assert_eq!(ids.first().copied(), Some(SectionId::Overview), "{ids:?}");
-        assert!(ids.contains(&SectionId::Capacity));
+        assert!(ids.contains(&SectionId::Container));
+        assert!(ids.contains(&SectionId::Filesystem)); // opened report
         assert!(ids.contains(&SectionId::Findings));
         assert!(ids.contains(&SectionId::Crypttab));
-        assert!(!ids.contains(&SectionId::OpenMode));
         assert!(!ids.contains(&SectionId::Tokens));
         assert!(!ids.contains(&SectionId::HardwareSources));
         assert!(ids.contains(&SectionId::Filesystem));
         assert!(ids.contains(&SectionId::Fstab));
-        assert!(ids.contains(&SectionId::BackingDevice));
         // order follows SECTION_ORDER
         let positions: Vec<usize> = ids
             .iter()
             .map(|id| SECTION_ORDER.iter().position(|s| s == id).unwrap())
             .collect();
         assert!(positions.windows(2).all(|w| w[0] < w[1]), "{positions:?}");
+
+        let mut closed = report();
+        closed.device.open = OpenState::Closed;
+        closed.device.mounts.clear();
+        closed.device.fs = None;
+        let closed_ids: Vec<SectionId> =
+            build_sections(&closed, &[]).iter().map(|s| s.id).collect();
+        assert!(!closed_ids.contains(&SectionId::Filesystem));
     }
 
     #[test]
@@ -2882,7 +2893,7 @@ mod tests {
         let sections = build_sections(&report(), &[]);
         for section in &sections {
             match section.id {
-                SectionId::Overview | SectionId::Capacity => assert!(section.default_open),
+                SectionId::Overview | SectionId::Filesystem => assert!(section.default_open),
                 SectionId::Findings => assert!(
                     !section.default_open,
                     "findings should start collapsed when empty"
@@ -3464,8 +3475,8 @@ mod tests {
             .expect("fstab section");
         assert_eq!(
             fstab.rows.len(),
-            2,
-            "expected /data + /srv: {:?}",
+            3,
+            "expected header + /data + /srv: {:?}",
             fstab.rows
         );
         assert_eq!(fstab.badge.as_ref().map(|b| b.text.as_str()), Some("2"));
@@ -3575,7 +3586,7 @@ mod tests {
         let sections = build_sections(&multi, &[]);
         let capacity = sections
             .iter()
-            .find(|s| s.id == SectionId::Capacity)
+            .find(|s| s.id == SectionId::Filesystem)
             .unwrap();
         let summary = capacity.summary.as_deref().unwrap_or("");
         assert_eq!(summary, "worst 5% free · /var (20G)", "{summary}");
@@ -3586,13 +3597,13 @@ mod tests {
         let sections = build_sections(&single, &[]);
         let capacity = sections
             .iter()
-            .find(|s| s.id == SectionId::Capacity)
+            .find(|s| s.id == SectionId::Filesystem)
             .unwrap();
         assert_eq!(capacity.summary.as_deref(), Some("100G · 60% free"));
     }
 
     #[test]
-    fn overview_preview_includes_backing_size() {
+    fn container_summary_includes_backing_size() {
         let mut report = report();
         report.device.backing = Some(crate::model::LsblkInfo {
             model: Some("SSD".into()),
@@ -3600,14 +3611,14 @@ mod tests {
             ..Default::default()
         });
         let sections = build_sections(&report, &[]);
-        let overview = sections
+        let container = sections
             .iter()
-            .find(|s| s.id == SectionId::Overview)
+            .find(|s| s.id == SectionId::Container)
             .unwrap();
         assert!(
-            overview.summary.as_deref().unwrap_or("").contains("500G"),
+            container.summary.as_deref().unwrap_or("").contains("500G"),
             "{:?}",
-            overview.summary
+            container.summary
         );
     }
 
@@ -3626,12 +3637,9 @@ mod tests {
         let sections = build_sections(&report, &[]);
         let capacity = sections
             .iter()
-            .find(|s| s.id == SectionId::Capacity)
+            .find(|s| s.id == SectionId::Filesystem)
             .unwrap();
-        assert_eq!(
-            capacity.summary.as_deref(),
-            Some("not mounted · 1 available")
-        );
+        assert_eq!(capacity.summary.as_deref(), Some("no mounts · 1 mountable"));
         // The available LV matched the fstab entry by UUID: it mounts via
         // fstab, as a single row (no separate fstab-only row for /data).
         assert_eq!(capacity.rows.len(), 1, "{:?}", capacity.rows);
@@ -3650,7 +3658,7 @@ mod tests {
         let sections = build_sections(&report, &[]);
         let capacity = sections
             .iter()
-            .find(|s| s.id == SectionId::Capacity)
+            .find(|s| s.id == SectionId::Filesystem)
             .unwrap();
         assert_eq!(capacity.rows.len(), 2, "{:?}", capacity.rows);
         let picker_row = capacity
@@ -4024,23 +4032,18 @@ mod tests {
     }
 
     #[test]
-    fn crypttab_section_present_after_open_mode() {
+    fn crypttab_section_present_in_order() {
         let sections = build_sections(&report(), &[]);
         let ids: Vec<SectionId> = sections.iter().map(|s| s.id).collect();
         assert!(ids.contains(&SectionId::Crypttab));
-        let open_mode = ids.iter().position(|id| *id == SectionId::OpenMode);
         let crypttab = ids
             .iter()
             .position(|id| *id == SectionId::Crypttab)
             .unwrap();
         let lvm = ids.iter().position(|id| *id == SectionId::Lvm);
-        if let Some(open_mode) = open_mode {
-            assert!(open_mode < crypttab);
-        }
         if let Some(lvm) = lvm {
             assert!(crypttab < lvm);
         } else {
-            // no LVM in report(); crypttab still before Filesystem/Fstab/Backing
             let fs = ids
                 .iter()
                 .position(|id| *id == SectionId::Filesystem)
@@ -4179,7 +4182,7 @@ mod tests {
         let sections = build_sections(&r, &[]);
         let capacity = sections
             .iter()
-            .find(|s| s.id == SectionId::Capacity)
+            .find(|s| s.id == SectionId::Filesystem)
             .unwrap();
         let mount_row = capacity
             .rows
@@ -4204,13 +4207,13 @@ mod tests {
     }
 
     #[test]
-    fn fstab_rows_offer_browse_when_mounted_mount_when_not() {
+    fn fstab_rows_mount_when_not_mounted_and_offer_no_browse() {
         let mut r = report();
         // default report: fstab has /data, not mounted
         let sections = build_sections(&r, &[]);
         let fstab = sections.iter().find(|s| s.id == SectionId::Fstab).unwrap();
-        assert_eq!(fstab.rows.len(), 1);
-        let actions = fstab.rows[0].actions();
+        assert_eq!(fstab.rows.len(), 2, "header + /data");
+        let actions = fstab.rows[1].actions();
         assert_eq!(actions.len(), 1);
         assert_eq!(actions[0].key, KeyCode::Enter);
         assert_eq!(actions[0].label, "mount");
@@ -4219,13 +4222,439 @@ mod tests {
         r.device.mounts = vec![mount("/data", Some("fs:1"), Some(("40G", "40%")))];
         let sections = build_sections(&r, &[]);
         let fstab = sections.iter().find(|s| s.id == SectionId::Fstab).unwrap();
-        let actions = fstab.rows[0].actions();
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].key, KeyCode::Enter);
-        assert_eq!(actions[0].label, "browse");
-        assert!(actions[0].primary);
         assert!(
-            matches!(&actions[0].action, InspectAction::Browse { target } if target == "/data")
+            fstab.rows[1].actions().is_empty(),
+            "mounted fstab rows browse from the Filesystem section instead"
         );
+    }
+
+    #[test]
+    fn overview_closed_volume_omits_mountpoint() {
+        let mut r = report();
+        r.device.open = OpenState::Closed;
+        r.device.mounts.clear();
+        let sections = build_sections(&r, &[]);
+        let overview = sections
+            .iter()
+            .find(|s| s.id == SectionId::Overview)
+            .unwrap();
+        assert!(!overview
+            .rows
+            .iter()
+            .any(|row| matches!(row, InspectRow::Field { label, .. } if label == "Mountpoint")));
+    }
+
+    #[test]
+    fn overview_shows_mountpoint_when_opened() {
+        let r = report();
+        let sections = build_sections(&r, &[]);
+        let overview = sections
+            .iter()
+            .find(|s| s.id == SectionId::Overview)
+            .unwrap();
+        assert!(overview
+            .rows
+            .iter()
+            .any(|row| matches!(row, InspectRow::Field { label, .. } if label == "Mountpoint")));
+    }
+
+    #[test]
+    fn overview_read_only_state() {
+        let mut r = report();
+        r.open_mode = Some(crate::model::OpenMode {
+            read_only: true,
+            cipher: None,
+            key_size: None,
+            device: None,
+            loop_backing: None,
+            r#type: None,
+        });
+        let sections = build_sections(&r, &[]);
+        let overview = sections
+            .iter()
+            .find(|s| s.id == SectionId::Overview)
+            .unwrap();
+        let state = row_value(overview, "state").unwrap();
+        assert!(state.contains("read-only"), "{state}");
+        assert!(overview
+            .summary
+            .as_deref()
+            .unwrap_or("")
+            .contains("read-only"));
+    }
+
+    #[test]
+    fn overview_has_no_device_row() {
+        let r = report();
+        let sections = build_sections(&r, &[]);
+        let overview = sections
+            .iter()
+            .find(|s| s.id == SectionId::Overview)
+            .unwrap();
+        assert!(!overview
+            .rows
+            .iter()
+            .any(|row| matches!(row, InspectRow::Field { label, .. } if label == "Device")));
+        assert!(overview
+            .rows
+            .iter()
+            .any(|row| matches!(row, InspectRow::Field { label, .. } if label == "Mapper")));
+    }
+
+    #[test]
+    fn capacity_is_omitted_for_closed_volumes() {
+        let mut r = report();
+        r.device.open = OpenState::Closed;
+        let sections = build_sections(&r, &[]);
+        assert!(!sections.iter().any(|s| s.id == SectionId::Filesystem));
+    }
+
+    #[test]
+    fn capacity_is_omitted_for_offline_volumes() {
+        let mut r = report();
+        r.device.open = OpenState::Offline;
+        let sections = build_sections(&r, &[]);
+        assert!(!sections.iter().any(|s| s.id == SectionId::Filesystem));
+    }
+
+    #[test]
+    fn capacity_opened_unmounted_lists_available() {
+        let mut r = report();
+        r.device.mounts.clear();
+        r.available = vec![crate::model::AvailableMount {
+            source: "/dev/vg0/home".into(),
+            fstype: Some("ext4".into()),
+            uuid: None,
+            label: None,
+            size: Some("10G".into()),
+        }];
+        let sections = build_sections(&r, &[]);
+        let cap = sections
+            .iter()
+            .find(|s| s.id == SectionId::Filesystem)
+            .unwrap();
+        assert!(cap
+            .rows
+            .iter()
+            .any(|row| matches!(row.key(), RowKey::Available { .. })));
+        assert!(cap.summary.as_deref().unwrap_or("").contains("mountable"));
+    }
+
+    #[test]
+    fn capacity_opened_unmounted_without_available() {
+        let mut r = report();
+        r.device.mounts.clear();
+        r.available.clear();
+        r.fstab.clear();
+        let sections = build_sections(&r, &[]);
+        let cap = sections
+            .iter()
+            .find(|s| s.id == SectionId::Filesystem)
+            .unwrap();
+        assert_eq!(cap.summary.as_deref(), Some("no mounts"));
+        assert_eq!(cap.rows.len(), 1);
+        assert!(!cap.rows[0].is_selectable());
+    }
+
+    #[test]
+    fn volume_header_summary_is_informative() {
+        let r = report();
+        let sections = build_sections(&r, &[]);
+        let vh = sections
+            .iter()
+            .find(|s| s.id == SectionId::VolumeHeader)
+            .unwrap();
+        let summary = vh.summary.as_deref().unwrap();
+        assert!(summary.contains("LUKS2"));
+        assert!(summary.contains("aes-xts-plain64"));
+        assert_ne!(summary, "VALID");
+    }
+
+    #[test]
+    fn volume_header_invalid_summary_stays_invalid() {
+        let mut r = report();
+        r.device.header = HeaderProbe::Invalid;
+        let sections = build_sections(&r, &[]);
+        let vh = sections
+            .iter()
+            .find(|s| s.id == SectionId::VolumeHeader)
+            .unwrap();
+        assert_eq!(vh.summary.as_deref(), Some("INVALID"));
+    }
+
+    #[test]
+    fn volume_header_has_type_row() {
+        let r = report();
+        let sections = build_sections(&r, &[]);
+        let vh = sections
+            .iter()
+            .find(|s| s.id == SectionId::VolumeHeader)
+            .unwrap();
+        assert_eq!(row_value(vh, "type").as_deref(), Some("LUKS2"));
+    }
+
+    #[test]
+    fn volume_header_shows_requirements() {
+        let mut r = report();
+        if let HeaderProbe::Valid(h) = &mut r.device.header {
+            h.requirements = vec!["online-reencrypt".into()];
+        }
+        let sections = build_sections(&r, &[]);
+        let vh = sections
+            .iter()
+            .find(|s| s.id == SectionId::VolumeHeader)
+            .unwrap();
+        assert_eq!(
+            row_value(vh, "requirements").as_deref(),
+            Some("online-reencrypt")
+        );
+    }
+
+    #[test]
+    fn container_section_shows_identity_and_size() {
+        let mut r = report();
+        r.device.backing = Some(LsblkInfo {
+            model: Some("Samsung".into()),
+            size: Some("500G".into()),
+            partname: Some("cryptroot".into()),
+            partlabel: Some("rootfs".into()),
+            ..Default::default()
+        });
+        let sections = build_sections(&r, &[]);
+        let c = sections
+            .iter()
+            .find(|s| s.id == SectionId::Container)
+            .unwrap();
+        assert_eq!(c.summary.as_deref(), Some("Samsung · 500G · /dev/sda2"));
+        let labels: Vec<&str> = c
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                InspectRow::Field { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&"Device"));
+        assert!(labels.contains(&"Model"));
+        assert!(labels.contains(&"Partition name"));
+        assert!(labels.contains(&"GPT label"));
+        assert!(labels.contains(&"Size"));
+        assert!(!labels.contains(&"UUID"));
+        assert!(!labels.contains(&"Type"));
+        assert!(!labels.contains(&"Parent device"));
+        assert!(!labels.contains(&"Label"));
+    }
+
+    #[test]
+    fn container_section_shows_file_permissions() {
+        let mut r = report();
+        r.container_file = Some(crate::model::FileIdentity {
+            path: "/home/u/vault.img".into(),
+            resolved: None,
+            size: Some("1G".into()),
+            mode: Some("0600".into()),
+            uid: Some(1000),
+            has_acl: false,
+            is_symlink: false,
+        });
+        r.device.device_path = Some("/home/u/vault.img".into());
+        let sections = build_sections(&r, &[]);
+        let c = sections
+            .iter()
+            .find(|s| s.id == SectionId::Container)
+            .unwrap();
+        assert_eq!(
+            row_value(c, "permissions").as_deref(),
+            Some("0600 · owner uid 1000")
+        );
+    }
+
+    #[test]
+    fn hardware_sources_never_echoes_pin_values() {
+        let mut r = report();
+        r.device.crypttab.as_mut().unwrap().options = vec![
+            "pkcs11-uri=pkcs11:token=x".into(),
+            "pkcs11-pin=123456".into(),
+            "tpm2-device=auto".into(),
+            "tpm2-with-pin=yes".into(),
+        ];
+        let sections = build_sections(&r, &[]);
+        let hs = sections
+            .iter()
+            .find(|s| s.id == SectionId::HardwareSources)
+            .unwrap();
+        let all = hs
+            .rows
+            .iter()
+            .map(|row| match row {
+                InspectRow::Field { label, value, .. } => format!("{label}: {}", value.text()),
+                InspectRow::Item { text, .. } => text.clone(),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!all.contains("123456"), "{all}");
+        assert!(all.contains("PIN set"), "{all}");
+        assert!(all.contains("TPM2"), "{all}");
+        assert!(all.contains("PIN yes"), "{all}");
+    }
+
+    #[test]
+    fn hardware_sources_omitted_when_absent() {
+        let r = report();
+        let sections = build_sections(&r, &[]);
+        assert!(!sections.iter().any(|s| s.id == SectionId::HardwareSources));
+    }
+
+    #[test]
+    fn hardware_sources_lists_fido2_and_tpm2() {
+        let mut r = report();
+        r.device.crypttab.as_mut().unwrap().options = vec![
+            "fido2-device=auto".into(),
+            "fido2-with-client-pin=yes".into(),
+            "tpm2-device=/dev/tpmrm0".into(),
+            "tpm2-pcrs=7".into(),
+        ];
+        let sections = build_sections(&r, &[]);
+        let hs = sections
+            .iter()
+            .find(|s| s.id == SectionId::HardwareSources)
+            .unwrap();
+        assert!(row_value(hs, "fido2").unwrap().contains("client PIN yes"));
+        assert!(row_value(hs, "tpm2").unwrap().contains("PCRs 7"));
+    }
+
+    #[test]
+    fn crypttab_action_label_names_the_action() {
+        let r = report();
+        let sections = build_sections(&r, &[ActionItem::EditCrypttab]);
+        let c = sections
+            .iter()
+            .find(|s| s.id == SectionId::Crypttab)
+            .unwrap();
+        assert!(c.actions.iter().any(|a| a.label == "edit crypttab entry"));
+    }
+
+    #[test]
+    fn crypttab_action_label_for_missing_entry() {
+        let mut r = report();
+        r.device.crypttab = None;
+        let sections = build_sections(&r, &[ActionItem::EditCrypttab]);
+        let c = sections
+            .iter()
+            .find(|s| s.id == SectionId::Crypttab)
+            .unwrap();
+        assert!(c.actions.iter().any(|a| a.label == "add crypttab entry"));
+    }
+
+    #[test]
+    fn fstab_rows_show_target_spec_type_options() {
+        let r = report();
+        let sections = build_sections(&r, &[]);
+        let f = sections.iter().find(|s| s.id == SectionId::Fstab).unwrap();
+        let header = match &f.rows[0] {
+            InspectRow::Item { text, .. } => text.clone(),
+            _ => panic!("item"),
+        };
+        assert!(
+            header.starts_with("Target") && header.contains("Spec") && header.contains("Options"),
+            "{header}"
+        );
+        let text = match &f.rows[1] {
+            InspectRow::Item { text, .. } => text.clone(),
+            _ => panic!("item"),
+        };
+        assert!(
+            text.contains("/data")
+                && text.contains("UUID=fs-1")
+                && text.contains("ext4")
+                && text.contains("defaults"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn fstab_mounted_entry_uses_ok_glyph() {
+        let mut r = report();
+        r.device.mounts = vec![mount("/data", None, None)];
+        let sections = build_sections(&r, &[]);
+        let f = sections.iter().find(|s| s.id == SectionId::Fstab).unwrap();
+        assert!(matches!(
+            &f.rows[1],
+            InspectRow::Item {
+                glyph: Glyph::Ok,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn container_summary_truncates_model_to_50_cells() {
+        let mut r = report();
+        let model = "M".repeat(80);
+        r.device.backing = Some(LsblkInfo {
+            model: Some(model),
+            size: Some("1T".into()),
+            ..Default::default()
+        });
+        let sections = build_sections(&r, &[]);
+        let c = sections
+            .iter()
+            .find(|s| s.id == SectionId::Container)
+            .unwrap();
+        let summary = c.summary.as_deref().unwrap();
+        assert_eq!(summary, format!("{}… · 1T · /dev/sda2", "M".repeat(49)));
+    }
+
+    #[test]
+    fn filesystem_group_identity_detail_lists_uuid_and_label() {
+        let mut m = mount("/data", Some("fs:8:2"), Some(("40G", "40%")));
+        m.uuid = Some("fs-uuid".into());
+        m.label = Some("data".into());
+        let groups = capacity_groups(&[m]);
+        assert_eq!(
+            groups[0].identity_detail().as_deref(),
+            Some("UUID=fs-uuid · LABEL=data")
+        );
+    }
+
+    #[test]
+    fn keyfile_detail_omits_secret_name_already_in_the_path() {
+        let mut keyfile = crate::model::KeyfileInfo {
+            path: "/run/secrets/luks/ophion-shared-key".into(),
+            exists: true,
+            mode: Some("0400".into()),
+            perms: Some("-r--------".into()),
+            insecure: false,
+            kind: crate::model::KeyfileKind::Sops,
+            secret_name: Some("luks/ophion-shared-key".into()),
+        };
+        assert_eq!(
+            keyfile_detail_value(&keyfile),
+            "SOPS · /run/secrets/luks/ophion-shared-key · -r--------"
+        );
+        keyfile.secret_name = Some("other-secret".into());
+        assert!(
+            keyfile_detail_value(&keyfile).starts_with("SOPS other-secret · "),
+            "{}",
+            keyfile_detail_value(&keyfile)
+        );
+    }
+
+    #[test]
+    fn edit_crypttab_action_uses_e_with_c_alias() {
+        let r = report();
+        let sections = build_sections(&r, &[ActionItem::EditCrypttab]);
+        let c = sections
+            .iter()
+            .find(|s| s.id == SectionId::Crypttab)
+            .unwrap();
+        let action = c
+            .actions
+            .iter()
+            .find(|a| matches!(a.action, InspectAction::Volume(ActionItem::EditCrypttab)))
+            .unwrap();
+        assert_eq!(action.key, KeyCode::Char('e'));
+        assert_eq!(action.alias, Some(KeyCode::Char('c')));
     }
 }

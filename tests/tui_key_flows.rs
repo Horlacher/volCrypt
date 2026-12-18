@@ -714,7 +714,7 @@ fn restore_header_success_closes_the_form() {
         app.screen
     );
     // R (restore) lives on the Volume header section now.
-    press(&mut app, KeyCode::Tab); // Capacity
+    press(&mut app, KeyCode::Tab); // Filesystem
     press(&mut app, KeyCode::Tab); // Findings
     press(&mut app, KeyCode::Tab); // Volume header
     press(&mut app, KeyCode::Char('R'));

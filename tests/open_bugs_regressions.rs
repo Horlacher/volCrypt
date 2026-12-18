@@ -267,6 +267,7 @@ fn cli_inspect_groups_btrfs_mounts_under_one_bar() {
             fstype: Some("btrfs".into()),
             options: None,
             label: None,
+            uuid: None,
             df: Some(volcrypt::model::DfUsage {
                 size: "100G".into(),
                 used: "42G".into(),

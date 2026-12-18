@@ -1067,6 +1067,7 @@ mod tests {
             fstype: Some("ext4".into()),
             options: None,
             label: None,
+            uuid: None,
             df: None,
             capacity_key: Some("fs:253:1".into()),
             fsroot: None,

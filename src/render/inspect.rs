@@ -1559,9 +1559,33 @@ mod tests {
     fn scrollbar_state_tracks_offset_viewport_and_len() {
         assert_eq!(
             scrollbar_state(3, 10, 50),
-            ScrollbarState::new(50)
+            ScrollbarState::new(41)
                 .position(3)
                 .viewport_content_length(10)
         );
+        // len <= viewport: thumb fills the track.
+        assert_eq!(
+            scrollbar_state(0, 10, 5),
+            ScrollbarState::new(1)
+                .position(0)
+                .viewport_content_length(10)
+        );
+        // len == 0: no scrollbar content.
+        assert_eq!(
+            scrollbar_state(0, 10, 0),
+            ScrollbarState::new(0)
+                .position(0)
+                .viewport_content_length(10)
+        );
+    }
+
+    #[test]
+    fn scroll_padding_grows_with_viewport() {
+        assert_eq!(scroll_padding(5), 1);
+        assert_eq!(scroll_padding(10), 1);
+        assert_eq!(scroll_padding(20), 2);
+        assert_eq!(scroll_padding(30), 3);
+        assert_eq!(scroll_padding(50), 5);
+        assert_eq!(scroll_padding(100), 5);
     }
 }

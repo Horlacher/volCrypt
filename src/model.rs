@@ -924,7 +924,7 @@ pub fn compute_warnings_with_keyfile_source(
     // Filesystem usage (inspect mounts carry df; main-list mounts do not).
     // One finding per filesystem instance, mirroring the thin-pool
     // thresholds, so a critical partition surfaces in Findings and the
-    // summary strip even with the Capacity section collapsed.
+    // summary strip even with the Filesystem section collapsed.
     let mut seen_groups: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for mount in &device.mounts {
         let Some(df) = &mount.df else { continue };
@@ -1047,7 +1047,7 @@ pub struct FstabRef {
 
 /// A filesystem on this volume's stack that is not currently mounted:
 /// an unmounted LV (or the opened mapper's own filesystem) with a known
-/// filesystem, offered in Capacity so it can be mounted.
+/// filesystem, offered in Filesystem so it can be mounted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AvailableMount {
     /// Mount source device path (`/dev/vg0/home` or `/dev/mapper/<name>`).
