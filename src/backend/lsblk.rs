@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::backend::{CommandRunner, FsProbe};
-use crate::model::{FsInfo, LsblkInfo};
+use crate::model::{FsInfo, LsblkInfo, StackKind, StackNode};
 
 /// Parse a `KEY="VALUE"` field from `lsblk -P` output.
 pub(crate) fn lsblk_pair_value(line: &str, key: &str) -> String {
@@ -667,13 +667,23 @@ impl BlockGraph {
         self.path_display_names(root_devno, target_devno)
     }
 
-    /// Display-name path from `from_devno` down to `to_devno`.
+    /// Structured stack from `root_devno` down to `target_devno`.
+    pub fn stack_nodes(&self, root_devno: &str, target_devno: &str) -> Vec<StackNode> {
+        self.path_stack_nodes(root_devno, target_devno)
+    }
+
+    /// Direct parents of `devno`, empty when it is a root.
+    pub fn parents_of(&self, devno: &str) -> &[String] {
+        self.parents.get(devno).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Devno path from `from_devno` down to `to_devno`.
     /// Shortest path; ties broken deterministically by sorted child devno.
-    pub fn path_display_names(&self, from_devno: &str, to_devno: &str) -> Vec<String> {
+    pub fn path_devnos(&self, from_devno: &str, to_devno: &str) -> Vec<String> {
         if from_devno == to_devno {
             return self
                 .node_by_devno(to_devno)
-                .map(|n| vec![n.display.clone()])
+                .map(|_| vec![to_devno.to_string()])
                 .unwrap_or_default();
         }
         use std::collections::VecDeque;
@@ -686,14 +696,7 @@ impl BlockGraph {
                 continue;
             }
             if last == to_devno {
-                return path
-                    .iter()
-                    .map(|d| {
-                        self.node_by_devno(d)
-                            .map(|n| n.display.clone())
-                            .unwrap_or_else(|| d.clone())
-                    })
-                    .collect();
+                return path;
             }
             if let Some(children) = self.children.get(last) {
                 let mut children = children.clone();
@@ -709,8 +712,41 @@ impl BlockGraph {
             }
         }
         self.node_by_devno(to_devno)
-            .map(|n| vec![n.display.clone()])
+            .map(|_| vec![to_devno.to_string()])
             .unwrap_or_default()
+    }
+
+    /// Display-name path from `from_devno` down to `to_devno`.
+    pub fn path_display_names(&self, from_devno: &str, to_devno: &str) -> Vec<String> {
+        self.path_devnos(from_devno, to_devno)
+            .into_iter()
+            .map(|d| {
+                self.node_by_devno(&d)
+                    .map(|n| n.display.clone())
+                    .unwrap_or(d)
+            })
+            .collect()
+    }
+
+    /// Structured path from `from_devno` down to `to_devno`.
+    pub fn path_stack_nodes(&self, from_devno: &str, to_devno: &str) -> Vec<StackNode> {
+        self.path_devnos(from_devno, to_devno)
+            .into_iter()
+            .filter_map(|d| self.stack_node(&d))
+            .collect()
+    }
+
+    /// Structured stack layer for one devno, when the node is known.
+    pub fn stack_node(&self, devno: &str) -> Option<StackNode> {
+        self.node_by_devno(devno).map(stack_node)
+    }
+}
+
+fn stack_node(node: &BlockNode) -> StackNode {
+    StackNode {
+        name: node.display.clone(),
+        kind: StackKind::from_lsblk(&node.kind),
+        size: node.size.clone(),
     }
 }
 
@@ -1096,6 +1132,15 @@ NAME=\"vg0-root\" KNAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"50G\" MAJ:M
 
         let root = graph.devno_by_name("sda2").unwrap();
         let leaf = graph.devno_by_name("vg0-root").unwrap();
+        let nodes = graph.stack_nodes(&root, &leaf);
+        let kinds: Vec<StackKind> = nodes.iter().map(|node| node.kind).collect();
+        assert_eq!(
+            kinds,
+            [StackKind::Partition, StackKind::Crypt, StackKind::Lvm]
+        );
+        assert_eq!(nodes[0].name, "sda2");
+        assert_eq!(nodes[1].name, "cryptroot");
+        assert_eq!(nodes[0].size.as_deref(), Some("100G"));
         let ancestors = graph.ancestors_inclusive(&leaf);
         assert!(ancestors.contains(&root));
         assert!(ancestors.contains(&graph.devno_by_name("dm-0").unwrap()));

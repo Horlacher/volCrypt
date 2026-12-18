@@ -184,6 +184,7 @@ fn sample_devices() -> Vec<Device> {
                 capacity_key: None,
                 fsroot: None,
                 stack: Vec::new(),
+                stack_nodes: Vec::new(),
             }],
             ..base_device("cryptroot")
         },
@@ -230,6 +231,7 @@ fn sample_devices() -> Vec<Device> {
                 capacity_key: None,
                 fsroot: None,
                 stack: Vec::new(),
+                stack_nodes: Vec::new(),
             }],
             ..base_device("data")
         },

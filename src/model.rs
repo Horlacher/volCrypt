@@ -433,6 +433,50 @@ pub struct DfUsage {
     pub percent: String,
 }
 
+/// What one layer of a device stack is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StackKind {
+    Disk,
+    Partition,
+    Loop,
+    Md,
+    Lvm,
+    Crypt,
+    Mpath,
+    Filesystem,
+    Subvolume,
+    #[default]
+    Other,
+}
+
+impl StackKind {
+    /// Map an `lsblk` TYPE onto a stack layer kind.
+    pub fn from_lsblk(kind: &str) -> Self {
+        match kind {
+            "disk" => StackKind::Disk,
+            "part" => StackKind::Partition,
+            "loop" => StackKind::Loop,
+            "lvm" => StackKind::Lvm,
+            "crypt" => StackKind::Crypt,
+            "mpath" => StackKind::Mpath,
+            kind if kind == "md" || kind.starts_with("raid") => StackKind::Md,
+            _ => StackKind::Other,
+        }
+    }
+}
+
+/// One structured layer of a mount's device stack, in container → source
+/// order. `size` is the layer's own size when lsblk reported one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackNode {
+    pub name: String,
+    #[serde(default)]
+    pub kind: StackKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+}
+
 /// A mounted view of a volume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MountPoint {
@@ -459,6 +503,9 @@ pub struct MountPoint {
     /// the container cannot be resolved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stack: Vec<String>,
+    /// Structured companion to `stack`: layer kind and size per entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack_nodes: Vec<StackNode>,
 }
 
 /// LUKS/LVM stacking context (display only).
@@ -1226,6 +1273,7 @@ mod tests {
                 capacity_key: Some(key.into()),
                 fsroot: None,
                 stack: Vec::new(),
+                stack_nodes: Vec::new(),
             }
         }
         let mut device = device_with(None, None);

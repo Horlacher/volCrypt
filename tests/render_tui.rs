@@ -352,6 +352,7 @@ fn main_footer_shows_mountpoint_and_matching_state_action() {
         capacity_key: None,
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
     app.devices = vec![device];
     let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
@@ -394,6 +395,7 @@ fn main_footer_columns_are_fixed_width_and_ellipsize() {
         capacity_key: None,
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
     app.devices = vec![device];
     let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
@@ -505,6 +507,7 @@ fn main_footer_mount_column_fits_first_mount_and_overflow_count() {
         capacity_key: None,
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     };
     let mut device = sample_device();
     device.mounts = vec![
@@ -750,6 +753,7 @@ fn inspect_panel_renders_all_sections() {
             capacity_key: None,
             fsroot: None,
             stack: Vec::new(),
+            stack_nodes: Vec::new(),
         },
         MountPoint {
             target: "/data/subvol".into(),
@@ -762,6 +766,7 @@ fn inspect_panel_renders_all_sections() {
             capacity_key: None,
             fsroot: None,
             stack: Vec::new(),
+            stack_nodes: Vec::new(),
         },
     ];
     app.screen = Screen::Inspect {
@@ -1040,6 +1045,7 @@ fn capacity_groups_bars_align_and_thin_pool_shows_once() {
             capacity_key: Some(key.into()),
             fsroot: Some("/".into()),
             stack: vec!["sda2".into(), "cryptroot".into(), "vg0-home".into()],
+            stack_nodes: Vec::new(),
         };
     let df42 = || {
         Some(DfUsage {
@@ -1213,6 +1219,7 @@ fn capacity_lines_fit_the_list_width_at_every_ladder_step() {
         capacity_key: Some(key.into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     };
     let mut long = mount(target, source, "fs:8:1");
     long.uuid = Some("12345678-1234-1234-1234-123456789abc".into());
@@ -1315,6 +1322,7 @@ fn capacity_identity_detail_is_sanitized_and_fits() {
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
     app.screen = Screen::Inspect {
         report: Box::new(InspectReport {
@@ -1394,6 +1402,7 @@ fn missing_df_keeps_the_percent_column_aligned_with_a_sibling() {
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     };
     let mut without_df = with_df.clone();
     without_df.target = "/nodf".into();
@@ -1462,6 +1471,7 @@ fn footer_keeps_every_action_label_at_every_width() {
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
     app.screen = Screen::Inspect {
         report: Box::new(InspectReport {
@@ -1519,6 +1529,7 @@ fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
     let make_screen = |device: Device, selected: RowKey| Screen::Inspect {
         report: Box::new(InspectReport {
@@ -1638,6 +1649,7 @@ fn overflow_keeps_keys_inline_and_moves_labels_to_the_footer() {
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
     app.screen = Screen::Inspect {
         report: Box::new(InspectReport {
@@ -4355,6 +4367,7 @@ fn capacity_lines_fit_width_at_narrow_edges() {
             capacity_key: Some("fs:8:1".into()),
             fsroot: None,
             stack: Vec::new(),
+            stack_nodes: Vec::new(),
         },
         MountPoint {
             target: "/short".into(),
@@ -4367,6 +4380,7 @@ fn capacity_lines_fit_width_at_narrow_edges() {
             capacity_key: Some("fs:8:2".into()),
             fsroot: None,
             stack: Vec::new(),
+            stack_nodes: Vec::new(),
         },
     ];
 
@@ -4432,6 +4446,7 @@ fn capacity_multimount_long_fstype_header_fits() {
             capacity_key: Some("fs:8:1".into()),
             fsroot: None,
             stack: Vec::new(),
+            stack_nodes: Vec::new(),
         },
         MountPoint {
             target: "/b".into(),
@@ -4444,6 +4459,7 @@ fn capacity_multimount_long_fstype_header_fits() {
             capacity_key: Some("fs:8:1".into()),
             fsroot: None,
             stack: Vec::new(),
+            stack_nodes: Vec::new(),
         },
     ];
 
@@ -4511,6 +4527,7 @@ fn capacity_thin_pool_long_header_truncates() {
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
 
     let report = InspectReport {

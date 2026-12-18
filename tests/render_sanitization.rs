@@ -171,6 +171,7 @@ fn bug50_mountpoint_controls_are_escaped() {
         capacity_key: None,
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
     let app = app_for(
         device.clone(),
@@ -244,6 +245,7 @@ fn bug50_cli_inspect_emits_no_terminal_controls() {
             capacity_key: None,
             fsroot: None,
             stack: Vec::new(),
+            stack_nodes: Vec::new(),
         }];
         device.warnings = vec![volcrypt::model::Warning {
             code: payload.clone(),

@@ -129,6 +129,7 @@ impl MountInventory {
                 df_by_key.get(&key).cloned().unwrap_or(None)
             };
             let stack = self.graph.stack_display_names(&root, &mount.block_devno);
+            let stack_nodes = self.graph.stack_nodes(&root, &mount.block_devno);
             out.push(MountPoint {
                 target: mount.target,
                 source: mount.source,
@@ -140,6 +141,7 @@ impl MountInventory {
                 capacity_key: Some(key),
                 fsroot: mount.fsroot,
                 stack,
+                stack_nodes,
             });
         }
         out

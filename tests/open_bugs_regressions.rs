@@ -277,6 +277,7 @@ fn cli_inspect_groups_btrfs_mounts_under_one_bar() {
             capacity_key: Some("fs:0:33".into()),
             fsroot: Some(fsroot.into()),
             stack: vec!["sda2".into(), "cryptroot".into(), "vg0-home".into()],
+            stack_nodes: Vec::new(),
         };
         let report = volcrypt::model::InspectReport {
             device: volcrypt::model::Device {

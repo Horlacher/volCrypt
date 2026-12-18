@@ -1072,6 +1072,7 @@ mod tests {
             capacity_key: Some("fs:253:1".into()),
             fsroot: None,
             stack: Vec::new(),
+            stack_nodes: Vec::new(),
         }];
         let available = build_available(
             &runner,

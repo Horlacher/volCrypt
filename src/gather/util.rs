@@ -93,6 +93,22 @@ pub(super) fn resolve_container_devno_with_loops(
         })
 }
 
+/// Walk up while a device has exactly one parent: disk → partition → ... .
+/// A multi-parent device (md/raid/multipath) is the top of the linear chain;
+/// its branches are rendered separately.
+fn topmost_linear_ancestor(graph: &lsblk::BlockGraph, devno: &str) -> String {
+    let mut current = devno.to_string();
+    let mut seen = Vec::new();
+    while seen.iter().all(|name| name != &current) {
+        seen.push(current.clone());
+        match graph.parents_of(&current) {
+            [parent] => current = parent.clone(),
+            _ => break,
+        }
+    }
+    current
+}
+
 /// Prefix mount stacks with the container/loop path down to the open mapper.
 pub(super) fn prefix_mount_stacks(
     graph: &lsblk::BlockGraph,
@@ -106,21 +122,34 @@ pub(super) fn prefix_mount_stacks(
     if container_devno == mapper_devno {
         return;
     }
-    let mut prefix = graph.path_display_names(container_devno, mapper_devno);
-    if prefix.last().is_some_and(|last| {
-        graph
-            .node_by_devno(mapper_devno)
-            .is_some_and(|n| &n.display == last)
-    }) {
-        prefix.pop();
+    let root_devno = topmost_linear_ancestor(graph, container_devno);
+    let mut path = graph.path_devnos(&root_devno, mapper_devno);
+    if path.last().is_some_and(|last| last == mapper_devno) {
+        path.pop();
     }
-    if prefix.is_empty() {
+    if path.is_empty() {
         return;
     }
+    let prefix: Vec<String> = path
+        .iter()
+        .map(|devno| {
+            graph
+                .node_by_devno(devno)
+                .map(|node| node.display.clone())
+                .unwrap_or_else(|| devno.clone())
+        })
+        .collect();
+    let prefix_nodes: Vec<crate::model::StackNode> = path
+        .iter()
+        .filter_map(|devno| graph.stack_node(devno))
+        .collect();
     for mount in mounts {
         let mut stack = prefix.clone();
         stack.extend(mount.stack.clone());
         mount.stack = stack;
+        let mut stack_nodes = prefix_nodes.clone();
+        stack_nodes.extend(mount.stack_nodes.clone());
+        mount.stack_nodes = stack_nodes;
     }
 }
 
@@ -142,6 +171,7 @@ mod tests {
             capacity_key: Some("fs:253:1".into()),
             fsroot: None,
             stack: stack.iter().map(|name| name.to_string()).collect(),
+            stack_nodes: Vec::new(),
         }
     }
 
@@ -162,12 +192,57 @@ mod tests {
         lsblk::BlockGraph::scan(&runner, &FakeFs::new())
     }
 
+    /// Block graph `d -> a -> b -> c` (disk -> part -> lvm -> crypt).
+    fn disk_chain_graph() -> lsblk::BlockGraph {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|arg| arg.contains("MAJ:MIN")) {
+                CommandOutput::ok(
+                    "NAME=\"d\" KNAME=\"d\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"2T\" MAJ:MIN=\"8:0\"\n\
+                     NAME=\"a\" KNAME=\"a\" TYPE=\"part\" PKNAME=\"d\" SIZE=\"2T\" MAJ:MIN=\"8:1\"\n\
+                     NAME=\"b\" KNAME=\"b\" TYPE=\"lvm\" PKNAME=\"a\" SIZE=\"1T\" MAJ:MIN=\"253:0\"\n\
+                     NAME=\"c\" KNAME=\"c\" TYPE=\"crypt\" PKNAME=\"b\" SIZE=\"1T\" MAJ:MIN=\"253:1\"\n",
+                )
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        lsblk::BlockGraph::scan(&runner, &FakeFs::new())
+    }
+
     #[test]
     fn prefix_mount_stacks_prepends_the_container_path() {
         let graph = chain_graph();
         let mut mounts = vec![mount(&["b", "c"])];
         prefix_mount_stacks(&graph, Some("253:0"), Some("8:1"), &mut mounts);
         assert_eq!(mounts[0].stack, ["a", "b", "c"]);
+        let kinds: Vec<crate::model::StackKind> =
+            mounts[0].stack_nodes.iter().map(|node| node.kind).collect();
+        assert_eq!(kinds, [crate::model::StackKind::Partition]);
+    }
+
+    #[test]
+    fn prefix_mount_stacks_walks_up_to_the_disk() {
+        let graph = disk_chain_graph();
+        let mut mounts = vec![mount(&["c"])];
+        mounts[0].stack_nodes = vec![crate::model::StackNode {
+            name: "c".into(),
+            kind: crate::model::StackKind::Crypt,
+            size: Some("1T".into()),
+        }];
+        prefix_mount_stacks(&graph, Some("253:1"), Some("8:1"), &mut mounts);
+        assert_eq!(mounts[0].stack, ["d", "a", "b", "c"]);
+        let kinds: Vec<crate::model::StackKind> =
+            mounts[0].stack_nodes.iter().map(|node| node.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                crate::model::StackKind::Disk,
+                crate::model::StackKind::Partition,
+                crate::model::StackKind::Lvm,
+                crate::model::StackKind::Crypt
+            ]
+        );
     }
 
     #[test]

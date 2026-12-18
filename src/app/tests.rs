@@ -4318,6 +4318,7 @@ fn inspect_navigation_folds_jumps_and_survives_report_change() {
         capacity_key: Some("fs:8:2".into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     };
     device.mounts = vec![mount("/home"), mount("/var/log")];
     let report = crate::model::InspectReport {
@@ -4749,6 +4750,7 @@ fn collapse_all_normalizes_the_selection() {
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
     let report = crate::model::InspectReport {
         device,
@@ -4810,6 +4812,7 @@ fn busy_unmount_offers_lazy_or_force_confirmation() {
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
     let report = crate::model::InspectReport {
         device,
@@ -4874,6 +4877,7 @@ fn browse_q_cancels_outside_filter_input() {
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
     let report = crate::model::InspectReport {
         device,
@@ -5047,6 +5051,7 @@ fn enter_on_mount_row_unmounts_and_fstab_row_mounts() {
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
     app.devices = vec![device.clone()];
     app.selected = 0;
@@ -5362,6 +5367,7 @@ fn action_invalidates_cache_and_queues_probe() {
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
     app.devices = vec![device];
     app.selected = 0;
@@ -5523,6 +5529,7 @@ fn browse_mount_opens_picker_navigates_and_returns() {
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
         stack: Vec::new(),
+        stack_nodes: Vec::new(),
     }];
     app.devices = vec![device.clone()];
     app.selected = 0;

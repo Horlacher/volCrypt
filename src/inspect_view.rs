@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::ActionItem;
 use crate::model::{
     AvailableMount, DfUsage, FstabRef, HeaderProbe, InspectReport, MountPoint, OpenState, Severity,
-    WarningIndicator,
+    StackKind, WarningIndicator,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1047,26 +1047,371 @@ fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
     )
 }
 
+/// One rendered layer of a stack: the gathered block data plus details the
+/// inspect report knows about that layer (model, partition label, LUKS, fs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StackEntry {
+    kind: StackKind,
+    name: String,
+    detail: Option<String>,
+    size: Option<String>,
+}
+
+impl StackEntry {
+    fn same_node(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.name == other.name
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StackTreeNode {
+    entry: StackEntry,
+    children: Vec<StackTreeNode>,
+}
+
+impl StackTreeNode {
+    fn new(entry: StackEntry) -> Self {
+        Self {
+            entry,
+            children: Vec::new(),
+        }
+    }
+
+    fn child_mut(&mut self, entry: &StackEntry) -> &mut Self {
+        let index = match self
+            .children
+            .iter()
+            .position(|child| child.entry.same_node(entry))
+        {
+            Some(index) => index,
+            None => {
+                self.children.push(StackTreeNode::new(entry.clone()));
+                self.children.len() - 1
+            }
+        };
+        &mut self.children[index]
+    }
+
+    fn sort_children(&mut self) {
+        self.children.sort_by(|a, b| {
+            a.entry
+                .name
+                .cmp(&b.entry.name)
+                .then_with(|| a.entry.kind.cmp(&b.entry.kind))
+        });
+        for child in &mut self.children {
+            child.sort_children();
+        }
+    }
+}
+
+/// Merge every mount's stack into a forest, so shared layers (the disk, the
+/// LUKS mapper, one btrfs) appear once with their subvolumes as branches.
+fn stack_forest(report: &InspectReport) -> Vec<StackTreeNode> {
+    let mut roots: Vec<StackTreeNode> = Vec::new();
+    for mount in &report.device.mounts {
+        let entries = stack_entries(report, mount);
+        let Some((head, rest)) = entries.split_first() else {
+            continue;
+        };
+        let root_index = match roots.iter().position(|node| node.entry.same_node(head)) {
+            Some(index) => index,
+            None => {
+                roots.push(StackTreeNode::new(head.clone()));
+                roots.len() - 1
+            }
+        };
+        let mut current = &mut roots[root_index];
+        for entry in rest {
+            current = current.child_mut(entry);
+        }
+    }
+    for root in &mut roots {
+        root.sort_children();
+    }
+    roots
+}
+
+fn stack_entries(report: &InspectReport, mount: &MountPoint) -> Vec<StackEntry> {
+    let mut entries: Vec<StackEntry> = if mount.stack_nodes.is_empty() {
+        mount
+            .stack
+            .iter()
+            .map(|name| StackEntry {
+                kind: StackKind::Other,
+                name: name.clone(),
+                detail: None,
+                size: None,
+            })
+            .collect()
+    } else {
+        mount
+            .stack_nodes
+            .iter()
+            .map(|node| StackEntry {
+                kind: node.kind,
+                name: node.name.clone(),
+                detail: None,
+                size: node.size.clone(),
+            })
+            .collect()
+    };
+    if entries.is_empty() {
+        return entries;
+    }
+    if let Some(mapper) = &report.device.mapper {
+        if let Some(entry) = entries
+            .iter_mut()
+            .find(|entry| &entry.name == mapper && entry.kind == StackKind::Other)
+        {
+            entry.kind = StackKind::Crypt;
+        }
+    }
+    annotate_physical(report, &mut entries);
+    annotate_crypt(report, &mut entries);
+    append_filesystem(mount, &mut entries);
+    entries
+}
+
+/// Attach disk model, partition label and container size to the layers they
+/// belong to. Each attribute appears once, at the layer that introduces it.
+fn annotate_physical(report: &InspectReport, entries: &mut [StackEntry]) {
+    let Some(backing) = report.device.backing.as_ref() else {
+        return;
+    };
+    let model = backing.model.as_deref().filter(|value| !value.is_empty());
+    if let Some(model) = model {
+        let index = backing
+            .pkname
+            .as_deref()
+            .and_then(|pkname| {
+                entries
+                    .iter()
+                    .position(|entry| entry.kind == StackKind::Disk && entry.name == pkname)
+            })
+            .or_else(|| {
+                entries
+                    .iter()
+                    .position(|entry| entry.kind == StackKind::Disk)
+            });
+        if let Some(index) = index {
+            entries[index]
+                .detail
+                .get_or_insert_with(|| model.to_string());
+        }
+    }
+    if let Some(label) = backing
+        .partlabel
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
+        if let Some(entry) = entries
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.kind == StackKind::Partition)
+        {
+            entry.detail.get_or_insert_with(|| label.to_string());
+        }
+    }
+    if let Some(size) = backing.size.as_deref().filter(|value| !value.is_empty()) {
+        if let Some(entry) = entries
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.kind == StackKind::Partition && entry.size.is_none())
+        {
+            entry.size = Some(size.to_string());
+        }
+    }
+}
+
+fn annotate_crypt(report: &InspectReport, entries: &mut [StackEntry]) {
+    let device = &report.device;
+    let Some(entry) = entries
+        .iter_mut()
+        .rev()
+        .find(|entry| entry.kind == StackKind::Crypt)
+    else {
+        return;
+    };
+    let label = device
+        .luks_label()
+        .map(str::trim)
+        .filter(|label| !label.is_empty() && *label != entry.name);
+    entry.detail = Some(match label {
+        Some(label) => format!("{} · {label}", device.format.label()),
+        None => device.format.label().to_string(),
+    });
+}
+
+fn append_filesystem(mount: &MountPoint, entries: &mut Vec<StackEntry>) {
+    let Some(fstype) = mount.fstype.as_deref().filter(|value| !value.is_empty()) else {
+        return;
+    };
+    entries.push(StackEntry {
+        kind: StackKind::Filesystem,
+        name: fstype.to_string(),
+        detail: mount
+            .label
+            .as_deref()
+            .filter(|label| !label.is_empty())
+            .map(str::to_string),
+        size: mount.df.as_ref().map(|df| df.size.clone()),
+    });
+    if let Some(name) = subvolume_name(mount) {
+        entries.push(StackEntry {
+            kind: StackKind::Subvolume,
+            name,
+            detail: None,
+            size: None,
+        });
+    }
+}
+
+fn subvolume_name(mount: &MountPoint) -> Option<String> {
+    let detail = subvol_detail(mount)?;
+    let path = detail.strip_prefix("subvol=")?;
+    let name = path.trim_matches('/');
+    (!name.is_empty()).then(|| name.to_string())
+}
+
 fn stack_section(report: &InspectReport) -> Option<InspectSection> {
     let id = SectionId::Stack;
-    let mut seen = BTreeSet::new();
-    let rows: Vec<InspectRow> = report
-        .device
-        .mounts
-        .iter()
-        .filter_map(|mount| {
-            if mount.stack.is_empty() {
-                return None;
-            }
-            let line = mount.stack.join(" → ");
-            seen.insert(line.clone())
-                .then(|| item_row(RowKey::Section(id), Glyph::None, line))
-        })
-        .collect();
-    if rows.is_empty() {
+    let roots = stack_forest(report);
+    if roots.is_empty() {
         return None;
     }
+    let mut rows = Vec::new();
+    for root in &roots {
+        push_stack_rows(root, "", None, &mut rows, id);
+    }
     Some(section(id, None, None, rows, Vec::new()))
+}
+
+/// Emit one row for the longest unbranched run starting at `node`, then a row
+/// per branch. `connector` is `None` for a root, `Some(is_last)` below it.
+fn push_stack_rows(
+    node: &StackTreeNode,
+    prefix: &str,
+    connector: Option<bool>,
+    rows: &mut Vec<InspectRow>,
+    id: SectionId,
+) {
+    let mut chain = vec![&node.entry];
+    let mut last = node;
+    while last.children.len() == 1 {
+        last = &last.children[0];
+        chain.push(&last.entry);
+    }
+    let text = match connector {
+        Some(is_last) => format!(
+            "{prefix}{}{}",
+            if is_last { "└─ " } else { "├─ " },
+            chain_text(&chain)
+        ),
+        None => chain_text(&chain),
+    };
+    rows.push(item_row(RowKey::Section(id), Glyph::None, text));
+    let child_prefix = match connector {
+        Some(is_last) => format!("{prefix}{}", if is_last { "   " } else { "│  " }),
+        None => prefix.to_string(),
+    };
+    for (index, child) in last.children.iter().enumerate() {
+        push_stack_rows(
+            child,
+            &child_prefix,
+            Some(index + 1 == last.children.len()),
+            rows,
+            id,
+        );
+    }
+}
+
+fn chain_text(entries: &[&StackEntry]) -> String {
+    let mut text = String::new();
+    let mut parent_size: Option<&str> = None;
+    for (index, entry) in entries.iter().enumerate() {
+        if index > 0 {
+            text.push_str(" → ");
+        }
+        text.push_str(&entry_text(entry, parent_size));
+        if entry.size.is_some() {
+            parent_size = entry.size.as_deref();
+        }
+    }
+    text
+}
+
+fn entry_text(entry: &StackEntry, parent_size: Option<&str>) -> String {
+    let mut text = match stack_glyph(entry.kind) {
+        Some(glyph) => format!("{glyph} {}", entry.name),
+        None => entry.name.clone(),
+    };
+    if let Some(detail) = &entry.detail {
+        text.push_str(" · ");
+        text.push_str(detail);
+    }
+    if let Some(size) = &entry.size {
+        if size_is_significant(parent_size, size) {
+            text.push_str(" · ");
+            text.push_str(size);
+        }
+    }
+    text
+}
+
+fn stack_glyph(kind: StackKind) -> Option<&'static str> {
+    match kind {
+        StackKind::Disk => Some("▣"),
+        StackKind::Partition => Some("▤"),
+        StackKind::Loop => Some("◎"),
+        StackKind::Md => Some("▥"),
+        StackKind::Lvm => Some("⬡"),
+        StackKind::Crypt => Some("⚿"),
+        StackKind::Mpath => Some("▧"),
+        StackKind::Filesystem => Some("▩"),
+        StackKind::Subvolume => Some("◇"),
+        StackKind::Other => None,
+    }
+}
+
+/// A size is shown only when the layer changes capacity meaningfully from
+/// its parent: partitions and thin LVs yes, a LUKS header or a filesystem on
+/// the same block device no.
+fn size_is_significant(parent: Option<&str>, current: &str) -> bool {
+    const THRESHOLD_PERCENT: u128 = 1;
+    let Some(parent) = parent else {
+        return true;
+    };
+    let (Some(parent), Some(current)) = (parse_size_bytes(parent), parse_size_bytes(current))
+    else {
+        return true;
+    };
+    if parent == 0 {
+        return current > 0;
+    }
+    let difference = parent.abs_diff(current) as u128;
+    difference * 100 > parent as u128 * THRESHOLD_PERCENT
+}
+
+/// Parse an lsblk/df human size (`824.8G`, `1.8T`, `512M`, `0B`) into bytes.
+fn parse_size_bytes(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let split = text
+        .find(|ch: char| !(ch.is_ascii_digit() || ch == '.'))
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let value: f64 = number.parse().ok()?;
+    let multiplier = match unit.trim().chars().next().map(|ch| ch.to_ascii_uppercase()) {
+        None | Some('B') => 1.0,
+        Some('K') => 1024.0,
+        Some('M') => 1024.0_f64.powi(2),
+        Some('G') => 1024.0_f64.powi(3),
+        Some('T') => 1024.0_f64.powi(4),
+        Some('P') => 1024.0_f64.powi(5),
+        Some('E') => 1024.0_f64.powi(6),
+        _ => return None,
+    };
+    Some((value * multiplier) as u64)
 }
 
 fn crypttab_section(report: &InspectReport, volume_actions: &[ActionItem]) -> InspectSection {
@@ -1697,13 +2042,13 @@ fn hardware_sources_section(report: &InspectReport) -> Option<InspectSection> {
     if let Some(device) = option_value(options, "fido2-device=") {
         if !device.is_empty() {
             let mut parts = vec![device.to_string()];
-            if let Some(v) = option_value(options, "fido2-with-client-pin=") {
+            if let Some(v) = option_value(options, "fido2-pin=") {
                 parts.push(format!("client PIN {}", yes_no_or_unknown(v)));
             }
-            if let Some(v) = option_value(options, "fido2-with-user-presence=") {
+            if let Some(v) = option_value(options, "fido2-up=") {
                 parts.push(format!("user presence {}", yes_no_or_unknown(v)));
             }
-            if let Some(v) = option_value(options, "fido2-with-user-verification=") {
+            if let Some(v) = option_value(options, "fido2-uv=") {
                 parts.push(format!("user verification {}", yes_no_or_unknown(v)));
             }
             rows.push(field_row(id, "fido2", "FIDO2", parts.join(" · ")));
@@ -1718,7 +2063,7 @@ fn hardware_sources_section(report: &InspectReport) -> Option<InspectSection> {
                     parts.push(format!("PCRs {v}"));
                 }
             }
-            if let Some(v) = option_value(options, "tpm2-with-pin=") {
+            if let Some(v) = option_value(options, "tpm2-pin=") {
                 parts.push(format!("PIN {}", yes_no_or_unknown(v)));
             }
             rows.push(field_row(id, "tpm2", "TPM2", parts.join(" · ")));
@@ -2677,6 +3022,7 @@ mod tests {
             capacity_key: key.map(str::to_string),
             fsroot: Some("/@x".into()),
             stack: vec!["sda2".into(), "cryptroot".into()],
+            stack_nodes: Vec::new(),
         }
     }
 
@@ -2822,29 +3168,180 @@ mod tests {
         assert!(!closed_ids.contains(&SectionId::Filesystem));
     }
 
+    fn stack_lines(report: &InspectReport) -> Vec<String> {
+        let sections = build_sections(report, &[]);
+        let stack = sections
+            .iter()
+            .find(|s| s.id == SectionId::Stack)
+            .expect("stack section");
+        stack
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                InspectRow::Item { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn stack_section_lists_each_unique_stack_once() {
+    fn stack_section_merges_shared_layers_and_branches_subvolumes() {
         let mut report = report();
         report.device.mounts = vec![
             mount("/home", Some("fs:8:2"), None),
             mount("/var", Some("fs:8:2"), None),
             mount("/data", Some("fs:8:3"), None),
         ];
+        report.device.mounts[1].fsroot = Some("/@var".into());
         report.device.mounts[2].stack = vec!["sda3".into(), "cryptroot".into()];
-        let sections = build_sections(&report, &[]);
-        let stack = sections
+        assert_eq!(
+            stack_lines(&report),
+            [
+                "sda2 → ⚿ cryptroot · LUKS2 → ▩ btrfs",
+                "├─ ◇ @var",
+                "└─ ◇ @x",
+                "sda3 → ⚿ cryptroot · LUKS2 → ▩ btrfs → ◇ @x",
+            ]
+        );
+    }
+
+    #[test]
+    fn stack_section_shows_a_size_only_when_it_changes_meaningfully() {
+        use crate::model::StackNode;
+        let mut report = report();
+        let mut mount = mount("/data", Some("fs:8:2"), Some(("100G", "50%")));
+        mount.fstype = None;
+        mount.fsroot = None;
+        mount.stack_nodes = vec![
+            StackNode {
+                name: "nvme0n1".into(),
+                kind: StackKind::Disk,
+                size: Some("1.8T".into()),
+            },
+            StackNode {
+                name: "nvme0n1p6".into(),
+                kind: StackKind::Partition,
+                size: Some("825G".into()),
+            },
+            StackNode {
+                name: "shared".into(),
+                kind: StackKind::Crypt,
+                size: Some("824.8G".into()),
+            },
+        ];
+        report.device.mounts = vec![mount];
+        let lines = stack_lines(&report);
+        assert_eq!(
+            lines,
+            ["▣ nvme0n1 · SSD · 1.8T → ▤ nvme0n1p6 · 825G → ⚿ shared · LUKS2"]
+        );
+    }
+
+    #[test]
+    fn stack_section_renders_the_full_chain_with_subvolume_branches() {
+        use crate::model::StackNode;
+        let mut report = report();
+        report.device.backing = Some(LsblkInfo {
+            model: Some("ADATA SX8200PNP".into()),
+            size: Some("824.8G".into()),
+            partlabel: Some("shared".into()),
+            pkname: Some("nvme0n1".into()),
+            ..Default::default()
+        });
+        let mut header = report.device.header.header().cloned().unwrap();
+        header.label = Some("shared-enc".into());
+        report.device.header = HeaderProbe::Valid(header);
+        report.device.mounts = ["llm_models", "sd_models", "user_data"]
             .iter()
-            .find(|s| s.id == SectionId::Stack)
-            .expect("stack section");
-        let lines: Vec<&str> = stack
-            .rows
-            .iter()
-            .filter_map(|row| match row {
-                InspectRow::Item { text, .. } => Some(text.as_str()),
-                _ => None,
+            .map(|subvol| {
+                let mut mount = mount("/mnt/shared", Some("fs:8:2"), Some(("693G", "85%")));
+                mount.fstype = Some("btrfs".into());
+                mount.label = Some("btrfs-shared".into());
+                mount.fsroot = Some(format!("/{subvol}"));
+                mount.df = Some(DfUsage {
+                    size: "825G".into(),
+                    used: "693G".into(),
+                    avail: "131G".into(),
+                    percent: "85%".into(),
+                });
+                mount.stack = vec!["shared".into()];
+                mount.stack_nodes = vec![
+                    StackNode {
+                        name: "nvme0n1".into(),
+                        kind: StackKind::Disk,
+                        size: Some("1.8T".into()),
+                    },
+                    StackNode {
+                        name: "nvme0n1p6".into(),
+                        kind: StackKind::Partition,
+                        size: Some("824.8G".into()),
+                    },
+                    StackNode {
+                        name: "shared".into(),
+                        kind: StackKind::Crypt,
+                        size: Some("824.8G".into()),
+                    },
+                ];
+                mount
             })
             .collect();
-        assert_eq!(lines, vec!["sda2 → cryptroot", "sda3 → cryptroot"]);
+        assert_eq!(
+            stack_lines(&report),
+            [
+                "▣ nvme0n1 · ADATA SX8200PNP · 1.8T → ▤ nvme0n1p6 · shared · 824.8G → ⚿ shared · LUKS2 · shared-enc → ▩ btrfs · btrfs-shared",
+                "├─ ◇ llm_models",
+                "├─ ◇ sd_models",
+                "└─ ◇ user_data",
+            ]
+        );
+    }
+
+    #[test]
+    fn stack_glyphs_are_single_cell() {
+        use unicode_width::UnicodeWidthStr;
+        for kind in [
+            StackKind::Disk,
+            StackKind::Partition,
+            StackKind::Loop,
+            StackKind::Md,
+            StackKind::Lvm,
+            StackKind::Crypt,
+            StackKind::Mpath,
+            StackKind::Filesystem,
+            StackKind::Subvolume,
+            StackKind::Other,
+        ] {
+            if let Some(glyph) = stack_glyph(kind) {
+                assert_eq!(UnicodeWidthStr::width(glyph), 1, "{kind:?} {glyph:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn size_significance_uses_a_one_percent_threshold() {
+        assert!(size_is_significant(None, "825G"));
+        assert!(!size_is_significant(Some("824.8G"), "825G"));
+        assert!(!size_is_significant(Some("825G"), "824.8G"));
+        assert!(size_is_significant(Some("1.8T"), "825G"));
+        assert!(!size_is_significant(Some("100G"), "101G"));
+        assert!(size_is_significant(Some("100G"), "102G"));
+        assert!(size_is_significant(Some("unknown"), "1G"));
+    }
+
+    #[test]
+    fn parses_lsblk_human_sizes() {
+        assert_eq!(parse_size_bytes("0B"), Some(0));
+        assert_eq!(parse_size_bytes("512M"), Some(512 * 1024 * 1024));
+        assert_eq!(
+            parse_size_bytes("1.8T"),
+            Some((1.8 * 1024f64.powi(4)) as u64)
+        );
+        assert_eq!(
+            parse_size_bytes("824.8G"),
+            Some((824.8 * 1024f64.powi(3)) as u64)
+        );
+        assert_eq!(parse_size_bytes(""), None);
+        assert_eq!(parse_size_bytes("12Q"), None);
     }
 
     #[test]
@@ -3812,6 +4309,7 @@ mod tests {
             capacity_key: Some("fs:8:9".into()),
             fsroot: None,
             stack: Vec::new(),
+            stack_nodes: Vec::new(),
         }];
         let sections = build_sections(&report, &[]);
         let lvm = sections.iter().find(|s| s.id == SectionId::Lvm).unwrap();
@@ -4748,7 +5246,7 @@ mod tests {
             "pkcs11-uri=pkcs11:token=x".into(),
             "pkcs11-pin=123456".into(),
             "tpm2-device=auto".into(),
-            "tpm2-with-pin=yes".into(),
+            "tpm2-pin=yes".into(),
         ];
         let sections = build_sections(&r, &[]);
         let hs = sections
@@ -4769,6 +5267,28 @@ mod tests {
         assert!(all.contains("PIN set"), "{all}");
         assert!(all.contains("TPM2"), "{all}");
         assert!(all.contains("PIN yes"), "{all}");
+
+        // FIDO2 PIN value must never be rendered; unknown values render as '?'.
+        let mut r_fido2 = report();
+        r_fido2.device.crypttab.as_mut().unwrap().options =
+            vec!["fido2-device=auto".into(), "fido2-pin=1234".into()];
+        let sections = build_sections(&r_fido2, &[]);
+        let hs = sections
+            .iter()
+            .find(|s| s.id == SectionId::HardwareSources)
+            .unwrap();
+        let all = hs
+            .rows
+            .iter()
+            .map(|row| match row {
+                InspectRow::Field { label, value, .. } => format!("{label}: {}", value.text()),
+                InspectRow::Item { text, .. } => text.clone(),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!all.contains("1234"), "{all}");
+        assert!(all.contains("client PIN ?"), "{all}");
 
         // Empty pin value must not be reported as "PIN set".
         let mut r2 = report();
@@ -4805,9 +5325,10 @@ mod tests {
         let mut r = report();
         r.device.crypttab.as_mut().unwrap().options = vec![
             "fido2-device=auto".into(),
-            "fido2-with-client-pin=yes".into(),
+            "fido2-pin=yes".into(),
             "tpm2-device=/dev/tpmrm0".into(),
             "tpm2-pcrs=7".into(),
+            "tpm2-pin=yes".into(),
         ];
         let sections = build_sections(&r, &[]);
         let hs = sections
@@ -4815,7 +5336,33 @@ mod tests {
             .find(|s| s.id == SectionId::HardwareSources)
             .unwrap();
         assert!(row_value(hs, "fido2").unwrap().contains("client PIN yes"));
-        assert!(row_value(hs, "tpm2").unwrap().contains("PCRs 7"));
+        let tpm2 = row_value(hs, "tpm2").unwrap();
+        assert!(tpm2.contains("PCRs 7"));
+        assert!(tpm2.contains("PIN yes"));
+    }
+
+    #[test]
+    fn hardware_sources_ignores_cli_flag_names() {
+        let mut r = report();
+        r.device.crypttab.as_mut().unwrap().options = vec![
+            "tpm2-device=auto".into(),
+            "tpm2-with-pin=yes".into(),
+            "fido2-device=auto".into(),
+            "fido2-with-client-pin=yes".into(),
+            "fido2-with-user-presence=yes".into(),
+            "fido2-with-user-verification=yes".into(),
+        ];
+        let sections = build_sections(&r, &[]);
+        let hs = sections
+            .iter()
+            .find(|s| s.id == SectionId::HardwareSources)
+            .unwrap();
+        let tpm2 = row_value(hs, "tpm2").unwrap();
+        assert!(!tpm2.contains("PIN"), "{tpm2}");
+        let fido2 = row_value(hs, "fido2").unwrap();
+        assert!(!fido2.contains("PIN"), "{fido2}");
+        assert!(!fido2.contains("user presence"), "{fido2}");
+        assert!(!fido2.contains("user verification"), "{fido2}");
     }
 
     #[test]
