@@ -18,6 +18,15 @@ fn empty_crypttab(dir: &tempfile::TempDir) -> std::path::PathBuf {
     path
 }
 
+/// Whether a cryptsetup is installed. CI also runs the suite without system
+/// crypt tools, so executing-format tests skip instead of failing there.
+fn cryptsetup_available() -> bool {
+    Command::new("cryptsetup")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
 #[test]
 fn restore_without_i_know_this_device_is_refused() {
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
@@ -395,6 +404,10 @@ fn format_with_size_creates_0600_sparse_file_when_executing() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     if unsafe { libc::geteuid() } != 0 {
         return; // executing a format requires root
+    }
+    if !cryptsetup_available() {
+        eprintln!("skipping: executing a format needs cryptsetup");
+        return;
     }
     let dir = private_tempdir();
     let device = dir.path().join("created.img");
