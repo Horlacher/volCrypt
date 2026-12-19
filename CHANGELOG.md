@@ -22,6 +22,8 @@ All notable changes to volCrypt are documented here. The format is based on
 - Inspect's Stack column aligns with field labels, branch rows indent one
   step under their chain, and a filesystem type uses the same dim style as
   the LUKS format.
+- Long Stack rows break before a `→` chain arrow when they wrap, so an arrow
+  never dangles at the end of a line.
 
 ## [0.5.0] - 2026-12-16
 

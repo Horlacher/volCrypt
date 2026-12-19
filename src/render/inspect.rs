@@ -303,11 +303,31 @@ fn wrap_stack_spans(spans: &[StackSpan], width: usize) -> Vec<Vec<StackSpan>> {
     for (ch, role) in chars() {
         let w = char_w(ch);
         if used + w > width && !current.is_empty() {
-            let break_at = current
+            // Prefer breaking before a chain arrow, so `→` starts the next
+            // line instead of dangling at the end of this one; fall back to
+            // the last space so names stay whole.
+            let before_arrow = current
                 .iter()
-                .rposition(|(ch, _)| *ch == ' ')
-                .map(|index| index + 1)
-                .filter(|at| *at > 0 && *at < current.len());
+                .rposition(|(ch, _)| *ch == '→')
+                .filter(|at| *at > 0);
+            let break_at = before_arrow.or_else(|| {
+                current
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(|(_, (ch, _))| *ch == ' ')
+                    .map(|(index, _)| index + 1)
+                    .find(|at| {
+                        *at > 0
+                            && *at < current.len()
+                            // Never strand an arrow at the end of a line.
+                            && !current[..*at]
+                                .iter()
+                                .rev()
+                                .find(|(ch, _)| *ch != ' ')
+                                .is_some_and(|(ch, _)| *ch == '→')
+                    })
+            });
             match break_at {
                 Some(at) => {
                     let rest = current.split_off(at);
@@ -1662,6 +1682,45 @@ mod tests {
             .map(|span| span.text.as_str())
             .collect();
         assert_eq!(text, "disk → a-very-long-partition-name · 100G");
+    }
+
+    #[test]
+    fn stack_spans_break_before_the_chain_arrow() {
+        let spans = vec![
+            StackSpan {
+                text: "disk-name".into(),
+                role: StackRole::Layer(StackKind::Disk),
+            },
+            StackSpan {
+                text: " → ".into(),
+                role: StackRole::Connector,
+            },
+            StackSpan {
+                text: "partition-name".into(),
+                role: StackRole::Layer(StackKind::Partition),
+            },
+        ];
+        let lines = wrap_stack_spans(&spans, 12);
+        for line in &lines {
+            let text: String = line.iter().map(|span| span.text.as_str()).collect();
+            assert!(
+                !text.trim_end().ends_with('→'),
+                "arrow left at line end: {text:?}"
+            );
+        }
+        assert!(
+            lines.iter().any(|line| {
+                let text: String = line.iter().map(|span| span.text.as_str()).collect();
+                text.starts_with('→')
+            }),
+            "arrow never starts a line: {lines:?}"
+        );
+        let text: String = lines
+            .iter()
+            .flatten()
+            .map(|span| span.text.as_str())
+            .collect();
+        assert_eq!(text, "disk-name → partition-name");
     }
 
     #[test]
