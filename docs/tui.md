@@ -325,7 +325,7 @@ Removing a key slot, end to end:
 | `F2` / `Ctrl+O`      | browse path (key directory / crypttab path rows only) |
 | `h` / `F1` / `?`     | help for this screen                            |
 
-Rows: unlock target (seconds), probe workers, color, df units, key directory,
+Rows: unlock target (seconds), probe workers, color, key directory,
 crypttab path. `key directory` is used both for generated random keyfiles and as
 the default starting directory when opening key files.
 
