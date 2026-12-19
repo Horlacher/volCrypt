@@ -212,18 +212,23 @@ forces a background refresh.
 Filesystem is shown only for opened volumes. It groups mounts by filesystem
 instance: btrfs subvolumes and bind mounts share one bar, separate
 partitions each get their own aligned bar, and a
-missing `df` result shows a placeholder bar without shifting the other
-rows. Each filesystem group also shows its UUID and label on a dim detail
-line when known. When a mounted LV is thin-provisioned, the pool's data/metadata
-usage is shown once per pool. The LVM section lists the volume groups,
-logical volumes and thin pools that intersect the inspected volume's
-stack; a thin pool at 90% or more also appears in Findings.
+missing usage result shows a placeholder bar without shifting the other
+rows. For Btrfs, space usage comes from `btrfs filesystem usage` (chunk
+accounting, no tree walk) when `btrfs-progs` is installed; without it volCrypt
+falls back to `df` and marks the value as an estimate. Each filesystem group
+also shows its UUID and label on a dim detail line when known. When a mounted
+LV is thin-provisioned, the pool's data/metadata usage is shown once per pool.
+The LVM section lists the volume groups, logical volumes and thin pools that
+intersect the inspected volume's stack; a thin pool at 90% or more also appears
+in Findings.
 
 Collapsed chapter previews carry the gist without expanding: Filesystem
 shows the filesystem size and free percentage — with several filesystems
 mounted it shows the worst (least-free) one, not an average, so a full
 partition cannot hide behind an empty one. A filesystem at 90% or more
-used also raises a finding (error at 98% or more).
+used also raises a finding (error at 98% or more). A Btrfs `df` estimate is
+reported as an info finding instead, because `df` can over- or under-report
+shared extents.
 
 When a LUKS2 reencryption is interrupted, mutating actions are suppressed and
 inspect shows an `reencryption-in-progress` finding. The only volume action is

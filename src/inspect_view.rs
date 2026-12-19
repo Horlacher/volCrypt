@@ -3284,6 +3284,7 @@ mod tests {
                 used: used.into(),
                 avail: "60G".into(),
                 percent: percent.into(),
+                estimated: false,
             }),
             capacity_key: key.map(str::to_string),
             fsroot: Some("/@x".into()),
@@ -3659,6 +3660,7 @@ mod tests {
                     used: "693G".into(),
                     avail: "131G".into(),
                     percent: "85%".into(),
+                    estimated: false,
                 });
                 mount.stack = vec!["shared".into()];
                 mount.stack_nodes = vec![
@@ -3850,6 +3852,7 @@ mod tests {
             used: "536870912".into(),
             avail: "536870912".into(),
             percent: "50%".into(),
+            estimated: false,
         });
         report.device.mounts = vec![mount];
         let lines = stack_lines(&report);
@@ -4940,6 +4943,7 @@ mod tests {
                 used: "1G".into(),
                 avail: "1G".into(),
                 percent: percent.into(),
+                estimated: false,
             });
             mount
         }

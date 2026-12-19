@@ -6,7 +6,9 @@ Download the artifact for your system from the
 [release page](https://codeberg.org/horlacher/volCrypt/releases). `<version>`
 is the release version without the leading `v`; `<arch>` is the architecture in
 the artifact name. Run the command in the directory containing the download.
-Distro packages depend on `cryptsetup`.
+Distro packages depend on `cryptsetup`. Install `btrfs-progs` as well to get
+accurate space usage for Btrfs volumes (without it volCrypt falls back to `df`
+and marks the value as an estimate).
 
 To build from source, see [Development](development.md).
 

@@ -152,6 +152,14 @@ All notable changes to volCrypt are documented here. The format is based on
   a key directory, and picking a crypttab path in settings clears the parked
   crypttab editor document and refreshes the volume table.
 
+### Fixed
+
+- Filesystem usage on Btrfs reads `btrfs filesystem usage` (chunk
+  accounting, no tree walk) when `btrfs-progs` is installed instead of
+  `df`, which can over-report shared extents and trigger false nearly-full
+  warnings. When `btrfs-progs` is missing, volCrypt falls back to `df` and
+  reports the value as an estimate (info) rather than a warning/error.
+
 ## [0.4.2] - 2026-12-14
 
 ### Fixed

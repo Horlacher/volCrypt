@@ -275,6 +275,7 @@ fn cli_inspect_groups_btrfs_mounts_under_one_bar() {
                 used: "42G".into(),
                 avail: "58G".into(),
                 percent: "42%".into(),
+                estimated: false,
             }),
             capacity_key: Some("fs:0:33".into()),
             fsroot: Some(fsroot.into()),

@@ -431,6 +431,13 @@ pub struct DfUsage {
     pub used: String,
     pub avail: String,
     pub percent: String,
+    /// True when values come from a `df` fallback estimate for Btrfs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub estimated: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// What one layer of a device stack is.
@@ -995,10 +1002,16 @@ pub fn compute_warnings_with_keyfile_source(
         if !seen_groups.insert(group) {
             continue;
         }
-        let (severity, code) = if percent >= 98 {
-            (Severity::Error, "filesystem-full")
+        let (severity, code, suffix) = if df.estimated {
+            (
+                Severity::Info,
+                "filesystem-full-estimate",
+                " (btrfs estimate; install btrfs-progs for exact usage)",
+            )
+        } else if percent >= 98 {
+            (Severity::Error, "filesystem-full", "")
         } else {
-            (Severity::Warn, "filesystem-nearly-full")
+            (Severity::Warn, "filesystem-nearly-full", "")
         };
         let space = if df.size.is_empty() {
             String::new()
@@ -1008,7 +1021,7 @@ pub fn compute_warnings_with_keyfile_source(
         warnings.push(Warning {
             code: code.into(),
             severity,
-            message: format!("{} is {}% full{space}", mount.target, percent),
+            message: format!("{} is {}% full{space}{suffix}", mount.target, percent),
         });
     }
 
@@ -1277,6 +1290,7 @@ mod tests {
                     used: "95G".into(),
                     avail: "5G".into(),
                     percent: percent.into(),
+                    estimated: false,
                 }),
                 capacity_key: Some(key.into()),
                 fsroot: None,
@@ -1312,6 +1326,126 @@ mod tests {
         );
         assert_eq!(fs_warnings[1].code, "filesystem-full");
         assert_eq!(fs_warnings[1].severity, Severity::Error);
+    }
+
+    #[test]
+    fn filesystem_full_btrfs_estimate_is_info() {
+        fn mount(target: &str, fstype: &str, percent: &str, estimated: bool) -> MountPoint {
+            MountPoint {
+                target: target.into(),
+                source: "/dev/mapper/data".into(),
+                fstype: Some(fstype.into()),
+                options: None,
+                label: None,
+                uuid: None,
+                df: Some(DfUsage {
+                    size: "16T".into(),
+                    used: "15T".into(),
+                    avail: "1.2T".into(),
+                    percent: percent.into(),
+                    estimated,
+                }),
+                capacity_key: Some("fs:0:33".into()),
+                fsroot: None,
+                stack: Vec::new(),
+                stack_nodes: Vec::new(),
+            }
+        }
+
+        let mut device = device_with(None, None);
+        device.mounts = vec![mount("/data", "btrfs", "92%", true)];
+        let warnings = compute_warnings(&device);
+        let fs: Vec<&Warning> = warnings
+            .iter()
+            .filter(|w| w.code.starts_with("filesystem-"))
+            .collect();
+        assert_eq!(fs.len(), 1, "{warnings:?}");
+        assert_eq!(fs[0].code, "filesystem-full-estimate");
+        assert_eq!(fs[0].severity, Severity::Info);
+        assert!(fs[0].message.contains("estimate"), "{:?}", fs[0].message);
+        assert!(
+            fs[0].message.contains("install btrfs-progs"),
+            "{:?}",
+            fs[0].message
+        );
+    }
+
+    #[test]
+    fn filesystem_full_btrfs_accurate_keeps_thresholds() {
+        fn mount(percent: &str, estimated: bool) -> MountPoint {
+            MountPoint {
+                target: "/data".into(),
+                source: "/dev/mapper/data".into(),
+                fstype: Some("btrfs".into()),
+                options: None,
+                label: None,
+                uuid: None,
+                df: Some(DfUsage {
+                    size: "16T".into(),
+                    used: "15T".into(),
+                    avail: "1.2T".into(),
+                    percent: percent.into(),
+                    estimated,
+                }),
+                capacity_key: Some("fs:0:33".into()),
+                fsroot: None,
+                stack: Vec::new(),
+                stack_nodes: Vec::new(),
+            }
+        }
+
+        let mut device = device_with(None, None);
+        device.mounts = vec![mount("92%", false)];
+        let warnings = compute_warnings(&device);
+        let fs: Vec<&Warning> = warnings
+            .iter()
+            .filter(|w| w.code.starts_with("filesystem-"))
+            .collect();
+        assert_eq!(fs.len(), 1, "{warnings:?}");
+        assert_eq!(fs[0].code, "filesystem-nearly-full");
+        assert_eq!(fs[0].severity, Severity::Warn);
+
+        device.mounts = vec![mount("98%", false)];
+        let warnings = compute_warnings(&device);
+        let fs: Vec<&Warning> = warnings
+            .iter()
+            .filter(|w| w.code.starts_with("filesystem-"))
+            .collect();
+        assert_eq!(fs.len(), 1, "{warnings:?}");
+        assert_eq!(fs[0].code, "filesystem-full");
+        assert_eq!(fs[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn filesystem_full_non_btrfs_warns_as_before() {
+        let mut device = device_with(None, None);
+        device.mounts = vec![MountPoint {
+            target: "/data".into(),
+            source: "/dev/sda1".into(),
+            fstype: Some("ext4".into()),
+            options: None,
+            label: None,
+            uuid: None,
+            df: Some(DfUsage {
+                size: "100G".into(),
+                used: "92G".into(),
+                avail: "8G".into(),
+                percent: "92%".into(),
+                estimated: false,
+            }),
+            capacity_key: Some("fs:8:1".into()),
+            fsroot: None,
+            stack: Vec::new(),
+            stack_nodes: Vec::new(),
+        }];
+        let warnings = compute_warnings(&device);
+        let fs: Vec<&Warning> = warnings
+            .iter()
+            .filter(|w| w.code.starts_with("filesystem-"))
+            .collect();
+        assert_eq!(fs.len(), 1, "{warnings:?}");
+        assert_eq!(fs[0].code, "filesystem-nearly-full");
+        assert_eq!(fs[0].severity, Severity::Warn);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! `findmnt`, `df`, and `/etc/fstab` helpers.
+//! `findmnt`, `df`, btrfs usage, and `/etc/fstab` helpers.
 
 use std::collections::BTreeMap;
 
@@ -99,18 +99,34 @@ impl MountInventory {
                 .unwrap_or_else(|| roots[0].clone());
             selected.push((mount.clone(), root));
         }
-        // Group by capacity key (filesystem identity) for df.
+        // Group by capacity key (filesystem identity) for space usage.
         let mut df_by_key: BTreeMap<String, Option<DfUsage>> = BTreeMap::new();
         if df != DfRequest::None {
-            let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let mut groups: BTreeMap<String, (bool, Vec<String>)> = BTreeMap::new();
             for (mount, _) in &selected {
                 let key = capacity_key(&mount.fs_devno);
-                groups.entry(key).or_default().push(mount.target.clone());
+                let is_btrfs = mount
+                    .fstype
+                    .as_deref()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("btrfs"));
+                let entry = groups.entry(key).or_insert_with(|| (is_btrfs, Vec::new()));
+                entry.0 = entry.0 || is_btrfs;
+                entry.1.push(mount.target.clone());
             }
-            for (key, targets) in groups {
+            for (key, (is_btrfs, targets)) in groups {
                 let mut usage = None;
-                for target in targets {
-                    usage = df_usage(runner, &target);
+                for target in &targets {
+                    if is_btrfs {
+                        usage = btrfs_usage(runner, target).map(df_usage_from_btrfs);
+                        if usage.is_none() {
+                            usage = df_usage(runner, target).map(|mut d| {
+                                d.estimated = true;
+                                d
+                            });
+                        }
+                    } else {
+                        usage = df_usage(runner, target);
+                    }
                     if usage.is_some() {
                         break;
                     }
@@ -352,6 +368,7 @@ fn parse_df_line(line: &str, columns: &[&str]) -> Option<DfUsage> {
         used: get("used"),
         avail: get("avail"),
         percent: get("pcent"),
+        estimated: false,
     })
 }
 
@@ -369,6 +386,114 @@ fn df_usage(runner: &dyn CommandRunner, target: &str) -> Option<DfUsage> {
         .skip(1)
         .find(|line| !line.trim().is_empty())
         .and_then(|line| parse_df_line(line, &columns))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BtrfsUsage {
+    pub device_size: u64,
+    pub used: u64,
+    pub free_est: u64,
+    pub free_min: Option<u64>,
+}
+
+pub fn btrfs_usage(runner: &dyn CommandRunner, target: &str) -> Option<BtrfsUsage> {
+    let out = runner.run("btrfs", &["filesystem", "usage", "-b", "--", target]);
+    if !out.success {
+        return None;
+    }
+    parse_btrfs_usage(&out.stdout)
+}
+
+fn parse_btrfs_usage(text: &str) -> Option<BtrfsUsage> {
+    let mut in_overall = false;
+    let mut device_size: Option<u64> = None;
+    let mut used: Option<u64> = None;
+    let mut free_est: Option<u64> = None;
+    let mut free_min: Option<u64> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed == "Overall:" {
+            in_overall = true;
+            continue;
+        }
+        if !in_overall {
+            continue;
+        }
+        if !line.starts_with(char::is_whitespace) && !trimmed.is_empty() {
+            break;
+        }
+        if let Some(value) = parse_btrfs_u64_field(trimmed, "Device size:") {
+            device_size = Some(value);
+        } else if let Some(value) = parse_btrfs_u64_field(trimmed, "Used:") {
+            used = Some(value);
+        } else if let Some(value) = parse_btrfs_u64_field(trimmed, "Free (estimated):") {
+            free_est = Some(value);
+            free_min = parse_btrfs_min(trimmed);
+        }
+    }
+    let device_size = device_size?;
+    let free_est = free_est?;
+    let avail = free_min.unwrap_or(free_est);
+    let used = used.unwrap_or_else(|| device_size.saturating_sub(avail));
+    Some(BtrfsUsage {
+        device_size,
+        used,
+        free_est,
+        free_min,
+    })
+}
+
+fn parse_btrfs_u64_field(line: &str, label: &str) -> Option<u64> {
+    let rest = line.strip_prefix(label)?;
+    rest.split_whitespace().next()?.parse().ok()
+}
+
+fn parse_btrfs_min(line: &str) -> Option<u64> {
+    let pos = line.find("(min:")?;
+    let rest = &line[pos + "(min:".len()..];
+    let num = rest
+        .trim()
+        .trim_end_matches(')')
+        .split_whitespace()
+        .next()?;
+    num.parse().ok()
+}
+
+fn df_usage_from_btrfs(b: BtrfsUsage) -> DfUsage {
+    let avail = b.free_min.unwrap_or(b.free_est);
+    let used = b.device_size.saturating_sub(avail);
+    let percent = if b.device_size == 0 {
+        0
+    } else {
+        ((used as f64 * 100.0) / b.device_size as f64)
+            .round()
+            .clamp(0.0, 100.0) as u8
+    };
+    DfUsage {
+        size: human_bytes(b.device_size),
+        used: human_bytes(used),
+        avail: human_bytes(avail),
+        percent: format!("{percent}%"),
+        estimated: false,
+    }
+}
+
+fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 7] = ["B", "K", "M", "G", "T", "P", "E"];
+    if bytes < 1024 {
+        return format!("{bytes}B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if value >= 10.0 {
+        format!("{:.0}{}", value, UNITS[unit])
+    } else {
+        format!("{:.1}{}", value, UNITS[unit])
+    }
 }
 
 /// One parsed `/etc/fstab` row.
@@ -582,7 +707,9 @@ TARGET=\"/home\" SOURCE=\"/dev/mapper/cryptroot\" FSTYPE=\"btrfs\" OPTIONS=\"rw\
         assert_eq!(mounts.len(), 2);
         assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(mounts[0].capacity_key, mounts[1].capacity_key);
-        assert_eq!(mounts[0].df.as_ref().unwrap().used, "40G");
+        let df = mounts[0].df.as_ref().unwrap();
+        assert_eq!(df.used, "40G");
+        assert!(df.estimated);
         assert_eq!(mounts[0].fsroot.as_deref(), Some("/@root"));
         assert_eq!(mounts[0].uuid.as_deref(), Some("u1"));
     }
@@ -688,7 +815,7 @@ TARGET=\"/mnt/b\" SOURCE=\"/dev/mapper/b\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROO
     }
 
     #[test]
-    fn three_btrfs_subvolumes_one_df_and_one_capacity_key() {
+    fn three_btrfs_subvolumes_one_df_fallback_when_btrfs_missing() {
         let runner = MockRunner::new();
         runner.on("lsblk", |args, _| {
             if args.iter().any(|a| a.contains("MAJ:MIN")) {
@@ -731,6 +858,310 @@ TARGET=\"/var/log\" SOURCE=\"/dev/mapper/cryptroot[/@log]\" FSTYPE=\"btrfs\" OPT
             .iter()
             .all(|m| m.capacity_key == mounts[0].capacity_key));
         assert!(mounts.iter().all(|m| m.df.as_ref().unwrap().used == "40"));
+        assert!(mounts.iter().all(|m| m.df.as_ref().unwrap().estimated));
+    }
+
+    #[test]
+    fn btrfs_usage_success_single_profile() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok(
+                    "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
+                )
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |_, _| {
+            CommandOutput::ok(
+                "TARGET=\"/data\" SOURCE=\"/dev/mapper/data\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"d\" MAJ:MIN=\"0:33\"\n",
+            )
+        });
+        let btrfs_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let btrfs_calls2 = btrfs_calls.clone();
+        runner.on("btrfs", move |args, _| {
+            btrfs_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                args,
+                &["filesystem", "usage", "-b", "--", "/data"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>()
+            );
+            CommandOutput::ok(
+                "Overall:\n\
+    \tDevice size:\t\t\t10737418240\n\
+    \tDevice allocated:\t\t 2684354560\n\
+    \tDevice unallocated:\t\t 8053063680\n\
+    \tDevice missing:\t\t\t         0\n\
+    \tUsed:\t\t\t\t 2147483648\n\
+    \tFree (estimated):\t\t 8589934592\t(min: 4563402752)\n\
+    \tFree (statfs, df):\t\t 8589934592\n\
+    \tData ratio:\t\t\t      1.00\n\
+    \tMetadata ratio:\t\t      2.00\n\
+    \tGlobal reserve:\t\t   16777216\t(used: 0)\n\
+    \tMultiple profiles:\t\t        no\n\
+\n\
+Data,single: Size:2147483648, Used:2147483648\n",
+            )
+        });
+        let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let df_calls2 = df_calls.clone();
+        runner.on("df", move |_, _| {
+            df_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            CommandOutput::ok("Size Used Avail Use%\n1G 1G 0G 100%\n")
+        });
+        let mut fs = FakeFs::new();
+        fs.dirs.insert("/dev/mapper".into(), vec!["data".into()]);
+        fs.links.insert("/dev/mapper/data".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("data").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::Human);
+        assert_eq!(btrfs_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let df = mounts[0].df.as_ref().unwrap();
+        assert_eq!(df.size, "10G");
+        assert_eq!(df.avail, "4.2G");
+        assert_eq!(df.used, "5.8G");
+        assert_eq!(df.percent, "58%");
+        assert!(!df.estimated);
+    }
+
+    #[test]
+    fn btrfs_usage_success_raid1_min_free() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok("NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1T\" MAJ:MIN=\"253:0\"\n")
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |_, _| {
+            CommandOutput::ok(
+                "TARGET=\"/mnt\" SOURCE=\"/dev/mapper/data\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"\" MAJ:MIN=\"0:33\"\n",
+            )
+        });
+        runner.on("btrfs", |_, _| {
+            CommandOutput::ok(
+                "Overall:\n\
+    \tDevice size:\t\t\t2199023255552\n\
+    \tDevice allocated:\t\t 2097152000000\n\
+    \tDevice unallocated:\t\t  101871255552\n\
+    \tDevice missing:\t\t\t         0\n\
+    \tUsed:\t\t\t\t 1932735283200\n\
+    \tFree (estimated):\t\t  266287972352\t(min: 215352344576)\n\
+    \tFree (statfs, df):\t\t  266287972352\n\
+    \tData ratio:\t\t\t      2.00\n\
+    \tMetadata ratio:\t\t      2.00\n",
+            )
+        });
+        let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let df_calls2 = df_calls.clone();
+        runner.on("df", move |_, _| {
+            df_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            CommandOutput::ok("")
+        });
+        let mut fs = FakeFs::new();
+        fs.dirs.insert("/dev/mapper".into(), vec!["data".into()]);
+        fs.links.insert("/dev/mapper/data".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("data").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::Human);
+        assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let df = mounts[0].df.as_ref().unwrap();
+        assert!(!df.estimated);
+        assert_eq!(df.size, "2.0T");
+        // avail uses min: 215352344576
+        assert_eq!(df.avail, "201G");
+        assert_eq!(df.percent, "90%");
+    }
+
+    #[test]
+    fn btrfs_missing_falls_back_to_df_estimated() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok("NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n")
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |_, _| {
+            CommandOutput::ok(
+                "TARGET=\"/data\" SOURCE=\"/dev/mapper/data\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"\" MAJ:MIN=\"0:33\"\n",
+            )
+        });
+        let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let df_calls2 = df_calls.clone();
+        runner.on("df", move |_, _| {
+            df_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            CommandOutput::ok("Size Used Avail Use%\n100G 92G 8G 92%\n")
+        });
+        let mut fs = FakeFs::new();
+        fs.dirs.insert("/dev/mapper".into(), vec!["data".into()]);
+        fs.links.insert("/dev/mapper/data".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("data").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::Human);
+        assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let df = mounts[0].df.as_ref().unwrap();
+        assert!(df.estimated);
+        assert_eq!(df.percent, "92%");
+        assert_eq!(df.used, "92G");
+    }
+
+    #[test]
+    fn btrfs_garbage_output_falls_back_to_df() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok("NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n")
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |_, _| {
+            CommandOutput::ok(
+                "TARGET=\"/data\" SOURCE=\"/dev/mapper/data\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"\" MAJ:MIN=\"0:33\"\n",
+            )
+        });
+        runner.on("btrfs", |_, _| CommandOutput::ok("nonsense\n"));
+        let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let df_calls2 = df_calls.clone();
+        runner.on("df", move |_, _| {
+            df_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            CommandOutput::ok("Size Used Avail Use%\n100G 50G 50G 50%\n")
+        });
+        let mut fs = FakeFs::new();
+        fs.dirs.insert("/dev/mapper".into(), vec!["data".into()]);
+        fs.links.insert("/dev/mapper/data".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("data").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::Human);
+        assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(mounts[0].df.as_ref().unwrap().estimated);
+    }
+
+    #[test]
+    fn btrfs_command_failure_falls_back_to_df() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok("NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n")
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |_, _| {
+            CommandOutput::ok(
+                "TARGET=\"/data\" SOURCE=\"/dev/mapper/data\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"\" MAJ:MIN=\"0:33\"\n",
+            )
+        });
+        runner.on("btrfs", |_, _| CommandOutput::fail(1, "error: not a btrfs filesystem"));
+        let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let df_calls2 = df_calls.clone();
+        runner.on("df", move |_, _| {
+            df_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            CommandOutput::ok("Size Used Avail Use%\n100G 50G 50G 50%\n")
+        });
+        let mut fs = FakeFs::new();
+        fs.dirs.insert("/dev/mapper".into(), vec!["data".into()]);
+        fs.links.insert("/dev/mapper/data".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("data").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::Human);
+        assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(mounts[0].df.as_ref().unwrap().estimated);
+    }
+
+    #[test]
+    fn non_btrfs_uses_df_only() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok("NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n")
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |_, _| {
+            CommandOutput::ok(
+                "TARGET=\"/data\" SOURCE=\"/dev/mapper/data\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"\" MAJ:MIN=\"253:0\"\n",
+            )
+        });
+        let btrfs_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let btrfs_calls2 = btrfs_calls.clone();
+        runner.on("btrfs", move |_, _| {
+            btrfs_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            CommandOutput::ok("should not be called")
+        });
+        let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let df_calls2 = df_calls.clone();
+        runner.on("df", move |_, _| {
+            df_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            CommandOutput::ok("Size Used Avail Use%\n100G 40G 60G 40%\n")
+        });
+        let mut fs = FakeFs::new();
+        fs.dirs.insert("/dev/mapper".into(), vec!["data".into()]);
+        fs.links.insert("/dev/mapper/data".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("data").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::Human);
+        assert_eq!(btrfs_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let df = mounts[0].df.as_ref().unwrap();
+        assert!(!df.estimated);
+        assert_eq!(df.percent, "40%");
+    }
+
+    #[test]
+    fn btrfs_three_subvolumes_one_btrfs_call() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok("NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n")
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        runner.on("findmnt", |_, _| {
+            CommandOutput::ok(
+                "TARGET=\"/\" SOURCE=\"/dev/mapper/cryptroot[/@root]\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/@root\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"0:33\"\n\
+TARGET=\"/home\" SOURCE=\"/dev/mapper/cryptroot[/@home]\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/@home\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"0:33\"\n\
+TARGET=\"/var/log\" SOURCE=\"/dev/mapper/cryptroot[/@log]\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/@log\" UUID=\"u1\" LABEL=\"l1\" MAJ:MIN=\"0:33\"\n",
+            )
+        });
+        let btrfs_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let btrfs_calls2 = btrfs_calls.clone();
+        runner.on("btrfs", move |_, _| {
+            btrfs_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            CommandOutput::ok(
+                "Overall:\n\
+    \tDevice size:\t\t\t107374182400\n\
+    \tUsed:\t\t\t\t 42949672960\n\
+    \tFree (estimated):\t\t 64424509440\t(min: 64424509440)\n\
+    \tFree (statfs, df):\t\t 64424509440\n",
+            )
+        });
+        let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let df_calls2 = df_calls.clone();
+        runner.on("df", move |_, _| {
+            df_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            CommandOutput::ok("Size Used Avail Use%\n1 1 1 1%\n")
+        });
+        let mut fs = FakeFs::new();
+        fs.dirs.insert("/dev/mapper".into(), vec!["cryptroot".into()]);
+        fs.links
+            .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
+        let inv = MountInventory::scan(&runner, &fs);
+        let root = inv.graph.devno_by_name("cryptroot").unwrap();
+        let mounts = inv.under(&runner, &[root], DfRequest::Human);
+        assert_eq!(btrfs_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(mounts.iter().all(|m| !m.df.as_ref().unwrap().estimated));
+        assert!(mounts.iter().all(|m| m.df.as_ref().unwrap().percent == "40%"));
     }
 
     #[test]

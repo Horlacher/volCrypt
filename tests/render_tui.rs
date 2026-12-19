@@ -752,6 +752,7 @@ fn inspect_panel_renders_all_sections() {
                 used: "40G".into(),
                 avail: "60G".into(),
                 percent: "40%".into(),
+                estimated: false,
             }),
             capacity_key: None,
             fsroot: None,
@@ -1056,6 +1057,7 @@ fn capacity_groups_bars_align_and_thin_pool_shows_once() {
             used: "42G".into(),
             avail: "58G".into(),
             percent: "42%".into(),
+            estimated: false,
         })
     };
     device.mounts = vec![
@@ -1213,6 +1215,7 @@ fn capacity_lines_fit_the_list_width_at_every_ladder_step() {
             used: "42G".into(),
             avail: "58G".into(),
             percent: "42%".into(),
+            estimated: false,
         })
     };
     let mount = |target: String, source: String, key: &str| MountPoint {
@@ -1325,6 +1328,7 @@ fn capacity_identity_detail_is_sanitized_and_fits() {
             used: "42G".into(),
             avail: "58G".into(),
             percent: "42%".into(),
+            estimated: false,
         }),
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
@@ -1405,6 +1409,7 @@ fn missing_df_keeps_the_percent_column_aligned_with_a_sibling() {
             used: "42G".into(),
             avail: "58G".into(),
             percent: "42%".into(),
+            estimated: false,
         }),
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
@@ -1474,6 +1479,7 @@ fn footer_keeps_every_action_label_at_every_width() {
             used: "42G".into(),
             avail: "58G".into(),
             percent: "42%".into(),
+            estimated: false,
         }),
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
@@ -1532,6 +1538,7 @@ fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
             used: "42G".into(),
             avail: "58G".into(),
             percent: "42%".into(),
+            estimated: false,
         }),
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
@@ -1652,6 +1659,7 @@ fn overflow_keeps_keys_inline_and_moves_labels_to_the_footer() {
             used: "42G".into(),
             avail: "58G".into(),
             percent: "42%".into(),
+            estimated: false,
         }),
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
@@ -4368,6 +4376,7 @@ fn capacity_lines_fit_width_at_narrow_edges() {
         used: "42G".into(),
         avail: "58G".into(),
         percent: "42%".into(),
+        estimated: false,
     });
     device.mounts = vec![
         MountPoint {
@@ -4447,6 +4456,7 @@ fn capacity_multimount_long_fstype_header_fits() {
         used: "1G".into(),
         avail: "9G".into(),
         percent: "10%".into(),
+        estimated: false,
     });
     device.mounts = vec![
         MountPoint {
@@ -4537,6 +4547,7 @@ fn capacity_thin_pool_long_header_truncates() {
             used: "1G".into(),
             avail: "9G".into(),
             percent: "10%".into(),
+            estimated: false,
         }),
         capacity_key: Some("fs:8:1".into()),
         fsroot: None,
