@@ -1439,8 +1439,8 @@ fn push_stack_rows(
     if end.children.len() > 1 && chain.len() > 1 {
         chain.pop();
         let baseline = push_chain_row(rows, id, prefix, connector, &chain, inherited_size);
-        let baseline = push_arrow_row(rows, id, &below, &[end], baseline.as_deref());
-        push_children(end, &format!("{below}  "), baseline.as_deref(), rows, id);
+        let baseline = push_arrow_row(rows, id, &format!("{below} "), &[end], baseline.as_deref());
+        push_children(end, &format!("{below}   "), baseline.as_deref(), rows, id);
         return;
     }
     let baseline = push_chain_row(rows, id, prefix, connector, &chain, inherited_size);
@@ -1549,7 +1549,11 @@ fn push_entry_spans(out: &mut Vec<StackSpan>, entry: &StackEntry, parent_size: O
         });
     }
     let name_role = if entry.label.is_some() {
-        StackRole::Name
+        match entry.kind {
+            // A filesystem's "name" is its type, i.e. a format like LUKS2.
+            StackKind::Filesystem => StackRole::Detail,
+            _ => StackRole::Name,
+        }
     } else {
         StackRole::Layer(entry.kind)
     };
@@ -3429,9 +3433,9 @@ mod tests {
             stack_lines(&report),
             [
                 "sda2 → ⚿ cryptroot · LUKS2",
-                "→ ▩ btrfs",
-                "  ├─ ◇ @var",
-                "  └─ ◇ @x",
+                " → ▩ btrfs",
+                "   ├─ ◇ @var",
+                "   └─ ◇ @x",
                 "sda3 → ⚿ cryptroot · LUKS2 → ▩ btrfs → ◇ @x",
             ]
         );
@@ -3594,10 +3598,10 @@ mod tests {
             stack_lines(&report),
             [
                 "▣ ADATA SX8200PNP · nvme0n1 · 1.8T → ▤ shared · nvme0n1p6 · 824.8G → ⚿ shared-enc · LUKS2",
-                "→ ▩ btrfs-shared · btrfs",
-                "  ├─ ◇ llm_models",
-                "  ├─ ◇ sd_models",
-                "  └─ ◇ user_data",
+                " → ▩ btrfs-shared · btrfs",
+                "   ├─ ◇ llm_models",
+                "   ├─ ◇ sd_models",
+                "   └─ ◇ user_data",
             ]
         );
     }
@@ -3635,9 +3639,9 @@ mod tests {
             stack_lines(&report),
             [
                 "▤ sda2 · 500G",
-                "→ ⚿ cryptroot · LUKS2",
-                "  ├─ ⬡ vg0-home · 250G → ▩ ext4",
-                "  └─ ⬡ vg0-root · 250G → ▩ ext4",
+                " → ⚿ cryptroot · LUKS2",
+                "   ├─ ⬡ vg0-home · 250G → ▩ ext4",
+                "   └─ ⬡ vg0-root · 250G → ▩ ext4",
             ]
         );
     }

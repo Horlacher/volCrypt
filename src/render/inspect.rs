@@ -350,7 +350,9 @@ fn stack_item_lines(
     spans: &[StackSpan],
     selected: bool,
 ) -> Vec<Line<'static>> {
-    let marker_col = ROW_INDENT + MARKER_W;
+    // Chain rows hang from the same column as field labels (no extra marker
+    // cell); the branch prefix inside the spans carries the tree indent.
+    let marker_col = ROW_INDENT;
     let text_col = marker_col + MARKER_W;
     let avail = width.saturating_sub(text_col).max(1);
     let mut lines = Vec::new();

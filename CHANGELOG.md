@@ -19,6 +19,9 @@ All notable changes to volCrypt are documented here. The format is based on
   name (`<model> · <disk>`, `<label> · <partition>`,
   `<header label> · <format>` (mapper only when unlabelled),
   `<label> · <fstype>`).
+- Inspect's Stack column aligns with field labels, branch rows indent one
+  step under their chain, and a filesystem type uses the same dim style as
+  the LUKS format.
 
 ## [0.5.0] - 2026-12-16
 
