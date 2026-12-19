@@ -320,6 +320,61 @@ fn bug50_sanitizer_escapes_all_c0_c1_and_del_controls() {
 }
 
 #[test]
+fn stack_rows_escape_terminal_controls() {
+    let mut device = base_device("data");
+    let hostile = "evil\x1b[31mRED\x1b[0m\x07\nline2".to_string();
+    device.open = OpenState::Closed;
+    device.mapper = None;
+    device.mounts.clear();
+    device.backing = Some(LsblkInfo {
+        model: Some(hostile.clone()),
+        partlabel: Some(hostile.clone()),
+        pkname: Some("nvme0n1".into()),
+        ..Default::default()
+    });
+    device.stack = vec![
+        volcrypt::model::StackNode {
+            name: "nvme0n1".into(),
+            kind: volcrypt::model::StackKind::Disk,
+            size: Some("1T".into()),
+        },
+        volcrypt::model::StackNode {
+            name: "nvme0n1p1".into(),
+            kind: volcrypt::model::StackKind::Partition,
+            size: Some("100G".into()),
+        },
+    ];
+    if let HeaderProbe::Valid(header) = &mut device.header {
+        header.label = Some(hostile);
+    }
+    let app = app_for(
+        device.clone(),
+        Screen::Inspect {
+            report: Box::new(InspectReport {
+                device,
+                keyfile: None,
+                open_mode: None,
+                fstab: Vec::new(),
+                lvm: None,
+                available: Vec::new(),
+                header_backup: None,
+                container_file: None,
+            }),
+            device_key: "data".into(),
+            selected: volcrypt::inspect_view::RowKey::Section(
+                volcrypt::inspect_view::SectionId::Overview,
+            ),
+            collapsed: Default::default(),
+            loading: false,
+        },
+    );
+    let rendered = render_app(&app);
+    assert!(rendered.contains("\\x1b"), "{rendered}");
+    assert!(rendered.contains("\\x07"), "{rendered}");
+    assert!(rendered.contains("\\x0a"), "{rendered}");
+}
+
+#[test]
 fn cli_inspect_renders_keyslot_grid_header_and_placeholders() {
     const CHILD_ENV: &str = "VOLCRYPT_RENDER_KEYGRID_CHILD";
     if std::env::var_os(CHILD_ENV).is_some() {

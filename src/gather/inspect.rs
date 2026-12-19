@@ -222,7 +222,7 @@ fn build_inspect_report(
     let mut container_stack: Vec<crate::model::StackNode> = Vec::new();
     let mounts: Vec<MountPoint> = if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping)
     {
-        let inv = findmnt_df::MountInventory::scan(ctx.runner, ctx.fs);
+        let mut inv = findmnt_df::MountInventory::scan(ctx.runner, ctx.fs);
         let mapper_devno = findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping);
         container_devno = resolve_container_devno(ctx, &inv.graph, probe_dev.as_deref());
         let mut mounts = match mapper_devno.as_deref() {
@@ -242,6 +242,8 @@ fn build_inspect_report(
         // An opened volume with nothing mounted still has a container chain.
         if mounts.is_empty() {
             if let Some(devno) = mapper_devno.as_deref() {
+                inv.graph
+                    .connect_unparented_ancestors_fallback(ctx.runner, devno);
                 container_stack = device_stack_nodes(&inv.graph, devno);
             }
         }

@@ -32,6 +32,8 @@ struct World {
     mount_fields: HashMap<(String, String), String>,
     /// Child graph name (`dm-0`, `sda2`, `loop0`) -> parent graph name.
     graph_parents: HashMap<String, String>,
+    /// Extra parent edges visible only to `lsblk -s` fallback (not the MAJ:MIN scan).
+    fallback_parents: HashMap<String, String>,
     df: String,
     pvs: String,
     lvs: String,
@@ -129,7 +131,34 @@ impl World {
         let mappers_for_lsblk = self.mappers.clone();
         let block_for_lsblk = self.block.clone();
         let graph_parents = self.graph_parents.clone();
+        let fallback_parents = self.fallback_parents.clone();
         runner.on("lsblk", move |args, _| {
+            if args.iter().any(|a| a == "-s") && args.iter().any(|a| a == "NAME,PKNAME") {
+                let dev = args.last().map(String::as_str).unwrap_or("");
+                let name = dev.rsplit('/').next().unwrap_or(dev).to_string();
+                let mut out = String::new();
+                // Top of the inverse tree: the queried device itself has no holder.
+                out.push_str(&format!("NAME=\"{name}\" PKNAME=\"\"\n"));
+                let mut cur = name;
+                let mut seen = std::collections::BTreeSet::new();
+                loop {
+                    if !seen.insert(cur.clone()) {
+                        break;
+                    }
+                    let pk = fallback_parents
+                        .get(&cur)
+                        .or_else(|| graph_parents.get(&cur))
+                        .cloned()
+                        .unwrap_or_default();
+                    if pk.is_empty() {
+                        break;
+                    }
+                    // pk is below cur: NAME=pk is held by PKNAME=cur.
+                    out.push_str(&format!("NAME=\"{pk}\" PKNAME=\"{cur}\"\n"));
+                    cur = pk;
+                }
+                return CommandOutput::ok(out);
+            }
             if args.iter().any(|a| a.contains("MAJ:MIN")) {
                 let mut out = String::new();
                 let mut names: Vec<String> = open_for_lsblk.clone();
@@ -557,6 +586,38 @@ fn opened_file_container_without_mounts_reports_a_file_stack() {
             volcrypt::model::StackKind::Crypt
         ]
     );
+}
+
+#[test]
+fn opened_unmounted_volume_resolves_full_ancestor_chain_via_fallback() {
+    let world = World {
+        crypttab: "cryptroot\t/dev/sda2\t-\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda2".into(), "ROOT-UUID-7".into())]),
+        dump: Some(LUKS2.into()),
+        status: HashMap::from([("cryptroot".into(), "/dev/sda2".into())]),
+        open: vec!["cryptroot".into()],
+        mappers: vec!["cryptroot".into()],
+        block: vec!["/dev/sda".into(), "/dev/sda2".into()],
+        // The mapper has no PKNAME in the graph; the -s fallback provides it.
+        fallback_parents: HashMap::from([("dm-0".into(), "sda2".into())]),
+        graph_parents: HashMap::from([("sda2".into(), "sda".into())]),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "cryptroot").unwrap();
+
+    assert_eq!(report.device.open, OpenState::Opened);
+    assert!(report.device.mounts.is_empty());
+    let names: Vec<&str> = report
+        .device
+        .stack
+        .iter()
+        .map(|node| node.name.as_str())
+        .collect();
+    assert_eq!(names.first().copied(), Some("sda"));
+    assert_eq!(names.last().copied(), Some("cryptroot"));
+    assert!(names.contains(&"sda2"), "missing partition: {names:?}");
 }
 
 #[test]

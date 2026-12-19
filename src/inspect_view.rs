@@ -335,6 +335,42 @@ pub enum StackRole {
     Size,
 }
 
+/// Shared colour intent for a Stack span, mapped per frontend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackTone {
+    Physical,
+    Aggregate,
+    Virtual,
+    Encryption,
+    File,
+    Storage,
+    Muted,
+}
+
+impl StackTone {
+    pub fn from_kind(kind: StackKind) -> Self {
+        match kind {
+            StackKind::Disk | StackKind::Partition | StackKind::Mpath => Self::Physical,
+            StackKind::Md => Self::Aggregate,
+            StackKind::Lvm | StackKind::Loop => Self::Virtual,
+            StackKind::Crypt => Self::Encryption,
+            StackKind::File => Self::File,
+            StackKind::Filesystem | StackKind::Subvolume => Self::Storage,
+            StackKind::Other => Self::Muted,
+        }
+    }
+}
+
+impl StackRole {
+    pub fn tone(self) -> StackTone {
+        match self {
+            StackRole::Connector | StackRole::Detail | StackRole::Name => StackTone::Muted,
+            StackRole::Size => StackTone::Aggregate,
+            StackRole::Layer(kind) => StackTone::from_kind(kind),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InspectRow {
     Field {
@@ -3547,6 +3583,52 @@ mod tests {
     }
 
     #[test]
+    fn stack_section_renders_an_opened_unmounted_file_container_chain() {
+        use crate::model::StackNode;
+        let mut report = report();
+        report.device.open = OpenState::Opened;
+        report.device.mapper = Some("crypttest".into());
+        report.device.mounts.clear();
+        report.device.stack = vec![
+            StackNode {
+                name: "/home/u/vault.img".into(),
+                kind: StackKind::File,
+                size: Some("10G".into()),
+            },
+            StackNode {
+                name: "loop0".into(),
+                kind: StackKind::Loop,
+                size: Some("10G".into()),
+            },
+            StackNode {
+                name: "crypttest".into(),
+                kind: StackKind::Crypt,
+                size: Some("10G".into()),
+            },
+        ];
+        if let HeaderProbe::Valid(header) = &mut report.device.header {
+            header.label = None;
+        }
+
+        let sections = build_sections(&report, &[]);
+        let stack = sections
+            .iter()
+            .find(|section| section.id == SectionId::Stack)
+            .expect("stack section");
+        let InspectRow::Stack { spans, .. } = &stack.rows[0] else {
+            panic!("stack row");
+        };
+        let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+        assert_eq!(text, "▭ vault.img · 10G → ◎ loop0 → ⚿ crypttest · LUKS2");
+        assert!(spans
+            .iter()
+            .any(|span| matches!(span.role, StackRole::Layer(StackKind::File))));
+        assert!(spans
+            .iter()
+            .any(|span| matches!(span.role, StackRole::Layer(StackKind::Loop))));
+    }
+
+    #[test]
     fn stack_section_renders_the_full_chain_with_subvolume_branches() {
         use crate::model::StackNode;
         let mut report = report();
@@ -3792,6 +3874,37 @@ mod tests {
                 assert_eq!(UnicodeWidthStr::width(glyph), 1, "{kind:?} {glyph:?}");
             }
         }
+    }
+
+    #[test]
+    fn stack_tone_maps_every_kind() {
+        assert_eq!(StackTone::from_kind(StackKind::Disk), StackTone::Physical);
+        assert_eq!(
+            StackTone::from_kind(StackKind::Partition),
+            StackTone::Physical
+        );
+        assert_eq!(StackTone::from_kind(StackKind::Mpath), StackTone::Physical);
+        assert_eq!(StackTone::from_kind(StackKind::Md), StackTone::Aggregate);
+        assert_eq!(StackTone::from_kind(StackKind::Lvm), StackTone::Virtual);
+        assert_eq!(StackTone::from_kind(StackKind::Loop), StackTone::Virtual);
+        assert_eq!(
+            StackTone::from_kind(StackKind::Crypt),
+            StackTone::Encryption
+        );
+        assert_eq!(StackTone::from_kind(StackKind::File), StackTone::File);
+        assert_eq!(
+            StackTone::from_kind(StackKind::Filesystem),
+            StackTone::Storage
+        );
+        assert_eq!(
+            StackTone::from_kind(StackKind::Subvolume),
+            StackTone::Storage
+        );
+        assert_eq!(StackTone::from_kind(StackKind::Other), StackTone::Muted);
+        assert_eq!(StackRole::Size.tone(), StackTone::Aggregate);
+        assert_eq!(StackRole::Name.tone(), StackTone::Muted);
+        assert_eq!(StackRole::Detail.tone(), StackTone::Muted);
+        assert_eq!(StackRole::Connector.tone(), StackTone::Muted);
     }
 
     #[test]

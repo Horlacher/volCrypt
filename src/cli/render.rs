@@ -9,6 +9,10 @@ const GREEN: &str = "\x1b[0;32m";
 const RED: &str = "\x1b[0;31m";
 const YELLOW: &str = "\x1b[0;33m";
 const GREY: &str = "\x1b[0;90m";
+const BLUE: &str = "\x1b[0;34m";
+const CYAN: &str = "\x1b[0;36m";
+const MAGENTA: &str = "\x1b[0;35m";
+const LIGHT_MAGENTA: &str = "\x1b[0;95m";
 const BOLD: &str = "\x1b[1m";
 const RESET: &str = "\x1b[0m";
 
@@ -215,10 +219,45 @@ fn section(color: bool, title: &str) -> String {
     )
 }
 
+fn stack_tone_ansi(tone: crate::inspect_view::StackTone) -> &'static str {
+    match tone {
+        crate::inspect_view::StackTone::Physical => BLUE,
+        crate::inspect_view::StackTone::Aggregate => CYAN,
+        crate::inspect_view::StackTone::Virtual => MAGENTA,
+        crate::inspect_view::StackTone::Encryption => YELLOW,
+        crate::inspect_view::StackTone::File => LIGHT_MAGENTA,
+        crate::inspect_view::StackTone::Storage => GREEN,
+        crate::inspect_view::StackTone::Muted => GREY,
+    }
+}
+
+fn stack_line(spans: &[crate::inspect_view::StackSpan], color: bool) -> String {
+    let mut line = String::new();
+    for span in spans {
+        let text = sanitize_controls(&span.text);
+        if !color {
+            line.push_str(&text);
+            continue;
+        }
+        let ansi = stack_tone_ansi(span.role.tone());
+        if matches!(span.role, crate::inspect_view::StackRole::Layer(_)) {
+            line.push_str(BOLD);
+            line.push_str(ansi);
+            line.push_str(&text);
+            line.push_str(RESET);
+        } else {
+            line.push_str(ansi);
+            line.push_str(&text);
+            line.push_str(RESET);
+        }
+    }
+    line
+}
+
 // CLI inspect output consumes the same section model as the TUI; formatting
 // stays plain text, but content and order come from `build_sections`.
 pub fn print_inspect(report: &InspectReport, color: bool) {
-    use crate::inspect_view::{build_sections, InspectRow, SectionId, StackRole};
+    use crate::inspect_view::{build_sections, InspectRow, SectionId};
 
     println!();
     println!(
@@ -255,25 +294,7 @@ pub fn print_inspect(report: &InspectReport, color: bool) {
                     println!("    {}", sanitize_controls(text));
                 }
                 InspectRow::Stack { spans, .. } => {
-                    let mut line = String::new();
-                    for span in spans {
-                        let text = sanitize_controls(&span.text);
-                        let painted = match span.role {
-                            StackRole::Connector => paint(color, GREY, &text),
-                            StackRole::Layer(_) => {
-                                if color {
-                                    format!("\x1b[1;36m{text}{RESET}")
-                                } else {
-                                    text
-                                }
-                            }
-                            StackRole::Name => text,
-                            StackRole::Detail => paint(color, GREY, &text),
-                            StackRole::Size => paint(color, YELLOW, &text),
-                        };
-                        line.push_str(&painted);
-                    }
-                    println!("    {line}");
+                    println!("    {}", stack_line(spans, color));
                 }
                 InspectRow::Gauge {
                     percent_label,
@@ -560,6 +581,39 @@ mod tests {
         Device, DeviceSource, HeaderProbe, LvInfo, LvmReport, OpenState, ThinPoolInfo, VgInfo,
         VolumeFormat,
     };
+
+    #[test]
+    fn stack_line_styles_roles_and_strips_controls() {
+        use crate::inspect_view::{StackRole, StackSpan};
+        use crate::model::StackKind;
+
+        let spans = vec![
+            StackSpan {
+                text: "sda".into(),
+                role: StackRole::Layer(StackKind::Disk),
+            },
+            StackSpan {
+                text: " · ".into(),
+                role: StackRole::Connector,
+            },
+            StackSpan {
+                text: "1.8T".into(),
+                role: StackRole::Size,
+            },
+            StackSpan {
+                text: "\x1b[31m".into(),
+                role: StackRole::Detail,
+            },
+        ];
+        assert_eq!(stack_line(&spans, false), "sda · 1.8T\\x1b[31m");
+        let colored = stack_line(&spans, true);
+        assert!(
+            colored.contains("\x1b[1m\x1b[0;34msda\x1b[0m"),
+            "{colored:?}"
+        );
+        assert!(colored.contains("\x1b[0;36m1.8T\x1b[0m"), "{colored:?}");
+        assert!(colored.contains("\\x1b[31m"), "{colored:?}");
+    }
 
     fn report() -> InspectReport {
         InspectReport {

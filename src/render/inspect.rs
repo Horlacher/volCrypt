@@ -16,9 +16,9 @@ use crate::app::{App, Screen};
 use crate::inspect_view::{
     bar_filled, build_sections, capacity_groups, fill_capacity_pools, parse_df_percent,
     percent_cell, summary_strip, CapacityColumns, CapacityForm, Glyph, Group, InspectRow,
-    InspectSection, RowKey, SectionId, StackRole, StackSpan, MARKER_W, ROW_INDENT,
+    InspectSection, RowKey, SectionId, StackRole, StackSpan, StackTone, MARKER_W, ROW_INDENT,
 };
-use crate::model::{Severity, StackKind};
+use crate::model::Severity;
 use crate::render::table::{pad_left, pad_right, sanitize_controls, truncate_end, truncate_middle};
 use crate::render::{centered_area, colored, hint_line};
 
@@ -264,27 +264,25 @@ fn item_lines(width: usize, glyph: Glyph, text: &str, selected: bool) -> Vec<Lin
     lines
 }
 
-/// Layer color: hardware blues/cyans, virtual layers magenta, the encryption
-/// boundary yellow, storage contents green.
-fn stack_kind_color(kind: StackKind) -> Color {
-    match kind {
-        StackKind::Disk | StackKind::Partition | StackKind::Mpath => Color::Blue,
-        StackKind::Md => Color::Cyan,
-        StackKind::Lvm | StackKind::Loop => Color::Magenta,
-        StackKind::Crypt => Color::Yellow,
-        StackKind::File => Color::LightMagenta,
-        StackKind::Filesystem | StackKind::Subvolume => Color::Green,
-        StackKind::Other => Color::Gray,
+/// Shared Stack palette: each frontend maps the same tone to its colours.
+fn stack_tone_color(tone: StackTone) -> Color {
+    match tone {
+        StackTone::Physical => Color::Blue,
+        StackTone::Aggregate => Color::Cyan,
+        StackTone::Virtual => Color::Magenta,
+        StackTone::Encryption => Color::Yellow,
+        StackTone::File => Color::LightMagenta,
+        StackTone::Storage => Color::Green,
+        StackTone::Muted => Color::DarkGray,
     }
 }
 
 fn stack_span_style(app: &App, role: StackRole) -> Style {
-    match role {
-        StackRole::Connector => colored(app, Color::DarkGray),
-        StackRole::Layer(kind) => colored(app, stack_kind_color(kind)).add_modifier(Modifier::BOLD),
-        StackRole::Name => colored(app, Color::Gray),
-        StackRole::Detail => colored(app, Color::DarkGray),
-        StackRole::Size => colored(app, Color::Cyan),
+    let style = colored(app, stack_tone_color(role.tone()));
+    if matches!(role, StackRole::Layer(_)) {
+        style.add_modifier(Modifier::BOLD)
+    } else {
+        style
     }
 }
 
@@ -375,8 +373,15 @@ fn stack_item_lines(
     let marker_col = ROW_INDENT;
     let text_col = marker_col + MARKER_W;
     let avail = width.saturating_sub(text_col).max(1);
+    let spans: Vec<StackSpan> = spans
+        .iter()
+        .map(|span| StackSpan {
+            text: sanitize_controls(&span.text),
+            role: span.role,
+        })
+        .collect();
     let mut lines = Vec::new();
-    for (index, chunk) in wrap_stack_spans(spans, avail).into_iter().enumerate() {
+    for (index, chunk) in wrap_stack_spans(&spans, avail).into_iter().enumerate() {
         let mut row = Vec::new();
         if index == 0 {
             row.push(Span::raw(" ".repeat(marker_col)));
@@ -1643,6 +1648,7 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::StackKind;
 
     #[test]
     fn pad_truncates_an_over_long_label_before_padding() {
@@ -1721,6 +1727,189 @@ mod tests {
             .map(|span| span.text.as_str())
             .collect();
         assert_eq!(text, "disk-name → partition-name");
+    }
+
+    fn wrapped_text(lines: &[Vec<StackSpan>]) -> String {
+        lines
+            .iter()
+            .flatten()
+            .map(|span| span.text.as_str())
+            .collect()
+    }
+
+    fn wrapped_widths(lines: &[Vec<StackSpan>]) -> Vec<usize> {
+        lines
+            .iter()
+            .map(|line| {
+                line.iter()
+                    .map(|span| UnicodeWidthStr::width(span.text.as_str()))
+                    .sum()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stack_spans_hard_break_without_spaces_or_arrows() {
+        let spans = vec![StackSpan {
+            text: "abcdefghij".into(),
+            role: StackRole::Detail,
+        }];
+        let lines = wrap_stack_spans(&spans, 4);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.iter().map(|s| s.text.as_str()).collect::<String>())
+                .collect::<Vec<_>>(),
+            vec!["abcd", "efgh", "ij"]
+        );
+        assert!(wrapped_widths(&lines).iter().all(|w| *w <= 4));
+        assert_eq!(wrapped_text(&lines), "abcdefghij");
+    }
+
+    #[test]
+    fn stack_spans_exact_fit_does_not_wrap() {
+        let spans = vec![StackSpan {
+            text: "abcde".into(),
+            role: StackRole::Name,
+        }];
+        let lines = wrap_stack_spans(&spans, 5);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(wrapped_text(&lines), "abcde");
+
+        let spans = vec![StackSpan {
+            text: "abcdef".into(),
+            role: StackRole::Name,
+        }];
+        let lines = wrap_stack_spans(&spans, 5);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.iter().map(|s| s.text.as_str()).collect::<String>())
+                .collect::<Vec<_>>(),
+            vec!["abcde", "f"]
+        );
+        assert_eq!(wrapped_text(&lines), "abcdef");
+    }
+
+    #[test]
+    fn stack_spans_handle_wide_chars_at_boundary() {
+        let spans = vec![StackSpan {
+            text: "ab界c".into(),
+            role: StackRole::Name,
+        }];
+        let lines = wrap_stack_spans(&spans, 3);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.iter().map(|s| s.text.as_str()).collect::<String>())
+                .collect::<Vec<_>>(),
+            vec!["ab", "界c"]
+        );
+        assert!(wrapped_widths(&lines).iter().all(|w| *w <= 3));
+        assert_eq!(wrapped_text(&lines), "ab界c");
+
+        let spans = vec![StackSpan {
+            text: "界x".into(),
+            role: StackRole::Name,
+        }];
+        let lines = wrap_stack_spans(&spans, 1);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.iter().map(|s| s.text.as_str()).collect::<String>())
+                .collect::<Vec<_>>(),
+            vec!["界", "x"]
+        );
+        // The wide char cannot fit in width 1: unavoidable overflow.
+        assert_eq!(wrapped_widths(&lines), vec![2, 1]);
+        assert_eq!(wrapped_text(&lines), "界x");
+    }
+
+    #[test]
+    fn stack_spans_keep_zero_width_combining_mark_with_base() {
+        let spans = vec![StackSpan {
+            text: "e\u{301}x".into(),
+            role: StackRole::Name,
+        }];
+        let lines = wrap_stack_spans(&spans, 1);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.iter().map(|s| s.text.as_str()).collect::<String>())
+                .collect::<Vec<_>>(),
+            vec!["e\u{301}", "x"]
+        );
+        assert_eq!(wrapped_widths(&lines), vec![1, 1]);
+        assert_eq!(wrapped_text(&lines), "e\u{301}x");
+    }
+
+    #[test]
+    fn stack_spans_never_break_at_a_leading_arrow() {
+        let spans = vec![
+            StackSpan {
+                text: "→ ".into(),
+                role: StackRole::Connector,
+            },
+            StackSpan {
+                text: "name".into(),
+                role: StackRole::Name,
+            },
+        ];
+        let lines = wrap_stack_spans(&spans, 4);
+        let texts: Vec<String> = lines
+            .iter()
+            .map(|line| line.iter().map(|s| s.text.as_str()).collect())
+            .collect();
+        assert_eq!(texts, vec!["→ na", "me"]);
+        assert!(texts.iter().all(|t| !t.is_empty()));
+        assert_eq!(wrapped_text(&lines), "→ name");
+    }
+
+    #[test]
+    fn stack_spans_break_before_arrow_not_after() {
+        let spans = vec![
+            StackSpan {
+                text: "disk".into(),
+                role: StackRole::Layer(StackKind::Disk),
+            },
+            StackSpan {
+                text: "→x".into(),
+                role: StackRole::Connector,
+            },
+        ];
+        let lines = wrap_stack_spans(&spans, 5);
+        let texts: Vec<String> = lines
+            .iter()
+            .map(|line| line.iter().map(|s| s.text.as_str()).collect())
+            .collect();
+        assert_eq!(texts, vec!["disk", "→x"]);
+        assert_eq!(wrapped_text(&lines), "disk→x");
+    }
+
+    #[test]
+    fn stack_spans_prefer_arrow_break_over_space() {
+        let spans = vec![
+            StackSpan {
+                text: "disk ".into(),
+                role: StackRole::Layer(StackKind::Disk),
+            },
+            StackSpan {
+                text: "→ ".into(),
+                role: StackRole::Connector,
+            },
+            StackSpan {
+                text: "name".into(),
+                role: StackRole::Name,
+            },
+        ];
+        let lines = wrap_stack_spans(&spans, 6);
+        let texts: Vec<String> = lines
+            .iter()
+            .map(|line| line.iter().map(|s| s.text.as_str()).collect())
+            .collect();
+        assert_eq!(texts, vec!["disk ", "→ name"]);
+        assert!(texts.iter().all(|t| !t.trim_end().ends_with('→')));
+        assert_eq!(wrapped_text(&lines), "disk → name");
     }
 
     #[test]
