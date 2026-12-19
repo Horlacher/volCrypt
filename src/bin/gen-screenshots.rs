@@ -11,9 +11,10 @@ use volcrypt::benchmark::Recommendation;
 use volcrypt::crypttab::CrypttabDocument;
 use volcrypt::gather::Context;
 use volcrypt::model::{
-    BitlkHeader, CrypttabEntry, Device, DeviceSource, DfUsage, FsInfo, HeaderProbe, InspectReport,
-    KeySlot, KeyfileInfo, LsblkInfo, LuksHeader, MountPoint, OpenState, Severity, VolumeFormat,
-    Warning,
+    AvailableMount, BitlkHeader, CrypttabEntry, Device, DeviceSource, DfUsage, FsInfo, FstabRef,
+    HeaderBackupCheck, HeaderBackupVerdict, HeaderProbe, InspectReport, KeySlot, KeyfileInfo,
+    KeyfileKind, LsblkInfo, LuksHeader, LvInfo, LvmReport, MountPoint, OpenMode, OpenState,
+    Severity, StackKind, StackNode, ThinPoolInfo, VgInfo, VolumeFormat, Warning,
 };
 use volcrypt::picker::{Browse, Picker, PickerEntry};
 use volcrypt::testkit::{FakeFs, MockRunner};
@@ -236,8 +237,12 @@ fn sample_devices() -> Vec<Device> {
                 }),
                 capacity_key: None,
                 fsroot: None,
-                stack: Vec::new(),
-                stack_nodes: Vec::new(),
+                stack: vec!["sda".into(), "sda1".into(), "data".into()],
+                stack_nodes: vec![
+                    stack_node("sda", StackKind::Disk, "2.0T"),
+                    stack_node("sda1", StackKind::Partition, "500G"),
+                    stack_node("data", StackKind::Crypt, "500G"),
+                ],
             }],
             ..base_device("data")
         },
@@ -372,6 +377,331 @@ fn device_by_key<'a>(devices: &'a [Device], key: &str) -> &'a Device {
         .iter()
         .find(|device| device.key == key)
         .expect("sample device")
+}
+
+fn df_usage(size: &str, used: &str, avail: &str, percent: &str) -> DfUsage {
+    DfUsage {
+        size: size.into(),
+        used: used.into(),
+        avail: avail.into(),
+        percent: percent.into(),
+        estimated: false,
+    }
+}
+
+fn stack_node(name: &str, kind: StackKind, size: &str) -> StackNode {
+    StackNode {
+        name: name.into(),
+        kind,
+        size: Some(size.into()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mounted(
+    target: &str,
+    source: &str,
+    fstype: &str,
+    label: &str,
+    uuid: &str,
+    df: DfUsage,
+    capacity_key: &str,
+    fsroot: Option<&str>,
+    stack_nodes: &[StackNode],
+) -> MountPoint {
+    MountPoint {
+        target: target.into(),
+        source: source.into(),
+        fstype: Some(fstype.into()),
+        options: fsroot.map(|fsroot| format!("rw,relatime,subvol={fsroot}")),
+        label: Some(label.into()),
+        uuid: Some(uuid.into()),
+        df: Some(df),
+        capacity_key: Some(capacity_key.into()),
+        fsroot: fsroot.map(str::to_string),
+        stack: Vec::new(),
+        stack_nodes: stack_nodes.to_vec(),
+    }
+}
+
+/// One opened LUKS2 volume whose mount set spans a disk with three partitions:
+/// a shared btrfs (three subvolume mounts), a thin-provisioned LVM branch and an
+/// ext4 root. The keyfile comes from SOPS, one key slot is PBKDF2 and the btrfs
+/// filesystem is nearly full, so Findings has two entries.
+fn full_inspect_report() -> InspectReport {
+    let disk = stack_node("nvme0n1", StackKind::Disk, "1.8T");
+    let media_stack = [
+        disk.clone(),
+        stack_node("nvme0n1p1", StackKind::Partition, "512G"),
+        stack_node("data", StackKind::Crypt, "512G"),
+    ];
+    let vm_stack = [
+        disk.clone(),
+        stack_node("nvme0n1p2", StackKind::Partition, "1T"),
+        stack_node("vg0-vm", StackKind::Lvm, "800G"),
+    ];
+    let srv_stack = [
+        disk.clone(),
+        stack_node("nvme0n1p2", StackKind::Partition, "1T"),
+        stack_node("vg0-srv", StackKind::Lvm, "200G"),
+    ];
+    let root_stack = [disk, stack_node("nvme0n1p3", StackKind::Partition, "400G")];
+
+    let media_df = df_usage("512G", "476G", "36G", "93%");
+    let mounts = vec![
+        mounted(
+            "/mnt/media",
+            "/dev/mapper/data",
+            "btrfs",
+            "media",
+            "btrfs-media-uuid",
+            media_df.clone(),
+            "fs:8:1",
+            Some("/@media"),
+            &media_stack,
+        ),
+        mounted(
+            "/mnt/media/backups",
+            "/dev/mapper/data",
+            "btrfs",
+            "media",
+            "btrfs-media-uuid",
+            media_df.clone(),
+            "fs:8:1",
+            Some("/@backups"),
+            &media_stack,
+        ),
+        mounted(
+            "/mnt/media/snapshots",
+            "/dev/mapper/data",
+            "btrfs",
+            "media",
+            "btrfs-media-uuid",
+            media_df,
+            "fs:8:1",
+            Some("/@snapshots"),
+            &media_stack,
+        ),
+        mounted(
+            "/var/lib/libvirt",
+            "/dev/mapper/vg0-vm",
+            "ext4",
+            "vm",
+            "vm-lv-uuid",
+            df_usage("800G", "410G", "390G", "51%"),
+            "fs:8:2",
+            None,
+            &vm_stack,
+        ),
+        mounted(
+            "/srv",
+            "/dev/mapper/vg0-srv",
+            "ext4",
+            "srv",
+            "srv-lv-uuid",
+            df_usage("200G", "120G", "80G", "60%"),
+            "fs:8:3",
+            None,
+            &srv_stack,
+        ),
+        mounted(
+            "/",
+            "/dev/nvme0n1p3",
+            "ext4",
+            "root",
+            "root-fs-uuid",
+            df_usage("400G", "180G", "220G", "45%"),
+            "fs:8:4",
+            None,
+            &root_stack,
+        ),
+    ];
+
+    let mut header = luks2(
+        "0f8e-1111-2222-3333",
+        Some("data"),
+        "argon2id",
+        &[(0, 1048576, 4), (2, 524288, 2)],
+    );
+    if let HeaderProbe::Valid(header) = &mut header {
+        header.keyslots.push(KeySlot {
+            id: 1,
+            kind: "luks2".into(),
+            enabled: true,
+            pbkdf: Some("pbkdf2".into()),
+            iterations: Some(600123),
+            memory_kib: None,
+            threads: None,
+        });
+        header.keyslots.sort_by_key(|slot| slot.id);
+        header.tokens = vec!["0: systemd-tpm2".into(), "1: systemd-fido2".into()];
+    }
+
+    let mut device = Device {
+        stack: Vec::new(),
+        key: "data".into(),
+        name: "data".into(),
+        source: DeviceSource::Crypttab("data".into()),
+        container: Some("/dev/nvme0n1p1".into()),
+        device_path: Some("/dev/nvme0n1p1".into()),
+        crypttab: Some(ctab(
+            "data",
+            "UUID=0f8e-1111",
+            "/run/secrets/luks/data",
+            &[
+                "luks",
+                "discard",
+                "tpm2-device=/dev/tpmrm0",
+                "tpm2-pcrs=7+14",
+                "fido2-device=/dev/hidraw3",
+                "fido2-pin=no",
+                "fido2-up=yes",
+            ],
+        )),
+        mapper: Some("data".into()),
+        open: OpenState::Opened,
+        header,
+        format: VolumeFormat::Luks2,
+        uid: Some("0f8e-1111-2222-3333".into()),
+        backing: Some(LsblkInfo {
+            model: Some("Samsung SSD 990 PRO 2TB".into()),
+            size: Some("1.8T".into()),
+            logical_sector: Some(512),
+            physical_sector: Some(4096),
+            read_only: false,
+            partname: Some("crypt-data".into()),
+            partlabel: None,
+            pkname: Some("nvme0n1".into()),
+            serial: Some("S6Z2NJ0T512345".into()),
+            wwn: Some("0x0025385a1b2c3d4e".into()),
+        }),
+        fs: Some(FsInfo {
+            fstype: "btrfs".into(),
+            label: Some("media".into()),
+            uuid: Some("btrfs-media-uuid".into()),
+        }),
+        mounts,
+        lvm: volcrypt::model::LvmInfo::None,
+        warnings: Vec::new(),
+    };
+    device.warnings = volcrypt::model::compute_warnings(&device);
+
+    InspectReport {
+        device,
+        keyfile: Some(KeyfileInfo {
+            path: "/run/secrets/luks/data".into(),
+            exists: true,
+            mode: Some("0400".into()),
+            perms: Some("-r--------".into()),
+            insecure: false,
+            kind: KeyfileKind::Sops,
+            secret_name: Some("luks/data".into()),
+        }),
+        open_mode: Some(OpenMode {
+            cipher: Some("aes-xts-plain64".into()),
+            key_size: Some("512 bits".into()),
+            device: Some("/dev/mapper/data".into()),
+            loop_backing: None,
+            r#type: Some("LUKS2".into()),
+            read_only: false,
+        }),
+        fstab: vec![
+            FstabRef {
+                spec: "UUID=btrfs-media-uuid".into(),
+                target: "/mnt/media".into(),
+                fstype: "btrfs".into(),
+                options: "subvol=@media,compress=zstd".into(),
+            },
+            FstabRef {
+                spec: "UUID=vm-lv-uuid".into(),
+                target: "/var/lib/libvirt".into(),
+                fstype: "ext4".into(),
+                options: "defaults".into(),
+            },
+            FstabRef {
+                spec: "UUID=srv-lv-uuid".into(),
+                target: "/srv".into(),
+                fstype: "ext4".into(),
+                options: "defaults".into(),
+            },
+            FstabRef {
+                spec: "UUID=root-fs-uuid".into(),
+                target: "/".into(),
+                fstype: "ext4".into(),
+                options: "defaults".into(),
+            },
+            FstabRef {
+                spec: "UUID=backup-uuid".into(),
+                target: "/mnt/backup".into(),
+                fstype: "xfs".into(),
+                options: "defaults,noauto".into(),
+            },
+        ],
+        lvm: Some(LvmReport {
+            vgs: vec![VgInfo {
+                name: "vg0".into(),
+                size: "999.5G".into(),
+                free: "120.5G".into(),
+                lv_count: 3,
+            }],
+            lvs: vec![
+                LvInfo {
+                    path: "/dev/vg0/vm".into(),
+                    vg: "vg0".into(),
+                    name: "vm".into(),
+                    size: "800G".into(),
+                    pool: Some("pool0".into()),
+                    attr: "Vwi-aotz--".into(),
+                },
+                LvInfo {
+                    path: "/dev/vg0/srv".into(),
+                    vg: "vg0".into(),
+                    name: "srv".into(),
+                    size: "200G".into(),
+                    pool: Some("pool0".into()),
+                    attr: "Vwi-aotz--".into(),
+                },
+                LvInfo {
+                    path: "/dev/vg0/pool0".into(),
+                    vg: "vg0".into(),
+                    name: "pool0".into(),
+                    size: "1.0T".into(),
+                    pool: None,
+                    attr: "twi-aotz--".into(),
+                },
+            ],
+            pools: vec![ThinPoolInfo {
+                vg: "vg0".into(),
+                name: "pool0".into(),
+                size: "1.0T".into(),
+                data_percent: Some(67),
+                metadata_percent: Some(12),
+            }],
+        }),
+        available: vec![AvailableMount {
+            source: "/dev/mapper/vg0-data".into(),
+            fstype: Some("xfs".into()),
+            uuid: Some("backup-uuid".into()),
+            label: Some("backup".into()),
+            size: Some("100G".into()),
+        }],
+        header_backup: Some(HeaderBackupCheck {
+            path: "/var/backups/disk-headers/data.img".into(),
+            exists: true,
+            size: 16_777_216,
+            age_secs: Some(3 * 86_400 + 7_200),
+            backup_header: None,
+            live_header: None,
+            uuid_match: Some(true),
+            version_match: Some(true),
+            metadata_limited: false,
+            differences: Vec::new(),
+            verdict: HeaderBackupVerdict::Match,
+            permission_warning: None,
+            error: None,
+        }),
+        container_file: None,
+    }
 }
 
 fn render_screen(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
@@ -733,9 +1063,15 @@ fn write_svg(path: &Path, buf: &ratatui::buffer::Buffer) -> std::io::Result<()> 
 
 const WIDTH: u16 = 100;
 const HEIGHT: u16 = 35;
+/// Tall enough for the fully expanded inspect accordion.
+const FULL_INSPECT_HEIGHT: u16 = 95;
 
 fn shot(out_dir: &Path, app: &App, name: &str) {
-    let buf = render_screen(app, WIDTH, HEIGHT);
+    shot_sized(out_dir, app, name, WIDTH, HEIGHT);
+}
+
+fn shot_sized(out_dir: &Path, app: &App, name: &str, width: u16, height: u16) {
+    let buf = render_screen(app, width, height);
     let path = out_dir.join(format!("{name}.svg"));
     write_svg(&path, &buf).unwrap();
     println!("wrote {}", path.display());
@@ -767,6 +1103,9 @@ fn main() {
         .with_exists("/etc/keys/vault.key");
     let ctx = empty_context(&runner, &fs_fake, &dir);
     let mut app = App::new(&ctx);
+    // Reference images always show the coloured TUI; an ambient NO_COLOR in
+    // the build environment must not change what is generated.
+    app.settings.color = true;
     // Show the default crypttab path, not the fixture's temp path, so the
     // crypttab/settings frames are deterministic across runs.
     app.ctx.crypttab_path = PathBuf::from("/etc/crypttab");
@@ -816,6 +1155,20 @@ fn main() {
         loading: false,
     };
     shot(&out_dir, &app, "inspect");
+
+    // 3. Full inspect: every section expanded. A SOPS-supplied key, a disk
+    // with three partition branches (shared btrfs, thin LVM, ext4), an
+    // expanded key-slot grid and findings.
+    let full_report = full_inspect_report();
+    app.back_stack = vec![Screen::Main];
+    app.screen = Screen::Inspect {
+        report: Box::new(full_report),
+        device_key: "data".into(),
+        selected: volcrypt::inspect_view::RowKey::KeySlot(1),
+        collapsed: std::collections::BTreeSet::new(),
+        loading: false,
+    };
+    shot_sized(&out_dir, &app, "inspect-full", WIDTH, FULL_INSPECT_HEIGHT);
 
     // 4. Key slots for the opened data volume.
     let keys_header = match &device_by_key(&app.devices, "data").header {
@@ -1231,5 +1584,47 @@ mod tests {
                 .expect("numeric x coordinate");
             assert_eq!(x % CELL_W, 0.0, "text x {x} is off the cell grid");
         }
+    }
+
+    #[test]
+    fn full_inspect_fixture_covers_every_section() {
+        use volcrypt::inspect_view::{capacity_groups, SectionId, SECTION_ORDER};
+
+        let report = full_inspect_report();
+        let sections = volcrypt::inspect_view::build_sections(
+            &report,
+            &volcrypt::app::action_items_for(&report.device),
+        );
+        let ids: Vec<SectionId> = sections.iter().map(|section| section.id).collect();
+        assert_eq!(ids, SECTION_ORDER, "{ids:?}");
+
+        assert_eq!(
+            report.keyfile.as_ref().map(|keyfile| keyfile.kind),
+            Some(KeyfileKind::Sops)
+        );
+
+        let partitions: std::collections::BTreeSet<&str> = report
+            .device
+            .mounts
+            .iter()
+            .flat_map(|mount| mount.stack_nodes.iter())
+            .filter(|node| node.kind == StackKind::Partition)
+            .map(|node| node.name.as_str())
+            .collect();
+        assert_eq!(partitions.len(), 3, "{partitions:?}");
+
+        let groups = capacity_groups(&report.device.mounts);
+        assert!(groups
+            .iter()
+            .any(|group| group.fstype.as_deref() == Some("btrfs") && group.mounts.len() == 3));
+
+        let findings = sections
+            .iter()
+            .find(|section| section.id == SectionId::Findings)
+            .expect("findings section");
+        assert!(findings
+            .rows
+            .iter()
+            .any(|row| matches!(row.key(), volcrypt::inspect_view::RowKey::Finding { .. })));
     }
 }

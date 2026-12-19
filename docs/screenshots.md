@@ -1,8 +1,10 @@
 # Screenshots
 
-The TUI rendered from fixture data at 100×35 cells (`ratatui::TestBackend`). No real
-device is touched, but the widgets, layout and popup layering are the real ones:
-dialogs are drawn over the dimmed screen below them, exactly as in the running TUI.
+The TUI rendered from fixture data at 100×35 cells (`ratatui::TestBackend`), except
+the fully expanded inspect reference, which is 100×95 so the whole accordion fits.
+No real device is touched, but the widgets, layout and popup layering are the real
+ones: dialogs are drawn over the dimmed screen below them, exactly as in the running
+TUI.
 
 ![Animated preview](media/preview.webp)
 
@@ -29,6 +31,13 @@ crypttab, LVM, fstab) start collapsed with a one-line summary.
 Filesystem groups mounts by filesystem (shared btrfs subvolumes get one bar) and
 shows UUID/label details; the LVM section lists the relevant volume groups,
 logical volumes and thin pools.
+
+![Full inspect](media/inspect-full.svg)
+
+The same panel with every section expanded, on a taller canvas: the keyfile comes
+from SOPS, the Stack shows one disk with three partition branches (a shared btrfs
+with three subvolume mounts, a thin-provisioned LVM, an ext4 root), the key-slot
+grid has one PBKDF2 slot selected, and Findings is open with both warnings.
 
 ## Key slots
 
