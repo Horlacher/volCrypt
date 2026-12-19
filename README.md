@@ -22,10 +22,11 @@ way `mount /data` reads `/etc/fstab`.
 ## Features
 
 - **TUI** (no arguments): merged crypttab + disk-scan table, inspect panel
-  (device stack tree, filesystem usage, findings),
-  unlock/lock, key-slot management, passphrase change, header backup/restore,
-  LUKS2 label/subsystem editing, crypttab editor, format wizard, filter/sort,
-  built-in file browser, settings.
+  (device stack tree, filesystem usage, tokens, hardware sources, findings),
+  unlock/lock, mount/unmount, key-slot management, passphrase change, header
+  backup/restore/verify/repair, LUKS1→LUKS2 convert, PBKDF re-derive, token
+  import/export/remove, LUKS2 label/subsystem editing, crypttab editor,
+  format wizard, filter/sort, built-in file browser, settings.
 - **Multiple cryptsetup formats**: LUKS1/LUKS2 are fully supported, and
   BitLocker (`bitlk`), TrueCrypt/VeraCrypt (`tcrypt`) and plain volumes can be
   detected and opened when crypttab (or `--type`) says what they are. Header
@@ -52,13 +53,19 @@ way `mount /data` reads `/etc/fstab`.
 - **Guarded destructive actions**: `--dry-run`; verify→add→verify; explicit
   confirmation for remove/wipe/restore; `--force` for the last key slot;
   keyfile permission checks; atomic, backed-up crypttab edits.
-- **LUKS2 token management**: list tokens with linked keyslots, export/import
-  their JSON, and remove one only after a verified header backup and a default
-  export; removal never touches the token's keyslot.
-- **Systemd token unlock**: `open` attaches token-configured crypttab entries
-  (`tpm2-*`, `fido2-*`, `pkcs11-*`, `token-timeout=`) through
-  `systemd-cryptsetup`, and Create key can enroll a FIDO2 token or TPM2 chip
-  with `systemd-cryptenroll` (existing key verified first, PINs kept off argv).
+- **LUKS2 header, key and token management**: verify a backup against the
+  live header (`match`/`stale`/`invalid`/`unreadable`/`missing`, `--strict`,
+  `--json`), repair metadata from a verified unique backup, convert LUKS1 →
+  LUKS2, re-derive a keyslot's PBKDF, and list/export/import/remove tokens
+  (also shown in inspect, with crypttab/header mismatches warned); each
+  mutation takes a verified header backup first and proves the result
+  afterwards, and token removal never touches the token's keyslot.
+- **Systemd token unlock and enrollment**: `open` attaches token-configured
+  crypttab entries (`tpm2-*`, `fido2-*`, `pkcs11-*`, `token-timeout=`) through
+  `systemd-cryptsetup` (unlock stays CLI-only); the TUI's Create key enrolls
+  a FIDO2 token or TPM2 chip with `systemd-cryptenroll`, verifying the
+  existing key first, keeping PINs off argv, and optionally adding the
+  matching crypttab options.
 - **Benchmark-driven PBKDF**: `cryptsetup benchmark` recommends Argon2id /
   PBKDF2 parameters for a target key-derivation time (CLI `benchmark`,
   `format --benchmark`, TUI format wizard); shared `target_unlock_secs`;
