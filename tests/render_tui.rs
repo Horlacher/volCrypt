@@ -617,6 +617,8 @@ fn keys_footer_scopes_entry_actions_to_the_selected_slot() {
     let fs = FakeFs::new();
     let ctx = empty_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
+    // Ambient NO_COLOR must not decide the footer layout under test.
+    app.settings.color = true;
     app.screen = Screen::Keys {
         device: "/dev/sda1".into(),
         header: Some(two_slot_header()),
@@ -3419,6 +3421,8 @@ fn crypttab_footer_border_is_white_like_volumes() {
     );
 
     let mut crypttab = App::new(&ctx);
+    // Ambient NO_COLOR must not decide the styling under test.
+    crypttab.settings.color = true;
     crypttab.screen = Screen::Crypttab {
         doc: volcrypt::crypttab::CrypttabDocument::parse("root\tUUID=abc\tnone\tluks\n"),
         selected: 0,
@@ -3472,6 +3476,8 @@ fn footer_and_header_keys_are_bold_glyphs() {
     let fs = FakeFs::new();
     let ctx = empty_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
+    // Ambient NO_COLOR must not decide the styling under test.
+    app.settings.color = true;
     app.devices = vec![sample_device()];
     let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
     terminal
@@ -3513,6 +3519,9 @@ fn help_keys_are_bold_but_keep_their_colors() {
     // Normal keys stay yellow, descriptions stay plain: bold is the part
     // borrowed from the footers, the color coding is help-specific.
     let mut app = App::new(&ctx);
+    // Ambient NO_COLOR must not decide the colors under test; the last
+    // section below turns color off explicitly.
+    app.settings.color = true;
     app.screen = Screen::Help {
         scroll: 0,
         view: HelpView::Volumes,
