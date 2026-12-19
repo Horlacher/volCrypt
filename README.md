@@ -1,3 +1,5 @@
+<a href="https://codeberg.org/horlacher/volCrypt/"><img alt="Get it on Codeberg" src="https://get-it-on.codeberg.org/get-it-on-white-on-black.png" height="60"></a>
+
 # volCrypt
 
 > [!WARNING]
