@@ -41,7 +41,7 @@ are parked.
 | `b`              | header backup               |
 | `L` / `F2`       | edit LUKS2 label            |
 | `f`              | format volume (wizard)      |
-| `a`              | add a file container        |
+| `a` / `Ctrl+O`   | add a file container        |
 | `/`              | filter                      |
 | `S` / `R`        | cycle sort column / reverse |
 | `r` / `F5`       | re-probe                    |
@@ -50,10 +50,10 @@ are parked.
 | `h` / `F1` / `?` | help for this screen        |
 | `q`              | quit                        |
 
-Adding a file container (`a`): pick an existing regular file. It is probed
-and deduplicated against the list by canonical file path, then you choose:
-two different files whose headers share a cloned LUKS UUID are listed as
-separate rows (the UUID is only used to recognise the same volume listed
+Adding a file container (`a` or `Ctrl+O`): pick an existing regular file. It
+is probed and deduplicated against the list by canonical file path, then you
+choose: two different files whose headers share a cloned LUKS UUID are listed
+as separate rows (the UUID is only used to recognise the same volume listed
 under a by-UUID alias that does not resolve to the file path).
 
 - **session only** — the row shows `TMP` in the Ctab column, survives
@@ -66,7 +66,8 @@ under a by-UUID alias that does not resolve to the file path).
   the format wizard with the file preselected.
 
 Open file containers that are not in crypttab also appear in the list
-while open (Ctab `NO`), shown by their backing file.
+while open (Ctab `NO`), shown by their backing file; a file formatted in
+this session keeps its `TMP` row instead, even while open.
 
 Unlocking a closed volume, end to end:
 
@@ -356,6 +357,6 @@ acknowledged.
 
 Path fields in dialogs (key files, header backup/restore, crypttab path) open a
 built-in file browser with `F2` (or `Ctrl-O`) — no external file manager needed.
-That is form-field-only: on the Volumes screen `F2` edits the label instead.
-Forms submit with `Enter` and cancel with `Esc`; help stays out of the way
-while anything is being typed.
+That is form-field-only: on the Volumes screen `F2` edits the label instead and
+`Ctrl+O` is the add-file-container shortcut. Forms submit with `Enter` and
+cancel with `Esc`; help stays out of the way while anything is being typed.

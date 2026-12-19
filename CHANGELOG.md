@@ -6,6 +6,11 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- On Volumes, `Ctrl+O` is an alias for `a` (add file container); in forms and
+  Settings it still opens the path picker.
+
 ### Changed
 
 - Inspect's Stack also renders for locked volumes: the container chain runs
@@ -24,6 +29,15 @@ All notable changes to volCrypt are documented here. The format is based on
   the LUKS format.
 - Long Stack rows break before a `→` chain arrow when they wrap, so an arrow
   never dangles at the end of a line.
+
+### Fixed
+
+- A file formatted in the TUI stays in the Volumes list for the rest of the
+  session as a `TMP` row when it is not added to crypttab or opened; the row
+  survives refresh and open→lock, is not duplicated when the same file is
+  already listed as a session, crypttab or open standalone row, and a
+  crypttab entry still wins (`YES`). A detached header's known header is
+  kept when refresh can only probe the data file.
 
 ## [0.5.0] - 2026-12-16
 

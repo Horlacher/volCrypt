@@ -1033,8 +1033,12 @@ impl<'a> App<'a> {
             }
             return Ok(None);
         }
-        // Ctrl/Alt chords are not list shortcuts; without this, Ctrl+O would
-        // match the plain `o` unlock action.
+        // Ctrl/Alt chords are not list shortcuts; Ctrl+O is the one exception
+        // (an alias for `a`), and without this guard Ctrl+U would match the
+        // plain `u` unlock action.
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o') {
+            return Ok(Some(self.add_file_pick_screen()));
+        }
         let plain = !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
@@ -1117,16 +1121,7 @@ impl<'a> App<'a> {
                     }
                 }
             }
-            KeyCode::Char('a') => {
-                return Ok(Some(Screen::Form(
-                    Form::new(
-                        "Add file container",
-                        FormPurpose::AddFilePick,
-                        vec![FormField::text("file path", "").with_browse(Browse::OpenFile)],
-                    )
-                    .with_note("Select an existing file container to add to the list."),
-                )));
-            }
+            KeyCode::Char('a') => return Ok(Some(self.add_file_pick_screen())),
             KeyCode::Char('f') => return self.format_screen(),
             KeyCode::Char(',') => {
                 return Ok(Some(Screen::Settings {
@@ -1137,6 +1132,17 @@ impl<'a> App<'a> {
             _ => {}
         }
         Ok(None)
+    }
+
+    fn add_file_pick_screen(&self) -> Screen {
+        Screen::Form(
+            Form::new(
+                "Add file container",
+                FormPurpose::AddFilePick,
+                vec![FormField::text("file path", "").with_browse(Browse::OpenFile)],
+            )
+            .with_note("Select an existing file container to add to the list."),
+        )
     }
 
     pub(super) fn open_inspect(&mut self) -> Result<Option<Screen>> {

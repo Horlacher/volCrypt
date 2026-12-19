@@ -1056,6 +1056,9 @@ impl<'a> App<'a> {
         // A format rewrites the device's identity, so no cached report keyed
         // by the old one is trustworthy.
         self.invalidate_inspect_cache(None);
+        if let crate::app::format::FormatTarget::File { path, .. } = &target {
+            self.ensure_file_listed(path, options.header_path.as_deref());
+        }
 
         // Post-format form
         let default_name = options

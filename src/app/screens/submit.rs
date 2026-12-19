@@ -1749,34 +1749,11 @@ impl<'a> App<'a> {
                 }
             }
         }
-        let canon = |candidate: &str| {
-            self.ctx
-                .fs
-                .resolve_link(candidate)
-                .unwrap_or_else(|| candidate.to_string())
-        };
-        let wanted = canon(&path);
         let header = probe_added_file(self.ctx.runner, self.ctx.fs, &path);
-        let picked_uuid = match &header {
-            crate::model::HeaderProbe::Valid(h) if !h.uuid.is_empty() => Some(h.uuid.as_str()),
-            crate::model::HeaderProbe::Bitlk(h) => h.guid.as_deref().filter(|v| !v.is_empty()),
-            _ => None,
-        };
-        if let Some(existing) = self.devices.iter().find(|device| {
-            let path_match = [
-                device.container.as_deref(),
-                device.device_path.as_deref(),
-                Some(device.key.as_str()),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|candidate| canon(candidate) == wanted);
-            let uuid_match = picked_uuid.is_some()
-                && device.uid.as_deref().is_some()
-                && device.uid.as_deref() == picked_uuid
-                && !crate::app::is_distinct_regular_file(self.ctx.fs, device, &wanted);
-            path_match || uuid_match
-        }) {
+        if let Some(index) =
+            crate::app::listed_file_index(self.ctx.fs, &self.devices, &path, &header)
+        {
+            let existing = &self.devices[index];
             let label = existing.display_name();
             let label = if label == "-" {
                 existing.key.as_str()
@@ -1967,6 +1944,35 @@ impl<'a> App<'a> {
             None,
         );
         Ok(Some(Screen::Main))
+    }
+
+    /// Keep a formatted file represented in the list for this session.
+    ///
+    /// A crypttab or session row already representing the file is only
+    /// selected; an open standalone mapping is upgraded to a session row so
+    /// the file keeps its `TMP` identity after it is locked.
+    pub(in crate::app) fn ensure_file_listed(
+        &mut self,
+        path: &std::path::Path,
+        header_source: Option<&std::path::Path>,
+    ) {
+        let probe_path = header_source.unwrap_or(path).display().to_string();
+        let header = probe_added_file(self.ctx.runner, self.ctx.fs, &probe_path);
+        let path_str = path.display().to_string();
+        match crate::app::listed_file_index(self.ctx.fs, &self.devices, &path_str, &header) {
+            Some(index) => {
+                if self.devices[index].source == crate::model::DeviceSource::Standalone {
+                    self.devices[index] = self.session_device_for_file(path, header);
+                }
+                self.select_device_index(index);
+            }
+            None => {
+                self.devices
+                    .push(self.session_device_for_file(path, header));
+                let index = self.devices.len() - 1;
+                self.select_device_index(index);
+            }
+        }
     }
 
     pub(in crate::app) fn session_device_for_file(

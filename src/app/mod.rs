@@ -215,6 +215,56 @@ pub(in crate::app) fn is_distinct_regular_file(
     })
 }
 
+/// UUID used to recognise the same volume across a header probe.
+fn header_uuid(header: &HeaderProbe) -> Option<&str> {
+    match header {
+        HeaderProbe::Valid(header) if !header.uuid.is_empty() => Some(header.uuid.as_str()),
+        HeaderProbe::Bitlk(header) => header.guid.as_deref().filter(|guid| !guid.is_empty()),
+        _ => None,
+    }
+}
+
+/// Index of the row that represents `path`: the same canonical file path, or
+/// the same UUID unless that row is a different regular file (a cloned
+/// container keeps its own row).
+pub(in crate::app) fn listed_file_index(
+    fs: &dyn FsProbe,
+    devices: &[Device],
+    path: &str,
+    header: &HeaderProbe,
+) -> Option<usize> {
+    let canon = |candidate: &str| {
+        fs.resolve_link(candidate)
+            .unwrap_or_else(|| candidate.to_string())
+    };
+    let wanted = canon(path);
+    let picked_uuid = header_uuid(header);
+    let matching: Vec<usize> = devices
+        .iter()
+        .enumerate()
+        .filter(|(_, device)| {
+            let path_match = [
+                device.container.as_deref(),
+                device.device_path.as_deref(),
+                Some(device.key.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|candidate| canon(candidate) == wanted);
+            let uuid_match = picked_uuid.is_some()
+                && device.uid.as_deref() == picked_uuid
+                && !is_distinct_regular_file(fs, device, &wanted);
+            path_match || uuid_match
+        })
+        .map(|(index, _)| index)
+        .collect();
+    matching
+        .iter()
+        .copied()
+        .find(|&index| devices[index].in_crypttab())
+        .or_else(|| matching.first().copied())
+}
+
 /// Show startup guidance when an unprivileged session has no visible data.
 fn maybe_show_unprivileged_empty_warning(app: &mut App<'_>, running_as_root: bool) {
     if running_as_root || !app.devices.is_empty() || !matches!(app.screen, Screen::Main) {
@@ -1293,61 +1343,7 @@ impl<'a> App<'a> {
         });
         match result {
             Ok(mut devices) => {
-                // Session-only rows are not gathered; keep them for the
-                // rest of this run unless the gather now lists the file.
-                // Re-probe them so external header/state changes are reflected.
-                let session_rows: Vec<Device> = self
-                    .devices
-                    .iter()
-                    .filter(|device| device.is_session())
-                    .cloned()
-                    .collect();
-                let canon = |candidate: &str| {
-                    self.ctx
-                        .fs
-                        .resolve_link(candidate)
-                        .unwrap_or_else(|| candidate.to_string())
-                };
-                for row in session_rows {
-                    let wanted_path = row
-                        .container
-                        .as_deref()
-                        .or(row.device_path.as_deref())
-                        .map(canon);
-                    let wanted_uuid = row.uid.as_deref().filter(|uuid| !uuid.is_empty());
-                    let already_listed = devices.iter().any(|device| {
-                        let path_match = wanted_path.is_some()
-                            && [
-                                device.container.as_deref(),
-                                device.device_path.as_deref(),
-                                Some(device.key.as_str()),
-                            ]
-                            .into_iter()
-                            .flatten()
-                            .any(|candidate| Some(canon(candidate)) == wanted_path);
-                        let uuid_match = wanted_uuid.is_some()
-                            && device.uid.as_deref().filter(|uuid| !uuid.is_empty()) == wanted_uuid
-                            && wanted_path.as_deref().map_or(true, |wanted| {
-                                !is_distinct_regular_file(self.ctx.fs, device, wanted)
-                            });
-                        path_match || uuid_match
-                    });
-                    if already_listed {
-                        continue;
-                    }
-                    if let Some(path_str) = row.container.clone().or(row.device_path.clone()) {
-                        let header = screens::submit::probe_added_file(
-                            self.ctx.runner,
-                            self.ctx.fs,
-                            &path_str,
-                        );
-                        devices.push(
-                            self.session_device_for_file(std::path::Path::new(&path_str), header),
-                        );
-                    } else {
-                        devices.push(row);
-                    }
-                }
+                self.merge_session_rows(&mut devices);
                 self.devices = devices;
                 self.clamp_selection();
             }
@@ -1361,6 +1357,91 @@ impl<'a> App<'a> {
                     };
                 }
             }
+        }
+    }
+
+    /// Reconcile session-only rows with the gathered list: crypttab wins,
+    /// then the session row, then an open standalone mapping.
+    fn merge_session_rows(&mut self, devices: &mut Vec<Device>) {
+        let session_rows: Vec<Device> = self
+            .devices
+            .iter()
+            .filter(|device| device.is_session())
+            .cloned()
+            .collect();
+        let canon = |candidate: &str| {
+            self.ctx
+                .fs
+                .resolve_link(candidate)
+                .unwrap_or_else(|| candidate.to_string())
+        };
+        for row in session_rows {
+            let wanted_path = row
+                .container
+                .as_deref()
+                .or(row.device_path.as_deref())
+                .map(canon);
+            let wanted_uuid = row.uid.as_deref().filter(|uuid| !uuid.is_empty());
+            let matching: Vec<usize> = devices
+                .iter()
+                .enumerate()
+                .filter(|(_, device)| {
+                    let path_match = wanted_path.is_some()
+                        && [
+                            device.container.as_deref(),
+                            device.device_path.as_deref(),
+                            Some(device.key.as_str()),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|candidate| Some(canon(candidate)) == wanted_path);
+                    let uuid_match = wanted_uuid.is_some()
+                        && device.uid.as_deref().filter(|uuid| !uuid.is_empty()) == wanted_uuid
+                        && wanted_path.as_deref().map_or(true, |wanted| {
+                            !is_distinct_regular_file(self.ctx.fs, device, wanted)
+                        });
+                    path_match || uuid_match
+                })
+                .map(|(index, _)| index)
+                .collect();
+            // Crypttab always wins, even when an open standalone mapping for
+            // the same volume is also gathered.
+            if matching.iter().any(|&index| devices[index].in_crypttab()) {
+                continue;
+            }
+            match matching.first().copied() {
+                Some(index) if devices[index].is_session() => {}
+                Some(index) => {
+                    if let Some(path_str) = row.container.clone().or(row.device_path.clone()) {
+                        let header = self.session_row_header(&row, &path_str);
+                        devices[index] =
+                            self.session_device_for_file(std::path::Path::new(&path_str), header);
+                    }
+                }
+                None => {
+                    if let Some(path_str) = row.container.clone().or(row.device_path.clone()) {
+                        let header = self.session_row_header(&row, &path_str);
+                        devices.push(
+                            self.session_device_for_file(std::path::Path::new(&path_str), header),
+                        );
+                    } else {
+                        devices.push(row);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Re-probe a session row, keeping its known header when the container
+    /// path alone cannot see it (a detached header).
+    fn session_row_header(&self, row: &Device, path: &str) -> HeaderProbe {
+        let header = screens::submit::probe_added_file(self.ctx.runner, self.ctx.fs, path);
+        if matches!(header, HeaderProbe::Invalid | HeaderProbe::Na)
+            && !matches!(row.header, HeaderProbe::Invalid | HeaderProbe::Na)
+        {
+            row.header.clone()
+        } else {
+            header
         }
     }
 

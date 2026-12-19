@@ -1608,20 +1608,64 @@ fn ctrl_chords_do_not_trigger_plain_volume_actions() {
     app.devices = vec![test_device(Some(entry))];
     let before = runner.calls_for("cryptsetup").len();
 
-    for chord in ['o', 'u'] {
-        app.handle_key(KeyEvent::new(KeyCode::Char(chord), KeyModifiers::CONTROL))
-            .unwrap();
-        assert!(
-            matches!(app.screen, Screen::Main),
-            "Ctrl+{chord}: {:?}",
-            app.screen
-        );
-    }
+    // Ctrl+O is the Volumes alias for `a`.
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(
+        matches!(&app.screen, Screen::Form(form) if matches!(form.purpose, FormPurpose::AddFilePick)),
+        "Ctrl+o: {:?}",
+        app.screen
+    );
+    assert_eq!(runner.calls_for("cryptsetup").len(), before);
+
+    // Other chords stay ignored, especially Ctrl+U (plain `u` unlocks).
+    app.screen = Screen::Main;
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(
+        matches!(app.screen, Screen::Main),
+        "Ctrl+u: {:?}",
+        app.screen
+    );
     assert_eq!(
         runner.calls_for("cryptsetup").len(),
         before,
         "ctrl chords ran volume actions"
     );
+}
+
+#[test]
+fn ctrl_o_on_volumes_opens_the_add_file_picker() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL))
+        .unwrap();
+
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected add-file picker, got {:?}", app.screen);
+    };
+    assert!(matches!(form.purpose, FormPurpose::AddFilePick));
+}
+
+#[test]
+fn ctrl_o_while_filtering_is_typed_not_a_shortcut() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Main;
+    app.filter_input = Some(String::new());
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL))
+        .unwrap();
+
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+    assert_eq!(app.filter, "o");
+    assert_eq!(app.filter_input.as_deref(), Some("o"));
 }
 
 #[test]
@@ -8856,6 +8900,211 @@ fn format_existing_file_never_shows_a_size_field() {
         form.fields.iter().map(|f| &f.label).collect::<Vec<_>>()
     );
     assert_eq!(form.value_by_label("size"), "");
+}
+
+#[test]
+fn format_file_without_crypttab_adds_a_tmp_row() {
+    let runner = MockRunner::new();
+    runner.on_ok("cryptsetup", "");
+    runner.on_ok("losetup", "");
+    runner.on_ok("lsblk", "");
+    runner.on_ok("findmnt", "");
+    runner.on_ok("dmsetup", "");
+    runner.on_ok("blkid", "");
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    let file = dir.path().join("container.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let mut app = App::new(&ctx);
+    let options = FormatOptions::defaults(file.to_string_lossy().as_ref(), LuksVersion::Luks2);
+    let target = crate::app::format::FormatTarget::File {
+        path: file.clone(),
+        exists: true,
+        size_bytes: Some(4096),
+    };
+
+    let screen = app
+        .confirm_format(
+            options.clone(),
+            None,
+            target.clone(),
+            None,
+            None,
+            Vec::new(),
+            "",
+        )
+        .unwrap();
+    assert!(matches!(screen, Screen::Form(_)), "{screen:?}");
+    let session: Vec<_> = app
+        .devices
+        .iter()
+        .filter(|device| device.is_session())
+        .collect();
+    assert_eq!(session.len(), 1, "{:?}", app.devices);
+    assert_eq!(session[0].ctab_label(), "TMP");
+    assert_eq!(
+        session[0].container.as_deref(),
+        Some(file.to_str().unwrap())
+    );
+    assert!(
+        app.selected_device().is_some_and(Device::is_session),
+        "the new row was not selected"
+    );
+
+    let form = format_post_form(
+        options.clone(),
+        target.clone(),
+        false,
+        false,
+        "container",
+        "",
+        "luks,noauto",
+    );
+    let screen = app
+        .submit_format_post(form, options, target)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(screen, Screen::Main), "{screen:?}");
+    assert_eq!(
+        app.devices
+            .iter()
+            .filter(|device| device.is_session())
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn format_file_tmp_row_survives_open_then_close_refresh() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let open = Arc::new(AtomicBool::new(true));
+    let open_for_status = open.clone();
+    let open_for_dmsetup = open.clone();
+    let runner = MockRunner::new();
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let file = dir.path().join("vault.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let status_file = file.clone();
+    runner.on("cryptsetup", move |args, _| {
+        match args.first().map(String::as_str) {
+            Some("luksDump") => crate::backend::CommandOutput::ok(
+                "Version: 2\nUUID: added-uuid\nCipher: aes-xts-plain64\nCipher key: 512 bits\nPBKDF: argon2id\nKeyslots:\n 0: luks2\n",
+            ),
+            Some("status") if open_for_status.load(Ordering::SeqCst) => {
+                crate::backend::CommandOutput::ok(format!(
+                    "device: /dev/loop0\nloop: {}\n",
+                    status_file.display()
+                ))
+            }
+            _ => crate::backend::CommandOutput::fail(1, ""),
+        }
+    });
+    runner.on("dmsetup", move |args, _| {
+        if args.first().map(String::as_str) == Some("info")
+            && open_for_dmsetup.load(Ordering::SeqCst)
+        {
+            crate::backend::CommandOutput::ok("vault\n")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
+    });
+    runner.on_ok("losetup", "");
+    runner.on_ok("lsblk", "");
+    runner.on_ok("findmnt", "");
+    let fs = FakeFs::new().with_file_size(file.to_string_lossy().to_string(), 4096);
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    app.devices
+        .push(app.session_device_for_file(&file, cloned_uuid_header()));
+
+    let mut gathered = vec![app.session_device_for_file(&file, cloned_uuid_header())];
+    gathered[0].source = crate::model::DeviceSource::Standalone;
+    app.merge_session_rows(&mut gathered);
+    assert_eq!(gathered.len(), 1, "{gathered:?}");
+    assert_eq!(gathered[0].ctab_label(), "TMP");
+    assert_eq!(gathered[0].open, OpenState::Opened);
+
+    open.store(false, Ordering::SeqCst);
+    let mut gathered = Vec::new();
+    app.merge_session_rows(&mut gathered);
+    assert_eq!(gathered.len(), 1, "{gathered:?}");
+    assert_eq!(gathered[0].ctab_label(), "TMP");
+    assert_eq!(gathered[0].open, OpenState::Closed);
+}
+
+#[test]
+fn format_file_already_listed_as_session_is_not_duplicated() {
+    let runner = add_file_runner(true);
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let file = dir.path().join("vault.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let fs = FakeFs::new().with_file_size(file.to_string_lossy().to_string(), 4096);
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    app.devices
+        .push(app.session_device_for_file(&file, cloned_uuid_header()));
+
+    app.ensure_file_listed(&file, None);
+
+    assert_eq!(app.devices.len(), 1, "{:?}", app.devices);
+    assert!(app.devices[0].is_session());
+}
+
+#[test]
+fn format_file_added_to_crypttab_is_yes_not_tmp() {
+    let runner = add_file_runner(true);
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let file = dir.path().join("vault.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let fs = FakeFs::new().with_file_size(file.to_string_lossy().to_string(), 4096);
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    app.devices
+        .push(app.session_device_for_file(&file, cloned_uuid_header()));
+    let entry = crate::model::CrypttabEntry {
+        name: "vault".into(),
+        device: file.to_string_lossy().into_owned(),
+        keyfile: "-".into(),
+        options: vec!["luks,noauto".into()],
+    };
+    let mut gathered = vec![test_device(Some(entry))];
+    gathered[0].container = Some(file.to_string_lossy().into_owned());
+    gathered[0].device_path = Some(file.to_string_lossy().into_owned());
+    gathered[0].uid = Some("added-uuid".into());
+
+    app.merge_session_rows(&mut gathered);
+
+    assert_eq!(gathered.len(), 1, "{gathered:?}");
+    assert_eq!(gathered[0].ctab_label(), "YES");
+    assert!(gathered[0].in_crypttab());
+}
+
+#[test]
+fn format_file_with_detached_header_keeps_session_row_on_refresh() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| {
+        crate::backend::CommandOutput::fail(1, "")
+    });
+    runner.on_ok("losetup", "");
+    runner.on_ok("lsblk", "");
+    runner.on_ok("dmsetup", "");
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let file = dir.path().join("data.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let fs = FakeFs::new().with_file_size(file.to_string_lossy().to_string(), 4096);
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    app.devices
+        .push(app.session_device_for_file(&file, cloned_uuid_header()));
+
+    let mut gathered = Vec::new();
+    app.merge_session_rows(&mut gathered);
+
+    assert_eq!(gathered.len(), 1, "{gathered:?}");
+    assert_eq!(gathered[0].ctab_label(), "TMP");
+    assert_eq!(gathered[0].uid.as_deref(), Some("added-uuid"));
 }
 
 fn add_file_runner(luks: bool) -> MockRunner {
