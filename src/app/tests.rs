@@ -9082,6 +9082,176 @@ fn format_file_added_to_crypttab_is_yes_not_tmp() {
 }
 
 #[test]
+fn format_file_tmp_row_collapses_multiple_standalone_rows() {
+    let runner = add_file_runner(true);
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let file = dir.path().join("vault.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let fs = FakeFs::new().with_file_size(file.to_string_lossy().to_string(), 4096);
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+    app.devices
+        .push(app.session_device_for_file(&file, cloned_uuid_header()));
+
+    let mut gathered: Vec<_> = (0..2)
+        .map(|_| app.session_device_for_file(&file, cloned_uuid_header()))
+        .collect();
+    for (index, row) in gathered.iter_mut().enumerate() {
+        row.source = crate::model::DeviceSource::Standalone;
+        if index == 1 {
+            // Same UUID, different (non-file) identity: still one volume.
+            row.container = Some(dir.path().join("alias").to_string_lossy().into_owned());
+            row.device_path = None;
+            row.key = "alias".into();
+        }
+    }
+
+    app.merge_session_rows(&mut gathered);
+
+    assert_eq!(gathered.len(), 1, "{gathered:?}");
+    assert_eq!(gathered[0].ctab_label(), "TMP");
+}
+
+#[test]
+fn refresh_failure_keeps_session_rows() {
+    let runner = add_file_runner(true);
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let file = dir.path().join("vault.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    // A directory at the crypttab path makes gather fail while reading it.
+    let unusable_crypttab = dir.path().join("crypttab-dir");
+    std::fs::create_dir(&unusable_crypttab).unwrap();
+    let fs = FakeFs::new().with_file_size(file.to_string_lossy().to_string(), 4096);
+    let ctx = Context::new(&runner, &fs).with_crypttab(unusable_crypttab);
+    let mut app = App::new(&ctx);
+    app.devices
+        .push(app.session_device_for_file(&file, cloned_uuid_header()));
+    app.devices.push(test_device(None));
+
+    app.refresh();
+
+    assert_eq!(app.devices.len(), 1, "{:?}", app.devices);
+    assert!(app.devices[0].is_session());
+}
+
+#[test]
+fn format_file_tmp_row_becomes_yes_after_saving_the_crypttab_entry() {
+    let runner = add_file_runner(true);
+    runner.on_ok("lsblk", "");
+    runner.on_ok("findmnt", "");
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let file = dir.path().join("vault.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let fs = FakeFs::new().with_file_size(file.to_string_lossy().to_string(), 4096);
+    let crypttab = dir.path().join("crypttab");
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab.clone());
+    let mut app = App::new(&ctx);
+    app.devices
+        .push(app.session_device_for_file(&file, cloned_uuid_header()));
+
+    let options = FormatOptions::defaults(file.to_string_lossy().as_ref(), LuksVersion::Luks2);
+    let target = crate::app::format::FormatTarget::File {
+        path: file.clone(),
+        exists: true,
+        size_bytes: Some(4096),
+    };
+    let form = format_post_form(
+        options.clone(),
+        target.clone(),
+        false,
+        true,
+        "vault",
+        "",
+        "luks,noauto",
+    );
+    let screen = app
+        .submit_format_post(form, options, target)
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&screen, Screen::Crypttab { dirty: true, .. }),
+        "{screen:?}"
+    );
+    app.screen = screen;
+
+    press(&mut app, KeyCode::Char('s'));
+
+    let saved = std::fs::read_to_string(&crypttab).unwrap();
+    assert!(saved.contains("vault"), "{saved}");
+    assert!(
+        app.devices.iter().all(|device| !device.is_session()),
+        "{:?}",
+        app.devices
+    );
+    assert!(
+        app.devices.iter().any(|device| device.in_crypttab()
+            && device.container.as_deref() == Some(file.to_str().unwrap())),
+        "{:?}",
+        app.devices
+    );
+}
+
+#[test]
+fn format_file_tmp_row_stays_after_discarding_the_crypttab_editor() {
+    let runner = add_file_runner(true);
+    let (dir, _ctx) = test_context(&runner, &FakeFs::new());
+    let file = dir.path().join("vault.img");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let fs = FakeFs::new().with_file_size(file.to_string_lossy().to_string(), 4096);
+    let crypttab = dir.path().join("crypttab");
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab.clone());
+    let mut app = App::new(&ctx);
+    app.devices
+        .push(app.session_device_for_file(&file, cloned_uuid_header()));
+
+    let options = FormatOptions::defaults(file.to_string_lossy().as_ref(), LuksVersion::Luks2);
+    let target = crate::app::format::FormatTarget::File {
+        path: file.clone(),
+        exists: true,
+        size_bytes: Some(4096),
+    };
+    let form = format_post_form(
+        options.clone(),
+        target.clone(),
+        false,
+        true,
+        "vault",
+        "",
+        "luks,noauto",
+    );
+    let screen = app
+        .submit_format_post(form, options, target)
+        .unwrap()
+        .unwrap();
+    app.screen = screen;
+
+    press(&mut app, KeyCode::Esc);
+    assert!(
+        matches!(app.screen, Screen::Confirm { .. }),
+        "{:?}",
+        app.screen
+    );
+    for ch in "discard".chars() {
+        press(&mut app, KeyCode::Char(ch));
+    }
+    press(&mut app, KeyCode::Enter);
+
+    assert!(matches!(app.screen, Screen::Main), "{:?}", app.screen);
+    assert!(
+        app.devices.iter().any(|device| device.is_session()),
+        "{:?}",
+        app.devices
+    );
+    assert!(
+        !crypttab.exists()
+            || !std::fs::read_to_string(&crypttab)
+                .unwrap()
+                .contains("vault"),
+        "{crypttab:?}"
+    );
+}
+
+#[test]
 fn format_file_with_detached_header_keeps_session_row_on_refresh() {
     let runner = MockRunner::new();
     runner.on("cryptsetup", |_, _| {

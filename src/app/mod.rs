@@ -224,38 +224,50 @@ fn header_uuid(header: &HeaderProbe) -> Option<&str> {
     }
 }
 
+/// Whether `device` represents the volume identified by `wanted_path` and/or
+/// `wanted_uuid`. A UUID match does not apply to a different regular file, so
+/// a cloned container keeps its own row.
+fn matches_file_identity(
+    fs: &dyn FsProbe,
+    device: &Device,
+    wanted_path: Option<&str>,
+    wanted_uuid: Option<&str>,
+) -> bool {
+    let canon = |candidate: &str| {
+        fs.resolve_link(candidate)
+            .unwrap_or_else(|| candidate.to_string())
+    };
+    let path_match = wanted_path.is_some_and(|wanted| {
+        [
+            device.container.as_deref(),
+            device.device_path.as_deref(),
+            Some(device.key.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|candidate| canon(candidate) == wanted)
+    });
+    let uuid_match = wanted_uuid.is_some()
+        && device.uid.as_deref().filter(|uuid| !uuid.is_empty()) == wanted_uuid
+        && wanted_path.map_or(true, |wanted| !is_distinct_regular_file(fs, device, wanted));
+    path_match || uuid_match
+}
+
 /// Index of the row that represents `path`: the same canonical file path, or
 /// the same UUID unless that row is a different regular file (a cloned
-/// container keeps its own row).
+/// container keeps its own row). A crypttab row wins over any other match.
 pub(in crate::app) fn listed_file_index(
     fs: &dyn FsProbe,
     devices: &[Device],
     path: &str,
     header: &HeaderProbe,
 ) -> Option<usize> {
-    let canon = |candidate: &str| {
-        fs.resolve_link(candidate)
-            .unwrap_or_else(|| candidate.to_string())
-    };
-    let wanted = canon(path);
+    let wanted = fs.resolve_link(path).unwrap_or_else(|| path.to_string());
     let picked_uuid = header_uuid(header);
     let matching: Vec<usize> = devices
         .iter()
         .enumerate()
-        .filter(|(_, device)| {
-            let path_match = [
-                device.container.as_deref(),
-                device.device_path.as_deref(),
-                Some(device.key.as_str()),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|candidate| canon(candidate) == wanted);
-            let uuid_match = picked_uuid.is_some()
-                && device.uid.as_deref() == picked_uuid
-                && !is_distinct_regular_file(fs, device, &wanted);
-            path_match || uuid_match
-        })
+        .filter(|(_, device)| matches_file_identity(fs, device, Some(&wanted), picked_uuid))
         .map(|(index, _)| index)
         .collect();
     matching
@@ -1348,7 +1360,9 @@ impl<'a> App<'a> {
                 self.clamp_selection();
             }
             Err(err) => {
-                self.devices.clear();
+                // Session rows are not gathered, so a failed gather must not
+                // erase them for the rest of the run.
+                self.devices.retain(|device| device.is_session());
                 self.clamp_selection();
                 if matches!(self.screen, Screen::Main) {
                     self.screen = Screen::Message {
@@ -1386,21 +1400,7 @@ impl<'a> App<'a> {
                 .iter()
                 .enumerate()
                 .filter(|(_, device)| {
-                    let path_match = wanted_path.is_some()
-                        && [
-                            device.container.as_deref(),
-                            device.device_path.as_deref(),
-                            Some(device.key.as_str()),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .any(|candidate| Some(canon(candidate)) == wanted_path);
-                    let uuid_match = wanted_uuid.is_some()
-                        && device.uid.as_deref().filter(|uuid| !uuid.is_empty()) == wanted_uuid
-                        && wanted_path.as_deref().map_or(true, |wanted| {
-                            !is_distinct_regular_file(self.ctx.fs, device, wanted)
-                        });
-                    path_match || uuid_match
+                    matches_file_identity(self.ctx.fs, device, wanted_path.as_deref(), wanted_uuid)
                 })
                 .map(|(index, _)| index)
                 .collect();
@@ -1416,6 +1416,13 @@ impl<'a> App<'a> {
                         let header = self.session_row_header(&row, &path_str);
                         devices[index] =
                             self.session_device_for_file(std::path::Path::new(&path_str), header);
+                        // One row per volume: drop the other gathered
+                        // representations that matched the same identity.
+                        for &duplicate in matching.iter().skip(1).rev() {
+                            if !devices[duplicate].is_session() {
+                                devices.remove(duplicate);
+                            }
+                        }
                     }
                 }
                 None => {
