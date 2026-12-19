@@ -222,15 +222,14 @@ fn build_inspect_report(
     let mounts: Vec<MountPoint> = if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping)
     {
         let inv = findmnt_df::MountInventory::scan(ctx.runner, ctx.fs);
-        let df = if ctx.df_human {
-            findmnt_df::DfRequest::Human
-        } else {
-            findmnt_df::DfRequest::Bytes
-        };
         let mapper_devno = findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping);
         container_devno = resolve_container_devno(ctx, &inv.graph, probe_dev.as_deref());
         let mut mounts = match mapper_devno.as_deref() {
-            Some(devno) => inv.under(ctx.runner, &[devno.to_string()], df),
+            Some(devno) => inv.under(
+                ctx.runner,
+                &[devno.to_string()],
+                findmnt_df::DfRequest::Human,
+            ),
             None => Vec::new(),
         };
         prefix_mount_stacks(

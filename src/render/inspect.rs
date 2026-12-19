@@ -1461,10 +1461,6 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
             if settings.color { "on" } else { "off" }.to_string(),
         ),
         (
-            "df units",
-            if app.ctx.df_human { "human" } else { "bytes" }.into(),
-        ),
-        (
             "key directory",
             sanitize_controls(&settings.keyfile_dir.display().to_string()),
         ),
@@ -1495,7 +1491,7 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
         ]));
     }
     lines.push(Line::from(""));
-    let hint = if matches!(selected, 4 | 5) {
+    let hint = if matches!(selected, 3 | 4) {
         format!(
             "{}{}",
             crate::app::SETTINGS_HINT,

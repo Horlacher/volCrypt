@@ -2885,21 +2885,15 @@ fn settings_crypttab_path_change_is_used_by_subsequent_reads() {
 }
 
 #[test]
-fn settings_toggles_update_context_workers_and_df_units() {
+fn settings_toggles_update_context_workers() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
-    assert!(app.ctx.df_human);
     assert_eq!(app.ctx.workers, 4);
+    let color = app.settings.color;
 
-    app.screen = Screen::Settings {
-        selected: 3,
-        picker: None,
-    };
-    press(&mut app, KeyCode::Right);
-    assert!(!app.ctx.df_human);
     app.screen = Screen::Settings {
         selected: 1,
         picker: None,
@@ -2907,9 +2901,15 @@ fn settings_toggles_update_context_workers_and_df_units() {
     press(&mut app, KeyCode::Right);
     assert_eq!(app.ctx.workers, 8);
 
+    app.screen = Screen::Settings {
+        selected: 2,
+        picker: None,
+    };
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.settings.color, !color);
+
     // The old jump-and-mutate letters are gone from the settings screen.
     let color = app.settings.color;
-    let human = app.ctx.df_human;
     let workers = app.ctx.workers;
     app.screen = Screen::Settings {
         selected: 0,
@@ -2929,7 +2929,6 @@ fn settings_toggles_update_context_workers_and_df_units() {
         );
     }
     assert_eq!(app.settings.color, color);
-    assert_eq!(app.ctx.df_human, human);
     assert_eq!(app.ctx.workers, workers);
 }
 
@@ -3039,7 +3038,7 @@ fn settings_picker_selection_warns_for_an_unsafe_directory() {
     let mut app = App::new(&ctx);
 
     app.screen = Screen::Settings {
-        selected: 4,
+        selected: 3,
         picker: Some(crate::picker::Picker::open(
             &key_dir.to_string_lossy(),
             crate::picker::Browse::SelectDir,
@@ -3078,7 +3077,7 @@ fn settings_picker_crypttab_selection_clears_parked_tab_and_refreshes() {
         dirty: true,
     });
     app.screen = Screen::Settings {
-        selected: 5,
+        selected: 4,
         picker: Some(crate::picker::Picker::open(
             &second.to_string_lossy(),
             crate::picker::Browse::OpenFile,
@@ -3221,7 +3220,7 @@ fn ctrl_o_opens_the_picker_on_both_settings_path_rows() {
     let (_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
-    for row in [4usize, 5] {
+    for row in [3usize, 4] {
         app.screen = Screen::Settings {
             selected: row,
             picker: None,
@@ -3233,7 +3232,7 @@ fn ctrl_o_opens_the_picker_on_both_settings_path_rows() {
                 picker: Some(picker),
                 ..
             } => {
-                let expected = if row == 4 {
+                let expected = if row == 3 {
                     crate::picker::Browse::SelectDir
                 } else {
                     crate::picker::Browse::OpenFile
@@ -5234,13 +5233,11 @@ fn probe_job_snapshots_the_context_at_queue_time() {
     let (_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
     let request_rx = install_probe(&mut app);
-    app.ctx.df_human = false;
     app.ctx.workers = 9;
     assert!(app.queue_inspect_probe("data"));
     let job = request_rx.try_recv().expect("job queued");
     assert_eq!(job.request.device_key, "data");
-    assert!(!job.ctx.df_human, "worker sees the settings at send time");
-    assert_eq!(job.ctx.workers, 9);
+    assert_eq!(job.ctx.workers, 9, "worker sees the settings at send time");
 }
 
 #[test]

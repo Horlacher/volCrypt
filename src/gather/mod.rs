@@ -23,8 +23,6 @@ pub struct Context<'a> {
     pub fstab_path: PathBuf,
     /// Bounded probe parallelism (cryptsetup is rate-limited on some hosts).
     pub workers: usize,
-    /// Human-readable (`df -h`) or byte (`df -B1`) usage.
-    pub df_human: bool,
 }
 
 impl<'a> Context<'a> {
@@ -35,7 +33,6 @@ impl<'a> Context<'a> {
             crypttab_path: default_crypttab_path(),
             fstab_path: PathBuf::from("/etc/fstab"),
             workers: 4,
-            df_human: true,
         }
     }
 
@@ -46,11 +43,6 @@ impl<'a> Context<'a> {
 
     pub fn with_fstab(mut self, path: impl Into<PathBuf>) -> Self {
         self.fstab_path = path.into();
-        self
-    }
-
-    pub fn with_df_human(mut self, df_human: bool) -> Self {
-        self.df_human = df_human;
         self
     }
 

@@ -195,9 +195,6 @@ fn apply_settings(
     if let Some(v) = value.get("worker_count").and_then(|v| v.as_u64()) {
         app.ctx.workers = (v as usize).max(1);
     }
-    if let Some(v) = value.get("df_units").and_then(|v| v.as_str()) {
-        app.ctx.df_human = v == "human";
-    }
     if let Some(v) = value.get("color").and_then(|v| v.as_bool()) {
         app.settings.color = v;
     }
@@ -328,7 +325,6 @@ pub(super) fn save_persisted_settings(app: &App<'_>) {
         "crypttab_path": app.ctx.crypttab_path.to_string_lossy(),
         "target_unlock_secs": app.settings.target_unlock_secs,
         "worker_count": app.ctx.workers,
-        "df_units": if app.ctx.df_human { "human" } else { "bytes" },
         "color": app.settings.color,
         "keyfile_dir": app.settings.keyfile_dir.to_string_lossy(),
     });
@@ -479,7 +475,6 @@ mod tests {
         app.settings.color = true;
         app.settings.target_unlock_secs = 6.0;
         app.ctx.workers = 4;
-        app.ctx.df_human = true;
 
         apply_settings(
             &mut app,
@@ -501,7 +496,6 @@ mod tests {
         );
         assert_eq!(app.settings.target_unlock_secs, 8.5);
         assert_eq!(app.ctx.workers, 2);
-        assert!(!app.ctx.df_human);
         assert!(!app.settings.color);
 
         apply_settings(&mut app, &serde_json::json!({}), false, true);
@@ -511,7 +505,6 @@ mod tests {
         );
         assert_eq!(app.settings.target_unlock_secs, 8.5);
         assert_eq!(app.ctx.workers, 2);
-        assert!(!app.ctx.df_human);
         assert!(!app.settings.color);
     }
 
@@ -580,7 +573,6 @@ mod tests {
             &serde_json::json!({
                 "color": true,
                 "target_unlock_secs": 6.0,
-                "df_units": "human",
             }),
             false,
             true,
@@ -590,7 +582,6 @@ mod tests {
             &serde_json::json!({
                 "color": false,
                 "target_unlock_secs": 12.0,
-                "df_units": "bytes",
             }),
             false,
             false,
@@ -598,7 +589,6 @@ mod tests {
 
         assert!(!app.settings.color);
         assert_eq!(app.settings.target_unlock_secs, 12.0);
-        assert!(!app.ctx.df_human);
     }
 
     #[test]

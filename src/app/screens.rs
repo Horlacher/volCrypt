@@ -854,7 +854,7 @@ impl<'a> App<'a> {
                     *picker = None;
                     let value = path.to_string_lossy().into_owned();
                     match *selected {
-                        4 => match crate::app::settings::normalize_keyfile_dir(&value) {
+                        3 => match crate::app::settings::normalize_keyfile_dir(&value) {
                             Ok(normalized) => {
                                 match crate::app::settings::keyfile_dir_check(
                                     &normalized,
@@ -891,7 +891,7 @@ impl<'a> App<'a> {
                                 return Ok(Some(self.message("invalid key directory", err)));
                             }
                         },
-                        5 => match crate::app::settings::normalize_absolute_path(&value) {
+                        4 => match crate::app::settings::normalize_absolute_path(&value) {
                             Ok(normalized) => {
                                 self.ctx.crypttab_path = normalized;
                                 // A parked editor document belongs to the previous path.
@@ -913,7 +913,7 @@ impl<'a> App<'a> {
             || (key.code == KeyCode::Char('o') && key.modifiers.contains(KeyModifiers::CONTROL));
         if open_picker {
             match *selected {
-                4 => {
+                3 => {
                     *picker = Some(Picker::open(
                         &self.settings.keyfile_dir.to_string_lossy(),
                         Browse::SelectDir,
@@ -922,7 +922,7 @@ impl<'a> App<'a> {
                     ));
                     return Ok(None);
                 }
-                5 => {
+                4 => {
                     *picker = Some(Picker::open(
                         &self.ctx.crypttab_path.to_string_lossy(),
                         Browse::OpenFile,
@@ -948,8 +948,7 @@ impl<'a> App<'a> {
                 }
                 1 => self.ctx.workers = next_workers(self.ctx.workers),
                 2 => self.settings.color = !self.settings.color,
-                3 => self.ctx.df_human = !self.ctx.df_human,
-                4 => {
+                3 => {
                     next = Some(Screen::Form(Form::new(
                         "key directory",
                         FormPurpose::SettingsKeyDir,
@@ -959,7 +958,7 @@ impl<'a> App<'a> {
                         ],
                     )));
                 }
-                5 => {
+                4 => {
                     next = Some(Screen::Form(Form::new(
                         "crypttab path",
                         FormPurpose::SettingsCrypttab,
@@ -978,7 +977,6 @@ impl<'a> App<'a> {
                 }
                 1 => self.ctx.workers = next_workers(self.ctx.workers),
                 2 => self.settings.color = !self.settings.color,
-                3 => self.ctx.df_human = !self.ctx.df_human,
                 _ => {}
             },
             _ => {}

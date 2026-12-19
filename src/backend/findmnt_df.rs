@@ -11,7 +11,6 @@ use crate::model::{DfUsage, MountPoint};
 pub enum DfRequest {
     None,
     Human,
-    Bytes,
 }
 
 /// One raw mount record from `findmnt`.
@@ -111,7 +110,7 @@ impl MountInventory {
             for (key, targets) in groups {
                 let mut usage = None;
                 for target in targets {
-                    usage = df_usage(runner, &target, df == DfRequest::Human);
+                    usage = df_usage(runner, &target);
                     if usage.is_some() {
                         break;
                     }
@@ -356,11 +355,10 @@ fn parse_df_line(line: &str, columns: &[&str]) -> Option<DfUsage> {
     })
 }
 
-fn df_usage(runner: &dyn CommandRunner, target: &str, human: bool) -> Option<DfUsage> {
-    let size_flag = if human { "-h" } else { "-B1" };
+fn df_usage(runner: &dyn CommandRunner, target: &str) -> Option<DfUsage> {
     // `-P` cannot be combined with `--output` in GNU df; `--output` already
     // prints one line per filesystem.
-    let args = vec![size_flag, "--output=size,used,avail,pcent", "--", target];
+    let args = vec!["-h", "--output=size,used,avail,pcent", "--", target];
     let columns = vec!["size", "used", "avail", "pcent"];
     let out = runner.run("df", &args);
     if !out.success {
@@ -714,6 +712,8 @@ TARGET=\"/var/log\" SOURCE=\"/dev/mapper/cryptroot[/@log]\" FSTYPE=\"btrfs\" OPT
             df_calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             // GNU df rejects `-P` together with `--output`.
             assert!(!args.iter().any(|a| a == "-P"), "{args:?}");
+            assert!(args.iter().any(|a| a == "-h"), "{args:?}");
+            assert!(!args.iter().any(|a| a == "-B1"), "{args:?}");
             assert!(args.iter().any(|a| a == "--output=size,used,avail,pcent"));
             CommandOutput::ok("Size Used Avail Use%\n100 40 60 40%\n")
         });
@@ -724,7 +724,7 @@ TARGET=\"/var/log\" SOURCE=\"/dev/mapper/cryptroot[/@log]\" FSTYPE=\"btrfs\" OPT
             .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
         let inv = MountInventory::scan(&runner, &fs);
         let root = inv.graph.devno_by_name("cryptroot").unwrap();
-        let mounts = inv.under(&runner, &[root], DfRequest::Bytes);
+        let mounts = inv.under(&runner, &[root], DfRequest::Human);
         assert_eq!(mounts.len(), 3);
         assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(mounts
