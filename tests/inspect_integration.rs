@@ -661,6 +661,15 @@ fn btrfs_subvolumes_share_df() {
         report.device.mounts[0].df.as_ref().unwrap().used,
         report.device.mounts[1].df.as_ref().unwrap().used
     );
+    assert!(
+        report
+            .device
+            .mounts
+            .iter()
+            .all(|m| m.df.as_ref().is_some_and(|df| df.estimated)),
+        "btrfs without btrfs-progs must mark df as an estimate: {:?}",
+        report.device.mounts
+    );
 }
 
 #[test]
@@ -1363,6 +1372,7 @@ fn btrfs_subvolumes_on_luks_lvm_discovered_with_real_findmnt_fields() {
         open: vec!["cryptroot".into()],
         block: vec!["/dev/sda2".into()],
         mappers: vec!["cryptroot".into(), "vg0-data".into()],
+        df: "Size Used Avail Use%\n100G 40G 60G 40%\n".into(),
         ..World::default()
     };
     let built = world.build();
@@ -1415,6 +1425,16 @@ TARGET=\"/data/logs\" SOURCE=\"/dev/mapper/vg0-data[/@logs]\" FSTYPE=\"btrfs\" O
     assert_eq!(
         report.device.mounts[0].capacity_key,
         report.device.mounts[1].capacity_key
+    );
+    // No btrfs-progs in this world => df fallback is marked as an estimate.
+    assert!(
+        report
+            .device
+            .mounts
+            .iter()
+            .all(|m| m.df.as_ref().is_some_and(|df| df.estimated)),
+        "{:#?}",
+        report.device.mounts
     );
 }
 

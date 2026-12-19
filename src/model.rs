@@ -1449,6 +1449,26 @@ mod tests {
     }
 
     #[test]
+    fn df_usage_serializes_estimated_only_when_true() {
+        let usage = DfUsage {
+            size: "16T".into(),
+            used: "15T".into(),
+            avail: "1.2T".into(),
+            percent: "92%".into(),
+            estimated: false,
+        };
+        let json = serde_json::to_value(&usage).unwrap();
+        assert!(json.get("estimated").is_none(), "{json}");
+
+        let usage = DfUsage {
+            estimated: true,
+            ..usage
+        };
+        let json = serde_json::to_value(&usage).unwrap();
+        assert_eq!(json["estimated"], serde_json::json!(true), "{json}");
+    }
+
+    #[test]
     fn session_source_serializes_as_kind_only() {
         let value = serde_json::to_value(DeviceSource::Session).unwrap();
         assert_eq!(value, serde_json::json!({"kind": "session"}));

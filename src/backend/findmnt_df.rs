@@ -394,10 +394,16 @@ pub struct BtrfsUsage {
     pub used: u64,
     pub free_est: u64,
     pub free_min: Option<u64>,
+    pub free_statfs: Option<u64>,
 }
 
 pub fn btrfs_usage(runner: &dyn CommandRunner, target: &str) -> Option<BtrfsUsage> {
-    let out = runner.run("btrfs", &["filesystem", "usage", "-b", "--", target]);
+    // The Overall block is matched by its English labels; pin the locale.
+    let out = runner.run_with_env(
+        "btrfs",
+        &["filesystem", "usage", "-b", "--", target],
+        &[("LC_ALL", "C")],
+    );
     if !out.success {
         return None;
     }
@@ -410,6 +416,7 @@ fn parse_btrfs_usage(text: &str) -> Option<BtrfsUsage> {
     let mut used: Option<u64> = None;
     let mut free_est: Option<u64> = None;
     let mut free_min: Option<u64> = None;
+    let mut free_statfs: Option<u64> = None;
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed == "Overall:" {
@@ -429,6 +436,8 @@ fn parse_btrfs_usage(text: &str) -> Option<BtrfsUsage> {
         } else if let Some(value) = parse_btrfs_u64_field(trimmed, "Free (estimated):") {
             free_est = Some(value);
             free_min = parse_btrfs_min(trimmed);
+        } else if let Some(value) = parse_btrfs_u64_field(trimmed, "Free (statfs, df):") {
+            free_statfs = Some(value);
         }
     }
     let device_size = device_size?;
@@ -440,6 +449,7 @@ fn parse_btrfs_usage(text: &str) -> Option<BtrfsUsage> {
         used,
         free_est,
         free_min,
+        free_statfs,
     })
 }
 
@@ -914,7 +924,8 @@ Data,single: Size:2147483648, Used:2147483648\n",
         });
         let mut fs = FakeFs::new();
         fs.dirs.insert("/dev/mapper".into(), vec!["data".into()]);
-        fs.links.insert("/dev/mapper/data".into(), "/dev/dm-0".into());
+        fs.links
+            .insert("/dev/mapper/data".into(), "/dev/dm-0".into());
         let inv = MountInventory::scan(&runner, &fs);
         let root = inv.graph.devno_by_name("data").unwrap();
         let mounts = inv.under(&runner, &[root], DfRequest::Human);
@@ -933,7 +944,9 @@ Data,single: Size:2147483648, Used:2147483648\n",
         let runner = MockRunner::new();
         runner.on("lsblk", |args, _| {
             if args.iter().any(|a| a.contains("MAJ:MIN")) {
-                CommandOutput::ok("NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1T\" MAJ:MIN=\"253:0\"\n")
+                CommandOutput::ok(
+                    "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"1T\" MAJ:MIN=\"253:0\"\n",
+                )
             } else {
                 CommandOutput::ok("")
             }
@@ -965,7 +978,8 @@ Data,single: Size:2147483648, Used:2147483648\n",
         });
         let mut fs = FakeFs::new();
         fs.dirs.insert("/dev/mapper".into(), vec!["data".into()]);
-        fs.links.insert("/dev/mapper/data".into(), "/dev/dm-0".into());
+        fs.links
+            .insert("/dev/mapper/data".into(), "/dev/dm-0".into());
         let inv = MountInventory::scan(&runner, &fs);
         let root = inv.graph.devno_by_name("data").unwrap();
         let mounts = inv.under(&runner, &[root], DfRequest::Human);
@@ -983,7 +997,9 @@ Data,single: Size:2147483648, Used:2147483648\n",
         let runner = MockRunner::new();
         runner.on("lsblk", |args, _| {
             if args.iter().any(|a| a.contains("MAJ:MIN")) {
-                CommandOutput::ok("NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n")
+                CommandOutput::ok(
+                    "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
+                )
             } else {
                 CommandOutput::ok("")
             }
@@ -1001,7 +1017,8 @@ Data,single: Size:2147483648, Used:2147483648\n",
         });
         let mut fs = FakeFs::new();
         fs.dirs.insert("/dev/mapper".into(), vec!["data".into()]);
-        fs.links.insert("/dev/mapper/data".into(), "/dev/dm-0".into());
+        fs.links
+            .insert("/dev/mapper/data".into(), "/dev/dm-0".into());
         let inv = MountInventory::scan(&runner, &fs);
         let root = inv.graph.devno_by_name("data").unwrap();
         let mounts = inv.under(&runner, &[root], DfRequest::Human);
@@ -1017,7 +1034,9 @@ Data,single: Size:2147483648, Used:2147483648\n",
         let runner = MockRunner::new();
         runner.on("lsblk", |args, _| {
             if args.iter().any(|a| a.contains("MAJ:MIN")) {
-                CommandOutput::ok("NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n")
+                CommandOutput::ok(
+                    "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
+                )
             } else {
                 CommandOutput::ok("")
             }
@@ -1036,7 +1055,8 @@ Data,single: Size:2147483648, Used:2147483648\n",
         });
         let mut fs = FakeFs::new();
         fs.dirs.insert("/dev/mapper".into(), vec!["data".into()]);
-        fs.links.insert("/dev/mapper/data".into(), "/dev/dm-0".into());
+        fs.links
+            .insert("/dev/mapper/data".into(), "/dev/dm-0".into());
         let inv = MountInventory::scan(&runner, &fs);
         let root = inv.graph.devno_by_name("data").unwrap();
         let mounts = inv.under(&runner, &[root], DfRequest::Human);
@@ -1049,7 +1069,9 @@ Data,single: Size:2147483648, Used:2147483648\n",
         let runner = MockRunner::new();
         runner.on("lsblk", |args, _| {
             if args.iter().any(|a| a.contains("MAJ:MIN")) {
-                CommandOutput::ok("NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n")
+                CommandOutput::ok(
+                    "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
+                )
             } else {
                 CommandOutput::ok("")
             }
@@ -1059,7 +1081,9 @@ Data,single: Size:2147483648, Used:2147483648\n",
                 "TARGET=\"/data\" SOURCE=\"/dev/mapper/data\" FSTYPE=\"btrfs\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u1\" LABEL=\"\" MAJ:MIN=\"0:33\"\n",
             )
         });
-        runner.on("btrfs", |_, _| CommandOutput::fail(1, "error: not a btrfs filesystem"));
+        runner.on("btrfs", |_, _| {
+            CommandOutput::fail(1, "error: not a btrfs filesystem")
+        });
         let df_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let df_calls2 = df_calls.clone();
         runner.on("df", move |_, _| {
@@ -1068,7 +1092,8 @@ Data,single: Size:2147483648, Used:2147483648\n",
         });
         let mut fs = FakeFs::new();
         fs.dirs.insert("/dev/mapper".into(), vec!["data".into()]);
-        fs.links.insert("/dev/mapper/data".into(), "/dev/dm-0".into());
+        fs.links
+            .insert("/dev/mapper/data".into(), "/dev/dm-0".into());
         let inv = MountInventory::scan(&runner, &fs);
         let root = inv.graph.devno_by_name("data").unwrap();
         let mounts = inv.under(&runner, &[root], DfRequest::Human);
@@ -1081,7 +1106,9 @@ Data,single: Size:2147483648, Used:2147483648\n",
         let runner = MockRunner::new();
         runner.on("lsblk", |args, _| {
             if args.iter().any(|a| a.contains("MAJ:MIN")) {
-                CommandOutput::ok("NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n")
+                CommandOutput::ok(
+                    "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
+                )
             } else {
                 CommandOutput::ok("")
             }
@@ -1105,7 +1132,8 @@ Data,single: Size:2147483648, Used:2147483648\n",
         });
         let mut fs = FakeFs::new();
         fs.dirs.insert("/dev/mapper".into(), vec!["data".into()]);
-        fs.links.insert("/dev/mapper/data".into(), "/dev/dm-0".into());
+        fs.links
+            .insert("/dev/mapper/data".into(), "/dev/dm-0".into());
         let inv = MountInventory::scan(&runner, &fs);
         let root = inv.graph.devno_by_name("data").unwrap();
         let mounts = inv.under(&runner, &[root], DfRequest::Human);
@@ -1121,7 +1149,9 @@ Data,single: Size:2147483648, Used:2147483648\n",
         let runner = MockRunner::new();
         runner.on("lsblk", |args, _| {
             if args.iter().any(|a| a.contains("MAJ:MIN")) {
-                CommandOutput::ok("NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n")
+                CommandOutput::ok(
+                    "NAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"253:0\"\n",
+                )
             } else {
                 CommandOutput::ok("")
             }
@@ -1152,7 +1182,8 @@ TARGET=\"/var/log\" SOURCE=\"/dev/mapper/cryptroot[/@log]\" FSTYPE=\"btrfs\" OPT
             CommandOutput::ok("Size Used Avail Use%\n1 1 1 1%\n")
         });
         let mut fs = FakeFs::new();
-        fs.dirs.insert("/dev/mapper".into(), vec!["cryptroot".into()]);
+        fs.dirs
+            .insert("/dev/mapper".into(), vec!["cryptroot".into()]);
         fs.links
             .insert("/dev/mapper/cryptroot".into(), "/dev/dm-0".into());
         let inv = MountInventory::scan(&runner, &fs);
@@ -1161,7 +1192,45 @@ TARGET=\"/var/log\" SOURCE=\"/dev/mapper/cryptroot[/@log]\" FSTYPE=\"btrfs\" OPT
         assert_eq!(btrfs_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(df_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(mounts.iter().all(|m| !m.df.as_ref().unwrap().estimated));
-        assert!(mounts.iter().all(|m| m.df.as_ref().unwrap().percent == "40%"));
+        assert!(mounts
+            .iter()
+            .all(|m| m.df.as_ref().unwrap().percent == "40%"));
+    }
+
+    #[test]
+    fn btrfs_overall_block_parses_min_and_statfs() {
+        let parsed = parse_btrfs_usage(
+            "Overall:\n\
+    \tDevice size:\t\t 10737418240\n\
+    \tUsed:\t\t\t  2147483648\n\
+    \tFree (estimated):\t  8589934592\t(min: 4563402752)\n\
+    \tFree (statfs, df):\t  8589934592\n\
+\n\
+Data,single: Size:2147483648, Used:2147483648\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.device_size, 10737418240);
+        assert_eq!(parsed.used, 2147483648);
+        assert_eq!(parsed.free_est, 8589934592);
+        assert_eq!(parsed.free_min, Some(4563402752));
+        assert_eq!(parsed.free_statfs, Some(8589934592));
+    }
+
+    #[test]
+    fn btrfs_without_min_uses_estimated_free() {
+        let parsed = parse_btrfs_usage(
+            "Overall:\n\
+    \tDevice size:\t\t 1000\n\
+    \tFree (estimated):\t 400\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.free_min, None);
+        assert_eq!(parsed.free_statfs, None);
+        let usage = df_usage_from_btrfs(parsed);
+        assert_eq!(usage.avail, "400B");
+        assert_eq!(usage.used, "600B");
+        assert_eq!(usage.percent, "60%");
+        assert!(!usage.estimated);
     }
 
     #[test]
