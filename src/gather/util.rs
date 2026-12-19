@@ -94,8 +94,8 @@ pub(super) fn resolve_container_devno_with_loops(
 }
 
 /// Walk up while a device has exactly one parent: disk → partition → ... .
-/// A multi-parent device (md/raid/multipath) is the top of the linear chain;
-/// its branches are rendered separately.
+/// A multi-parent device (md/raid/multipath) stops the walk at the fork so
+/// one arbitrary parent is not picked.
 fn topmost_linear_ancestor(graph: &lsblk::BlockGraph, devno: &str) -> String {
     let mut current = devno.to_string();
     let mut seen = Vec::new();
@@ -253,5 +253,42 @@ mod tests {
             prefix_mount_stacks(&graph, Some("253:0"), container, &mut mounts);
             assert_eq!(mounts[0].stack, ["b", "c"], "container {container:?}");
         }
+    }
+
+    #[test]
+    fn topmost_linear_ancestor_stops_at_multi_parent_md() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                CommandOutput::ok(
+                    "NAME=\"sda\" KNAME=\"sda\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"50G\" MAJ:MIN=\"8:0\"\n\
+NAME=\"sda2\" KNAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"50G\" MAJ:MIN=\"8:2\"\n\
+NAME=\"sdb\" KNAME=\"sdb\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"50G\" MAJ:MIN=\"8:16\"\n\
+NAME=\"sdb2\" KNAME=\"sdb2\" TYPE=\"part\" PKNAME=\"sdb\" SIZE=\"50G\" MAJ:MIN=\"8:18\"\n\
+NAME=\"md0\" KNAME=\"md0\" TYPE=\"raid1\" PKNAME=\"sda2\" SIZE=\"50G\" MAJ:MIN=\"9:0\"\n\
+NAME=\"dm-0\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"md0\" SIZE=\"50G\" MAJ:MIN=\"253:0\"\n",
+                )
+            } else if args.iter().any(|a| a == "-s") {
+                let dev = args.last().map(String::as_str).unwrap_or("");
+                if dev == "/dev/md0" {
+                    CommandOutput::ok(
+                        "NAME=\"md0\" PKNAME=\"dm-0\"\n\
+NAME=\"sda2\" PKNAME=\"md0\"\n\
+NAME=\"sdb2\" PKNAME=\"md0\"\n\
+NAME=\"sda\" PKNAME=\"sda2\"\n\
+NAME=\"sdb\" PKNAME=\"sdb2\"\n",
+                    )
+                } else {
+                    CommandOutput::ok("")
+                }
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let mut graph = lsblk::BlockGraph::scan(&runner, &FakeFs::new());
+        let leaf = graph.devno_by_name("dm-0").unwrap();
+        graph.connect_unparented_ancestors_fallback(&runner, &leaf);
+        let md = graph.devno_by_name("md0").unwrap();
+        assert_eq!(topmost_linear_ancestor(&graph, &leaf), md);
     }
 }

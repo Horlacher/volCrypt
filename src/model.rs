@@ -1394,4 +1394,41 @@ mod tests {
         entry.options = vec!["header=".into()];
         assert_eq!(entry.header_path(), None, "empty values are rejected");
     }
+
+    #[test]
+    fn stack_types_serde_compatibility() {
+        let mount: MountPoint = serde_json::from_str(
+            r#"{
+                "target": "/data",
+                "source": "/dev/mapper/c",
+                "stack": ["sda2", "cryptroot"]
+            }"#,
+        )
+        .unwrap();
+        assert!(mount.stack_nodes.is_empty());
+        assert_eq!(mount.stack, ["sda2", "cryptroot"]);
+
+        let node: StackNode = serde_json::from_str(r#"{"name":"foo"}"#).unwrap();
+        assert_eq!(node.kind, StackKind::Other);
+        assert_eq!(node.name, "foo");
+        assert_eq!(node.size, None);
+
+        for (kind, name) in [
+            (StackKind::Disk, "disk"),
+            (StackKind::Partition, "partition"),
+            (StackKind::Loop, "loop"),
+            (StackKind::Md, "md"),
+            (StackKind::Lvm, "lvm"),
+            (StackKind::Crypt, "crypt"),
+            (StackKind::Mpath, "mpath"),
+            (StackKind::Filesystem, "filesystem"),
+            (StackKind::Subvolume, "subvolume"),
+            (StackKind::Other, "other"),
+        ] {
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(json, format!("\"{name}\""));
+            let parsed: StackKind = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, kind);
+        }
+    }
 }

@@ -1094,17 +1094,17 @@ impl StackTreeNode {
         };
         &mut self.children[index]
     }
+}
 
-    fn sort_children(&mut self) {
-        self.children.sort_by(|a, b| {
-            a.entry
-                .name
-                .cmp(&b.entry.name)
-                .then_with(|| a.entry.kind.cmp(&b.entry.kind))
-        });
-        for child in &mut self.children {
-            child.sort_children();
-        }
+fn sort_nodes(nodes: &mut [StackTreeNode]) {
+    nodes.sort_by(|a, b| {
+        a.entry
+            .name
+            .cmp(&b.entry.name)
+            .then_with(|| a.entry.kind.cmp(&b.entry.kind))
+    });
+    for node in nodes {
+        sort_nodes(&mut node.children);
     }
 }
 
@@ -1129,9 +1129,7 @@ fn stack_forest(report: &InspectReport) -> Vec<StackTreeNode> {
             current = current.child_mut(entry);
         }
     }
-    for root in &mut roots {
-        root.sort_children();
-    }
+    sort_nodes(&mut roots);
     roots
 }
 
@@ -1231,11 +1229,20 @@ fn annotate_physical(report: &InspectReport, entries: &mut [StackEntry]) {
 
 fn annotate_crypt(report: &InspectReport, entries: &mut [StackEntry]) {
     let device = &report.device;
-    let Some(entry) = entries
-        .iter_mut()
-        .rev()
-        .find(|entry| entry.kind == StackKind::Crypt)
-    else {
+    let index = device
+        .mapper
+        .as_deref()
+        .and_then(|mapper| {
+            entries
+                .iter()
+                .position(|entry| entry.kind == StackKind::Crypt && entry.name == mapper)
+        })
+        .or_else(|| {
+            entries
+                .iter()
+                .rposition(|entry| entry.kind == StackKind::Crypt)
+        });
+    let Some(entry) = index.map(|index| &mut entries[index]) else {
         return;
     };
     let label = device
@@ -1244,8 +1251,15 @@ fn annotate_crypt(report: &InspectReport, entries: &mut [StackEntry]) {
         .filter(|label| !label.is_empty());
     // The mapper name is the runtime identity, not a label: lead with the
     // format and show the header label (or the mapper when unlabelled).
-    entry.display = Some(device.format.label().to_string());
+    entry.display = Some(device.volume_format().label().to_string());
     entry.detail = Some(label.unwrap_or(&entry.name).to_string());
+}
+
+fn normalized_size(size: &str) -> String {
+    match size.parse::<u64>() {
+        Ok(bytes) => crate::actions::format_container_size(bytes),
+        Err(_) => size.to_string(),
+    }
 }
 
 fn append_filesystem(mount: &MountPoint, entries: &mut Vec<StackEntry>) {
@@ -1261,7 +1275,7 @@ fn append_filesystem(mount: &MountPoint, entries: &mut Vec<StackEntry>) {
             .as_deref()
             .filter(|label| !label.is_empty())
             .map(str::to_string),
-        size: mount.df.as_ref().map(|df| df.size.clone()),
+        size: mount.df.as_ref().map(|df| normalized_size(&df.size)),
     });
     if let Some(name) = subvolume_name(mount) {
         entries.push(StackEntry {
@@ -3404,6 +3418,132 @@ mod tests {
                 "  └─ ⬡ vg0-root · 250G → ▩ ext4",
             ]
         );
+    }
+
+    #[test]
+    fn stack_section_sorts_roots_by_name() {
+        use crate::model::StackNode;
+        let mut report = report();
+        report.device.backing = None;
+        let mount_with_disk = |disk: &str| {
+            let mut mount = mount("/data", Some("fs:8:2"), None);
+            mount.fstype = None;
+            mount.fsroot = None;
+            mount.stack = vec![disk.into()];
+            mount.stack_nodes = vec![StackNode {
+                name: disk.into(),
+                kind: StackKind::Disk,
+                size: Some("1T".into()),
+            }];
+            mount
+        };
+        report.device.mounts = vec![mount_with_disk("sdb"), mount_with_disk("sda")];
+        let lines = stack_lines(&report);
+        assert_eq!(lines, ["▣ sda · 1T", "▣ sdb · 1T"]);
+    }
+
+    #[test]
+    fn stack_section_annotates_the_matching_mapper_crypt() {
+        use crate::model::StackNode;
+        let mut report = report();
+        report.device.mapper = Some("outer".into());
+        if let HeaderProbe::Valid(header) = &mut report.device.header {
+            header.label = Some("outer-label".into());
+        }
+        let mut mount = mount("/data", Some("fs:8:2"), None);
+        mount.fstype = None;
+        mount.fsroot = None;
+        mount.stack = vec![
+            "nvme0n1".into(),
+            "nvme0n1p1".into(),
+            "inner".into(),
+            "vg-lv".into(),
+            "outer".into(),
+        ];
+        mount.stack_nodes = vec![
+            StackNode {
+                name: "nvme0n1".into(),
+                kind: StackKind::Disk,
+                size: Some("1T".into()),
+            },
+            StackNode {
+                name: "nvme0n1p1".into(),
+                kind: StackKind::Partition,
+                size: Some("1T".into()),
+            },
+            StackNode {
+                name: "inner".into(),
+                kind: StackKind::Crypt,
+                size: Some("1T".into()),
+            },
+            StackNode {
+                name: "vg-lv".into(),
+                kind: StackKind::Lvm,
+                size: Some("1T".into()),
+            },
+            StackNode {
+                name: "outer".into(),
+                kind: StackKind::Crypt,
+                size: Some("1T".into()),
+            },
+        ];
+        report.device.mounts = vec![mount];
+        let lines = stack_lines(&report);
+        assert_eq!(lines.len(), 1);
+        let line = &lines[0];
+        assert!(
+            line.contains("⚿ inner →"),
+            "inner crypt should stay unlabeled: {line}"
+        );
+        assert!(
+            line.contains("⚿ LUKS2 · outer-label"),
+            "outer crypt should get the report's LUKS detail: {line}"
+        );
+    }
+
+    #[test]
+    fn stack_section_uses_header_format_when_device_format_is_unknown() {
+        use crate::model::StackNode;
+        let mut report = report();
+        report.device.format = crate::model::VolumeFormat::Unknown;
+        let mut mount = mount("/data", Some("fs:8:2"), None);
+        mount.fstype = None;
+        mount.fsroot = None;
+        mount.stack = vec!["cryptroot".into()];
+        mount.stack_nodes = vec![StackNode {
+            name: "cryptroot".into(),
+            kind: StackKind::Crypt,
+            size: None,
+        }];
+        report.device.mounts = vec![mount];
+        let lines = stack_lines(&report);
+        assert_eq!(lines, ["⚿ LUKS2 · cryptroot"]);
+    }
+
+    #[test]
+    fn stack_section_normalizes_byte_sized_df_values() {
+        use crate::model::StackNode;
+        let mut report = report();
+        let mut mount = mount("/data", Some("fs:8:2"), None);
+        mount.fsroot = None;
+        mount.stack = vec!["cryptroot".into()];
+        mount.stack_nodes = vec![StackNode {
+            name: "cryptroot".into(),
+            kind: StackKind::Crypt,
+            size: Some("100G".into()),
+        }];
+        mount.df = Some(DfUsage {
+            size: "1073741824".into(),
+            used: "536870912".into(),
+            avail: "536870912".into(),
+            percent: "50%".into(),
+        });
+        report.device.mounts = vec![mount];
+        let lines = stack_lines(&report);
+        assert_eq!(lines.len(), 1);
+        let line = &lines[0];
+        assert!(line.contains("▩ btrfs · 1G"), "{line}");
+        assert!(!line.contains("1073741824"), "{line}");
     }
 
     #[test]
