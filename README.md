@@ -21,7 +21,8 @@ way `mount /data` reads `/etc/fstab`.
 
 ## Features
 
-- **TUI** (no arguments): merged crypttab + disk-scan table, inspect panel,
+- **TUI** (no arguments): merged crypttab + disk-scan table, inspect panel
+  (device stack tree, filesystem usage, findings),
   unlock/lock, key-slot management, passphrase change, header backup/restore,
   LUKS2 label/subsystem editing, crypttab editor, format wizard, filter/sort,
   built-in file browser, settings.
@@ -54,6 +55,10 @@ way `mount /data` reads `/etc/fstab`.
 - **LUKS2 token management**: list tokens with linked keyslots, export/import
   their JSON, and remove one only after a verified header backup and a default
   export; removal never touches the token's keyslot.
+- **Systemd token unlock**: `open` attaches token-configured crypttab entries
+  (`tpm2-*`, `fido2-*`, `pkcs11-*`, `token-timeout=`) through
+  `systemd-cryptsetup`, and Create key can enroll a FIDO2 token or TPM2 chip
+  with `systemd-cryptenroll` (existing key verified first, PINs kept off argv).
 - **Benchmark-driven PBKDF**: `cryptsetup benchmark` recommends Argon2id /
   PBKDF2 parameters for a target key-derivation time (CLI `benchmark`,
   `format --benchmark`, TUI format wizard); shared `target_unlock_secs`;
@@ -137,7 +142,9 @@ lifecycle above, not just unlocking.
   `--force` (in the TUI, explicitly choose `lazy` or `force`).
 - Header backups default to `/var/backups/disk-headers/` (directory `0700`,
   files `0600`).
-- Re-encryption, resizing and SMART disk health are deliberately out of scope.
+- Resizing and SMART disk health are deliberately out of scope. An interrupted
+  LUKS2 reencryption blocks header-changing actions until
+  `reencrypt --resume`; starting a reencryption is still dry-run only.
 
 The command-level guarantees above are covered by the tests listed in
 [Testing and verification](docs/testing.md), including an ignored end-to-end
