@@ -444,6 +444,7 @@ pub enum StackKind {
     Lvm,
     Crypt,
     Mpath,
+    File,
     Filesystem,
     Subvolume,
     #[default]
@@ -1428,6 +1429,7 @@ mod tests {
             (StackKind::Lvm, "lvm"),
             (StackKind::Crypt, "crypt"),
             (StackKind::Mpath, "mpath"),
+            (StackKind::File, "file"),
             (StackKind::Filesystem, "filesystem"),
             (StackKind::Subvolume, "subvolume"),
             (StackKind::Other, "other"),

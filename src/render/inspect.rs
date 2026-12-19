@@ -16,9 +16,9 @@ use crate::app::{App, Screen};
 use crate::inspect_view::{
     bar_filled, build_sections, capacity_groups, fill_capacity_pools, parse_df_percent,
     percent_cell, summary_strip, CapacityColumns, CapacityForm, Glyph, Group, InspectRow,
-    InspectSection, RowKey, SectionId, MARKER_W, ROW_INDENT,
+    InspectSection, RowKey, SectionId, StackRole, StackSpan, MARKER_W, ROW_INDENT,
 };
-use crate::model::Severity;
+use crate::model::{Severity, StackKind};
 use crate::render::table::{pad_left, pad_right, sanitize_controls, truncate_end, truncate_middle};
 use crate::render::{centered_area, colored, hint_line};
 
@@ -260,6 +260,114 @@ fn item_lines(width: usize, glyph: Glyph, text: &str, selected: bool) -> Vec<Lin
                 Span::raw(format!("{indent}{chunk}")),
             ]));
         }
+    }
+    lines
+}
+
+/// Layer color: hardware blues/cyans, virtual layers magenta, the encryption
+/// boundary yellow, storage contents green.
+fn stack_kind_color(kind: StackKind) -> Color {
+    match kind {
+        StackKind::Disk | StackKind::Partition | StackKind::Mpath => Color::Blue,
+        StackKind::Md => Color::Cyan,
+        StackKind::Lvm | StackKind::Loop => Color::Magenta,
+        StackKind::Crypt => Color::Yellow,
+        StackKind::File => Color::LightMagenta,
+        StackKind::Filesystem | StackKind::Subvolume => Color::Green,
+        StackKind::Other => Color::Gray,
+    }
+}
+
+fn stack_span_style(app: &App, role: StackRole) -> Style {
+    match role {
+        StackRole::Connector => colored(app, Color::DarkGray),
+        StackRole::Layer(kind) => colored(app, stack_kind_color(kind)).add_modifier(Modifier::BOLD),
+        StackRole::Detail => colored(app, Color::DarkGray),
+        StackRole::Size => colored(app, Color::Cyan),
+    }
+}
+
+/// Wrap styled spans by terminal cells, preferring the last space so names
+/// stay whole, and keeping each piece's role.
+fn wrap_stack_spans(spans: &[StackSpan], width: usize) -> Vec<Vec<StackSpan>> {
+    let width = width.max(1);
+    let chars = || {
+        spans
+            .iter()
+            .flat_map(|span| span.text.chars().map(move |ch| (ch, span.role)))
+    };
+    let mut lines: Vec<Vec<(char, StackRole)>> = Vec::new();
+    let mut current: Vec<(char, StackRole)> = Vec::new();
+    let mut used = 0usize;
+    for (ch, role) in chars() {
+        let w = char_w(ch);
+        if used + w > width && !current.is_empty() {
+            let break_at = current
+                .iter()
+                .rposition(|(ch, _)| *ch == ' ')
+                .map(|index| index + 1)
+                .filter(|at| *at > 0 && *at < current.len());
+            match break_at {
+                Some(at) => {
+                    let rest = current.split_off(at);
+                    lines.push(std::mem::take(&mut current));
+                    current = rest;
+                    used = current.iter().map(|(ch, _)| char_w(*ch)).sum();
+                }
+                None => {
+                    lines.push(std::mem::take(&mut current));
+                    used = 0;
+                }
+            }
+        }
+        current.push((ch, role));
+        used += w;
+    }
+    if !current.is_empty() || lines.is_empty() {
+        lines.push(current);
+    }
+    lines.into_iter().map(coalesce_stack_chars).collect()
+}
+
+fn coalesce_stack_chars(chars: Vec<(char, StackRole)>) -> Vec<StackSpan> {
+    let mut spans: Vec<StackSpan> = Vec::new();
+    for (ch, role) in chars {
+        match spans.last_mut() {
+            Some(span) if span.role == role => span.text.push(ch),
+            _ => spans.push(StackSpan {
+                text: ch.to_string(),
+                role,
+            }),
+        }
+    }
+    spans
+}
+
+fn stack_item_lines(
+    app: &App,
+    width: usize,
+    spans: &[StackSpan],
+    selected: bool,
+) -> Vec<Line<'static>> {
+    let marker_col = ROW_INDENT + MARKER_W;
+    let text_col = marker_col + MARKER_W;
+    let avail = width.saturating_sub(text_col).max(1);
+    let mut lines = Vec::new();
+    for (index, chunk) in wrap_stack_spans(spans, avail).into_iter().enumerate() {
+        let mut row = Vec::new();
+        if index == 0 {
+            row.push(Span::raw(" ".repeat(marker_col)));
+            row.push(Span::styled(
+                format!("{} ", if selected { "▶" } else { " " }),
+                Style::default().add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            row.push(Span::raw(" ".repeat(text_col)));
+        }
+        for span in chunk {
+            row.push(Span::styled(span.text, stack_span_style(app, span.role)));
+        }
+        lines.push(Line::from(row));
     }
     lines
 }
@@ -838,6 +946,7 @@ fn row_lines(
             field_lines(app, grid, width, label, value.text(), selected)
         }
         InspectRow::Item { glyph, text, .. } => item_lines(width, *glyph, text, selected),
+        InspectRow::Stack { spans, .. } => stack_item_lines(app, width, spans, selected),
         InspectRow::Gauge {
             percent_label,
             used,
@@ -1178,6 +1287,7 @@ fn render_inspect(
                 InspectRow::Item { glyph, text, .. } => {
                     item_lines(list_width, *glyph, text, row_selected)
                 }
+                InspectRow::Stack { .. } => row_lines(app, grid, row, list_width, row_selected),
                 InspectRow::Gauge { .. } => row_lines(app, grid, row, list_width, row_selected),
             };
             let mut lines = lines;
@@ -1517,6 +1627,38 @@ mod tests {
         let padded = pad(&"x".repeat(30), 22);
         assert_eq!(UnicodeWidthStr::width(padded.as_str()), 22);
         assert!(padded.ends_with('…'), "{padded}");
+    }
+
+    #[test]
+    fn stack_spans_wrap_by_cells_and_keep_their_roles() {
+        let spans = vec![
+            StackSpan {
+                text: "disk → ".into(),
+                role: StackRole::Layer(StackKind::Disk),
+            },
+            StackSpan {
+                text: "a-very-long-partition-name · 100G".into(),
+                role: StackRole::Detail,
+            },
+        ];
+        let lines = wrap_stack_spans(&spans, 12);
+        assert!(lines.len() > 1, "{lines:?}");
+        for line in &lines {
+            let width: usize = line
+                .iter()
+                .map(|span| UnicodeWidthStr::width(span.text.as_str()))
+                .sum();
+            assert!(width <= 12, "{line:?}");
+        }
+        let roles: Vec<StackRole> = lines.iter().flatten().map(|span| span.role).collect();
+        assert!(roles.contains(&StackRole::Layer(StackKind::Disk)));
+        assert!(roles.contains(&StackRole::Detail));
+        let text: String = lines
+            .iter()
+            .flatten()
+            .map(|span| span.text.as_str())
+            .collect();
+        assert_eq!(text, "disk → a-very-long-partition-name · 100G");
     }
 
     #[test]

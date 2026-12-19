@@ -265,11 +265,26 @@ fn build_inspect_report(
                     Some(inv) => inv.graph.clone(),
                     None => lsblk::BlockGraph::scan(ctx.runner, ctx.fs),
                 };
-                let Some(devno) = resolve_container_devno(ctx, &graph, Some(container)) else {
-                    return Vec::new();
+                let mut stack = match resolve_container_devno(ctx, &graph, Some(container)) {
+                    Some(devno) => {
+                        graph.connect_unparented_ancestors_fallback(ctx.runner, &devno);
+                        container_stack_nodes(&graph, &devno)
+                    }
+                    None => Vec::new(),
                 };
-                graph.connect_unparented_ancestors_fallback(ctx.runner, &devno);
-                container_stack_nodes(&graph, &devno)
+                // A file container is a layer of its own, even when no loop
+                // device is attached yet.
+                if ctx.fs.is_regular_file(container) {
+                    stack.insert(
+                        0,
+                        crate::model::StackNode {
+                            name: container.to_string(),
+                            kind: crate::model::StackKind::File,
+                            size: ctx.fs.file_size(container).map(human_size_string),
+                        },
+                    );
+                }
+                stack
             })
             .unwrap_or_default()
     } else {

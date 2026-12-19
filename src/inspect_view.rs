@@ -312,6 +312,27 @@ pub struct InspectSection {
     pub actions: Vec<RowAction>,
 }
 
+/// One styled piece of a Stack row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackSpan {
+    pub text: String,
+    pub role: StackRole,
+}
+
+/// What a Stack span carries, so the renderer can style information bits
+/// apart instead of printing one flat line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackRole {
+    /// Tree connector, arrow, or a ` · ` / ` → ` separator.
+    Connector,
+    /// A layer marker or name, colored by layer kind.
+    Layer(StackKind),
+    /// Secondary attribute: disk model, partition label, encryption format.
+    Detail,
+    /// Capacity.
+    Size,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InspectRow {
     Field {
@@ -324,6 +345,12 @@ pub enum InspectRow {
         key: RowKey,
         glyph: Glyph,
         text: String,
+        actions: Vec<RowAction>,
+    },
+    /// A device-stack row with per-segment styling.
+    Stack {
+        key: RowKey,
+        spans: Vec<StackSpan>,
         actions: Vec<RowAction>,
     },
     Gauge {
@@ -342,6 +369,7 @@ impl InspectRow {
         match self {
             InspectRow::Field { key, .. }
             | InspectRow::Item { key, .. }
+            | InspectRow::Stack { key, .. }
             | InspectRow::Gauge { key, .. } => key,
         }
     }
@@ -350,6 +378,7 @@ impl InspectRow {
         match self {
             InspectRow::Field { actions, .. }
             | InspectRow::Item { actions, .. }
+            | InspectRow::Stack { actions, .. }
             | InspectRow::Gauge { actions, .. } => actions,
         }
     }
@@ -372,6 +401,7 @@ impl InspectRow {
         match self {
             InspectRow::Field { actions, .. }
             | InspectRow::Item { actions, .. }
+            | InspectRow::Stack { actions, .. }
             | InspectRow::Gauge { actions, .. } => actions.clear(),
         }
     }
@@ -380,6 +410,7 @@ impl InspectRow {
         match self {
             InspectRow::Field { actions, .. }
             | InspectRow::Item { actions, .. }
+            | InspectRow::Stack { actions, .. }
             | InspectRow::Gauge { actions, .. } => actions.push(action),
         }
     }
@@ -1152,7 +1183,13 @@ fn container_entries(report: &InspectReport) -> Vec<StackEntry> {
         .map(|node| StackEntry {
             kind: node.kind,
             name: node.name.clone(),
-            display: None,
+            display: (node.kind == StackKind::File)
+                .then(|| {
+                    std::path::Path::new(&node.name)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .flatten(),
             detail: None,
             size: node.size.clone(),
         })
@@ -1171,7 +1208,10 @@ fn append_closed_encryption(report: &InspectReport, entries: &mut Vec<StackEntry
     {
         return;
     }
-    let Some(name) = entries.last().map(|entry| entry.name.clone()) else {
+    let Some(name) = entries
+        .last()
+        .map(|entry| entry.display.clone().unwrap_or_else(|| entry.name.clone()))
+    else {
         return;
     };
     entries.push(StackEntry {
@@ -1299,10 +1339,17 @@ fn annotate_crypt(report: &InspectReport, entries: &mut [StackEntry]) {
         .luks_label()
         .map(str::trim)
         .filter(|label| !label.is_empty());
-    // The mapper name is the runtime identity, not a label: lead with the
-    // format and show the header label (or the mapper when unlabelled).
-    entry.display = Some(device.volume_format().label().to_string());
-    entry.detail = Some(label.unwrap_or(&entry.name).to_string());
+    if device.open == OpenState::Opened || device.mapper.is_some() {
+        // Lead with the human label (falling back to the runtime mapper
+        // name); the format is the technical attribute that follows it.
+        entry.display = Some(label.unwrap_or(&entry.name).to_string());
+        entry.detail = Some(device.volume_format().label().to_string());
+    } else {
+        // A closed container has no separate runtime name: its own device
+        // name is already on the row above, so only a header label is new.
+        entry.display = Some(label.unwrap_or(device.volume_format().label()).to_string());
+        entry.detail = label.map(|_| device.volume_format().label().to_string());
+    }
 }
 
 fn normalized_size(size: &str) -> String {
@@ -1316,15 +1363,16 @@ fn append_filesystem(mount: &MountPoint, entries: &mut Vec<StackEntry>) {
     let Some(fstype) = mount.fstype.as_deref().filter(|value| !value.is_empty()) else {
         return;
     };
+    let label = mount
+        .label
+        .as_deref()
+        .filter(|label| !label.is_empty())
+        .map(str::to_string);
     entries.push(StackEntry {
         kind: StackKind::Filesystem,
         name: fstype.to_string(),
-        display: None,
-        detail: mount
-            .label
-            .as_deref()
-            .filter(|label| !label.is_empty())
-            .map(str::to_string),
+        display: label.clone(),
+        detail: label.is_some().then(|| fstype.to_string()),
         size: mount.df.as_ref().map(|df| normalized_size(&df.size)),
     });
     if let Some(name) = subvolume_name(mount) {
@@ -1427,12 +1475,20 @@ fn push_chain_row(
     inherited_size: Option<&str>,
 ) -> Option<String> {
     let entries: Vec<&StackEntry> = chain.iter().map(|node| &node.entry).collect();
-    let (text, baseline) = chain_text(&entries, inherited_size);
-    let text = match connector {
-        Some(is_last) => format!("{prefix}{}{text}", if is_last { "└─ " } else { "├─ " }),
-        None => text,
-    };
-    rows.push(item_row(RowKey::Section(id), Glyph::None, text));
+    let (mut spans, baseline) = chain_spans(&entries, inherited_size);
+    if let Some(is_last) = connector {
+        let mut prefixed = vec![
+            stack_connector(prefix.to_string()),
+            stack_connector(if is_last { "└─ " } else { "├─ " }),
+        ];
+        prefixed.append(&mut spans);
+        spans = prefixed;
+    }
+    rows.push(InspectRow::Stack {
+        key: RowKey::Section(id),
+        spans,
+        actions: Vec::new(),
+    });
     baseline
 }
 
@@ -1446,49 +1502,72 @@ fn push_arrow_row(
     inherited_size: Option<&str>,
 ) -> Option<String> {
     let entries: Vec<&StackEntry> = chain.iter().map(|node| &node.entry).collect();
-    let (text, baseline) = chain_text(&entries, inherited_size);
-    rows.push(item_row(
-        RowKey::Section(id),
-        Glyph::None,
-        format!("{prefix}→ {text}"),
-    ));
+    let (spans, baseline) = chain_spans(&entries, inherited_size);
+    let mut row = vec![stack_connector(format!("{prefix}→ "))];
+    row.extend(spans);
+    rows.push(InspectRow::Stack {
+        key: RowKey::Section(id),
+        spans: row,
+        actions: Vec::new(),
+    });
     baseline
+}
+
+fn stack_connector(text: impl Into<String>) -> StackSpan {
+    StackSpan {
+        text: text.into(),
+        role: StackRole::Connector,
+    }
 }
 
 /// Render a chain and return the last known size, inherited when the chain
 /// has no sized layer of its own.
-fn chain_text(entries: &[&StackEntry], inherited_size: Option<&str>) -> (String, Option<String>) {
-    let mut text = String::new();
+fn chain_spans(
+    entries: &[&StackEntry],
+    inherited_size: Option<&str>,
+) -> (Vec<StackSpan>, Option<String>) {
+    let mut spans = Vec::new();
     let mut parent_size: Option<String> = inherited_size.map(str::to_string);
     for (index, entry) in entries.iter().enumerate() {
         if index > 0 {
-            text.push_str(" → ");
+            spans.push(stack_connector(" → ".to_string()));
         }
-        text.push_str(&entry_text(entry, parent_size.as_deref()));
+        push_entry_spans(&mut spans, entry, parent_size.as_deref());
         if entry.size.is_some() {
             parent_size = entry.size.clone();
         }
     }
-    (text, parent_size)
+    (spans, parent_size)
 }
 
-fn entry_text(entry: &StackEntry, parent_size: Option<&str>) -> String {
+fn push_entry_spans(out: &mut Vec<StackSpan>, entry: &StackEntry, parent_size: Option<&str>) {
     let name = entry.display.as_deref().unwrap_or(&entry.name);
-    let mut text = match stack_glyph(entry.kind) {
-        Some(glyph) => format!("{glyph} {name}"),
-        None => name.to_string(),
-    };
+    if let Some(glyph) = stack_glyph(entry.kind) {
+        out.push(StackSpan {
+            text: format!("{glyph} "),
+            role: StackRole::Layer(entry.kind),
+        });
+    }
+    out.push(StackSpan {
+        text: name.to_string(),
+        role: StackRole::Layer(entry.kind),
+    });
     if let Some(detail) = &entry.detail {
-        text.push_str(" · ");
-        text.push_str(detail);
+        out.push(stack_connector(" · ".to_string()));
+        out.push(StackSpan {
+            text: detail.clone(),
+            role: StackRole::Detail,
+        });
     }
     if let Some(size) = &entry.size {
         if size_is_significant(parent_size, size) {
-            text.push_str(" · ");
-            text.push_str(size);
+            out.push(stack_connector(" · ".to_string()));
+            out.push(StackSpan {
+                text: size.clone(),
+                role: StackRole::Size,
+            });
         }
     }
-    text
 }
 
 fn stack_glyph(kind: StackKind) -> Option<&'static str> {
@@ -1500,6 +1579,7 @@ fn stack_glyph(kind: StackKind) -> Option<&'static str> {
         StackKind::Lvm => Some("⬡"),
         StackKind::Crypt => Some("⚿"),
         StackKind::Mpath => Some("▧"),
+        StackKind::File => Some("▭"),
         StackKind::Filesystem => Some("▩"),
         StackKind::Subvolume => Some("◇"),
         StackKind::Other => None,
@@ -3312,6 +3392,12 @@ mod tests {
             .iter()
             .filter_map(|row| match row {
                 InspectRow::Item { text, .. } => Some(text.clone()),
+                InspectRow::Stack { spans, .. } => Some(
+                    spans
+                        .iter()
+                        .map(|span| span.text.as_str())
+                        .collect::<String>(),
+                ),
                 _ => None,
             })
             .collect()
@@ -3330,11 +3416,11 @@ mod tests {
         assert_eq!(
             stack_lines(&report),
             [
-                "sda2 → ⚿ LUKS2 · cryptroot",
+                "sda2 → ⚿ cryptroot · LUKS2",
                 "→ ▩ btrfs",
                 "  ├─ ◇ @var",
                 "  └─ ◇ @x",
-                "sda3 → ⚿ LUKS2 · cryptroot → ▩ btrfs → ◇ @x",
+                "sda3 → ⚿ cryptroot · LUKS2 → ▩ btrfs → ◇ @x",
             ]
         );
     }
@@ -3367,7 +3453,7 @@ mod tests {
         let lines = stack_lines(&report);
         assert_eq!(
             lines,
-            ["▣ nvme0n1 · SSD · 1.8T → ▤ nvme0n1p6 · 825G → ⚿ LUKS2 · shared"]
+            ["▣ nvme0n1 · SSD · 1.8T → ▤ nvme0n1p6 · 825G → ⚿ shared · LUKS2"]
         );
     }
 
@@ -3404,7 +3490,7 @@ mod tests {
         let lines = stack_lines(&report);
         assert_eq!(
             lines,
-            ["▣ nvme0n1 · ADATA SX8200PNP · 1.8T → ▤ nvme0n1p6 · root · 825G → ⚿ LUKS2 · root-enc"]
+            ["▣ nvme0n1 · ADATA SX8200PNP · 1.8T → ▤ nvme0n1p6 · root · 825G → ⚿ root-enc · LUKS2"]
         );
         assert!(
             !lines
@@ -3412,6 +3498,36 @@ mod tests {
                 .any(|line| line.contains('▩') || line.contains('◇')),
             "closed payload leaked into the stack: {lines:?}"
         );
+    }
+
+    #[test]
+    fn stack_section_renders_a_locked_file_container() {
+        use crate::model::StackNode;
+        let mut report = report();
+        report.device.open = OpenState::Closed;
+        report.device.mapper = None;
+        report.device.fs = None;
+        report.device.mounts.clear();
+        report.device.stack = vec![StackNode {
+            name: "/home/u/vault.img".into(),
+            kind: StackKind::File,
+            size: Some("10G".into()),
+        }];
+
+        let sections = build_sections(&report, &[]);
+        let stack = sections
+            .iter()
+            .find(|section| section.id == SectionId::Stack)
+            .expect("stack section");
+        let InspectRow::Stack { spans, .. } = &stack.rows[0] else {
+            panic!("stack row");
+        };
+        let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+        assert_eq!(text, "▭ vault.img · 10G → ⚿ LUKS2");
+        assert!(spans
+            .iter()
+            .any(|span| matches!(span.role, StackRole::Layer(StackKind::File))));
+        assert!(spans.iter().any(|span| span.role == StackRole::Size));
     }
 
     #[test]
@@ -3465,8 +3581,8 @@ mod tests {
         assert_eq!(
             stack_lines(&report),
             [
-                "▣ nvme0n1 · ADATA SX8200PNP · 1.8T → ▤ nvme0n1p6 · shared · 824.8G → ⚿ LUKS2 · shared-enc",
-                "→ ▩ btrfs · btrfs-shared",
+                "▣ nvme0n1 · ADATA SX8200PNP · 1.8T → ▤ nvme0n1p6 · shared · 824.8G → ⚿ shared-enc · LUKS2",
+                "→ ▩ btrfs-shared · btrfs",
                 "  ├─ ◇ llm_models",
                 "  ├─ ◇ sd_models",
                 "  └─ ◇ user_data",
@@ -3507,7 +3623,7 @@ mod tests {
             stack_lines(&report),
             [
                 "▤ sda2 · 500G",
-                "→ ⚿ LUKS2 · cryptroot",
+                "→ ⚿ cryptroot · LUKS2",
                 "  ├─ ⬡ vg0-home · 250G → ▩ ext4",
                 "  └─ ⬡ vg0-root · 250G → ▩ ext4",
             ]
@@ -3590,7 +3706,7 @@ mod tests {
             "inner crypt should stay unlabeled: {line}"
         );
         assert!(
-            line.contains("⚿ LUKS2 · outer-label"),
+            line.contains("⚿ outer-label · LUKS2"),
             "outer crypt should get the report's LUKS detail: {line}"
         );
     }
@@ -3611,7 +3727,7 @@ mod tests {
         }];
         report.device.mounts = vec![mount];
         let lines = stack_lines(&report);
-        assert_eq!(lines, ["⚿ LUKS2 · cryptroot"]);
+        assert_eq!(lines, ["⚿ cryptroot · LUKS2"]);
     }
 
     #[test]
@@ -3651,6 +3767,7 @@ mod tests {
             StackKind::Lvm,
             StackKind::Crypt,
             StackKind::Mpath,
+            StackKind::File,
             StackKind::Filesystem,
             StackKind::Subvolume,
             StackKind::Other,

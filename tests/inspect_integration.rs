@@ -498,6 +498,36 @@ fn closed_volume_reports_the_container_stack_and_stops_there() {
 }
 
 #[test]
+fn closed_file_container_reports_a_file_stack() {
+    let path = "/home/u/vault.img";
+    let world = World {
+        crypttab: format!("vault\t{path}\t-\tluks\n"),
+        luks: HashMap::from([(path.into(), "ROOT-UUID-7".into())]),
+        dump: Some(LUKS2.into()),
+        regular: vec![path.into()],
+        file_sizes: HashMap::from([(path.into(), 10 * 1024 * 1024)]),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "vault").unwrap();
+
+    assert_eq!(report.device.open, OpenState::Closed);
+    let names: Vec<&str> = report
+        .device
+        .stack
+        .iter()
+        .map(|node| node.name.as_str())
+        .collect();
+    assert_eq!(names, [path]);
+    assert_eq!(
+        report.device.stack[0].kind,
+        volcrypt::model::StackKind::File
+    );
+    assert!(report.device.stack[0].size.is_some());
+}
+
+#[test]
 fn btrfs_subvolumes_share_df() {
     let world = World {
         crypttab: "data\t/dev/sda1\t-\tluks\n".into(),

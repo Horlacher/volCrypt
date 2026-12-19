@@ -12,6 +12,10 @@ All notable changes to volCrypt are documented here. The format is based on
   from the physical ancestor down to the container and ends at the closed
   encryption layer, without probing the filesystem, subvolumes or mapper
   inside the payload. JSON gains an additive `device.stack` companion.
+- Inspect's Stack now includes file containers (`▭` layer, even without a
+  loop device), styles each row by role (layer-kind color, dim details, cyan
+  sizes) instead of one flat run, and leads every layer with its name or
+  label (`<label> · <format>`, `<label> · <fstype>`).
 
 ## [0.5.0] - 2026-12-16
 

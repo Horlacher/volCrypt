@@ -218,7 +218,7 @@ fn section(color: bool, title: &str) -> String {
 // CLI inspect output consumes the same section model as the TUI; formatting
 // stays plain text, but content and order come from `build_sections`.
 pub fn print_inspect(report: &InspectReport, color: bool) {
-    use crate::inspect_view::{build_sections, InspectRow, SectionId};
+    use crate::inspect_view::{build_sections, InspectRow, SectionId, StackRole};
 
     println!();
     println!(
@@ -253,6 +253,26 @@ pub fn print_inspect(report: &InspectReport, color: bool) {
                 }
                 InspectRow::Item { text, .. } => {
                     println!("    {}", sanitize_controls(text));
+                }
+                InspectRow::Stack { spans, .. } => {
+                    let mut line = String::new();
+                    for span in spans {
+                        let text = sanitize_controls(&span.text);
+                        let painted = match span.role {
+                            StackRole::Connector => paint(color, GREY, &text),
+                            StackRole::Layer(_) => {
+                                if color {
+                                    format!("\x1b[1;36m{text}{RESET}")
+                                } else {
+                                    text
+                                }
+                            }
+                            StackRole::Detail => paint(color, GREY, &text),
+                            StackRole::Size => paint(color, YELLOW, &text),
+                        };
+                        line.push_str(&painted);
+                    }
+                    println!("    {line}");
                 }
                 InspectRow::Gauge {
                     percent_label,

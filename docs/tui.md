@@ -167,22 +167,27 @@ source: a basename, `sops:<name>` / `agenix:<name>` / `cred:<name>` /
 `random` / `keyscript:<name>` / `initrd`, or `passphrase`.
 
 Stack merges every mount's device chain into one tree, from the physical
-disk (or loop/file device) down to the mount source. Each layer carries a
+disk (or file/loop device) down to the mount source. Each layer carries a
 type marker (`▣` disk, `▤` partition, `◎` loop, `▥` md/raid, `⬡` LVM,
-`⚿` LUKS, `▧` multipath, `▩` filesystem, `◇` subvolume) and shows only the
-attributes it introduces: disk model, partition/GPT label, LUKS format and
-header label, filesystem label, and one branch per btrfs subvolume. The LUKS
-layer reads `<format> · <header label>` (the mapper name when unlabelled); the
-mapper is a runtime name, not a label. An unbranched chain stays on one row; a
-node with several children continues on its own row after `→`, so branches hang
-under that node instead of under the first layer of the chain. A size is shown
-only when it differs from the layer above by more than 1%, so a LUKS header or
-a filesystem on the same block device does not repeat the partition size. A
-locked volume has no mounts: its Stack shows the container chain from the
-physical ancestor down to the container, ending at the closed encryption layer
-(`⚿ <format> · <header label>`) without probing anything inside the payload
-(no filesystem, subvolume or mapper layers). It is omitted when the volume
-reports no device chain at all.
+`⚿` LUKS, `▧` multipath, `▭` file, `▩` filesystem, `◇` subvolume) and shows
+only the attributes it introduces: disk model, partition/GPT label, LUKS
+header label and format, filesystem label, and one branch per btrfs
+subvolume. Names lead: the LUKS layer reads `<header label or mapper name> ·
+<format>` and a labelled filesystem reads `<label> · <fstype>`. Markers and
+names are colored by layer kind (blue physical, cyan aggregate, magenta
+virtual/loop/file, yellow encryption, green storage contents), details are dim
+and sizes cyan, so the parts of a row do not melt together. An unbranched
+chain stays on one row; a node with several children continues on its own
+row after `→`, so branches hang under that node instead of under the first
+layer of the chain. A size is shown only when it differs from the layer above
+by more than 1%, so a LUKS header or a filesystem on the same block device
+does not repeat the partition size. A locked volume has no mounts: its Stack
+shows the container chain from the physical ancestor down to the container,
+ending at the closed encryption layer (`⚿ <header label> · <format>`, or
+`⚿ <format>` when unlabelled) without probing anything inside the payload
+(no filesystem, subvolume or mapper layers). A file container is its own
+`▭` layer even before a loop device is attached. It is omitted when the
+volume reports no device chain at all.
 
 Container groups the outside identity of the volume (device or file path,
 model/partition name/GPT label/size, file permissions when the container is a
