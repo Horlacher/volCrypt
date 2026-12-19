@@ -8,36 +8,123 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ### Added
 
+- LUKS2 header, key and token management from both frontends: `verify-header`
+  (backup vs live verdicts `match`/`stale`/`invalid`/`unreadable`/`missing`,
+  `--strict`/`--json`), `repair-header` (verified unique backup, then
+  `cryptsetup repair` and a re-read), LUKS1 → LUKS2 `convert` (TUI `X`,
+  `CONVERT` token), keyslot PBKDF `convert-key` (TUI `P`), and
+  `token list/export/import/remove` with an inspect Tokens section
+  (`Enter`/`x`/`d`/`i`). Each mutation takes a verified header backup first
+  and proves the result afterwards; token removal exports the token and
+  never touches its keyslot.
+- Detached headers across key, label, backup/restore, wipe, repair, PBKDF,
+  token and reencryption flows: a crypttab `header=/path` is probed and
+  targeted while open/close still use the data device, `format --header`
+  creates a private `0600` header and suggests the crypttab entry, and the
+  wizard and crypttab editor accept the option.
+- Reencryption safety: an interrupted reencryption (`online-reencrypt`
+  requirement) raises an Error and blocks header-mutating commands and TUI
+  actions until resumed; `reencrypt --resume` streams cryptsetup's progress
+  and runs the exact resume command after a read-back and `RESUME` token;
+  a `--dry-run` plan validates parameters and prints the backup and
+  reencrypt commands (starting is not executed yet).
+- systemd LUKS2 token unlock: `open` uses `systemd-cryptsetup attach` for
+  token-configured crypttab entries (`tpm2-*`, `fido2-*`, `pkcs11-*`,
+  `token-timeout=`), while explicit key sources and non-LUKS types keep the
+  cryptsetup path. Inspect shows enrolled tokens and warns on
+  crypttab/header mismatches; unlock remains CLI-only.
+- `Create key` can enroll a FIDO2 token or TPM2 chip with
+  `systemd-cryptenroll` (LUKS2, non-detached header): the existing key is
+  verified first, PINs travel through systemd credentials (never
+  argv/logs/JSON), the new token is confirmed, and one matching crypttab
+  entry can be updated.
+- Inspect labels crypttab keyfile sources by kind (SOPS/agenix/systemd
+  credential/random/block device/keyscript/initrd) instead of treating them
+  as plain paths, suppressing or rewording missing/insecure-keyfile
+  warnings where POSIX mode is meaningless; JSON gains `keyfile.kind` and
+  `keyfile.secret_name`.
+- Findings gained an `INFO` tier: info-only devices still show `OK` in the
+  volumes Warn column and keep Findings collapsed, while the inspect badge
+  and JSON severity expose it. LUKS1 headers get an upgrade notice and each
+  enabled PBKDF2 LUKS2 keyslot is warned individually.
+- The Keys screen can restore a header backup with `R` (guarded, typed
+  `RESTORE`, device read-back) and refuses while reencrypting.
+- Inspect Key slots is an aligned grid: `Enter` edits the selected slot
+  prefilled, `c` creates, `K` opens Keys, and `r` removes with a last-slot
+  guard.
 - On Volumes, `Ctrl+O` is an alias for `a` (add file container); in forms and
   Settings it still opens the path picker.
 
 ### Changed
 
+- Keys screen: `p` change passphrase is passphrase-only (tests every enabled
+  slot, changes all matches after a warning, reports partial failures),
+  `e` keeps slot-targeted editing, "Modernize PBKDF" became "Re-derive
+  PBKDF" on `d` showing current and target KDF, `t` explains its scope and
+  shows both verdicts in a dialog, the footer splits slot and screen
+  actions (destructive ones red and `!`-marked), and Create-key advanced
+  options are grouped under one caption.
+- Inspect was restructured: Overview keeps state/mountpoint/mapper/crypttab
+  (read-only state shown), Container owns device/file identity (backing
+  model, partition/GPT labels, size, file permissions, loop backing), and
+  Volume header keeps encryption/header details. Capacity was renamed to
+  Filesystem and carries each filesystem group's UUID/label identity (the
+  separate identity list is gone); group labels are `Volume / Container /
+  Encryption Volume / Storage contents`; a Hardware sources section lists
+  FIDO2/TPM2/PKCS#11/keyscript sources without printing secret PINs.
+- Inspect's Stack section is a merged typed device tree from the physical
+  disk to the mount source (one branch per btrfs subvolume, sizes only on
+  >1% capacity change, `→` branch rows, `LUKS2 · <label>`), the title strip
+  leads with the volume label and complete mount state without repeating
+  the type, collapsed headers show each fact once, Findings starts
+  collapsed when empty, fstab rows form a `Target | Spec | Type | Options`
+  grid, and the crypttab action is `e edit crypttab entry` (`c` hidden
+  alias). Filesystem UUID/label metadata is sanitized in both frontends.
+- The `df_units` setting was removed (`df` is always human-readable; an old
+  `settings.json` still loads and drops the key on save), the Format target
+  list probes in the background and supports `PgUp`/`PgDn`/`Home`/`End`,
+  and lsblk backing details fall back to per-column queries when a build
+  rejects a column.
 - Inspect's Stack also renders for locked volumes: the container chain runs
   from the physical ancestor down to the container and ends at the closed
   encryption layer, without probing the filesystem, subvolumes or mapper
   inside the payload. JSON gains an additive `device.stack` companion.
 - Inspect's Stack now includes file containers (`▭` layer, even without a
-  loop device) and appears for opened-but-unmounted volumes, styles each row
-  by role (layer-kind color, gray names, dim details, cyan sizes) instead of
-  one flat run, and leads every layer with its label before the technical
-  name (`<model> · <disk>`, `<label> · <partition>`,
+  loop device) and appears for opened-but-unmounted volumes, and styles each
+  row by role in both frontends (layer-kind colour, muted names/details,
+  cyan sizes) instead of one flat run, and leads every layer with its label
+  before the technical name (`<model> · <disk>`, `<label> · <partition>`,
   `<header label> · <format>` (mapper only when unlabelled),
   `<label> · <fstype>`).
 - Inspect's Stack column aligns with field labels, branch rows indent one
-  step under their chain, and a filesystem type uses the same dim style as
-  the LUKS format.
+  step under their chain, and a labelled filesystem's type uses the same dim
+  style as the LUKS format.
 - Long Stack rows break before a `→` chain arrow when they wrap, so an arrow
   never dangles at the end of a line.
 
 ### Fixed
 
+- Filesystem usage on Btrfs reads `btrfs filesystem usage` (chunk
+  accounting, no tree walk) when `btrfs-progs` is installed instead of
+  `df`, which can over-report shared extents and trigger false nearly-full
+  warnings. When `btrfs-progs` is missing, volCrypt falls back to `df` and
+  reports the value as an estimate (info) rather than a warning/error.
+- Inspect Stack labels are sanitized before TUI rendering, and an
+  opened-but-unmounted volume resolves its physical ancestor chain like a
+  closed volume.
+- Inspect's Hardware sources section reads the real crypttab option names
+  (`fido2-pin`, `fido2-up`, `fido2-uv`, `tpm2-pin`) so configured
+  PIN/presence settings are shown.
+- Inspect polish: capacity layout fits narrow widths, folds reconcile on
+  every report replacement, duplicate available fstab rows are deduplicated,
+  list-path mount stacks start at the container, probe/mount/capacity edge
+  cases fail closed, and Ctrl/Alt chords on the volumes list are ignored.
 - A file formatted in the TUI stays in the Volumes list for the rest of the
-  session as a `TMP` row when it is not added to crypttab or opened; the row
-  survives refresh and open→lock, is not duplicated when the same file is
-  already listed as a session, crypttab or open standalone row, and a
-  crypttab entry still wins (`YES`). A detached header's known header is
-  kept when refresh can only probe the data file.
+  session as a `TMP` row when it is not added to crypttab or opened: the row
+  survives refresh (even a failed one) and open→lock, duplicate rows for the
+  same file collapse into it (a crypttab entry still wins, `YES`), and a
+  detached header's known header is kept when refresh can only probe the
+  data file.
 
 ## [0.5.0] - 2026-12-16
 
@@ -151,14 +238,6 @@ All notable changes to volCrypt are documented here. The format is based on
   configured key directory. `/` (and paths resolving to `/`) is rejected as
   a key directory, and picking a crypttab path in settings clears the parked
   crypttab editor document and refreshes the volume table.
-
-### Fixed
-
-- Filesystem usage on Btrfs reads `btrfs filesystem usage` (chunk
-  accounting, no tree walk) when `btrfs-progs` is installed instead of
-  `df`, which can over-report shared extents and trigger false nearly-full
-  warnings. When `btrfs-progs` is missing, volCrypt falls back to `df` and
-  reports the value as an estimate (info) rather than a warning/error.
 
 ## [0.4.2] - 2026-12-14
 
