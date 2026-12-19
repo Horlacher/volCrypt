@@ -11,6 +11,13 @@ fn private_tempdir() -> tempfile::TempDir {
     dir
 }
 
+/// An empty crypttab so a test never depends on the host's `/etc/crypttab`.
+fn empty_crypttab(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    let path = dir.path().join("crypttab");
+    std::fs::write(&path, b"").unwrap();
+    path
+}
+
 #[test]
 fn restore_without_i_know_this_device_is_refused() {
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
@@ -540,8 +547,11 @@ fn convert_dry_run_prints_backup_convert_verify_without_writing() {
     std::fs::write(&device, b"").unwrap();
     let key = dir.path().join("key");
     std::fs::write(&key, b"secret").unwrap();
+    let crypttab = empty_crypttab(&dir);
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
         .args([
+            "--crypttab",
+            crypttab.to_str().unwrap(),
             "--dry-run",
             "convert",
             device.to_str().unwrap(),
@@ -569,8 +579,11 @@ fn convert_requires_yes_and_rejects_a_dash_key_file() {
     let dir = private_tempdir();
     let device = dir.path().join("device.img");
     std::fs::write(&device, b"").unwrap();
+    let crypttab = empty_crypttab(&dir);
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
         .args([
+            "--crypttab",
+            crypttab.to_str().unwrap(),
             "convert",
             device.to_str().unwrap(),
             "--key-file",
@@ -583,6 +596,8 @@ fn convert_requires_yes_and_rejects_a_dash_key_file() {
 
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
         .args([
+            "--crypttab",
+            crypttab.to_str().unwrap(),
             "--dry-run",
             "convert",
             device.to_str().unwrap(),
@@ -600,8 +615,15 @@ fn convert_requires_a_key_source_unless_no_verify() {
     let dir = private_tempdir();
     let device = dir.path().join("device.img");
     std::fs::write(&device, b"").unwrap();
+    let crypttab = empty_crypttab(&dir);
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
-        .args(["--dry-run", "convert", device.to_str().unwrap()])
+        .args([
+            "--crypttab",
+            crypttab.to_str().unwrap(),
+            "--dry-run",
+            "convert",
+            device.to_str().unwrap(),
+        ])
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -609,6 +631,8 @@ fn convert_requires_a_key_source_unless_no_verify() {
 
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
         .args([
+            "--crypttab",
+            crypttab.to_str().unwrap(),
             "--dry-run",
             "convert",
             device.to_str().unwrap(),
@@ -628,8 +652,11 @@ fn convert_key_requires_yes_and_rejects_a_dash_key_file() {
     let dir = private_tempdir();
     let device = dir.path().join("device.img");
     std::fs::write(&device, b"").unwrap();
+    let crypttab = empty_crypttab(&dir);
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
         .args([
+            "--crypttab",
+            crypttab.to_str().unwrap(),
             "convert-key",
             device.to_str().unwrap(),
             "--key-slot",
@@ -644,6 +671,8 @@ fn convert_key_requires_yes_and_rejects_a_dash_key_file() {
 
     let out = Command::new(env!("CARGO_BIN_EXE_volcrypt"))
         .args([
+            "--crypttab",
+            crypttab.to_str().unwrap(),
             "convert-key",
             device.to_str().unwrap(),
             "--key-slot",
