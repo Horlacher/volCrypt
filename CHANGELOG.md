@@ -17,7 +17,8 @@ All notable changes to volCrypt are documented here. The format is based on
   by role (layer-kind color, gray names, dim details, cyan sizes) instead of
   one flat run, and leads every layer with its label before the technical
   name (`<model> · <disk>`, `<label> · <partition>`,
-  `<header label> · <mapper> · <format>`, `<label> · <fstype>`).
+  `<header label> · <format>` (mapper only when unlabelled),
+  `<label> · <fstype>`).
 
 ## [0.5.0] - 2026-12-16
 

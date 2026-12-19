@@ -174,8 +174,8 @@ only the attributes it introduces: disk model, partition/GPT label, LUKS
 header label and format, filesystem label, and one branch per btrfs
 subvolume. Labels lead, then the technical name, then attributes: a disk
 reads `<model> · <disk> · <size>`, a partition `<label> · <partition> ·
-<size>`, the LUKS layer `<header label> · <mapper> · <format>` (the mapper
-alone when unlabelled), and a labelled filesystem `<label> · <fstype>`.
+<size>`, the LUKS layer `<header label> · <format>` (the mapper · format
+when unlabelled), and a labelled filesystem `<label> · <fstype>`.
 Markers and labels are colored by layer kind (blue physical, cyan aggregate,
 magenta virtual/loop/file, yellow encryption, green storage contents),
 technical names are plain gray, details are dim and sizes cyan, so the parts

@@ -1557,7 +1557,10 @@ fn push_entry_spans(out: &mut Vec<StackSpan>, entry: &StackEntry, parent_size: O
     if let Some(label) = entry.label.as_deref() {
         parts.push((label, StackRole::Layer(entry.kind)));
     }
-    if !entry.name.is_empty() {
+    // The mapper name is a runtime alias of the LUKS layer, not a second
+    // identity: show it only when no header label names the layer.
+    let labelled_crypt = entry.kind == StackKind::Crypt && entry.label.is_some();
+    if !entry.name.is_empty() && !labelled_crypt {
         parts.push((&entry.name, name_role));
     }
     if let Some(detail) = entry.detail.as_deref() {
@@ -3590,7 +3593,7 @@ mod tests {
         assert_eq!(
             stack_lines(&report),
             [
-                "▣ ADATA SX8200PNP · nvme0n1 · 1.8T → ▤ shared · nvme0n1p6 · 824.8G → ⚿ shared-enc · shared · LUKS2",
+                "▣ ADATA SX8200PNP · nvme0n1 · 1.8T → ▤ shared · nvme0n1p6 · 824.8G → ⚿ shared-enc · LUKS2",
                 "→ ▩ btrfs-shared · btrfs",
                 "  ├─ ◇ llm_models",
                 "  ├─ ◇ sd_models",
@@ -3715,7 +3718,7 @@ mod tests {
             "inner crypt should stay unlabeled: {line}"
         );
         assert!(
-            line.contains("⚿ outer-label · outer · LUKS2"),
+            line.contains("⚿ outer-label · LUKS2"),
             "outer crypt should get the report's LUKS detail: {line}"
         );
     }
