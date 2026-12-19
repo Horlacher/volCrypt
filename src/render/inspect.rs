@@ -1659,6 +1659,37 @@ mod tests {
     }
 
     #[test]
+    fn stack_item_lines_escape_controls_before_wrapping() {
+        let runner = crate::testkit::MockRunner::new();
+        let fs = crate::testkit::FakeFs::new();
+        let ctx = crate::gather::Context::new(&runner, &fs);
+        let app = crate::app::App::new(&ctx);
+
+        let spans = vec![StackSpan {
+            text: "evil\x1b[31mRED\x07".into(),
+            role: StackRole::Detail,
+        }];
+        let lines = stack_item_lines(&app, 40, &spans, false);
+        let text: String = lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(!text.chars().any(char::is_control), "{text:?}");
+        assert!(text.contains("\\x1b[31m"), "{text:?}");
+        assert!(text.contains("\\x07"), "{text:?}");
+
+        // Escaped controls are several cells wide, so the wrapper must measure
+        // them instead of treating them as zero-width.
+        let spans = vec![StackSpan {
+            text: "\x1b\x1b\x1b".into(),
+            role: StackRole::Detail,
+        }];
+        let lines = stack_item_lines(&app, 10, &spans, false);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+    }
+
+    #[test]
     fn stack_spans_wrap_by_cells_and_keep_their_roles() {
         let spans = vec![
             StackSpan {

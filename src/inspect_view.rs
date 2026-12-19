@@ -1221,6 +1221,8 @@ fn container_entries(report: &InspectReport) -> Vec<StackEntry> {
         .iter()
         .map(|node| StackEntry {
             kind: node.kind,
+            // The basename is the merge key on purpose: only one container file
+            // is shown per report, and `same_node` merges by (kind, name).
             name: if node.kind == StackKind::File {
                 std::path::Path::new(&node.name)
                     .file_name()
@@ -3626,6 +3628,9 @@ mod tests {
         assert!(spans
             .iter()
             .any(|span| matches!(span.role, StackRole::Layer(StackKind::Loop))));
+        assert!(spans
+            .iter()
+            .any(|span| matches!(span.role, StackRole::Layer(StackKind::Crypt))));
     }
 
     #[test]
