@@ -6,6 +6,7 @@ use volcrypt::render::table::responsive_layout;
 
 fn device(name: &str, device_path: &str, uuid: &str) -> Device {
     Device {
+        stack: Vec::new(),
         key: name.into(),
         name: name.into(),
         source: DeviceSource::Crypttab(name.into()),

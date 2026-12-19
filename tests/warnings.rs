@@ -30,6 +30,7 @@ fn healthy_header(version: u8) -> LuksHeader {
 
 fn device(header: HeaderProbe) -> Device {
     Device {
+        stack: Vec::new(),
         key: "data".into(),
         name: "data".into(),
         source: DeviceSource::Crypttab("data".into()),

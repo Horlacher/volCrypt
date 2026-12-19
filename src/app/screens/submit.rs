@@ -2035,6 +2035,7 @@ impl<'a> App<'a> {
             _ => (Vec::new(), None),
         };
         let mut device = crate::model::Device {
+            stack: Vec::new(),
             key: mapper.clone().unwrap_or_else(|| path_str.clone()),
             name: mapper.clone().unwrap_or_else(|| "-".to_string()),
             source: DeviceSource::Session,

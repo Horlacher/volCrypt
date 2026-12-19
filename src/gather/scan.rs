@@ -515,6 +515,7 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             ..Default::default()
         });
         let mut row = Device {
+            stack: Vec::new(),
             key: mapping.clone(),
             name: display_name,
             source: if in_crypttab {

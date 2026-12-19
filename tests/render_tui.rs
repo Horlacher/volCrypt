@@ -30,6 +30,7 @@ fn empty_context<'a>(runner: &'a MockRunner, fs: &'a FakeFs, dir: &TempDir) -> C
 
 fn sample_device() -> Device {
     Device {
+        stack: Vec::new(),
         key: "data".into(),
         name: "data".into(),
         source: DeviceSource::Crypttab("data".into()),

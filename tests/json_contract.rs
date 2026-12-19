@@ -2,7 +2,8 @@
 
 use volcrypt::model::{
     BitlkHeader, BitlkKeyslot, Device, DeviceSource, FsInfo, HeaderProbe, InspectReport, KeySlot,
-    LsblkInfo, LuksHeader, OpenState, Severity, TcryptHeader, VolumeFormat, Warning,
+    LsblkInfo, LuksHeader, OpenState, Severity, StackKind, StackNode, TcryptHeader, VolumeFormat,
+    Warning,
 };
 
 fn header() -> LuksHeader {
@@ -30,6 +31,7 @@ fn header() -> LuksHeader {
 
 fn device() -> Device {
     Device {
+        stack: Vec::new(),
         key: "data".into(),
         name: "data".into(),
         source: DeviceSource::Crypttab("data".into()),
@@ -84,8 +86,17 @@ fn size_and_warnings_are_additive_and_luks_payload_is_unchanged() {
         .as_object()
         .unwrap()
         .contains_key("backing"));
+    assert!(!without_new_fields
+        .as_object()
+        .unwrap()
+        .contains_key("stack"));
 
     let mut with_new_fields = original.clone();
+    with_new_fields.stack = vec![StackNode {
+        name: "sda2".into(),
+        kind: StackKind::Partition,
+        size: Some("499.8G".into()),
+    }];
     with_new_fields.backing = Some(LsblkInfo {
         size: Some("499.8G".into()),
         ..Default::default()
@@ -105,6 +116,8 @@ fn size_and_warnings_are_additive_and_luks_payload_is_unchanged() {
     ];
     let value = serde_json::to_value(with_new_fields).unwrap();
     assert_eq!(value["backing"]["size"], "499.8G");
+    assert_eq!(value["stack"][0]["name"], "sda2");
+    assert_eq!(value["stack"][0]["kind"], "partition");
     assert_eq!(value["warnings"][0]["code"], "keyslot-pbkdf2");
     assert_eq!(value["warnings"][0]["severity"], "warn");
     assert_eq!(

@@ -177,8 +177,12 @@ mapper is a runtime name, not a label. An unbranched chain stays on one row; a
 node with several children continues on its own row after `→`, so branches hang
 under that node instead of under the first layer of the chain. A size is shown
 only when it differs from the layer above by more than 1%, so a LUKS header or
-a filesystem on the same block device does not repeat the partition size. It is
-omitted when no mount reports a device chain.
+a filesystem on the same block device does not repeat the partition size. A
+locked volume has no mounts: its Stack shows the container chain from the
+physical ancestor down to the container, ending at the closed encryption layer
+(`⚿ <format> · <header label>`) without probing anything inside the payload
+(no filesystem, subvolume or mapper layers). It is omitted when the volume
+reports no device chain at all.
 
 Container groups the outside identity of the volume (device or file path,
 model/partition name/GPT label/size, file permissions when the container is a

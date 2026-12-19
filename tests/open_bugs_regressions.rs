@@ -111,6 +111,7 @@ fn bug13_cli_inspect_prints_keyfile_path_when_permissions_are_insecure() {
     if std::env::var_os("VOLCRYPT_PRINT_INSPECT_CHILD").is_some() {
         let report = volcrypt::model::InspectReport {
             device: volcrypt::model::Device {
+                stack: Vec::new(),
                 key: "data".into(),
                 name: "data".into(),
                 source: volcrypt::model::DeviceSource::Crypttab("data".into()),
@@ -179,6 +180,7 @@ fn cli_inspect_prints_sections_in_model_order() {
     if std::env::var_os("VOLCRYPT_CLI_ORDER_CHILD").is_some() {
         let report = volcrypt::model::InspectReport {
             device: volcrypt::model::Device {
+                stack: Vec::new(),
                 key: "data".into(),
                 name: "data".into(),
                 source: volcrypt::model::DeviceSource::Crypttab("data".into()),
@@ -281,6 +283,7 @@ fn cli_inspect_groups_btrfs_mounts_under_one_bar() {
         };
         let report = volcrypt::model::InspectReport {
             device: volcrypt::model::Device {
+                stack: Vec::new(),
                 key: "data".into(),
                 name: "data".into(),
                 source: volcrypt::model::DeviceSource::Crypttab("data".into()),
@@ -1147,6 +1150,7 @@ fn bug23_insecure_keyfile_modes_are_reported_as_warnings() {
     let fs = FakeFs::new();
     let ctx = volcrypt::gather::Context::new(&runner, &fs);
     let mut device = volcrypt::model::Device {
+        stack: Vec::new(),
         key: "data".into(),
         name: "data".into(),
         source: volcrypt::model::DeviceSource::Crypttab("data".into()),
@@ -1654,6 +1658,7 @@ fn bug42_restore_header_accepts_volume_name_or_resolved_device_path() {
     let ctx = volcrypt::gather::Context::new(&runner, &fs);
     let mut app = volcrypt::app::App::new(&ctx);
     let mut device = volcrypt::model::Device {
+        stack: Vec::new(),
         key: "data".into(),
         name: "data".into(),
         source: volcrypt::model::DeviceSource::Crypttab("data".into()),
@@ -1733,6 +1738,7 @@ fn bug43_unlock_shortcuts_on_unreadable_crypttab_show_message_and_keep_tui_alive
     let ctx = volcrypt::gather::Context::new(&runner, &fs).with_crypttab(dir.path()); // directory
     let mut app = volcrypt::app::App::new(&ctx);
     app.devices = vec![volcrypt::model::Device {
+        stack: Vec::new(),
         key: "data".into(),
         name: "data".into(),
         source: volcrypt::model::DeviceSource::Crypttab("data".into()),
@@ -1760,6 +1766,7 @@ fn bug43_unlock_shortcuts_on_unreadable_crypttab_show_message_and_keep_tui_alive
     let mut app = volcrypt::app::App::new(&ctx);
     let report = volcrypt::model::InspectReport {
         device: volcrypt::model::Device {
+            stack: Vec::new(),
             key: "data".into(),
             name: "data".into(),
             source: volcrypt::model::DeviceSource::Crypttab("data".into()),

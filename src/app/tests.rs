@@ -1496,6 +1496,7 @@ fn failed_create_keyfile_leaves_no_keyfile_and_retry_with_correct_password_succe
 fn test_device(crypttab: Option<crate::model::CrypttabEntry>) -> Device {
     use crate::model::DeviceSource;
     Device {
+        stack: Vec::new(),
         key: "data".into(),
         name: "data".into(),
         source: if crypttab.is_some() {

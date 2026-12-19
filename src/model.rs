@@ -604,6 +604,12 @@ pub struct Device {
     pub fs: Option<FsInfo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<MountPoint>,
+    /// Container device chain when no mount reports one (a locked volume, or
+    /// an opened volume with nothing mounted): physical ancestor → container.
+    /// A closed encrypted volume stops at its container; nothing inside the
+    /// payload is probed for this chain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack: Vec<StackNode>,
     #[serde(default)]
     pub lvm: LvmInfo,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1208,6 +1214,7 @@ mod tests {
 
     fn device_with(fs_label: Option<&str>, header_label: Option<&str>) -> Device {
         Device {
+            stack: Vec::new(),
             key: "data".into(),
             name: "data".into(),
             source: DeviceSource::Crypttab("data".into()),

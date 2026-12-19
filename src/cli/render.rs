@@ -543,6 +543,7 @@ mod tests {
     fn report() -> InspectReport {
         InspectReport {
             device: Device {
+                stack: Vec::new(),
                 key: "data".into(),
                 name: "data".into(),
                 source: DeviceSource::Standalone,

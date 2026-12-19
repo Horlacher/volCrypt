@@ -1,7 +1,7 @@
 //! Detailed inspect report construction.
 
 use super::scan::*;
-use super::util::{prefix_mount_stacks, resolve_container_devno};
+use super::util::{container_stack_nodes, prefix_mount_stacks, resolve_container_devno};
 use super::*;
 
 /// I/O stage of inspect resolution: probe facts, then apply the pure stages.
@@ -253,6 +253,29 @@ fn build_inspect_report(
         }
     }
 
+    // A closed volume has no mounts to describe its stack: walk the block
+    // graph down to the container instead. The container is the last layer,
+    // so the closed encrypted payload is never entered.
+    let container_stack: Vec<crate::model::StackNode> = if open == OpenState::Closed {
+        probe_dev
+            .as_deref()
+            .filter(|container| ctx.fs.path_exists(container))
+            .map(|container| {
+                let mut graph = match mount_inventory.as_ref() {
+                    Some(inv) => inv.graph.clone(),
+                    None => lsblk::BlockGraph::scan(ctx.runner, ctx.fs),
+                };
+                let Some(devno) = resolve_container_devno(ctx, &graph, Some(container)) else {
+                    return Vec::new();
+                };
+                graph.connect_unparented_ancestors_fallback(ctx.runner, &devno);
+                container_stack_nodes(&graph, &devno)
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     let open_mode: Option<OpenMode> = if open == OpenState::Opened {
         let mode = status.open_mode();
         (mode.cipher.is_some()
@@ -358,6 +381,7 @@ fn build_inspect_report(
         backing,
         fs,
         mounts,
+        stack: container_stack,
         lvm,
         warnings: Vec::new(),
     };

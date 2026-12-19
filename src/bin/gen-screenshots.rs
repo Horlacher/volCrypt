@@ -36,6 +36,7 @@ fn empty_context<'a>(runner: &'a MockRunner, fs: &'a FakeFs, dir: &Path) -> Cont
 
 fn base_device(key: &str) -> Device {
     Device {
+        stack: Vec::new(),
         key: key.into(),
         name: key.into(),
         source: DeviceSource::Standalone,
@@ -130,6 +131,7 @@ fn picker_entry(name: &str, is_dir: bool) -> PickerEntry {
 fn sample_devices() -> Vec<Device> {
     vec![
         Device {
+            stack: Vec::new(),
             name: "backup".into(),
             source: DeviceSource::Crypttab("backup".into()),
             container: Some("/dev/sdb1".into()),
@@ -142,6 +144,7 @@ fn sample_devices() -> Vec<Device> {
             ..base_device("backup")
         },
         Device {
+            stack: Vec::new(),
             name: "cryptroot".into(),
             source: DeviceSource::Crypttab("cryptroot".into()),
             container: Some("/dev/disk/by-uuid/0f8e-1111".into()),
@@ -189,6 +192,7 @@ fn sample_devices() -> Vec<Device> {
             ..base_device("cryptroot")
         },
         Device {
+            stack: Vec::new(),
             name: "data".into(),
             source: DeviceSource::Crypttab("data".into()),
             container: Some("/dev/disk/by-uuid/1111-2222".into()),
@@ -236,6 +240,7 @@ fn sample_devices() -> Vec<Device> {
             ..base_device("data")
         },
         Device {
+            stack: Vec::new(),
             name: "media".into(),
             source: DeviceSource::Crypttab("media".into()),
             container: Some("/dev/sdc1".into()),
@@ -259,6 +264,7 @@ fn sample_devices() -> Vec<Device> {
             ..base_device("media")
         },
         Device {
+            stack: Vec::new(),
             name: "offline".into(),
             source: DeviceSource::Crypttab("offline".into()),
             crypttab: Some(ctab("offline", "UUID=dead-beef", "none", &["luks"])),
@@ -267,6 +273,7 @@ fn sample_devices() -> Vec<Device> {
             ..base_device("offline")
         },
         Device {
+            stack: Vec::new(),
             name: "olddisk".into(),
             source: DeviceSource::Crypttab("olddisk".into()),
             container: Some("/dev/sdf1".into()),
@@ -287,6 +294,7 @@ fn sample_devices() -> Vec<Device> {
             ..base_device("olddisk")
         },
         Device {
+            stack: Vec::new(),
             name: "portable".into(),
             container: Some("/dev/sdd1".into()),
             device_path: Some("/dev/sdd1".into()),
@@ -302,6 +310,7 @@ fn sample_devices() -> Vec<Device> {
             ..base_device("portable")
         },
         Device {
+            stack: Vec::new(),
             name: "scratch".into(),
             device_path: Some("/dev/loop0".into()),
             mapper: Some("scratch".into()),
@@ -312,6 +321,7 @@ fn sample_devices() -> Vec<Device> {
             ..base_device("scratch")
         },
         Device {
+            stack: Vec::new(),
             name: "vault".into(),
             source: DeviceSource::Crypttab("vault".into()),
             container: Some("/dev/sde1".into()),
@@ -336,6 +346,7 @@ fn sample_devices() -> Vec<Device> {
             ..base_device("vault")
         },
         Device {
+            stack: Vec::new(),
             name: "win".into(),
             container: Some("/dev/nvme1n1p2".into()),
             device_path: Some("/dev/nvme1n1p2".into()),

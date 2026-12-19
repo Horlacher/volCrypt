@@ -85,6 +85,7 @@ fn header() -> LuksHeader {
 
 fn device() -> Device {
     Device {
+        stack: Vec::new(),
         key: "data".into(),
         name: "data".into(),
         source: DeviceSource::Crypttab("data".into()),

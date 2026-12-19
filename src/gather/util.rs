@@ -109,6 +109,17 @@ fn topmost_linear_ancestor(graph: &lsblk::BlockGraph, devno: &str) -> String {
     current
 }
 
+/// Physical chain down to a closed volume's container: from the topmost
+/// linear ancestor to the container itself. The container is the last layer,
+/// so nothing inside the encrypted payload is walked.
+pub(super) fn container_stack_nodes(
+    graph: &lsblk::BlockGraph,
+    container_devno: &str,
+) -> Vec<crate::model::StackNode> {
+    let root = topmost_linear_ancestor(graph, container_devno);
+    graph.stack_nodes(&root, container_devno)
+}
+
 /// Prefix mount stacks with the container/loop path down to the open mapper.
 pub(super) fn prefix_mount_stacks(
     graph: &lsblk::BlockGraph,
@@ -253,6 +264,24 @@ mod tests {
             prefix_mount_stacks(&graph, Some("253:0"), container, &mut mounts);
             assert_eq!(mounts[0].stack, ["b", "c"], "container {container:?}");
         }
+    }
+
+    #[test]
+    fn container_stack_nodes_walks_from_the_disk_to_the_container() {
+        let graph = disk_chain_graph();
+        let container = graph.devno_by_name("b").unwrap();
+        let stack = container_stack_nodes(&graph, &container);
+        let names: Vec<&str> = stack.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, ["d", "a", "b"]);
+        let kinds: Vec<crate::model::StackKind> = stack.iter().map(|node| node.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                crate::model::StackKind::Disk,
+                crate::model::StackKind::Partition,
+                crate::model::StackKind::Lvm
+            ]
+        );
     }
 
     #[test]

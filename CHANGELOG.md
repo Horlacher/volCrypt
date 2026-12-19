@@ -6,6 +6,13 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- Inspect's Stack also renders for locked volumes: the container chain runs
+  from the physical ancestor down to the container and ends at the closed
+  encryption layer, without probing the filesystem, subvolumes or mapper
+  inside the payload. JSON gains an additive `device.stack` companion.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added

@@ -473,6 +473,31 @@ fn uuid_specifier_resolves_for_closed_device() {
 }
 
 #[test]
+fn closed_volume_reports_the_container_stack_and_stops_there() {
+    let world = World {
+        crypttab: "cryptroot\t/dev/sda2\t-\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda2".into(), "ROOT-UUID-7".into())]),
+        dump: Some(LUKS2.into()),
+        block: vec!["/dev/sda".into(), "/dev/sda2".into()],
+        graph_parents: HashMap::from([("sda2".into(), "sda".into())]),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "cryptroot").unwrap();
+
+    assert_eq!(report.device.open, OpenState::Closed);
+    assert!(report.device.mounts.is_empty());
+    let names: Vec<&str> = report
+        .device
+        .stack
+        .iter()
+        .map(|node| node.name.as_str())
+        .collect();
+    assert_eq!(names, ["sda", "sda2"]);
+}
+
+#[test]
 fn btrfs_subvolumes_share_df() {
     let world = World {
         crypttab: "data\t/dev/sda1\t-\tluks\n".into(),

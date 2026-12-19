@@ -18,6 +18,7 @@ fn injected() -> String {
 
 fn base_device(name: &str) -> Device {
     Device {
+        stack: Vec::new(),
         key: name.into(),
         name: name.into(),
         source: DeviceSource::Crypttab(name.into()),

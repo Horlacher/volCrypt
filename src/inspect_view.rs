@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::ActionItem;
 use crate::model::{
     AvailableMount, DfUsage, FstabRef, HeaderProbe, InspectReport, MountPoint, OpenState, Severity,
-    StackKind, WarningIndicator,
+    StackKind, VolumeFormat, WarningIndicator,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1113,24 +1113,74 @@ fn sort_nodes(nodes: &mut [StackTreeNode]) {
 fn stack_forest(report: &InspectReport) -> Vec<StackTreeNode> {
     let mut roots: Vec<StackTreeNode> = Vec::new();
     for mount in &report.device.mounts {
-        let entries = stack_entries(report, mount);
-        let Some((head, rest)) = entries.split_first() else {
-            continue;
-        };
-        let root_index = match roots.iter().position(|node| node.entry.same_node(head)) {
-            Some(index) => index,
-            None => {
-                roots.push(StackTreeNode::new(head.clone()));
-                roots.len() - 1
-            }
-        };
-        let mut current = &mut roots[root_index];
-        for entry in rest {
-            current = current.child_mut(entry);
-        }
+        push_stack_chain(&mut roots, stack_entries(report, mount));
+    }
+    // A locked volume has no mounts: render the container chain gathered from
+    // the block graph instead. It stops at the encryption boundary, so
+    // nothing from inside the closed payload is shown.
+    if roots.is_empty() && !report.device.stack.is_empty() {
+        push_stack_chain(&mut roots, container_entries(report));
     }
     sort_nodes(&mut roots);
     roots
+}
+
+fn push_stack_chain(roots: &mut Vec<StackTreeNode>, entries: Vec<StackEntry>) {
+    let Some((head, rest)) = entries.split_first() else {
+        return;
+    };
+    let root_index = match roots.iter().position(|node| node.entry.same_node(head)) {
+        Some(index) => index,
+        None => {
+            roots.push(StackTreeNode::new(head.clone()));
+            roots.len() - 1
+        }
+    };
+    let mut current = &mut roots[root_index];
+    for entry in rest {
+        current = current.child_mut(entry);
+    }
+}
+
+/// Entries for a closed volume's container chain: physical layers plus the
+/// encryption boundary the closed payload starts at.
+fn container_entries(report: &InspectReport) -> Vec<StackEntry> {
+    let mut entries: Vec<StackEntry> = report
+        .device
+        .stack
+        .iter()
+        .map(|node| StackEntry {
+            kind: node.kind,
+            name: node.name.clone(),
+            display: None,
+            detail: None,
+            size: node.size.clone(),
+        })
+        .collect();
+    annotate_physical(report, &mut entries);
+    append_closed_encryption(report, &mut entries);
+    annotate_crypt(report, &mut entries);
+    entries
+}
+
+/// Mark where a closed volume's payload begins: the container stays the last
+/// physical layer and the encryption layer on top of it is never entered.
+fn append_closed_encryption(report: &InspectReport, entries: &mut Vec<StackEntry>) {
+    if report.device.open == OpenState::Opened
+        || report.device.volume_format() == VolumeFormat::Unknown
+    {
+        return;
+    }
+    let Some(name) = entries.last().map(|entry| entry.name.clone()) else {
+        return;
+    };
+    entries.push(StackEntry {
+        kind: StackKind::Crypt,
+        name,
+        display: None,
+        detail: None,
+        size: None,
+    });
 }
 
 fn stack_entries(report: &InspectReport, mount: &MountPoint) -> Vec<StackEntry> {
@@ -3111,6 +3161,7 @@ mod tests {
     fn report() -> InspectReport {
         InspectReport {
             device: Device {
+                stack: Vec::new(),
                 key: "cryptroot".into(),
                 name: "cryptroot".into(),
                 source: DeviceSource::Crypttab("cryptroot".into()),
@@ -3317,6 +3368,49 @@ mod tests {
         assert_eq!(
             lines,
             ["▣ nvme0n1 · SSD · 1.8T → ▤ nvme0n1p6 · 825G → ⚿ LUKS2 · shared"]
+        );
+    }
+
+    #[test]
+    fn stack_section_renders_a_locked_volume_and_stops_at_the_boundary() {
+        use crate::model::StackNode;
+        let mut report = report();
+        report.device.open = OpenState::Closed;
+        report.device.mapper = None;
+        report.device.fs = None;
+        report.device.mounts.clear();
+        report.device.stack = vec![
+            StackNode {
+                name: "nvme0n1".into(),
+                kind: StackKind::Disk,
+                size: Some("1.8T".into()),
+            },
+            StackNode {
+                name: "nvme0n1p6".into(),
+                kind: StackKind::Partition,
+                size: Some("825G".into()),
+            },
+        ];
+        report.device.backing = Some(LsblkInfo {
+            model: Some("ADATA SX8200PNP".into()),
+            partlabel: Some("root".into()),
+            pkname: Some("nvme0n1".into()),
+            ..Default::default()
+        });
+        let mut header = report.device.header.header().cloned().unwrap();
+        header.label = Some("root-enc".into());
+        report.device.header = HeaderProbe::Valid(header);
+
+        let lines = stack_lines(&report);
+        assert_eq!(
+            lines,
+            ["▣ nvme0n1 · ADATA SX8200PNP · 1.8T → ▤ nvme0n1p6 · root · 825G → ⚿ LUKS2 · root-enc"]
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains('▩') || line.contains('◇')),
+            "closed payload leaked into the stack: {lines:?}"
         );
     }
 
