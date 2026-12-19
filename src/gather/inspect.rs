@@ -1,7 +1,7 @@
 //! Detailed inspect report construction.
 
 use super::scan::*;
-use super::util::{container_stack_nodes, prefix_mount_stacks, resolve_container_devno};
+use super::util::{device_stack_nodes, prefix_mount_stacks, resolve_container_devno};
 use super::*;
 
 /// I/O stage of inspect resolution: probe facts, then apply the pure stages.
@@ -219,6 +219,7 @@ fn build_inspect_report(
     let lvm_inventory = lvm::LvmInventory::scan(ctx.runner);
     let mut mount_inventory: Option<findmnt_df::MountInventory> = None;
     let mut container_devno: Option<String> = None;
+    let mut container_stack: Vec<crate::model::StackNode> = Vec::new();
     let mounts: Vec<MountPoint> = if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping)
     {
         let inv = findmnt_df::MountInventory::scan(ctx.runner, ctx.fs);
@@ -238,6 +239,12 @@ fn build_inspect_report(
             container_devno.as_deref(),
             &mut mounts,
         );
+        // An opened volume with nothing mounted still has a container chain.
+        if mounts.is_empty() {
+            if let Some(devno) = mapper_devno.as_deref() {
+                container_stack = device_stack_nodes(&inv.graph, devno);
+            }
+        }
         mount_inventory = Some(inv);
         mounts
     } else {
@@ -256,40 +263,38 @@ fn build_inspect_report(
     // A closed volume has no mounts to describe its stack: walk the block
     // graph down to the container instead. The container is the last layer,
     // so the closed encrypted payload is never entered.
-    let container_stack: Vec<crate::model::StackNode> = if open == OpenState::Closed {
-        probe_dev
+    if open == OpenState::Closed {
+        if let Some(container) = probe_dev
             .as_deref()
             .filter(|container| ctx.fs.path_exists(container))
-            .map(|container| {
-                let mut graph = match mount_inventory.as_ref() {
-                    Some(inv) => inv.graph.clone(),
-                    None => lsblk::BlockGraph::scan(ctx.runner, ctx.fs),
-                };
-                let mut stack = match resolve_container_devno(ctx, &graph, Some(container)) {
-                    Some(devno) => {
-                        graph.connect_unparented_ancestors_fallback(ctx.runner, &devno);
-                        container_stack_nodes(&graph, &devno)
-                    }
-                    None => Vec::new(),
-                };
-                // A file container is a layer of its own, even when no loop
-                // device is attached yet.
-                if ctx.fs.is_regular_file(container) {
-                    stack.insert(
-                        0,
-                        crate::model::StackNode {
-                            name: container.to_string(),
-                            kind: crate::model::StackKind::File,
-                            size: ctx.fs.file_size(container).map(human_size_string),
-                        },
-                    );
-                }
-                stack
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+        {
+            let mut graph = match mount_inventory.as_ref() {
+                Some(inv) => inv.graph.clone(),
+                None => lsblk::BlockGraph::scan(ctx.runner, ctx.fs),
+            };
+            if let Some(devno) = resolve_container_devno(ctx, &graph, Some(container)) {
+                graph.connect_unparented_ancestors_fallback(ctx.runner, &devno);
+                container_stack = device_stack_nodes(&graph, &devno);
+            }
+        }
+    }
+    // A file container is a layer of its own, even when no loop device is
+    // attached yet.
+    if mounts.is_empty() && (open == OpenState::Closed || !container_stack.is_empty()) {
+        if let Some(container) = probe_dev
+            .as_deref()
+            .filter(|path| ctx.fs.is_regular_file(path))
+        {
+            container_stack.insert(
+                0,
+                crate::model::StackNode {
+                    name: container.to_string(),
+                    kind: crate::model::StackKind::File,
+                    size: ctx.fs.file_size(container).map(human_size_string),
+                },
+            );
+        }
+    }
 
     let open_mode: Option<OpenMode> = if open == OpenState::Opened {
         let mode = status.open_mode();

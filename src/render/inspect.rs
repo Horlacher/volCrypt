@@ -282,6 +282,7 @@ fn stack_span_style(app: &App, role: StackRole) -> Style {
     match role {
         StackRole::Connector => colored(app, Color::DarkGray),
         StackRole::Layer(kind) => colored(app, stack_kind_color(kind)).add_modifier(Modifier::BOLD),
+        StackRole::Name => colored(app, Color::Gray),
         StackRole::Detail => colored(app, Color::DarkGray),
         StackRole::Size => colored(app, Color::Cyan),
     }

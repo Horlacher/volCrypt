@@ -267,6 +267,7 @@ pub fn print_inspect(report: &InspectReport, color: bool) {
                                     text
                                 }
                             }
+                            StackRole::Name => text,
                             StackRole::Detail => paint(color, GREY, &text),
                             StackRole::Size => paint(color, YELLOW, &text),
                         };

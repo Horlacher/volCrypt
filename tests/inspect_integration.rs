@@ -528,6 +528,38 @@ fn closed_file_container_reports_a_file_stack() {
 }
 
 #[test]
+fn opened_file_container_without_mounts_reports_a_file_stack() {
+    let path = "/tmp/crypttest";
+    let world = World {
+        crypttab: format!("crypttest\t{path}\t-\tluks\n"),
+        luks: HashMap::from([(path.into(), "ROOT-UUID-7".into())]),
+        dump: Some(LUKS2.into()),
+        status: HashMap::from([("crypttest".into(), "/dev/loop0".into())]),
+        losetup_backing: HashMap::from([("/dev/loop0".into(), path.into())]),
+        open: vec!["crypttest".into()],
+        mappers: vec!["crypttest".into()],
+        regular: vec![path.into()],
+        file_sizes: HashMap::from([(path.into(), 35 * 1024 * 1024)]),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "crypttest").unwrap();
+
+    assert_eq!(report.device.open, OpenState::Opened);
+    assert!(report.device.mounts.is_empty());
+    let kinds: Vec<volcrypt::model::StackKind> =
+        report.device.stack.iter().map(|node| node.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            volcrypt::model::StackKind::File,
+            volcrypt::model::StackKind::Crypt
+        ]
+    );
+}
+
+#[test]
 fn btrfs_subvolumes_share_df() {
     let world = World {
         crypttab: "data\t/dev/sda1\t-\tluks\n".into(),

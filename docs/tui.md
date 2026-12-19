@@ -172,22 +172,26 @@ type marker (`▣` disk, `▤` partition, `◎` loop, `▥` md/raid, `⬡` LVM,
 `⚿` LUKS, `▧` multipath, `▭` file, `▩` filesystem, `◇` subvolume) and shows
 only the attributes it introduces: disk model, partition/GPT label, LUKS
 header label and format, filesystem label, and one branch per btrfs
-subvolume. Names lead: the LUKS layer reads `<header label or mapper name> ·
-<format>` and a labelled filesystem reads `<label> · <fstype>`. Markers and
-names are colored by layer kind (blue physical, cyan aggregate, magenta
-virtual/loop/file, yellow encryption, green storage contents), details are dim
-and sizes cyan, so the parts of a row do not melt together. An unbranched
+subvolume. Labels lead, then the technical name, then attributes: a disk
+reads `<model> · <disk> · <size>`, a partition `<label> · <partition> ·
+<size>`, the LUKS layer `<header label> · <mapper> · <format>` (the mapper
+alone when unlabelled), and a labelled filesystem `<label> · <fstype>`.
+Markers and labels are colored by layer kind (blue physical, cyan aggregate,
+magenta virtual/loop/file, yellow encryption, green storage contents),
+technical names are plain gray, details are dim and sizes cyan, so the parts
+of a row do not melt together. An unbranched
 chain stays on one row; a node with several children continues on its own
 row after `→`, so branches hang under that node instead of under the first
 layer of the chain. A size is shown only when it differs from the layer above
 by more than 1%, so a LUKS header or a filesystem on the same block device
-does not repeat the partition size. A locked volume has no mounts: its Stack
-shows the container chain from the physical ancestor down to the container,
+does not repeat the partition size. A volume with no mounts (locked, or
+opened but unmounted) still gets a Stack: the container chain from the
+physical ancestor down to the container (down to the mapper when opened),
 ending at the closed encryption layer (`⚿ <header label> · <format>`, or
-`⚿ <format>` when unlabelled) without probing anything inside the payload
-(no filesystem, subvolume or mapper layers). A file container is its own
-`▭` layer even before a loop device is attached. It is omitted when the
-volume reports no device chain at all.
+`⚿ <format>` when unlabelled) for a locked volume, without probing anything
+inside the payload (no filesystem, subvolume or mapper layers). A file
+container is its own `▭` layer even before a loop device is attached. It is
+omitted when the volume reports no device chain at all.
 
 Container groups the outside identity of the volume (device or file path,
 model/partition name/GPT label/size, file permissions when the container is a

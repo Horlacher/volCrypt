@@ -325,8 +325,10 @@ pub struct StackSpan {
 pub enum StackRole {
     /// Tree connector, arrow, or a ` · ` / ` → ` separator.
     Connector,
-    /// A layer marker or name, colored by layer kind.
+    /// A layer marker or human label, colored by layer kind.
     Layer(StackKind),
+    /// The technical device name, when a human label leads the layer.
+    Name,
     /// Secondary attribute: disk model, partition label, encryption format.
     Detail,
     /// Capacity.
@@ -1083,10 +1085,11 @@ fn overview_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StackEntry {
     kind: StackKind,
-    /// Identity used to merge the same layer across mounts.
+    /// Technical identity, used to merge the same layer across mounts.
     name: String,
-    /// Optional rendered name when `name` is not the best label.
-    display: Option<String>,
+    /// Human label shown before `name` (disk model, partition label, ...).
+    label: Option<String>,
+    /// Technical attribute shown after `name` (LUKS/fs format).
     detail: Option<String>,
     size: Option<String>,
 }
@@ -1182,14 +1185,15 @@ fn container_entries(report: &InspectReport) -> Vec<StackEntry> {
         .iter()
         .map(|node| StackEntry {
             kind: node.kind,
-            name: node.name.clone(),
-            display: (node.kind == StackKind::File)
-                .then(|| {
-                    std::path::Path::new(&node.name)
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                })
-                .flatten(),
+            name: if node.kind == StackKind::File {
+                std::path::Path::new(&node.name)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| node.name.clone())
+            } else {
+                node.name.clone()
+            },
+            label: None,
             detail: None,
             size: node.size.clone(),
         })
@@ -1208,16 +1212,10 @@ fn append_closed_encryption(report: &InspectReport, entries: &mut Vec<StackEntry
     {
         return;
     }
-    let Some(name) = entries
-        .last()
-        .map(|entry| entry.display.clone().unwrap_or_else(|| entry.name.clone()))
-    else {
-        return;
-    };
     entries.push(StackEntry {
         kind: StackKind::Crypt,
-        name,
-        display: None,
+        name: String::new(),
+        label: None,
         detail: None,
         size: None,
     });
@@ -1231,7 +1229,7 @@ fn stack_entries(report: &InspectReport, mount: &MountPoint) -> Vec<StackEntry> 
             .map(|name| StackEntry {
                 kind: StackKind::Other,
                 name: name.clone(),
-                display: None,
+                label: None,
                 detail: None,
                 size: None,
             })
@@ -1243,7 +1241,7 @@ fn stack_entries(report: &InspectReport, mount: &MountPoint) -> Vec<StackEntry> 
             .map(|node| StackEntry {
                 kind: node.kind,
                 name: node.name.clone(),
-                display: None,
+                label: None,
                 detail: None,
                 size: node.size.clone(),
             })
@@ -1289,7 +1287,7 @@ fn annotate_physical(report: &InspectReport, entries: &mut [StackEntry]) {
             });
         if let Some(index) = index {
             entries[index]
-                .detail
+                .label
                 .get_or_insert_with(|| model.to_string());
         }
     }
@@ -1303,7 +1301,7 @@ fn annotate_physical(report: &InspectReport, entries: &mut [StackEntry]) {
             .rev()
             .find(|entry| entry.kind == StackKind::Partition)
         {
-            entry.detail.get_or_insert_with(|| label.to_string());
+            entry.label.get_or_insert_with(|| label.to_string());
         }
     }
     if let Some(size) = backing.size.as_deref().filter(|value| !value.is_empty()) {
@@ -1339,16 +1337,19 @@ fn annotate_crypt(report: &InspectReport, entries: &mut [StackEntry]) {
         .luks_label()
         .map(str::trim)
         .filter(|label| !label.is_empty());
+    let format = device.volume_format().label();
     if device.open == OpenState::Opened || device.mapper.is_some() {
-        // Lead with the human label (falling back to the runtime mapper
-        // name); the format is the technical attribute that follows it.
-        entry.display = Some(label.unwrap_or(&entry.name).to_string());
-        entry.detail = Some(device.volume_format().label().to_string());
+        // The mapper is the technical name; a header label (when present)
+        // leads it, and the format trails as a dim attribute.
+        entry.label = label.map(str::to_string);
+        entry.detail = Some(format.to_string());
     } else {
         // A closed container has no separate runtime name: its own device
-        // name is already on the row above, so only a header label is new.
-        entry.display = Some(label.unwrap_or(device.volume_format().label()).to_string());
-        entry.detail = label.map(|_| device.volume_format().label().to_string());
+        // name is already on the row above, so only the header identity is
+        // new. Without a label the format is the only identity.
+        entry.name.clear();
+        entry.label = Some(label.unwrap_or(format).to_string());
+        entry.detail = label.map(|_| format.to_string());
     }
 }
 
@@ -1371,15 +1372,15 @@ fn append_filesystem(mount: &MountPoint, entries: &mut Vec<StackEntry>) {
     entries.push(StackEntry {
         kind: StackKind::Filesystem,
         name: fstype.to_string(),
-        display: label.clone(),
-        detail: label.is_some().then(|| fstype.to_string()),
+        label,
+        detail: None,
         size: mount.df.as_ref().map(|df| normalized_size(&df.size)),
     });
     if let Some(name) = subvolume_name(mount) {
         entries.push(StackEntry {
             kind: StackKind::Subvolume,
             name,
-            display: None,
+            label: None,
             detail: None,
             size: None,
         });
@@ -1541,32 +1542,40 @@ fn chain_spans(
 }
 
 fn push_entry_spans(out: &mut Vec<StackSpan>, entry: &StackEntry, parent_size: Option<&str>) {
-    let name = entry.display.as_deref().unwrap_or(&entry.name);
     if let Some(glyph) = stack_glyph(entry.kind) {
         out.push(StackSpan {
             text: format!("{glyph} "),
             role: StackRole::Layer(entry.kind),
         });
     }
-    out.push(StackSpan {
-        text: name.to_string(),
-        role: StackRole::Layer(entry.kind),
-    });
-    if let Some(detail) = &entry.detail {
-        out.push(stack_connector(" · ".to_string()));
-        out.push(StackSpan {
-            text: detail.clone(),
-            role: StackRole::Detail,
-        });
+    let name_role = if entry.label.is_some() {
+        StackRole::Name
+    } else {
+        StackRole::Layer(entry.kind)
+    };
+    let mut parts: Vec<(&str, StackRole)> = Vec::new();
+    if let Some(label) = entry.label.as_deref() {
+        parts.push((label, StackRole::Layer(entry.kind)));
+    }
+    if !entry.name.is_empty() {
+        parts.push((&entry.name, name_role));
+    }
+    if let Some(detail) = entry.detail.as_deref() {
+        parts.push((detail, StackRole::Detail));
     }
     if let Some(size) = &entry.size {
         if size_is_significant(parent_size, size) {
-            out.push(stack_connector(" · ".to_string()));
-            out.push(StackSpan {
-                text: size.clone(),
-                role: StackRole::Size,
-            });
+            parts.push((size, StackRole::Size));
         }
+    }
+    for (index, (text, role)) in parts.into_iter().enumerate() {
+        if index > 0 {
+            out.push(stack_connector(" · "));
+        }
+        out.push(StackSpan {
+            text: text.to_string(),
+            role,
+        });
     }
 }
 
@@ -3453,7 +3462,7 @@ mod tests {
         let lines = stack_lines(&report);
         assert_eq!(
             lines,
-            ["▣ nvme0n1 · SSD · 1.8T → ▤ nvme0n1p6 · 825G → ⚿ shared · LUKS2"]
+            ["▣ SSD · nvme0n1 · 1.8T → ▤ nvme0n1p6 · 825G → ⚿ shared · LUKS2"]
         );
     }
 
@@ -3490,7 +3499,7 @@ mod tests {
         let lines = stack_lines(&report);
         assert_eq!(
             lines,
-            ["▣ nvme0n1 · ADATA SX8200PNP · 1.8T → ▤ nvme0n1p6 · root · 825G → ⚿ root-enc · LUKS2"]
+            ["▣ ADATA SX8200PNP · nvme0n1 · 1.8T → ▤ root · nvme0n1p6 · 825G → ⚿ root-enc · LUKS2"]
         );
         assert!(
             !lines
@@ -3581,7 +3590,7 @@ mod tests {
         assert_eq!(
             stack_lines(&report),
             [
-                "▣ nvme0n1 · ADATA SX8200PNP · 1.8T → ▤ nvme0n1p6 · shared · 824.8G → ⚿ shared-enc · LUKS2",
+                "▣ ADATA SX8200PNP · nvme0n1 · 1.8T → ▤ shared · nvme0n1p6 · 824.8G → ⚿ shared-enc · shared · LUKS2",
                 "→ ▩ btrfs-shared · btrfs",
                 "  ├─ ◇ llm_models",
                 "  ├─ ◇ sd_models",
@@ -3706,7 +3715,7 @@ mod tests {
             "inner crypt should stay unlabeled: {line}"
         );
         assert!(
-            line.contains("⚿ outer-label · LUKS2"),
+            line.contains("⚿ outer-label · outer · LUKS2"),
             "outer crypt should get the report's LUKS detail: {line}"
         );
     }
