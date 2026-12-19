@@ -17,8 +17,7 @@ link_errors=0
 while IFS= read -r file; do
   dir=$(dirname "$file")
   # Extract markdown link targets: [text](target) and ![alt](target)
-  while IFS=: read -r lineno match; do
-    target=$(printf '%s\n' "$match" | sed -E 's/.*\(([^)]+)\).*/\1/')
+  while IFS=$'\t' read -r lineno target; do
     # strip optional title ("..." or '...')
     target=$(printf '%s\n' "$target" | sed -E "s/[[:space:]]+[\"'].*[\"'][[:space:]]*$//")
     # ignore external links, pure anchors, and absolute paths
@@ -33,7 +32,40 @@ while IFS= read -r file; do
       echo "$file:$lineno: broken relative link '$target' (resolved: $resolved)" >&2
       link_errors=1
     fi
-  done < <(grep -nEo '!?[[][^]]*[]][(][^)]*[)]' "$file" || true)
+  done < <(python3 - "$file" <<'PY'
+import re, sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+
+# Mask fenced code blocks but preserve newlines so line numbers stay stable.
+masked = []
+fence = None
+for line in text.split("\n"):
+    if fence is None:
+        m = re.match(r"^\s{0,3}([`~]{3,})", line)
+        if m:
+            fence = m.group(1)
+            masked.append("")
+        else:
+            masked.append(line)
+    else:
+        masked.append("")
+        m = re.match(r"^\s{0,3}([`~]{3,})[ \t]*$", line)
+        if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+            fence = None
+
+# Mask inline code spans (cheap false-positive guard).
+masked_text = re.sub(
+    r"`[^`\n]+`", lambda m: " " * len(m.group(0)), "\n".join(masked)
+)
+
+# Scan across newlines so wrapped links are not missed.
+for m in re.finditer(r"!?\[[^\]]*\]\(([^)]*)\)", masked_text, re.DOTALL):
+    lineno = masked_text[: m.start()].count("\n") + 1
+    target = " ".join(m.group(1).split())
+    print(f"{lineno}\t{target}")
+PY
+  )
 done < <(printf '%s\n' README.md; find docs -type f -name '*.md' | sort)
 
 [ "$link_errors" -eq 0 ] || fail "broken relative markdown links found"
