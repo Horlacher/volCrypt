@@ -456,6 +456,18 @@
 <text x='576.00' y='158.00'>x</text>
 <text x='585.00' y='158.00'>t</text>
 <text x='594.00' y='158.00'>4</text>
+<text x='612.00' y='158.00'>→</text>
+</g>
+<g fill='rgb(158,158,158)' font-weight='bold'>
+<text x='630.00' y='158.00'>/</text>
+<text x='639.00' y='158.00'>m</text>
+<text x='648.00' y='158.00'>n</text>
+<text x='657.00' y='158.00'>t</text>
+<text x='666.00' y='158.00'>/</text>
+<text x='675.00' y='158.00'>d</text>
+<text x='684.00' y='158.00'>a</text>
+<text x='693.00' y='158.00'>t</text>
+<text x='702.00' y='158.00'>a</text>
 <rect x='882.00' y='144.00' width='9.00' height='18.00' fill='rgb(212,212,212)'/>
 </g>
 <rect x='894.75' y='144.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
@@ -803,25 +815,39 @@
 <rect x='894.75' y='350.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='360.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='368.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
-<g fill='rgb(108,231,206)' font-weight='bold'>
-<text x='36.00' y='374.00'>▸</text>
-<text x='54.00' y='374.00'>f</text>
-<text x='63.00' y='374.00'>s</text>
-<text x='72.00' y='374.00'>t</text>
-<text x='81.00' y='374.00'>a</text>
-<text x='90.00' y='374.00'>b</text>
+<g fill='rgb(242,242,242)' font-weight='bold'>
+<text x='54.00' y='374.00'>•</text>
 </g>
-<g fill='rgb(128,128,128)'>
-<text x='117.00' y='374.00'>(</text>
-<text x='126.00' y='374.00'>1</text>
-<text x='135.00' y='374.00'>)</text>
+<g fill='rgb(212,212,212)'>
+<text x='72.00' y='374.00'>/</text>
+<text x='81.00' y='374.00'>m</text>
+<text x='90.00' y='374.00'>n</text>
+<text x='99.00' y='374.00'>t</text>
+<text x='108.00' y='374.00'>/</text>
+<text x='117.00' y='374.00'>d</text>
+<text x='126.00' y='374.00'>a</text>
+<text x='135.00' y='374.00'>t</text>
+<text x='144.00' y='374.00'>a</text>
 <rect x='882.00' y='360.00' width='9.00' height='18.00' fill='rgb(212,212,212)'/>
 </g>
 <rect x='894.75' y='360.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='894.75' y='368.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='378.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='386.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
+<g fill='rgb(108,231,206)' font-weight='bold'>
+<text x='36.00' y='392.00'>▸</text>
+<text x='54.00' y='392.00'>f</text>
+<text x='63.00' y='392.00'>s</text>
+<text x='72.00' y='392.00'>t</text>
+<text x='81.00' y='392.00'>a</text>
+<text x='90.00' y='392.00'>b</text>
+</g>
+<g fill='rgb(128,128,128)'>
+<text x='117.00' y='392.00'>(</text>
+<text x='126.00' y='392.00'>1</text>
+<text x='135.00' y='392.00'>)</text>
 <rect x='882.00' y='378.00' width='9.00' height='18.00' fill='rgb(212,212,212)'/>
+</g>
 <rect x='894.75' y='378.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='894.75' y='386.25' width='1.50' height='9.75' fill='rgb(212,212,212)'/>
 <rect x='3.75' y='396.00' width='1.50' height='9.75' fill='rgb(212,212,212)'/>

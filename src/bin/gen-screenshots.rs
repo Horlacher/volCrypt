@@ -1064,7 +1064,7 @@ fn write_svg(path: &Path, buf: &ratatui::buffer::Buffer) -> std::io::Result<()> 
 const WIDTH: u16 = 100;
 const HEIGHT: u16 = 35;
 /// Tall enough for the fully expanded inspect accordion.
-const FULL_INSPECT_HEIGHT: u16 = 95;
+const FULL_INSPECT_HEIGHT: u16 = 98;
 
 fn shot(out_dir: &Path, app: &App, name: &str) {
     shot_sized(out_dir, app, name, WIDTH, HEIGHT);

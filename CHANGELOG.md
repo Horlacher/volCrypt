@@ -80,6 +80,10 @@ All notable changes to volCrypt are documented here. The format is based on
   collapsed when empty, fstab rows form a `Target | Spec | Type | Options`
   grid, and the crypttab action is `e edit crypttab entry` (`c` hidden
   alias). Filesystem UUID/label metadata is sanitized in both frontends.
+- Inspect shows mountpoints in context: every Stack branch ends at where it
+  is mounted (`… → ▩ ext4 → /srv`, `◇ @media → /mnt/media`), and Filesystem
+  lists each mountpoint on its own line under its group, including
+  single-mount filesystems.
 - The `df_units` setting was removed (`df` is always human-readable; an old
   `settings.json` still loads and drops the key on save), the Format target
   list probes in the background and supports `PgUp`/`PgDn`/`Home`/`End`,

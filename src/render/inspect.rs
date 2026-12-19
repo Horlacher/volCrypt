@@ -15,8 +15,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::app::{App, Screen};
 use crate::inspect_view::{
     bar_filled, build_sections, capacity_groups, fill_capacity_pools, parse_df_percent,
-    percent_cell, summary_strip, CapacityColumns, CapacityForm, Glyph, Group, InspectRow,
-    InspectSection, RowKey, SectionId, StackRole, StackSpan, StackTone, MARKER_W, ROW_INDENT,
+    percent_cell, subvol_detail, summary_strip, CapacityColumns, CapacityForm, Glyph, Group,
+    InspectRow, InspectSection, RowKey, SectionId, StackRole, StackSpan, StackTone, MARKER_W,
+    ROW_INDENT,
 };
 use crate::model::Severity;
 use crate::render::table::{pad_left, pad_right, sanitize_controls, truncate_end, truncate_middle};
@@ -681,6 +682,18 @@ fn render_capacity(
             keys.push(Some(key));
             items.push(ListItem::new(lines));
             push_identity_detail(app, group, width, &mut *items, &mut *keys);
+            // Shared-filesystem groups list every target under the bar; the
+            // single-mount case gets the same line for consistency.
+            let detail = subvol_detail(mount)
+                .map(|detail| format!("  {detail}"))
+                .unwrap_or_default();
+            keys.push(None);
+            items.push(ListItem::new(item_lines(
+                width,
+                Glyph::Bullet,
+                &format!("{}{detail}", mount.target),
+                false,
+            )));
         } else {
             let fstype = group.fstype.as_deref().unwrap_or("?");
             let identity = match &group.label {

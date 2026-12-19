@@ -1299,6 +1299,15 @@ fn stack_entries(report: &InspectReport, mount: &MountPoint) -> Vec<StackEntry> 
     annotate_physical(report, &mut entries);
     annotate_crypt(report, &mut entries);
     append_filesystem(mount, &mut entries);
+    // The mountpoint closes the branch: one leaf per mount, so a shared
+    // filesystem stays readable as a tree of where each part is mounted.
+    entries.push(StackEntry {
+        kind: StackKind::Other,
+        name: mount.target.clone(),
+        label: None,
+        detail: None,
+        size: None,
+    });
     entries
 }
 
@@ -3473,9 +3482,9 @@ mod tests {
             [
                 "sda2 → ⚿ cryptroot · LUKS2",
                 " → ▩ btrfs",
-                "   ├─ ◇ @var",
-                "   └─ ◇ @x",
-                "sda3 → ⚿ cryptroot · LUKS2 → ▩ btrfs → ◇ @x",
+                "   ├─ ◇ @var → /var",
+                "   └─ ◇ @x → /home",
+                "sda3 → ⚿ cryptroot · LUKS2 → ▩ btrfs → ◇ @x → /data",
             ]
         );
     }
@@ -3508,7 +3517,7 @@ mod tests {
         let lines = stack_lines(&report);
         assert_eq!(
             lines,
-            ["▣ SSD · nvme0n1 · 1.8T → ▤ nvme0n1p6 · 825G → ⚿ shared · LUKS2"]
+            ["▣ SSD · nvme0n1 · 1.8T → ▤ nvme0n1p6 · 825G → ⚿ shared · LUKS2 → /data"]
         );
     }
 
@@ -3688,9 +3697,9 @@ mod tests {
             [
                 "▣ ADATA SX8200PNP · nvme0n1 · 1.8T → ▤ shared · nvme0n1p6 · 824.8G → ⚿ shared-enc · LUKS2",
                 " → ▩ btrfs-shared · btrfs",
-                "   ├─ ◇ llm_models",
-                "   ├─ ◇ sd_models",
-                "   └─ ◇ user_data",
+                "   ├─ ◇ llm_models → /mnt/shared",
+                "   ├─ ◇ sd_models → /mnt/shared",
+                "   └─ ◇ user_data → /mnt/shared",
             ]
         );
     }
@@ -3729,8 +3738,8 @@ mod tests {
             [
                 "▤ sda2 · 500G",
                 " → ⚿ cryptroot · LUKS2",
-                "   ├─ ⬡ vg0-home · 250G → ▩ ext4",
-                "   └─ ⬡ vg0-root · 250G → ▩ ext4",
+                "   ├─ ⬡ vg0-home · 250G → ▩ ext4 → /b",
+                "   └─ ⬡ vg0-root · 250G → ▩ ext4 → /a",
             ]
         );
     }
@@ -3754,7 +3763,7 @@ mod tests {
         };
         report.device.mounts = vec![mount_with_disk("sdb"), mount_with_disk("sda")];
         let lines = stack_lines(&report);
-        assert_eq!(lines, ["▣ sda · 1T", "▣ sdb · 1T"]);
+        assert_eq!(lines, ["▣ sda · 1T → /data", "▣ sdb · 1T → /data"]);
     }
 
     #[test]
@@ -3832,7 +3841,7 @@ mod tests {
         }];
         report.device.mounts = vec![mount];
         let lines = stack_lines(&report);
-        assert_eq!(lines, ["⚿ cryptroot · LUKS2"]);
+        assert_eq!(lines, ["⚿ cryptroot · LUKS2 → /data"]);
     }
 
     #[test]

@@ -191,8 +191,10 @@ physical ancestor down to the container (down to the mapper when opened),
 ending at the closed encryption layer (`⚿ <header label> · <format>`, or
 `⚿ <format>` when unlabelled) for a locked volume, without probing anything
 inside the payload (no filesystem, subvolume or mapper layers). A file
-container is its own `▭` layer even before a loop device is attached. It is
-omitted when the volume reports no device chain at all.
+container is its own `▭` layer even before a loop device is attached. Each
+mounted branch ends at its mountpoint (`… → ▩ ext4 → /srv`,
+`◇ @media → /mnt/media`), so the tree shows both the device chain and where
+it is mounted. It is omitted when the volume reports no device chain at all.
 
 Container groups the outside identity of the volume (device or file path,
 model/partition name/GPT label/size, file permissions when the container is a
@@ -213,7 +215,8 @@ Filesystem is shown only for opened volumes. It groups mounts by filesystem
 instance: btrfs subvolumes and bind mounts share one bar, separate
 partitions each get their own aligned bar, and a
 missing usage result shows a placeholder bar without shifting the other
-rows. For Btrfs, space usage comes from `btrfs filesystem usage` (chunk
+rows. Every group also lists each of its mountpoints on its own line, so a
+single-mount filesystem still shows where it is mounted. For Btrfs, space usage comes from `btrfs filesystem usage` (chunk
 accounting, no tree walk) when `btrfs-progs` is installed; without it volCrypt
 falls back to `df` and marks the value as an estimate. Each filesystem group
 also shows its UUID and label on a dim detail line when known. When a mounted

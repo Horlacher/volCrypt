@@ -1146,7 +1146,7 @@ fn capacity_groups_bars_align_and_thin_pool_shows_once() {
         runs
     };
     for (width, expected_bar) in [(100u16, 18usize), (80, 16)] {
-        let mut terminal = Terminal::new(TestBackend::new(width, 60)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(width, 70)).unwrap();
         terminal
             .draw(|frame| volcrypt::render::render(frame, &app))
             .unwrap();
@@ -1575,7 +1575,7 @@ fn inspect_row_chips_fit_inline_or_fall_back_to_footer() {
     let text = render_to_text(&terminal);
     let row = text
         .lines()
-        .find(|line| line.contains("/data") && line.contains("ext4"))
+        .find(|line| line.contains("▶ /data"))
         .unwrap_or_else(|| panic!("no mount row:\n{text}"));
     assert!(row.contains("unmount"), "chip not inline:\n{row}");
     // The chip is right-aligned against the list edge.
@@ -1691,7 +1691,7 @@ fn overflow_keeps_keys_inline_and_moves_labels_to_the_footer() {
     let text = render_to_text(&terminal);
     let mount_line = text
         .lines()
-        .find(|line| line.contains(&target) && line.contains('░'))
+        .find(|line| line.contains(&target) && line.contains('▶'))
         .unwrap_or_else(|| panic!("no mount row:\n{text}"));
     assert!(mount_line.contains('⏎'), "keys not inline:\n{mount_line}");
     assert!(mount_line.contains('u'), "keys not inline:\n{mount_line}");
