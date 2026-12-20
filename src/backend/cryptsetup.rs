@@ -83,10 +83,14 @@ pub fn tokens_from_json(json: &serde_json::Value) -> Vec<LuksToken> {
                         other => other.to_string(),
                     };
                     let lower = k.to_ascii_lowercase();
-                    let masked = if lower.contains("pin")
-                        || lower.contains("secret")
+                    // Mask secrets (PIN value, passwords). Policy flags like
+                    // "*-pin-required" are not secrets and must remain visible.
+                    let is_secret = lower.contains("secret")
                         || lower.contains("password")
-                    {
+                        || (lower.contains("pin")
+                            && !lower.contains("required")
+                            && !lower.contains("policy"));
+                    let masked = if is_secret {
                         "<redacted>".to_string()
                     } else {
                         rendered

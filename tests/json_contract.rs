@@ -310,3 +310,24 @@ fn header_backup_check_round_trips_and_is_additive() {
     let parsed2: volcrypt::model::InspectReport = serde_json::from_value(value).unwrap();
     assert!(parsed2.header_backup.is_none());
 }
+
+#[test]
+fn token_json_is_structured_and_omits_metadata() {
+    let token = volcrypt::model::LuksToken {
+        id: 0,
+        kind: "systemd-fido2".into(),
+        keyslots: vec![1],
+        metadata: std::collections::BTreeMap::from([(
+            "fido2-rp".into(),
+            "io.systemd.cryptsetup".into(),
+        )]),
+    };
+    let value = serde_json::to_value(&token).unwrap();
+    assert_eq!(value["id"], 0);
+    assert_eq!(value["kind"], "systemd-fido2");
+    assert_eq!(value["keyslots"], serde_json::json!([1]));
+    assert!(
+        value.get("metadata").is_none(),
+        "metadata must not be serialized: {value}"
+    );
+}

@@ -272,6 +272,14 @@ impl LuksHeader {
         slots.sort_by_key(|slot| slot.id);
         slots
     }
+
+    /// Tokens that reference `slot` (may be zero, one, or many).
+    pub fn tokens_for_slot(&self, slot: u32) -> Vec<&LuksToken> {
+        self.tokens
+            .iter()
+            .filter(|token| token.keyslots.contains(&slot))
+            .collect()
+    }
 }
 
 /// One BitLocker key protector.
@@ -937,6 +945,10 @@ pub fn compute_warnings_with_keyfile_source(
 
     if let Some(header) = device.header.header() {
         if header.version == 2 {
+            // Token-bound slots use systemd's minimal PBKDF2 on purpose
+            // (high-entropy token secret). If an old text dump lacks Keyslot:
+            // lines we cannot prove the link and will still warn; inspect is
+            // covered by JSON enrichment (Item 2).
             let token_slots: std::collections::BTreeSet<u32> = header
                 .tokens
                 .iter()
@@ -944,7 +956,6 @@ pub fn compute_warnings_with_keyfile_source(
                 .collect();
             for slot in header.enabled_slots() {
                 if token_slots.contains(&slot.id) {
-                    // Token-bound keyslots use systemd's minimal PBKDF2 on purpose.
                     continue;
                 }
                 if slot
@@ -956,7 +967,7 @@ pub fn compute_warnings_with_keyfile_source(
                         code: "keyslot-pbkdf2".into(),
                         severity: Severity::Warn,
                         message: format!(
-                            "key slot {} uses pbkdf2; prefer argon2id (re-derive it from the slot row)",
+                            "key slot {} uses pbkdf2; press d on the slot row to re-derive it with argon2id",
                             slot.id
                         ),
                     });

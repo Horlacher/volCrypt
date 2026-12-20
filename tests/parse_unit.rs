@@ -42,12 +42,15 @@ fn parses_luks2_fixture_with_slots_and_tokens() {
         header.pbkdf.as_deref(),
         Some("argon2id (time cost 4, memory 1048576, threads 4)")
     );
-    assert_eq!(header.keyslots.len(), 2);
+    assert_eq!(header.keyslots.len(), 3);
     assert_eq!(header.keyslots[1].pbkdf.as_deref(), Some("argon2i"));
     assert_eq!(header.keyslots[1].memory_kib, Some(524288));
+    assert_eq!(header.keyslots[2].pbkdf.as_deref(), Some("pbkdf2"));
+    assert_eq!(header.keyslots[2].iterations, Some(1000));
     assert_eq!(header.tokens.len(), 1);
     assert_eq!(header.tokens[0].id, 0);
     assert_eq!(header.tokens[0].kind, "systemd-fido2");
+    assert_eq!(header.tokens[0].keyslots, vec![1]);
 }
 
 #[test]
@@ -149,4 +152,43 @@ fn parses_crypttab_fixture_and_resolves_exact_names() {
     assert_eq!(data.options, ["luks", "discard", "key-slot=1"]);
     assert!(find_by_name(&entries, "dat").is_none());
     assert!(!find_by_name(&entries, "cryptroot").unwrap().has_keyfile());
+}
+
+#[test]
+fn tokens_from_json_extracts_metadata_and_masks_secrets() {
+    let json = serde_json::json!({
+        "tokens": {
+            "0": {
+                "type": "systemd-fido2",
+                "keyslots": ["1"],
+                "fido2-rp": "io.systemd.cryptsetup",
+                "fido2-clientPin-required": false,
+                "fido2-salt": "abc",
+                "fido2-pin": "1234"
+            }
+        }
+    });
+    let tokens = volcrypt::backend::cryptsetup::tokens_from_json(&json);
+    assert_eq!(tokens.len(), 1);
+    let t = &tokens[0];
+    assert_eq!(t.id, 0);
+    assert_eq!(t.kind, "systemd-fido2");
+    assert_eq!(t.keyslots, vec![1]);
+    assert_eq!(
+        t.metadata.get("fido2-rp").map(String::as_str),
+        Some("io.systemd.cryptsetup")
+    );
+    assert_eq!(
+        t.metadata
+            .get("fido2-clientPin-required")
+            .map(String::as_str),
+        Some("no")
+    );
+    assert!(!t.metadata.contains_key("type"));
+    assert!(!t.metadata.contains_key("keyslots"));
+    // secret-like fields are masked
+    assert_eq!(
+        t.metadata.get("fido2-pin").map(String::as_str),
+        Some("<redacted>")
+    );
 }

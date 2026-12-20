@@ -20,5 +20,10 @@ LUKS2 header:
 	Time cost:  3
 	Memory:     524288
 	Threads:    2
+    2: luks2
+	PBKDF:      pbkdf2
+	Hash:       sha256
+	Iterations: 1000
   Tokens:
     0: systemd-fido2
+	Keyslot:    1

@@ -308,3 +308,28 @@ fn random_and_block_device_keyfiles_do_not_trigger_mode_or_missing_warnings() {
         Severity::Warn
     ));
 }
+
+#[test]
+fn token_bound_pbkdf2_slot_is_not_warned() {
+    let mut header = healthy_header(2);
+    header.keyslots.push(KeySlot {
+        id: 1,
+        kind: "luks2".into(),
+        enabled: true,
+        pbkdf: Some("pbkdf2".into()),
+        iterations: Some(1000),
+        memory_kib: None,
+        threads: None,
+    });
+    header.tokens.push(volcrypt::model::LuksToken {
+        id: 0,
+        kind: "systemd-fido2".into(),
+        keyslots: vec![1],
+        metadata: std::collections::BTreeMap::new(),
+    });
+    let warnings = compute_warnings(&device(HeaderProbe::Valid(header)));
+    assert!(
+        !has_code(&warnings, "keyslot-pbkdf2", Severity::Warn),
+        "token-bound pbkdf2 slot should not warn: {warnings:?}"
+    );
+}
