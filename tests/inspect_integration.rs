@@ -1970,6 +1970,8 @@ fn inspect_k_lv_uses_snapshot_identity_without_per_lv_probes() {
 
 const FULLREPORT_JSON: &str = r#"{"report":[{"pv":[{"pv_name":"/dev/mapper/cryptroot","vg_name":"vg0"}],"vg":[{"vg_name":"vg0","vg_size":"100.00g","vg_free":"10.00g","lv_count":"1"}],"lv":[{"lv_path":"/dev/vg0/lv0","vg_name":"vg0","lv_name":"lv0","lv_size":"10g","lv_attr":"-wi-ao----","pool_lv":"","data_percent":"","metadata_percent":""}]}]}"#;
 
+const FULLREPORT_THIN_JSON: &str = r#"{"report":[{"pv":[{"pv_name":"/dev/mapper/cryptroot","vg_name":"vg0"}],"vg":[{"vg_name":"vg0","vg_size":"100.00g","vg_free":"10.00g","lv_count":"8"}],"lv":[{"lv_path":"/dev/vg0/root","vg_name":"vg0","lv_name":"root","lv_size":"50g","lv_attr":"-wi-ao----","pool_lv":"","data_percent":"","metadata_percent":""},{"lv_path":"/dev/vg0/pool","vg_name":"vg0","lv_name":"pool","lv_size":"900g","lv_attr":"twiaotz---","pool_lv":"","data_percent":"92.50","metadata_percent":"40.00"},{"lv_path":"/dev/vg0/thin1","vg_name":"vg0","lv_name":"thin1","lv_size":"10g","lv_attr":"Vwi-ao----","pool_lv":"pool","data_percent":"92.50","metadata_percent":"40.00"}]}]}"#;
+
 #[test]
 fn inspect_lvm_gate_call_counts() {
     fn rows(crypt_fstype: &str, with_lv: bool) -> String {
@@ -2055,5 +2057,128 @@ fn inspect_lvm_gate_call_counts() {
         run(&rows("", true), "cryptroot\nvg0-lv0\n", None),
         (1, 1, 1, 1),
         "fullreport fallback"
+    );
+}
+
+#[test]
+fn inspect_fullreport_and_fallback_produce_equal_reports() {
+    let mut tree = String::new();
+    tree.push_str(&tree_row(
+        "sda", "sda", "disk", "", "8:0", "", "", "", "TestDisk", "SER1",
+    ));
+    tree.push_str(&tree_row(
+        "sda2",
+        "sda2",
+        "part",
+        "sda",
+        "8:2",
+        "crypto_LUKS",
+        "ROOT-UUID-7",
+        "",
+        "",
+        "",
+    ));
+    tree.push_str(&tree_row(
+        "cryptroot",
+        "dm-0",
+        "crypt",
+        "sda2",
+        "253:0",
+        "LVM2_member",
+        "",
+        "",
+        "",
+        "",
+    ));
+    tree.push_str(&tree_row(
+        "vg0-root",
+        "dm-1",
+        "lvm",
+        "dm-0",
+        "253:1",
+        "ext4",
+        "root-uuid",
+        "rootfs",
+        "",
+        "",
+    ));
+    tree.push_str(&tree_row(
+        "vg0-pool", "dm-2", "lvm", "dm-0", "253:2", "", "", "", "", "",
+    ));
+    tree.push_str(&tree_row(
+        "vg0-thin1",
+        "dm-3",
+        "lvm",
+        "dm-0",
+        "253:3",
+        "xfs",
+        "thin1-uuid",
+        "",
+        "",
+        "",
+    ));
+    let lvs_out = "/dev/vg0/root|vg0|root|50g|-wi-ao----||- |-\n\
+                   /dev/vg0/pool|vg0|pool|900g|twiaotz---||92.50|40.00\n\
+                   /dev/vg0/thin1|vg0|thin1|10g|Vwi-ao----|pool|92.50|40.00\n";
+    let mut fs_fields: HashMap<String, (String, String, String)> = HashMap::new();
+    fs_fields.insert(
+        "/dev/mapper/cryptroot".into(),
+        ("LVM2_member".into(), String::new(), String::new()),
+    );
+    fs_fields.insert(
+        "/dev/vg0/root".into(),
+        ("ext4".into(), "root-uuid".into(), "rootfs".into()),
+    );
+    fs_fields.insert(
+        "/dev/vg0/thin1".into(),
+        ("xfs".into(), "thin1-uuid".into(), String::new()),
+    );
+
+    let full = bespoke_inspect(
+        &tree,
+        "cryptroot\nvg0-root\nvg0-pool\nvg0-thin1\n",
+        lvs_out,
+        Some(FULLREPORT_THIN_JSON),
+        fs_fields.clone(),
+    );
+    let fallback = bespoke_inspect(
+        &tree,
+        "cryptroot\nvg0-root\nvg0-pool\nvg0-thin1\n",
+        lvs_out,
+        None,
+        fs_fields,
+    );
+
+    let full_report = inspect_target(
+        &Context::new(&full.runner, &full.fs).with_crypttab(full.crypttab.clone()),
+        "cryptroot",
+    )
+    .unwrap();
+    let fallback_report = inspect_target(
+        &Context::new(&fallback.runner, &fallback.fs).with_crypttab(fallback.crypttab.clone()),
+        "cryptroot",
+    )
+    .unwrap();
+
+    assert_eq!(full_report.lvm, fallback_report.lvm);
+    assert_eq!(full_report.available, fallback_report.available);
+    let full_thin: Vec<_> = full_report
+        .device
+        .warnings
+        .iter()
+        .filter(|w| w.code.starts_with("thin-pool-"))
+        .map(|w| (w.code.clone(), w.message.clone()))
+        .collect();
+    let fallback_thin: Vec<_> = fallback_report
+        .device
+        .warnings
+        .iter()
+        .filter(|w| w.code.starts_with("thin-pool-"))
+        .map(|w| (w.code.clone(), w.message.clone()))
+        .collect();
+    assert_eq!(full_thin, fallback_thin);
+    assert!(
+        !full_thin.is_empty(),
+        "test must exercise thin-pool warnings: {full_thin:?}"
     );
 }
