@@ -1,7 +1,7 @@
 //! Detailed inspect report construction.
 
 use super::scan::*;
-use super::util::{device_stack_nodes, prefix_mount_stacks, resolve_container_devno};
+use super::util::{device_stack_nodes, prefix_mount_stacks, resolve_container_devno_with_loops};
 use super::*;
 
 /// I/O stage of inspect resolution: probe facts, then apply the pure stages.
@@ -123,16 +123,31 @@ impl<'a> InspectResolver<'a> {
 /// Detailed probe for one target (mapping name, device path, mapper path).
 pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> {
     let entries = ctx.entries()?;
-    let open_names = dmsetup::open_mappings(ctx.runner);
-    let index = build_device_index(ctx.runner, ctx.fs, &open_names);
+    let snapshot = super::snapshot::SystemSnapshot::new(ctx);
+    let open_names = snapshot.dm_names().to_vec();
+    let index = build_device_index_with(
+        ctx.runner,
+        ctx.fs,
+        &open_names,
+        snapshot.loop_files(),
+        snapshot.lsblk_rows().as_deref(),
+    );
     let state = InspectResolver::new(ctx, &entries, &index).resolve(target)?;
-    Ok(build_inspect_report(ctx, &entries, state))
+    Ok(build_inspect_report(
+        ctx,
+        &entries,
+        state,
+        Some(&snapshot),
+        Some(&index),
+    ))
 }
 
 fn build_inspect_report(
     ctx: &Context<'_>,
     entries: &[CrypttabEntry],
     state: ResolvedState,
+    snapshot: Option<&super::snapshot::SystemSnapshot<'_>>,
+    index: Option<&DeviceIndex>,
 ) -> InspectReport {
     let ResolvedState {
         mapping,
@@ -153,7 +168,9 @@ fn build_inspect_report(
     };
     let probe_dev = container;
     let status = if open == OpenState::Opened {
-        cryptsetup::status(ctx.runner, &mapping)
+        index
+            .and_then(|idx| idx.statuses.get(&mapping).cloned())
+            .unwrap_or_else(|| cryptsetup::status(ctx.runner, &mapping))
     } else {
         cryptsetup::CryptsetupStatus::default()
     };
@@ -220,11 +237,22 @@ fn build_inspect_report(
     let mut mount_inventory: Option<findmnt_df::MountInventory> = None;
     let mut container_devno: Option<String> = None;
     let mut container_stack: Vec<crate::model::StackNode> = Vec::new();
+    let loop_files = snapshot
+        .map(|s| s.loop_files().clone())
+        .unwrap_or_else(|| lsblk::loop_backing_files(ctx.runner));
+
     let mounts: Vec<MountPoint> = if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping)
     {
-        let mut inv = findmnt_df::MountInventory::scan(ctx.runner, ctx.fs);
+        let mut inv = snapshot
+            .and_then(|s| s.mounts().cloned())
+            .unwrap_or_else(|| findmnt_df::MountInventory::scan(ctx.runner, ctx.fs));
         let mapper_devno = findmnt_df::mapper_devno(&inv.graph, ctx.fs, &mapping);
-        container_devno = resolve_container_devno(ctx, &inv.graph, probe_dev.as_deref());
+        container_devno = resolve_container_devno_with_loops(
+            ctx.fs,
+            &inv.graph,
+            probe_dev.as_deref(),
+            &loop_files,
+        );
         let mut mounts = match mapper_devno.as_deref() {
             Some(devno) => inv.under(
                 ctx.runner,
@@ -254,11 +282,20 @@ fn build_inspect_report(
     };
     if mount_inventory.is_none() && (!lvm_inventory.pvs.is_empty() || !lvm_inventory.lvs.is_empty())
     {
-        mount_inventory = Some(findmnt_df::MountInventory::scan(ctx.runner, ctx.fs));
+        mount_inventory = Some(
+            snapshot
+                .and_then(|s| s.mounts().cloned())
+                .unwrap_or_else(|| findmnt_df::MountInventory::scan(ctx.runner, ctx.fs)),
+        );
     }
     if container_devno.is_none() {
         if let Some(inv) = mount_inventory.as_ref() {
-            container_devno = resolve_container_devno(ctx, &inv.graph, probe_dev.as_deref());
+            container_devno = resolve_container_devno_with_loops(
+                ctx.fs,
+                &inv.graph,
+                probe_dev.as_deref(),
+                &loop_files,
+            );
         }
     }
 
@@ -272,9 +309,13 @@ fn build_inspect_report(
         {
             let mut graph = match mount_inventory.as_ref() {
                 Some(inv) => inv.graph.clone(),
-                None => lsblk::BlockGraph::scan(ctx.runner, ctx.fs),
+                None => snapshot
+                    .and_then(|s| s.graph().cloned())
+                    .unwrap_or_else(|| lsblk::BlockGraph::scan(ctx.runner, ctx.fs)),
             };
-            if let Some(devno) = resolve_container_devno(ctx, &graph, Some(container)) {
+            if let Some(devno) =
+                resolve_container_devno_with_loops(ctx.fs, &graph, Some(container), &loop_files)
+            {
                 graph.connect_unparented_ancestors_fallback(ctx.runner, &devno);
                 container_stack = device_stack_nodes(&graph, &devno);
             }

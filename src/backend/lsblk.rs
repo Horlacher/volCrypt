@@ -421,25 +421,13 @@ pub struct BlockGraph {
 }
 
 impl BlockGraph {
-    /// Scan the system block graph from one `lsblk` call.
-    ///
-    /// Pairs output (`-P`) already prints one line per device; it cannot be
-    /// combined with `-r`. `NAME` is the mapper name for dm devices while
-    /// `PKNAME` is always the parent kernel name, so both `NAME` and `KNAME`
-    /// are indexed for lookups.
-    pub fn scan(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Self {
+    /// Parse an `lsblk -P` tree into a graph. `text` is the raw stdout.
+    pub fn from_text(text: &str, fs: &dyn FsProbe) -> Self {
         let mut graph = Self::default();
         let mapper_names = dm_display_names(fs);
-        let out = runner.run(
-            "lsblk",
-            &["-n", "-P", "-o", "NAME,KNAME,TYPE,PKNAME,SIZE,MAJ:MIN"],
-        );
-        if !out.success {
-            return graph;
-        }
         // First pass: nodes.
         let mut pending_parents: Vec<(String, String)> = Vec::new();
-        for line in out.stdout.lines() {
+        for line in text.lines() {
             let name = lsblk_pair_value(line, "NAME");
             let kname = lsblk_pair_value(line, "KNAME");
             let kind = lsblk_pair_value(line, "TYPE");
@@ -493,6 +481,23 @@ impl BlockGraph {
             }
         }
         graph
+    }
+
+    /// Scan the system block graph from one `lsblk` call.
+    ///
+    /// Pairs output (`-P`) already prints one line per device; it cannot be
+    /// combined with `-r`. `NAME` is the mapper name for dm devices while
+    /// `PKNAME` is always the parent kernel name, so both `NAME` and `KNAME`
+    /// are indexed for lookups.
+    pub fn scan(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Self {
+        let out = runner.run(
+            "lsblk",
+            &["-n", "-P", "-o", "NAME,KNAME,TYPE,PKNAME,SIZE,MAJ:MIN"],
+        );
+        if !out.success {
+            return Self::default();
+        }
+        Self::from_text(&out.stdout, fs)
     }
 
     fn add_edge(&mut self, parent: &str, child: &str) {
@@ -627,6 +632,10 @@ impl BlockGraph {
 
     pub fn node_by_devno(&self, devno: &str) -> Option<&BlockNode> {
         self.nodes.get(devno)
+    }
+
+    pub fn nodes(&self) -> impl Iterator<Item = &BlockNode> {
+        self.nodes.values()
     }
 
     pub fn ancestors_inclusive(&self, devno: &str) -> BTreeSet<String> {

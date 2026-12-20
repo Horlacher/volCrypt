@@ -69,6 +69,7 @@ impl<'a> Context<'a> {
 
 mod inspect;
 mod scan;
+mod snapshot;
 mod target;
 mod util;
 

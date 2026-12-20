@@ -10,6 +10,8 @@ pub struct DeviceIndex {
     pub mapper_to_dev: HashMap<String, String>,
     /// Open mapper -> backing file, for loop-backed (file) containers.
     pub mapper_to_file: HashMap<String, String>,
+    /// Cached `cryptsetup status` results collected during index build.
+    pub statuses: HashMap<String, cryptsetup::CryptsetupStatus>,
 }
 
 /// Human-readable size in the style of `lsblk SIZE` (`512M`, `1G`, ...).
@@ -55,6 +57,7 @@ pub fn build_device_index(
             index.dev_to_mapper.insert(file.clone(), name.clone());
             index.mapper_to_file.insert(name.clone(), file);
         }
+        index.statuses.insert(name.clone(), status);
     }
 
     let out = runner.run("lsblk", &["-n", "-P", "-o", "NAME,TYPE,FSTYPE,UUID,PKNAME"]);
@@ -62,9 +65,9 @@ pub fn build_device_index(
         return index;
     }
     for line in out.stdout.lines() {
-        let name = lsblk_pair_value(line, "NAME");
-        let kind = lsblk_pair_value(line, "TYPE");
-        let pkname = lsblk_pair_value(line, "PKNAME");
+        let name = crate::backend::lsblk::lsblk_pair_value(line, "NAME");
+        let kind = crate::backend::lsblk::lsblk_pair_value(line, "TYPE");
+        let pkname = crate::backend::lsblk::lsblk_pair_value(line, "PKNAME");
         if name.is_empty() {
             continue;
         }
@@ -80,8 +83,116 @@ pub fn build_device_index(
     index
 }
 
-pub(super) fn lsblk_pair_value(line: &str, key: &str) -> String {
-    crate::backend::lsblk::lsblk_pair_value(line, key)
+/// Like [`build_device_index`], but reuses precomputed loop files and an
+/// optional lsblk tree (rows from the snapshot) to avoid redundant scans.
+pub fn build_device_index_with(
+    runner: &dyn CommandRunner,
+    fs: &dyn FsProbe,
+    open_names: &[String],
+    loop_files: &HashMap<String, String>,
+    lsblk_rows: Option<&[HashMap<String, String>]>,
+) -> DeviceIndex {
+    let mut index = DeviceIndex::default();
+
+    // Build a lookup from the lsblk tree when available.
+    let mut row_by_name: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut kname_to_name: HashMap<String, String> = HashMap::new();
+    if let Some(rows) = lsblk_rows {
+        for row in rows {
+            let name = row.get("NAME").cloned().unwrap_or_default();
+            let kname = row.get("KNAME").cloned().unwrap_or_default();
+            if name.is_empty() {
+                continue;
+            }
+            if !kname.is_empty() {
+                kname_to_name.insert(kname.clone(), name.clone());
+            }
+            row_by_name.insert(name.clone(), row.clone());
+        }
+    }
+
+    let lsblk_available = lsblk_rows.is_some();
+
+    for name in open_names {
+        let row = row_by_name.get(name);
+        let kind = row
+            .and_then(|r| r.get("TYPE"))
+            .map(String::as_str)
+            .unwrap_or("");
+        let pkname = row
+            .and_then(|r| r.get("PKNAME"))
+            .cloned()
+            .unwrap_or_default();
+
+        if lsblk_available && row.is_some() && kind != "crypt" {
+            // Non-crypt dm device (LVM LV, thin pool, etc.): never probe with cryptsetup.
+            continue;
+        }
+
+        if kind == "crypt" && !pkname.is_empty() && pkname != *name {
+            // Resolve crypt mapper from the tree (no cryptsetup status needed).
+            let parent_display = kname_to_name
+                .get(&pkname)
+                .cloned()
+                .unwrap_or_else(|| pkname.clone());
+            let device = format!("/dev/{parent_display}");
+            // But the backing device is the actual block device path; prefer kernel name path.
+            let device =
+                if fs.is_block_device(&format!("/dev/{pkname}")) || !fs.is_block_device(&device) {
+                    format!("/dev/{pkname}")
+                } else {
+                    device
+                };
+            index.mapper_to_dev.insert(name.clone(), device.clone());
+            index.dev_to_mapper.insert(device.clone(), name.clone());
+            let backing_file = loop_files
+                .get(&pkname)
+                .cloned()
+                .or_else(|| loop_files.get(&device).cloned());
+            if let Some(file) = backing_file {
+                if let Some(resolved) = fs.resolve_link(&file) {
+                    index.dev_to_mapper.insert(resolved, name.clone());
+                }
+                index.dev_to_mapper.insert(file.clone(), name.clone());
+                index.mapper_to_file.insert(name.clone(), file);
+            }
+            continue;
+        }
+
+        // Fallback: lsblk unavailable, row missing, or crypt row has empty PKNAME.
+        // Preserve old behavior (status per open name) only when we can't resolve from tree.
+        if !lsblk_available || kind == "crypt" || row.is_none() {
+            let status = cryptsetup::status(runner, name);
+            if let Some(device) = &status.device {
+                index.mapper_to_dev.insert(name.clone(), device.clone());
+                index.dev_to_mapper.insert(device.clone(), name.clone());
+            }
+            let backing_file = status.loop_backing.clone().or_else(|| {
+                status
+                    .device
+                    .as_deref()
+                    .and_then(|device| loop_files.get(device).cloned())
+            });
+            if let Some(file) = backing_file {
+                if let Some(resolved) = fs.resolve_link(&file) {
+                    index.dev_to_mapper.insert(resolved, name.clone());
+                }
+                index.dev_to_mapper.insert(file.clone(), name.clone());
+                index.mapper_to_file.insert(name.clone(), file);
+            }
+            index.statuses.insert(name.clone(), status);
+        }
+    }
+
+    // Fallback pass for crypt rows not in open_names? No - open_names comes from dmsetup.
+    // Also fill any crypt rows from lsblk that weren't resolved (keeps old behavior for
+    // cases where index was built without dm name list oddities) - not needed.
+
+    // Preserve the original extra pass: for crypt rows with PKNAME when not already
+    // mapped (e.g. when called without precomputed rows and lsblk was re-read). This
+    // is now covered above.
+    let _ = kname_to_name;
+    index
 }
 
 /// Probe a path for a volume header and a stable identifier.

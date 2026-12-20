@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 use crate::backend::{findmnt_df, lsblk, FsProbe};
 use crate::model::MountPoint;
 
-use super::Context;
-
 /// Bounded parallel map: `workers` threads pull indices from a shared counter
 /// and write results back by index, keeping output order deterministic.
 pub(super) fn parallel_map<T, R>(items: &[T], workers: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R>
@@ -47,17 +45,6 @@ where
 /// Path helper used by callers that want an absolute crypttab path.
 pub fn absolute(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-/// Resolve a container path to its block-graph devno, including loop devices
-/// whose backing file is `container`.
-pub(super) fn resolve_container_devno(
-    ctx: &Context<'_>,
-    graph: &lsblk::BlockGraph,
-    container: Option<&str>,
-) -> Option<String> {
-    let loop_files = lsblk::loop_backing_files(ctx.runner);
-    resolve_container_devno_with_loops(ctx.fs, graph, container, &loop_files)
 }
 
 /// [`resolve_container_devno`] with a precomputed loop-device/backing-file map.

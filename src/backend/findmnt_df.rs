@@ -44,7 +44,12 @@ pub struct MountInventory {
 impl MountInventory {
     /// Scan the block graph and all block-backed mounts.
     pub fn scan(runner: &dyn CommandRunner, fs: &dyn FsProbe) -> Self {
-        let mut graph = BlockGraph::scan(runner, fs);
+        let graph = BlockGraph::scan(runner, fs);
+        Self::from_graph(runner, fs, graph)
+    }
+
+    /// Build a mount inventory reusing an already-scanned block graph.
+    pub fn from_graph(runner: &dyn CommandRunner, fs: &dyn FsProbe, mut graph: BlockGraph) -> Self {
         let (mounts, mount_scan_ok) = scan_mounts(runner, &graph, fs);
         // Connect multi-parent devices (md/multipath/thin-pool) whose PKNAME was
         // empty: for mount sources that are not connected to any known parent,

@@ -6,6 +6,14 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- Inspect gathers the block graph, loop map, mount inventory and dm names once
+  per call (per-inspect snapshot), skips the mount scan for closed non-LVM
+  volumes, and resolves open dm devices from the lsblk tree instead of probing
+  every dm device with `cryptsetup status` (the inspected mapping is queried at
+  most once).
+
 ## [0.6.0] - 2026-12-19
 
 ### Added

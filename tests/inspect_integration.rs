@@ -1465,3 +1465,153 @@ fn inspect_never_probes_the_data_device_for_an_invalid_header_option() {
         report.device.warnings
     );
 }
+
+#[test]
+fn inspect_global_scans_are_bounded() {
+    // opened LUKS2: 1 dmsetup, 1 losetup, 1 lsblk tree, 1 findmnt
+    let world = World {
+        crypttab: "cryptroot\tUUID=root-uuid\tnone\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda2".into(), "root-uuid".into())]),
+        dump: Some(LUKS2.to_string()),
+        status: HashMap::from([("cryptroot".into(), "/dev/sda2".into())]),
+        open: vec!["cryptroot".into()],
+        block: vec!["/dev/sda2".into()],
+        mappers: vec!["cryptroot".into()],
+        mounts: HashMap::from([("cryptroot".into(), vec!["/mnt".into()])]),
+        mount_fields: HashMap::from([
+            (
+                ("/mnt".into(), "SOURCE".into()),
+                "/dev/mapper/cryptroot".into(),
+            ),
+            (("/mnt".into(), "FSTYPE".into()), "ext4".into()),
+            (("/mnt".into(), "UUID".into()), "fs-uuid".into()),
+            (("/mnt".into(), "MAJ:MIN".into()), "253:0".into()),
+        ]),
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab.clone());
+    let _ = inspect_target(&ctx, "cryptroot").unwrap();
+
+    let dmsetup = built.runner.calls_for("dmsetup");
+    assert_eq!(dmsetup.len(), 1, "dmsetup calls: {dmsetup:?}");
+
+    let losetup = built.runner.calls_for("losetup");
+    assert_eq!(losetup.len(), 1, "losetup calls: {losetup:?}");
+
+    let findmnt = built.runner.calls_for("findmnt");
+    let findmnt_scans: Vec<_> = findmnt
+        .iter()
+        .filter(|c| {
+            c.args
+                .iter()
+                .any(|a| a == "TARGET,SOURCE,FSTYPE,OPTIONS,FSROOT,UUID,LABEL,MAJ:MIN")
+        })
+        .collect();
+    assert_eq!(findmnt_scans.len(), 1, "findmnt scans: {findmnt:?}");
+
+    let lsblk = built.runner.calls_for("lsblk");
+    let tree_scans: Vec<_> = lsblk
+        .iter()
+        .filter(|c| {
+            c.args.iter().any(|a| a.contains("MAJ:MIN")) && !c.args.iter().any(|a| a == "-s")
+        })
+        .collect();
+    assert_eq!(tree_scans.len(), 1, "lsblk tree scans: {lsblk:?}");
+}
+
+#[test]
+fn inspect_closed_non_lvm_skips_findmnt_scan() {
+    let world = World {
+        crypttab: "cryptroot\tUUID=root-uuid\tnone\tluks\n".into(),
+        luks: HashMap::from([("/dev/sda2".into(), "root-uuid".into())]),
+        dump: Some(LUKS2.to_string()),
+        block: vec!["/dev/sda2".into()],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab.clone());
+    let _ = inspect_target(&ctx, "cryptroot").unwrap();
+
+    let findmnt = built.runner.calls_for("findmnt");
+    let findmnt_scans: Vec<_> = findmnt
+        .iter()
+        .filter(|c| {
+            c.args
+                .iter()
+                .any(|a| a == "TARGET,SOURCE,FSTYPE,OPTIONS,FSROOT,UUID,LABEL,MAJ:MIN")
+        })
+        .collect();
+    assert_eq!(findmnt_scans.len(), 0, "findmnt scans: {findmnt:?}");
+}
+
+#[test]
+fn inspect_skips_status_for_non_crypt_dm_devices() {
+    // lsblk tree reports a crypt mapper and an LVM lv; only the crypt target should be
+    // queried via cryptsetup status at most once.
+    let dir = TempDir::new().unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, "cryptroot\tUUID=root-uuid\tnone\tluks\n").unwrap();
+
+    let runner = MockRunner::new();
+    runner.on("dmsetup", |_, _| CommandOutput::ok("cryptroot\nvg0-lv0\n"));
+    runner.on("losetup", |_args, _| CommandOutput::ok(""));
+    runner.on("cryptsetup", |args, _| match args.first().map(String::as_str) {
+        Some("luksDump") => CommandOutput::ok(LUKS2.to_string()),
+        Some("status") => {
+            let mapper = args.get(1).map(String::as_str).unwrap_or("");
+            if mapper == "cryptroot" {
+                CommandOutput::ok("  type: LUKS2\n  cipher: aes-xts-plain64\n  keysize: 512 bits\n  device: /dev/sda2\n  mode: read/write\n")
+            } else {
+                CommandOutput::fail(1, "not open")
+            }
+        }
+        Some("config") => CommandOutput::fail(1, ""),
+        Some("luksUUID") => CommandOutput::ok("root-uuid\n"),
+        _ => CommandOutput::fail(1, ""),
+    });
+    runner.on("lsblk", |args, _| {
+        if args.iter().any(|a| a.contains("MAJ:MIN")) && !args.iter().any(|a| a == "-s") {
+            return CommandOutput::ok(
+                "NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"1G\" MAJ:MIN=\"253:0\" FSTYPE=\"\" UUID=\"\" LABEL=\"\"\n\
+                 NAME=\"vg0-lv0\" KNAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:1\" FSTYPE=\"ext4\" UUID=\"lv-uuid\" LABEL=\"\"\n\
+                 NAME=\"sda2\" KNAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"50G\" MAJ:MIN=\"8:2\" FSTYPE=\"crypto_LUKS\" UUID=\"root-uuid\" LABEL=\"\"\n\
+                 NAME=\"sda\" KNAME=\"sda\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"8:0\" FSTYPE=\"\" UUID=\"\" LABEL=\"\"\n".to_string(),
+            );
+        }
+        if args.iter().any(|a| a == "-s") {
+            return CommandOutput::ok("");
+        }
+        if args.iter().any(|a| a == "FSTYPE,UUID,LABEL") {
+            return CommandOutput::ok("FSTYPE=\"\" UUID=\"\" LABEL=\"\"");
+        }
+        if args.iter().any(|a| a.contains("MODEL")) {
+            return CommandOutput::ok("MODEL=\"\" SIZE=\"50G\" LOG-SEC=\"512\" PHY-SEC=\"512\" RO=\"0\" PARTNAME=\"\" PARTLABEL=\"\" PKNAME=\"sda\" SERIAL=\"\" WWN=\"\"");
+        }
+        CommandOutput::ok("")
+    });
+    runner.on("findmnt", |_args, _| CommandOutput::ok(""));
+    runner.on("lvs", |_, _| CommandOutput::fail(1, ""));
+    runner.on("pvs", |_, _| CommandOutput::fail(1, ""));
+    runner.on("vgs", |_, _| CommandOutput::fail(1, ""));
+
+    let fs = FakeFs::new()
+        .with_mapper("cryptroot")
+        .with_block("/dev/sda2");
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    let _ = inspect_target(&ctx, "cryptroot").unwrap();
+
+    let status_calls: Vec<_> = runner
+        .calls_for("cryptsetup")
+        .into_iter()
+        .filter(|c| c.args.first().map(String::as_str) == Some("status"))
+        .collect();
+    assert_eq!(status_calls.len(), 1, "status calls: {status_calls:?}");
+    assert_eq!(
+        status_calls[0].args.get(1).map(String::as_str),
+        Some("cryptroot")
+    );
+
+    let losetup = runner.calls_for("losetup");
+    assert_eq!(losetup.len(), 1, "losetup calls: {losetup:?}");
+}
