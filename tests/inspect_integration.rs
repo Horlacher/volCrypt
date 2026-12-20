@@ -2161,6 +2161,26 @@ fn inspect_fullreport_and_fallback_produce_equal_reports() {
     )
     .unwrap();
 
+    // Pin that each world actually took its intended path: otherwise the
+    // equality assertions below could pass on two fallback runs.
+    assert_eq!(
+        full.runner.calls_for("lvm").len(),
+        1,
+        "fullreport world must query lvm once"
+    );
+    for command in ["pvs", "vgs", "lvs"] {
+        assert!(
+            full.runner.calls_for(command).is_empty(),
+            "{command} must not run when fullreport succeeds"
+        );
+    }
+    assert_eq!(
+        fallback.runner.calls_for("lvm").len(),
+        1,
+        "fallback world tries fullreport once"
+    );
+    assert_eq!(fallback.runner.calls_for("lvs").len(), 1);
+
     assert_eq!(full_report.lvm, fallback_report.lvm);
     assert_eq!(full_report.available, fallback_report.available);
     let full_thin: Vec<_> = full_report
