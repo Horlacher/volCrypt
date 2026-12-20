@@ -1496,6 +1496,19 @@ fn render_keys(
                 .keyslots
                 .iter()
                 .map(|slot| {
+                    let toks: Vec<String> = header
+                        .tokens_for_slot(slot.id)
+                        .iter()
+                        .map(|t| {
+                            let short = t.kind.strip_prefix("systemd-").unwrap_or(&t.kind);
+                            format!("{short} #{}", t.id)
+                        })
+                        .collect();
+                    let token = if toks.is_empty() {
+                        "--".to_string()
+                    } else {
+                        toks.join(",")
+                    };
                     Row::new(vec![
                         slot.id.to_string(),
                         sanitize_controls(&slot.kind),
@@ -1503,6 +1516,7 @@ fn render_keys(
                         slot.iterations.map(|v| v.to_string()).unwrap_or_default(),
                         slot.memory_kib.map(|v| v.to_string()).unwrap_or_default(),
                         slot.threads.map(|v| v.to_string()).unwrap_or_default(),
+                        sanitize_controls(&token),
                     ])
                 })
                 .collect()
@@ -1513,15 +1527,18 @@ fn render_keys(
         [
             Constraint::Length(4),
             Constraint::Length(8),
-            Constraint::Length(12),
-            Constraint::Length(12),
-            Constraint::Length(12),
+            Constraint::Length(10),
+            Constraint::Length(10),
+            Constraint::Length(10),
             Constraint::Length(8),
+            Constraint::Min(10),
         ],
     )
     .header(
-        Row::new(["slot", "kind", "PBKDF", "iterations", "memory", "threads"])
-            .style(Style::default().add_modifier(Modifier::BOLD)),
+        Row::new([
+            "slot", "kind", "PBKDF", "iter", "memory", "threads", "token",
+        ])
+        .style(Style::default().add_modifier(Modifier::BOLD)),
     )
     .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
     .highlight_symbol("▶ ");

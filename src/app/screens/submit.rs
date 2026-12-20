@@ -743,7 +743,7 @@ impl<'a> App<'a> {
             .collect()
     }
 
-    pub(super) fn resolve_header_device(&self, key: &str) -> String {
+    pub(in crate::app) fn resolve_header_device(&self, key: &str) -> String {
         let row = self.devices.iter().find(|row| row.key == key);
         if let Some(row) = row {
             if let Some(device_path) = row

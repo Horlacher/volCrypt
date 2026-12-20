@@ -368,10 +368,10 @@ impl<'a> App<'a> {
                 };
                 let tokens = crate::backend::cryptsetup::luks_tokens(self.ctx.runner, &probe);
                 let detail = match tokens.iter().find(|token| token.id == token_id) {
-                    Some(token) => format!(
-                        "type    : {}\nkeyslots: {}",
-                        token.kind,
-                        if token.keyslots.is_empty() {
+                    Some(token) => {
+                        let mut lines = Vec::new();
+                        lines.push(format!("type    : {}", token.kind));
+                        let keyslots = if token.keyslots.is_empty() {
                             "-".to_string()
                         } else {
                             token
@@ -380,8 +380,63 @@ impl<'a> App<'a> {
                                 .map(u32::to_string)
                                 .collect::<Vec<_>>()
                                 .join(",")
+                        };
+                        lines.push(format!("keyslots: {}", keyslots));
+                        if token.metadata.is_empty() {
+                            lines.push(String::new());
+                            lines.push("metadata: unavailable (JSON dump not available)".into());
+                        } else {
+                            lines.push(String::new());
+                            let label = |k: &str| -> String {
+                                match k {
+                                    "fido2-rp" => "RP ID".into(),
+                                    "fido2-credential" => "Credential ID".into(),
+                                    "fido2-salt" | "fido2-hmac-salt" => "Salt".into(),
+                                    "fido2-clientPin-required" => "Client PIN required".into(),
+                                    "fido2-up-required" => "User presence required".into(),
+                                    "fido2-uv-required" => "User verification required".into(),
+                                    "tpm2-pcrs" => "TPM2 PCRs".into(),
+                                    "tpm2-pcr-bank" => "TPM2 PCR bank".into(),
+                                    "tpm2-pubkey" | "tpm2-pubkey-pcrs" => "TPM2 public key".into(),
+                                    "tpm2-pin" => "TPM2 PIN".into(),
+                                    "tpm2-pcrlock" => "TPM2 PCR lock".into(),
+                                    "tpm2-policy-hash" => "TPM2 policy hash".into(),
+                                    "tpm2-salt" => "TPM2 salt".into(),
+                                    "pkcs11-uri" => "PKCS#11 URI".into(),
+                                    _ => k.to_string(),
+                                }
+                            };
+                            for (k, v) in &token.metadata {
+                                let lower = k.to_ascii_lowercase();
+                                let display = if lower.contains("secret")
+                                    || lower.contains("password")
+                                    || (lower.contains("pin")
+                                        && !lower.contains("required")
+                                        && !lower.contains("policy"))
+                                {
+                                    "<redacted>".to_string()
+                                } else {
+                                    let is_b64ish = v.len() > 24
+                                        && v.chars().all(|c| {
+                                            c.is_ascii_alphanumeric()
+                                                || c == '+'
+                                                || c == '/'
+                                                || c == '='
+                                                || c == '-'
+                                                || c == '_'
+                                        });
+                                    if is_b64ish {
+                                        let prefix: String = v.chars().take(16).collect();
+                                        format!("{prefix}… ({} chars)", v.chars().count())
+                                    } else {
+                                        v.clone()
+                                    }
+                                };
+                                lines.push(format!("{}: {}", label(k), display));
+                            }
                         }
-                    ),
+                        lines.join("\n")
+                    }
                     None => "the token is no longer present on the device".into(),
                 };
                 self.message(format!("Token {token_id}"), detail)

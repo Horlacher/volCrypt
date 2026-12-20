@@ -1716,6 +1716,15 @@ impl<'a> App<'a> {
             return;
         };
         *header = row.header.header().cloned();
+        // Re-enrich token metadata/links: the list snapshot is text-only.
+        // A stale/missing link would hide token-bound guards.
+        if let Some(h) = header.as_mut() {
+            if let Ok(source) = self.header_source_for(device) {
+                let target = self.resolve_header_device(device);
+                let probe = source.probe_target(&target).into_owned();
+                crate::gather::enrich_tokens_from_json(self.ctx.runner, &probe, h);
+            }
+        }
         let len = header.as_ref().map(|h| h.keyslots.len()).unwrap_or(0);
         *selected = if len == 0 {
             0

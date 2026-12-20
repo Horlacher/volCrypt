@@ -142,6 +142,24 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
     ))
 }
 
+/// Fill token metadata/keyslot links from the LUKS2 JSON dump.
+/// The text dump lacks handler fields; JSON is authoritative when available.
+pub(crate) fn enrich_tokens_from_json(
+    runner: &dyn crate::backend::CommandRunner,
+    probe_device: &str,
+    header: &mut crate::model::LuksHeader,
+) {
+    if header.version != 2 || header.tokens.is_empty() {
+        return;
+    }
+    if let Some(json) = cryptsetup::luks_dump_json(runner, probe_device) {
+        let detailed = cryptsetup::tokens_from_json(&json);
+        if !detailed.is_empty() {
+            header.tokens = detailed;
+        }
+    }
+}
+
 fn build_inspect_report(
     ctx: &Context<'_>,
     entries: &[CrypttabEntry],
@@ -197,15 +215,8 @@ fn build_inspect_report(
     };
     // Enrich token metadata/keyslot links from JSON (text dump lacks handler fields).
     if let HeaderProbe::Valid(h) = &mut header {
-        if h.version == 2 && !h.tokens.is_empty() {
-            if let Some(device) = header_probe_dev.as_deref() {
-                if let Some(json) = cryptsetup::luks_dump_json(ctx.runner, device) {
-                    let detailed = cryptsetup::tokens_from_json(&json);
-                    if !detailed.is_empty() {
-                        h.tokens = detailed;
-                    }
-                }
-            }
+        if let Some(device) = header_probe_dev.as_deref() {
+            enrich_tokens_from_json(ctx.runner, device, h);
         }
     }
     let format = device_format(hint, &header);

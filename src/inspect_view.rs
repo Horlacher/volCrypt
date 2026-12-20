@@ -3100,64 +3100,156 @@ fn tokens_section(report: &InspectReport) -> Option<InspectSection> {
     }
     let id = SectionId::Tokens;
     let device = report.device.key.clone();
-    let rows: Vec<InspectRow> = header
+    let enabled: std::collections::BTreeSet<u32> =
+        header.enabled_slots().iter().map(|s| s.id).collect();
+
+    let detail_for = |t: &crate::model::LuksToken| -> String {
+        let m = &t.metadata;
+        let mut parts: Vec<String> = Vec::new();
+        if t.kind == "systemd-fido2" {
+            if let Some(rp) = m.get("fido2-rp") {
+                parts.push(format!("rp {rp}"));
+            }
+            if let Some(v) = m.get("fido2-clientPin-required") {
+                parts.push(format!("pin {v}"));
+            }
+            if let Some(v) = m.get("fido2-up-required") {
+                parts.push(format!("up {v}"));
+            }
+            if let Some(v) = m.get("fido2-uv-required") {
+                parts.push(format!("uv {v}"));
+            }
+        } else if t.kind == "systemd-tpm2" {
+            if let Some(pcrs) = m.get("tpm2-pcrs") {
+                parts.push(format!("pcr {pcrs}"));
+            }
+            if let Some(bank) = m.get("tpm2-pcr-bank") {
+                parts.push(format!("bank {bank}"));
+            }
+            if let Some(v) = m.get("tpm2-pin") {
+                parts.push(format!("pin {v}"));
+            }
+            if let Some(v) = m.get("tpm2-pcrlock") {
+                parts.push(format!("pcrlock {v}"));
+            }
+        } else if t.kind == "systemd-pkcs11" {
+            if let Some(uri) = m.get("pkcs11-uri") {
+                parts.push(uri.clone());
+            }
+        } else {
+            for (k, v) in m.iter().take(2) {
+                parts.push(format!("{k}={v}"));
+            }
+        }
+        if parts.is_empty() {
+            if m.is_empty() {
+                "--".to_string()
+            } else {
+                m.iter()
+                    .take(2)
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            }
+        } else {
+            let s = parts.join(" · ");
+            if s.chars().count() > 72 {
+                let mut out: String = s.chars().take(71).collect();
+                out.push('…');
+                out
+            } else {
+                s
+            }
+        }
+    };
+
+    let headers = ["Token", "Type", "Slot", "Detail"];
+    let mut widths = headers.map(UnicodeWidthStr::width);
+    let row_data: Vec<(String, String, String, String)> = header
         .tokens
         .iter()
-        .map(|token| {
-            let id = token.id;
-            let kind = token.kind.clone();
-            let slots = if token.keyslots.is_empty() {
-                String::new()
+        .map(|t| {
+            let slot = if t.keyslots.is_empty() {
+                "--".to_string()
             } else {
-                format!(
-                    " slot {}",
-                    token
-                        .keyslots
-                        .iter()
-                        .map(|s| s.to_string())
-                        .collect::<Vec<_>>()
-                        .join(",")
-                )
+                t.keyslots
+                    .iter()
+                    .map(|s| {
+                        if enabled.contains(s) {
+                            s.to_string()
+                        } else {
+                            format!("{s} (missing)")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
             };
-            InspectRow::Item {
-                key: RowKey::Token(id),
-                glyph: Glyph::Bullet,
-                text: format!("Token {id}: {kind}{slots}"),
-                actions: vec![
-                    row_action(
-                        KeyCode::Enter,
-                        "show",
-                        InspectAction::ShowToken {
-                            device: device.clone(),
-                            token_id: id,
-                        },
-                        false,
-                        true,
-                    ),
-                    row_action(
-                        KeyCode::Char('x'),
-                        "export",
-                        InspectAction::ExportToken {
-                            device: device.clone(),
-                            token_id: id,
-                        },
-                        false,
-                        false,
-                    ),
-                    row_action(
-                        KeyCode::Char('d'),
-                        "remove",
-                        InspectAction::RemoveToken {
-                            device: device.clone(),
-                            token_id: id,
-                        },
-                        true,
-                        false,
-                    ),
-                ],
-            }
+            (t.id.to_string(), t.kind.clone(), slot, detail_for(t))
         })
         .collect();
+    for (a, b, c, _d) in &row_data {
+        widths[0] = widths[0].max(UnicodeWidthStr::width(a.as_str()));
+        widths[1] = widths[1].max(UnicodeWidthStr::width(b.as_str()));
+        widths[2] = widths[2].max(UnicodeWidthStr::width(c.as_str()));
+        // don't stretch for detail; it's the last/truncatable column
+    }
+    let format_row = |cols: [&str; 4]| -> String {
+        format!(
+            "{}  {}  {}  {}",
+            pad_cell(cols[0], widths[0], Align::Left),
+            pad_cell(cols[1], widths[1], Align::Left),
+            pad_cell(cols[2], widths[2], Align::Left),
+            cols[3],
+        )
+    };
+
+    let mut rows: Vec<InspectRow> = Vec::new();
+    rows.push(InspectRow::Item {
+        key: RowKey::Section(id),
+        glyph: Glyph::None,
+        text: format_row(headers),
+        actions: Vec::new(),
+    });
+    for (token, (tok, kind, slot, detail)) in header.tokens.iter().zip(row_data.iter()) {
+        let token_id = token.id;
+        rows.push(InspectRow::Item {
+            key: RowKey::Token(token_id),
+            glyph: Glyph::Bullet,
+            text: format_row([tok.as_str(), kind.as_str(), slot.as_str(), detail.as_str()]),
+            actions: vec![
+                row_action(
+                    KeyCode::Enter,
+                    "show",
+                    InspectAction::ShowToken {
+                        device: device.clone(),
+                        token_id,
+                    },
+                    false,
+                    true,
+                ),
+                row_action(
+                    KeyCode::Char('x'),
+                    "export",
+                    InspectAction::ExportToken {
+                        device: device.clone(),
+                        token_id,
+                    },
+                    false,
+                    false,
+                ),
+                row_action(
+                    KeyCode::Char('d'),
+                    "remove",
+                    InspectAction::RemoveToken {
+                        device: device.clone(),
+                        token_id,
+                    },
+                    true,
+                    false,
+                ),
+            ],
+        });
+    }
     let header_actions = vec![row_action(
         KeyCode::Char('i'),
         "import",

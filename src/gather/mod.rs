@@ -73,6 +73,7 @@ mod snapshot;
 mod target;
 mod util;
 
+pub(crate) use inspect::enrich_tokens_from_json;
 pub use inspect::*;
 pub use scan::*;
 pub use target::*;
