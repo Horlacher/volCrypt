@@ -1795,4 +1795,208 @@ LUKS2 header:
         );
         assert!(reused_calls.len() < baseline_calls);
     }
+
+    #[test]
+    fn verify_header_backup_reuse_matches_baseline_across_verdicts() {
+        use crate::model::HeaderBackupVerdict;
+
+        fn text(uuid: &str, token: bool) -> String {
+            let tokens = if token {
+                "Tokens:\n  0: systemd-fido2\n\tKeyslot:    1\n"
+            } else {
+                ""
+            };
+            format!(
+                "LUKS2 header:\n  Version:        2\n  UUID:           {uuid}\n  Label:          (no label)\n  Subsystem:      (no subsystem)\n  Cipher:         aes-xts-plain64\n  Cipher key:     256 bits\n  PBKDF:          argon2id\n  Keyslots:\n    0: luks2\n{tokens}"
+            )
+        }
+        fn json(token: bool, extra_keyslot: bool) -> String {
+            let keyslots = if extra_keyslot {
+                r#"{"0":{"type":"luks2"},"1":{"type":"luks2"}}"#
+            } else {
+                r#"{"0":{"type":"luks2"}}"#
+            };
+            let tokens = if token {
+                r#"{"0":{"type":"systemd-fido2","keyslots":[1]}}"#
+            } else {
+                "{}"
+            };
+            format!(
+                r#"{{"keyslots":{keyslots},"tokens":{tokens},"digests":{{"0":{{"type":"pbkdf2"}}}},"segments":{{"0":{{"type":"crypt"}}}},"config":{{"json_size":"12288"}}}}"#
+            )
+        }
+
+        struct VerdictCase {
+            name: &'static str,
+            live_text: String,
+            backup_text: String,
+            live_json: Option<String>,
+            backup_json: Option<String>,
+            verdict: HeaderBackupVerdict,
+            limited: bool,
+        }
+        let cases = vec![
+            VerdictCase {
+                name: "match tokenless",
+                live_text: text("uuid-2", false),
+                backup_text: text("uuid-2", false),
+                live_json: Some(json(false, false)),
+                backup_json: Some(json(false, false)),
+                verdict: HeaderBackupVerdict::Match,
+                limited: false,
+            },
+            VerdictCase {
+                name: "match token",
+                live_text: text("uuid-2", true),
+                backup_text: text("uuid-2", true),
+                live_json: Some(json(true, false)),
+                backup_json: Some(json(true, false)),
+                verdict: HeaderBackupVerdict::Match,
+                limited: false,
+            },
+            VerdictCase {
+                name: "stale token in json",
+                live_text: text("uuid-2", true),
+                backup_text: text("uuid-2", false),
+                live_json: Some(json(true, false)),
+                backup_json: Some(json(false, false)),
+                verdict: HeaderBackupVerdict::Stale,
+                limited: false,
+            },
+            VerdictCase {
+                name: "stale extra keyslot in json",
+                live_text: text("uuid-2", false),
+                backup_text: text("uuid-2", false),
+                live_json: Some(json(false, true)),
+                backup_json: Some(json(false, false)),
+                verdict: HeaderBackupVerdict::Stale,
+                limited: false,
+            },
+            VerdictCase {
+                name: "invalid uuid",
+                live_text: text("uuid-2", false),
+                backup_text: text("uuid-other", false),
+                live_json: Some(json(false, false)),
+                backup_json: Some(json(false, false)),
+                verdict: HeaderBackupVerdict::Invalid,
+                limited: false,
+            },
+            VerdictCase {
+                name: "stale token text fallback",
+                live_text: text("uuid-2", true),
+                backup_text: text("uuid-2", false),
+                live_json: None,
+                backup_json: None,
+                verdict: HeaderBackupVerdict::Stale,
+                limited: true,
+            },
+        ];
+
+        for VerdictCase {
+            name,
+            live_text,
+            backup_text,
+            live_json,
+            backup_json,
+            verdict,
+            limited,
+        } in cases
+        {
+            let runner = MockRunner::new();
+            let dir = tempfile::tempdir().unwrap();
+            let backup = dir.path().join("header.img");
+            std::fs::write(&backup, b"backup").unwrap();
+            let backup_str = backup.to_string_lossy().into_owned();
+            let live_text_c = live_text.clone();
+            let backup_text_c = backup_text.clone();
+            let live_json_c = live_json.clone();
+            let backup_json_c = backup_json.clone();
+            let backup_str_c = backup_str.clone();
+            runner.on("cryptsetup", move |args, _| {
+                let is_backup = args.iter().any(|a| a == &backup_str_c);
+                if args.iter().any(|a| a == "--dump-json-metadata") {
+                    let body = if is_backup {
+                        &backup_json_c
+                    } else {
+                        &live_json_c
+                    };
+                    return match body {
+                        Some(s) => CommandOutput::ok(s.clone()),
+                        None => CommandOutput::fail(1, "no json"),
+                    };
+                }
+                if args.first().map(String::as_str) == Some("luksDump") {
+                    return CommandOutput::ok(if is_backup {
+                        backup_text_c.clone()
+                    } else {
+                        live_text_c.clone()
+                    });
+                }
+                CommandOutput::ok("")
+            });
+            let _ = backup_str;
+
+            let baseline =
+                verify_header_backup_with_live(&runner, "/dev/sda1", &backup, None, None);
+            let baseline_calls = runner.calls_for("cryptsetup").len();
+            assert_eq!(baseline.verdict, verdict, "{name}: baseline verdict");
+            assert_eq!(
+                baseline.metadata_limited, limited,
+                "{name}: baseline metadata_limited"
+            );
+
+            runner.clear_calls();
+            let live = crate::backend::cryptsetup::parse_luks_dump(&live_text).unwrap();
+            let live_json_value: Option<serde_json::Value> = live_json
+                .as_deref()
+                .map(|s| serde_json::from_str(s).unwrap());
+            let reused = verify_header_backup_with_live(
+                &runner,
+                "/dev/sda1",
+                &backup,
+                Some(&live),
+                live_json_value.as_ref(),
+            );
+            let reused_calls = runner.calls_for("cryptsetup");
+
+            assert_eq!(reused.verdict, baseline.verdict, "{name}: verdict");
+            assert_eq!(
+                reused.metadata_limited, baseline.metadata_limited,
+                "{name}: metadata_limited"
+            );
+            assert_eq!(reused.uuid_match, baseline.uuid_match, "{name}: uuid_match");
+            assert_eq!(
+                format!("{:?}", reused.differences),
+                format!("{:?}", baseline.differences),
+                "{name}: differences"
+            );
+            let live_text_dumps: Vec<_> = reused_calls
+                .iter()
+                .filter(|c| {
+                    c.args.first().map(String::as_str) == Some("luksDump")
+                        && !c.args.iter().any(|a| a == "--dump-json-metadata")
+                        && c.args.iter().any(|a| a == "/dev/sda1")
+                })
+                .collect();
+            assert!(
+                live_text_dumps.is_empty(),
+                "{name}: live text dumped again: {live_text_dumps:?}"
+            );
+            if live_json.is_some() {
+                let live_any: Vec<_> = reused_calls
+                    .iter()
+                    .filter(|c| c.args.iter().any(|a| a == "/dev/sda1"))
+                    .collect();
+                assert!(
+                    live_any.is_empty(),
+                    "{name}: live device dumped again: {live_any:?}"
+                );
+                assert!(
+                    reused_calls.len() < baseline_calls,
+                    "{name}: reused calls {} !< baseline {baseline_calls}",
+                    reused_calls.len()
+                );
+            }
+        }
+    }
 }
