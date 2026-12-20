@@ -141,27 +141,81 @@ impl<'a> SystemSnapshot<'a> {
     ///
     /// Returns `Some` when the device is present in the tree and the tree carries
     /// backing-detail columns. Missing MODEL/SERIAL/WWN do not force a fallback.
-    /// Returns `None` when the tree is unavailable, the device is absent, or the
-    /// tree lacks backing-detail columns (degraded/minimal tree).
+    /// When a backing column is absent from a short-column tree, a single targeted
+    /// lsblk probe fills the missing fields. Returns `None` when the tree is
+    /// unavailable, the device is absent, or the tree has no backing-detail columns.
     pub fn backing_info_for(&self, device: &str) -> Option<crate::model::LsblkInfo> {
         let rows = self.lsblk_rows()?;
         let row = find_row_for_path(rows, device)?;
         // Minimal/degraded tree (no backing columns): let the per-device probe
         // handle it so its own degradation logic applies.
-        if !row.contains_key("LOG-SEC") && !row.contains_key("PHY-SEC") && !row.contains_key("RO") {
+        let has_any_backing = row.contains_key("LOG-SEC")
+            || row.contains_key("PHY-SEC")
+            || row.contains_key("RO")
+            || row.contains_key("PARTNAME")
+            || row.contains_key("PARTLABEL");
+        if !has_any_backing {
             return None;
         }
+        const BACKING_COLS: &[&str] = &[
+            "MODEL",
+            "SIZE",
+            "LOG-SEC",
+            "PHY-SEC",
+            "RO",
+            "PARTNAME",
+            "PARTLABEL",
+            "PKNAME",
+            "SERIAL",
+            "WWN",
+        ];
+        let missing: Vec<&str> = BACKING_COLS
+            .iter()
+            .copied()
+            .filter(|c| !row.contains_key(*c))
+            .collect();
+        let extra: HashMap<String, String> = if missing.is_empty() {
+            HashMap::new()
+        } else {
+            // One targeted combined call. If it fails (unsupported column in the
+            // set), fall back to the full per-device probe for exact semantics.
+            let cols = missing.join(",");
+            let out = if device.starts_with('-') {
+                self.ctx
+                    .runner
+                    .run("lsblk", &["-n", "-P", "-o", &cols, "-d", "--", device])
+            } else {
+                self.ctx
+                    .runner
+                    .run("lsblk", &["-n", "-P", "-o", &cols, "-d", device])
+            };
+            if !out.success {
+                return None;
+            }
+            out.stdout
+                .lines()
+                .next()
+                .map(parse_lsblk_pairs)
+                .unwrap_or_default()
+        };
+        let get = |key: &str| -> Option<String> {
+            row.get(key)
+                .cloned()
+                .or_else(|| extra.get(key).cloned())
+                .filter(|v| !v.is_empty())
+        };
+        let ro = row.get("RO").cloned().or_else(|| extra.get("RO").cloned());
         let mut info = crate::model::LsblkInfo {
-            model: row.get("MODEL").cloned().filter(|v| !v.is_empty()),
-            size: row.get("SIZE").cloned().filter(|v| !v.is_empty()),
-            logical_sector: row.get("LOG-SEC").and_then(|v| v.parse().ok()),
-            physical_sector: row.get("PHY-SEC").and_then(|v| v.parse().ok()),
-            read_only: row.get("RO").map(String::as_str) == Some("1"),
-            partname: row.get("PARTNAME").cloned().filter(|v| !v.is_empty()),
-            partlabel: row.get("PARTLABEL").cloned().filter(|v| !v.is_empty()),
-            pkname: row.get("PKNAME").cloned().filter(|v| !v.is_empty()),
-            serial: row.get("SERIAL").cloned().filter(|v| !v.is_empty()),
-            wwn: row.get("WWN").cloned().filter(|v| !v.is_empty()),
+            model: get("MODEL"),
+            size: get("SIZE"),
+            logical_sector: get("LOG-SEC").and_then(|v| v.parse().ok()),
+            physical_sector: get("PHY-SEC").and_then(|v| v.parse().ok()),
+            read_only: ro.as_deref() == Some("1"),
+            partname: get("PARTNAME"),
+            partlabel: get("PARTLABEL"),
+            pkname: get("PKNAME"),
+            serial: get("SERIAL"),
+            wwn: get("WWN"),
         };
         let mut visited: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut parent = info.pkname.clone();
@@ -177,7 +231,31 @@ impl<'a> SystemSnapshot<'a> {
                 r.get("KNAME").map(String::as_str) == Some(pkname.as_str())
                     || r.get("NAME").map(String::as_str) == Some(pkname.as_str())
             }) else {
-                break;
+                // Ancestor not in tree: probe it directly (bounded) instead of
+                // returning a model-less Some that diverges from backing_info().
+                let parent_path = format!("/dev/{pkname}");
+                let Some(parent_line) = lsblk::lsblk_pair_fields(
+                    self.ctx.runner,
+                    &parent_path,
+                    &["MODEL", "SERIAL", "WWN", "PKNAME"],
+                ) else {
+                    break;
+                };
+                if info.model.is_none() {
+                    info.model = Some(lsblk::lsblk_pair_value(&parent_line, "MODEL"))
+                        .filter(|v| !v.is_empty());
+                }
+                if info.serial.is_none() {
+                    info.serial = Some(lsblk::lsblk_pair_value(&parent_line, "SERIAL"))
+                        .filter(|v| !v.is_empty());
+                }
+                if info.wwn.is_none() {
+                    info.wwn = Some(lsblk::lsblk_pair_value(&parent_line, "WWN"))
+                        .filter(|v| !v.is_empty());
+                }
+                parent =
+                    Some(lsblk::lsblk_pair_value(&parent_line, "PKNAME")).filter(|v| !v.is_empty());
+                continue;
             };
             if info.model.is_none() {
                 info.model = parent_row.get("MODEL").cloned().filter(|v| !v.is_empty());
@@ -302,5 +380,212 @@ mod tests {
         // Found-with-empty-FSTYPE is authoritative "no fs".
         let fs_info = snap.fs_info_for_path("/dev/sda").expect("path present");
         assert_eq!(fs_info.fstype, "");
+    }
+
+    #[test]
+    fn backing_info_for_rich_tree_makes_no_extra_lsblk_calls() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new().with_block("/dev/sda1");
+        runner.on("lsblk", |args, _| {
+            let cols = args
+                .windows(2)
+                .find(|w| w[0] == "-o")
+                .map(|w| w[1].as_str())
+                .unwrap_or("");
+            if cols == LSBLK_TREE_COLUMNS {
+                return CommandOutput::ok(
+                    "NAME=\"sda1\" KNAME=\"sda1\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"10G\" MAJ:MIN=\"8:1\" FSTYPE=\"crypto_LUKS\" UUID=\"u1\" LABEL=\"\" MODEL=\"\" SERIAL=\"\" WWN=\"\" PARTNAME=\"p1\" PARTLABEL=\"\" LOG-SEC=\"512\" PHY-SEC=\"4096\" RO=\"0\"\n\
+                     NAME=\"sda\" KNAME=\"sda\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"8:0\" FSTYPE=\"\" UUID=\"\" LABEL=\"\" MODEL=\"Samsung\" SERIAL=\"S1\" WWN=\"W1\" PARTNAME=\"\" PARTLABEL=\"\" LOG-SEC=\"512\" PHY-SEC=\"4096\" RO=\"0\"\n",
+                );
+            }
+            CommandOutput::fail(1, "unexpected lsblk call")
+        });
+        runner.on("dmsetup", |_, _| CommandOutput::ok(""));
+        runner.on("losetup", |_, _| CommandOutput::ok(""));
+        let ctx = crate::gather::Context::new(&runner, &fs);
+        let snap = SystemSnapshot::new(&ctx);
+        let info = snap.backing_info_for("/dev/sda1").expect("info");
+        assert_eq!(info.model.as_deref(), Some("Samsung"));
+        assert_eq!(info.serial.as_deref(), Some("S1"));
+        assert_eq!(info.wwn.as_deref(), Some("W1"));
+        assert_eq!(info.logical_sector, Some(512));
+        assert_eq!(info.physical_sector, Some(4096));
+        assert_eq!(info.partname.as_deref(), Some("p1"));
+        assert!(!info.read_only);
+        let lsblk_calls = runner.calls_for("lsblk");
+        assert_eq!(lsblk_calls.len(), 1, "lsblk calls: {lsblk_calls:?}");
+    }
+
+    #[test]
+    fn backing_info_for_short_column_tree_merges_missing_fields() {
+        // Tree lacks RO/PARTNAME/PARTLABEL (fallback set 2). A single targeted
+        // combined call fills the missing columns.
+        let runner = MockRunner::new();
+        let fs = FakeFs::new().with_block("/dev/sda1").with_block("/dev/sda");
+        runner.on("lsblk", |args, _| {
+            let cols = args
+                .windows(2)
+                .find(|w| w[0] == "-o")
+                .map(|w| w[1].as_str())
+                .unwrap_or("");
+            let is_tree = !args.iter().any(|a| a == "-d");
+            if is_tree {
+                if cols.contains("PARTNAME") || cols.contains("RO") {
+                    return CommandOutput::fail(1, "lsblk: unknown column");
+                }
+                if cols.contains("LOG-SEC") {
+                    return CommandOutput::ok(
+                        "NAME=\"sda1\" KNAME=\"sda1\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"10G\" MAJ:MIN=\"8:1\" FSTYPE=\"crypto_LUKS\" UUID=\"u1\" LABEL=\"\" MODEL=\"\" SERIAL=\"\" WWN=\"\" LOG-SEC=\"512\" PHY-SEC=\"4096\"\n\
+                         NAME=\"sda\" KNAME=\"sda\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"8:0\" FSTYPE=\"\" UUID=\"\" LABEL=\"\" MODEL=\"Samsung\" SERIAL=\"S1\" WWN=\"W1\" LOG-SEC=\"512\" PHY-SEC=\"4096\"\n",
+                    );
+                }
+                return CommandOutput::fail(1, "unsupported");
+            }
+            // Targeted per-device missing-column call from backing_info_for.
+            if cols == "RO,PARTNAME,PARTLABEL" {
+                let dev = args.last().map(String::as_str).unwrap_or("");
+                if dev == "/dev/sda1" {
+                    return CommandOutput::ok(
+                        "RO=\"1\" PARTNAME=\"p1\" PARTLABEL=\"System\"\n",
+                    );
+                }
+            }
+            CommandOutput::fail(1, "unexpected")
+        });
+        runner.on("dmsetup", |_, _| CommandOutput::ok(""));
+        runner.on("losetup", |_, _| CommandOutput::ok(""));
+        let ctx = crate::gather::Context::new(&runner, &fs);
+        let snap = SystemSnapshot::new(&ctx);
+        let got = snap.backing_info_for("/dev/sda1").expect("info");
+
+        // Oracle: lsblk::backing_info on a runner that serves the same values
+        // via per-column degradation (combined fails, individuals succeed).
+        let runner2 = MockRunner::new();
+        runner2.on("lsblk", |args, _| {
+            let cols = args
+                .windows(2)
+                .find(|w| w[0] == "-o")
+                .map(|w| w[1].as_str())
+                .unwrap_or("");
+            let dev = args.last().map(String::as_str).unwrap_or("");
+            // Combined 10-col device call fails (unsupported PARTNAME in set).
+            if cols.contains(',') && cols.contains("PARTNAME") {
+                return CommandOutput::fail(1, "lsblk: unknown column");
+            }
+            // Ancestor combined call succeeds.
+            if cols == "MODEL,SERIAL,WWN,PKNAME" && dev == "/dev/sda" {
+                return CommandOutput::ok(
+                    "MODEL=\"Samsung\" SERIAL=\"S1\" WWN=\"W1\" PKNAME=\"\"\n",
+                );
+            }
+            let (sda1, sda) = match cols {
+                "MODEL" => ("", "Samsung"),
+                "SIZE" => ("10G", "100G"),
+                "LOG-SEC" => ("512", "512"),
+                "PHY-SEC" => ("4096", "4096"),
+                "RO" => ("1", "0"),
+                "PARTNAME" => ("p1", ""),
+                "PARTLABEL" => ("System", ""),
+                "PKNAME" => ("sda", ""),
+                "SERIAL" => ("", "S1"),
+                "WWN" => ("", "W1"),
+                _ => return CommandOutput::fail(1, format!("unexpected cols={cols} dev={dev}")),
+            };
+            let val = if dev == "/dev/sda1" { sda1 } else { sda };
+            CommandOutput::ok(format!("{cols}=\"{val}\"\n"))
+        });
+        let expected = crate::backend::lsblk::backing_info(&runner2, &fs, "/dev/sda1");
+        assert_eq!(got, expected);
+
+        let lsblk_calls = runner.calls_for("lsblk");
+        let targeted: Vec<_> = lsblk_calls
+            .iter()
+            .filter(|c| c.args.iter().any(|a| a == "-d"))
+            .collect();
+        assert_eq!(targeted.len(), 1, "targeted lsblk calls: {targeted:?}");
+    }
+
+    #[test]
+    fn backing_info_for_minimal_tree_returns_none() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new().with_block("/dev/sda1");
+        runner.on("lsblk", |args, _| {
+            let cols = args
+                .windows(2)
+                .find(|w| w[0] == "-o")
+                .map(|w| w[1].as_str())
+                .unwrap_or("");
+            // Only the minimal fallback (no backing-detail columns) succeeds.
+            if cols == "NAME,KNAME,TYPE,PKNAME,SIZE,MAJ:MIN" {
+                return CommandOutput::ok(
+                    "NAME=\"sda1\" KNAME=\"sda1\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"10G\" MAJ:MIN=\"8:1\"\n",
+                );
+            }
+            CommandOutput::fail(1, "unsupported")
+        });
+        runner.on("dmsetup", |_, _| CommandOutput::ok(""));
+        runner.on("losetup", |_, _| CommandOutput::ok(""));
+        let ctx = crate::gather::Context::new(&runner, &fs);
+        let snap = SystemSnapshot::new(&ctx);
+        assert!(snap.backing_info_for("/dev/sda1").is_none());
+    }
+
+    #[test]
+    fn backing_info_for_ancestor_missing_from_tree_probes_ancestor() {
+        // Tree has the partition but not the parent disk row.
+        let runner = MockRunner::new();
+        let fs = FakeFs::new().with_block("/dev/sda1").with_block("/dev/sda");
+        runner.on("lsblk", |args, _| {
+            let cols = args
+                .windows(2)
+                .find(|w| w[0] == "-o")
+                .map(|w| w[1].as_str())
+                .unwrap_or("");
+            let is_tree = !args.iter().any(|a| a == "-d");
+            let dev = args.last().map(String::as_str).unwrap_or("");
+            if is_tree {
+                if cols == LSBLK_TREE_COLUMNS {
+                    return CommandOutput::ok(
+                        "NAME=\"sda1\" KNAME=\"sda1\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"10G\" MAJ:MIN=\"8:1\" FSTYPE=\"crypto_LUKS\" UUID=\"u1\" LABEL=\"\" MODEL=\"\" SERIAL=\"\" WWN=\"\" PARTNAME=\"p1\" PARTLABEL=\"\" LOG-SEC=\"512\" PHY-SEC=\"4096\" RO=\"0\"\n",
+                    );
+                }
+                return CommandOutput::fail(1, "nope");
+            }
+            // Ancestor probe (single call from backing_info_for).
+            if dev == "/dev/sda" && cols.contains("MODEL") {
+                return CommandOutput::ok(
+                    "MODEL=\"Samsung\" SERIAL=\"S1\" WWN=\"W1\" PKNAME=\"\"\n",
+                );
+            }
+            CommandOutput::fail(1, "unexpected")
+        });
+        runner.on("dmsetup", |_, _| CommandOutput::ok(""));
+        runner.on("losetup", |_, _| CommandOutput::ok(""));
+        let ctx = crate::gather::Context::new(&runner, &fs);
+        let snap = SystemSnapshot::new(&ctx);
+        let got = snap.backing_info_for("/dev/sda1").expect("info");
+
+        let runner2 = MockRunner::new();
+        runner2.on("lsblk", |args, _| {
+            let cols = args
+                .windows(2)
+                .find(|w| w[0] == "-o")
+                .map(|w| w[1].as_str())
+                .unwrap_or("");
+            let dev = args.last().map(String::as_str).unwrap_or("");
+            if cols.contains(',') {
+                if dev == "/dev/sda1" {
+                    return CommandOutput::ok("MODEL=\"\" SIZE=\"10G\" LOG-SEC=\"512\" PHY-SEC=\"4096\" RO=\"0\" PARTNAME=\"p1\" PARTLABEL=\"\" PKNAME=\"sda\" SERIAL=\"\" WWN=\"\"\n");
+                }
+                if dev == "/dev/sda" {
+                    return CommandOutput::ok("MODEL=\"Samsung\" SERIAL=\"S1\" WWN=\"W1\" PKNAME=\"\"\n");
+                }
+            }
+            CommandOutput::fail(1, "unexpected")
+        });
+        let expected = crate::backend::lsblk::backing_info(&runner2, &fs, "/dev/sda1");
+        assert_eq!(got, expected);
+        let lsblk_calls = runner.calls_for("lsblk");
+        assert_eq!(lsblk_calls.len(), 2, "lsblk calls: {lsblk_calls:?}");
     }
 }

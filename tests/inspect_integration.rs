@@ -1616,6 +1616,108 @@ fn inspect_skips_status_for_non_crypt_dm_devices() {
     assert_eq!(losetup.len(), 1, "losetup calls: {losetup:?}");
 }
 
+#[test]
+fn inspect_luks_on_lvm_uses_lv_container_and_single_status() {
+    let dir = TempDir::new().unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, "cryptroot\t/dev/mapper/vg0-lv\tnone\tluks\n").unwrap();
+
+    let runner = MockRunner::new();
+    runner.on("dmsetup", |_, _| CommandOutput::ok("cryptroot\nvg0-lv\n"));
+    runner.on("losetup", |_args, _| CommandOutput::ok(""));
+    runner.on("cryptsetup", |args, _| match args.first().map(String::as_str) {
+        Some("luksDump") => CommandOutput::ok(LUKS2.to_string()),
+        Some("status") => {
+            let mapper = args.get(1).map(String::as_str).unwrap_or("");
+            if mapper == "cryptroot" {
+                CommandOutput::ok("  type: LUKS2\n  cipher: aes-xts-plain64\n  keysize: 512 bits\n  device: /dev/dm-0\n  mode: read/write\n")
+            } else {
+                CommandOutput::fail(1, "not open")
+            }
+        }
+        Some("config") => CommandOutput::fail(1, ""),
+        Some("luksUUID") => CommandOutput::ok("root-uuid\n"),
+        _ => CommandOutput::fail(1, ""),
+    });
+    runner.on("lsblk", |args, _| {
+        if args.iter().any(|a| a.contains("MAJ:MIN")) && !args.iter().any(|a| a == "-s") {
+            return CommandOutput::ok(
+                "NAME=\"cryptroot\" KNAME=\"dm-5\" TYPE=\"crypt\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:5\" FSTYPE=\"\" UUID=\"\" LABEL=\"\"\n\
+                 NAME=\"vg0-lv\" KNAME=\"dm-0\" TYPE=\"lvm\" PKNAME=\"sda2\" SIZE=\"50G\" MAJ:MIN=\"253:0\" FSTYPE=\"crypto_LUKS\" UUID=\"root-uuid\" LABEL=\"\"\n\
+                 NAME=\"sda2\" KNAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"100G\" MAJ:MIN=\"8:2\" FSTYPE=\"LVM2_member\" UUID=\"\" LABEL=\"\"\n\
+                 NAME=\"sda\" KNAME=\"sda\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"200G\" MAJ:MIN=\"8:0\" FSTYPE=\"\" UUID=\"\" LABEL=\"\"\n".to_string(),
+            );
+        }
+        if args.iter().any(|a| a == "-s") {
+            return CommandOutput::ok("");
+        }
+        if args.iter().any(|a| a == "FSTYPE,UUID,LABEL") {
+            return CommandOutput::ok("FSTYPE=\"\" UUID=\"\" LABEL=\"\"");
+        }
+        if args.iter().any(|a| a.contains("MODEL")) {
+            return CommandOutput::ok("MODEL=\"Disk\" SIZE=\"100G\" LOG-SEC=\"512\" PHY-SEC=\"512\" RO=\"0\" PARTNAME=\"\" PARTLABEL=\"\" PKNAME=\"sda\" SERIAL=\"\" WWN=\"\"");
+        }
+        CommandOutput::ok("")
+    });
+    runner.on("findmnt", |_args, _| CommandOutput::ok(""));
+    runner.on("lvm", |args, _| {
+        if args.first().map(String::as_str) == Some("fullreport") {
+            return CommandOutput::ok("{\"report\":[]}".to_string());
+        }
+        CommandOutput::fail(1, "")
+    });
+    runner.on("lvs", |_, _| CommandOutput::fail(1, ""));
+    runner.on("pvs", |_, _| CommandOutput::fail(1, ""));
+    runner.on("vgs", |_, _| CommandOutput::fail(1, ""));
+
+    let fs = FakeFs::new()
+        .with_mapper("cryptroot")
+        .with_mapper("vg0-lv")
+        .with_block("/dev/mapper/vg0-lv")
+        .with_block("/dev/dm-0")
+        .with_block("/dev/dm-5")
+        .with_block("/dev/sda2");
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    let report = inspect_target(&ctx, "cryptroot").unwrap();
+
+    // Container is the LV path (stable mapper spelling).
+    assert_eq!(
+        report.device.container.as_deref(),
+        Some("/dev/mapper/vg0-lv")
+    );
+    // Header probe targeted the LV path.
+    let luks_dump_calls: Vec<_> = runner
+        .calls_for("cryptsetup")
+        .into_iter()
+        .filter(|c| c.args.first().map(String::as_str) == Some("luksDump"))
+        .collect();
+    assert!(
+        luks_dump_calls
+            .iter()
+            .any(|c| c.args.iter().any(|a| a == "/dev/mapper/vg0-lv")),
+        "luksDump calls: {luks_dump_calls:?}"
+    );
+    // Exactly one status call for the target.
+    let status_calls: Vec<_> = runner
+        .calls_for("cryptsetup")
+        .into_iter()
+        .filter(|c| c.args.first().map(String::as_str) == Some("status"))
+        .collect();
+    assert_eq!(status_calls.len(), 1, "status calls: {status_calls:?}");
+    assert_eq!(
+        status_calls[0].args.get(1).map(String::as_str),
+        Some("cryptroot")
+    );
+
+    let stack_names: Vec<String> = report.device.stack.iter().map(|n| n.name.clone()).collect();
+    assert!(
+        stack_names
+            .iter()
+            .any(|n| n.contains("vg0-lv") || n == "dm-0"),
+        "stack should show LV: {stack_names:?}"
+    );
+}
+
 /// Bespoke inspect world with a full lsblk tree (NAME/KNAME/TYPE/PKNAME/
 /// FSTYPE/... rows), unlike `World` whose tree rows carry no FSTYPE column.
 struct BespokeInspect {

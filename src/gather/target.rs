@@ -212,8 +212,26 @@ where
         if let Some(hint) = hint {
             device = Some(hint.to_string());
             if hint.starts_with("/dev/mapper/") {
-                mapping = hint.rsplit('/').next().unwrap_or(hint).to_string();
-                container = container_for(&mapping);
+                // The hint may be the mapper itself or a backing device that lives
+                // under /dev/mapper/ (e.g. an LVM LV backing a LUKS mapper).
+                let mapper_by_hint = hint_real
+                    .and_then(|hint_real| index.dev_to_mapper.get(hint_real))
+                    .or_else(|| index.dev_to_mapper.get(hint));
+                if let Some(mapper) = mapper_by_hint {
+                    mapping = mapper.clone();
+                    open = OpenState::Opened;
+                    if let Some(file) = index.mapper_to_file.get(&mapping) {
+                        container = Some(file.clone());
+                        device = Some(file.clone());
+                    } else if let Some(dev) = index.mapper_to_dev.get(&mapping) {
+                        container = Some(dev.clone());
+                    } else {
+                        container = Some(hint.to_string());
+                    }
+                } else {
+                    mapping = hint.rsplit('/').next().unwrap_or(hint).to_string();
+                    container = container_for(&mapping);
+                }
             } else {
                 container = Some(hint.to_string());
                 let mapper_by_hint = hint_real
@@ -225,6 +243,8 @@ where
                     if let Some(file) = index.mapper_to_file.get(&mapping) {
                         container = Some(file.clone());
                         device = Some(file.clone());
+                    } else if let Some(dev) = index.mapper_to_dev.get(&mapping) {
+                        container = Some(dev.clone());
                     }
                 }
             }

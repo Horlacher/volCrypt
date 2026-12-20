@@ -135,25 +135,41 @@ pub fn build_device_index_with(
                 .get(&pkname)
                 .cloned()
                 .unwrap_or_else(|| pkname.clone());
-            let device = format!("/dev/{parent_display}");
-            // But the backing device is the actual block device path; prefer kernel name path.
-            let device =
-                if fs.is_block_device(&format!("/dev/{pkname}")) || !fs.is_block_device(&device) {
-                    format!("/dev/{pkname}")
-                } else {
-                    device
-                };
-            index.mapper_to_dev.insert(name.clone(), device.clone());
-            index.dev_to_mapper.insert(device.clone(), name.clone());
+            let is_dm_parent = pkname.starts_with("dm-");
+            // Canonical mapper device: /dev/mapper/<display> for dm parents
+            // (stable; /dev/<display> is not a valid path), /dev/<pkname> otherwise.
+            let canonical_device = if is_dm_parent && parent_display != pkname {
+                format!("/dev/mapper/{parent_display}")
+            } else {
+                format!("/dev/{pkname}")
+            };
+            index
+                .mapper_to_dev
+                .insert(name.clone(), canonical_device.clone());
+            // Register kernel and (for dm parents) mapper spellings; first-wins so a
+            // status-derived entry is never overwritten.
+            let mut register = |path: String| {
+                index
+                    .dev_to_mapper
+                    .entry(path.clone())
+                    .or_insert_with(|| name.clone());
+                if let Some(resolved) = fs.resolve_link(&path) {
+                    index
+                        .dev_to_mapper
+                        .entry(resolved)
+                        .or_insert_with(|| name.clone());
+                }
+            };
+            register(format!("/dev/{pkname}"));
+            if is_dm_parent && parent_display != pkname {
+                register(format!("/dev/mapper/{parent_display}"));
+            }
             let backing_file = loop_files
                 .get(&pkname)
                 .cloned()
-                .or_else(|| loop_files.get(&device).cloned());
+                .or_else(|| loop_files.get(&canonical_device).cloned());
             if let Some(file) = backing_file {
-                if let Some(resolved) = fs.resolve_link(&file) {
-                    index.dev_to_mapper.insert(resolved, name.clone());
-                }
-                index.dev_to_mapper.insert(file.clone(), name.clone());
+                register(file.clone());
                 index.mapper_to_file.insert(name.clone(), file);
             }
             continue;
@@ -670,5 +686,215 @@ mod tests {
         let _ = build_device_index(&runner, &fs, &[]);
         let calls = runner.calls_for("lsblk");
         assert_eq!(calls.len(), 1);
+    }
+
+    #[test]
+    fn build_device_index_with_maps_luks_on_lvm_parent() {
+        // crypt mapper on top of an LVM LV (dm parent)
+        let runner = MockRunner::new();
+        let fs = FakeFs::new()
+            .with_block("/dev/dm-0")
+            .with_block("/dev/dm-5")
+            .with_block("/dev/mapper/vg0-lv");
+        let rows = vec![
+            HashMap::from([
+                ("NAME".into(), "cryptroot".into()),
+                ("KNAME".into(), "dm-5".into()),
+                ("TYPE".into(), "crypt".into()),
+                ("PKNAME".into(), "dm-0".into()),
+            ]),
+            HashMap::from([
+                ("NAME".into(), "vg0-lv".into()),
+                ("KNAME".into(), "dm-0".into()),
+                ("TYPE".into(), "lvm".into()),
+                ("PKNAME".into(), "".into()),
+            ]),
+        ];
+        let index = build_device_index_with(
+            &runner,
+            &fs,
+            &["cryptroot".to_string()],
+            &HashMap::new(),
+            Some(&rows),
+        );
+        assert_eq!(
+            index.mapper_to_dev.get("cryptroot").map(String::as_str),
+            Some("/dev/mapper/vg0-lv")
+        );
+        assert_eq!(
+            index.dev_to_mapper.get("/dev/dm-0").map(String::as_str),
+            Some("cryptroot")
+        );
+        assert_eq!(
+            index
+                .dev_to_mapper
+                .get("/dev/mapper/vg0-lv")
+                .map(String::as_str),
+            Some("cryptroot")
+        );
+        // Must never produce the invalid /dev/<dm-display> path.
+        assert!(!index.dev_to_mapper.contains_key("/dev/vg0-lv"));
+    }
+
+    #[test]
+    fn build_device_index_with_luks_on_lvm_no_dm_node() {
+        // Same as above but /dev/dm-0 is absent (restricted /dev) - must not fall back to /dev/vg0-lv.
+        let runner = MockRunner::new();
+        let fs = FakeFs::new()
+            .with_block("/dev/dm-5")
+            .with_block("/dev/mapper/vg0-lv");
+        let rows = vec![
+            HashMap::from([
+                ("NAME".into(), "cryptroot".into()),
+                ("KNAME".into(), "dm-5".into()),
+                ("TYPE".into(), "crypt".into()),
+                ("PKNAME".into(), "dm-0".into()),
+            ]),
+            HashMap::from([
+                ("NAME".into(), "vg0-lv".into()),
+                ("KNAME".into(), "dm-0".into()),
+                ("TYPE".into(), "lvm".into()),
+                ("PKNAME".into(), "".into()),
+            ]),
+        ];
+        let index = build_device_index_with(
+            &runner,
+            &fs,
+            &["cryptroot".to_string()],
+            &HashMap::new(),
+            Some(&rows),
+        );
+        assert_eq!(
+            index.mapper_to_dev.get("cryptroot").map(String::as_str),
+            Some("/dev/mapper/vg0-lv")
+        );
+        assert!(!index.dev_to_mapper.contains_key("/dev/vg0-lv"));
+        assert_eq!(
+            index.dev_to_mapper.get("/dev/dm-0").map(String::as_str),
+            Some("cryptroot")
+        );
+    }
+
+    #[test]
+    fn build_device_index_with_loop_backed_crypt_via_tree() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new()
+            .with_block("/dev/loop0")
+            .with_block("/dev/dm-5")
+            .with_link("/data.img", "/data.img");
+        let rows = vec![
+            HashMap::from([
+                ("NAME".into(), "cryptroot".into()),
+                ("KNAME".into(), "dm-5".into()),
+                ("TYPE".into(), "crypt".into()),
+                ("PKNAME".into(), "loop0".into()),
+            ]),
+            HashMap::from([
+                ("NAME".into(), "loop0".into()),
+                ("KNAME".into(), "loop0".into()),
+                ("TYPE".into(), "loop".into()),
+                ("PKNAME".into(), "".into()),
+            ]),
+        ];
+        let mut loop_files = HashMap::new();
+        loop_files.insert("/dev/loop0".to_string(), "/data.img".to_string());
+        let index = build_device_index_with(
+            &runner,
+            &fs,
+            &["cryptroot".to_string()],
+            &loop_files,
+            Some(&rows),
+        );
+        assert_eq!(
+            index.mapper_to_file.get("cryptroot").map(String::as_str),
+            Some("/data.img")
+        );
+        assert_eq!(
+            index.mapper_to_dev.get("cryptroot").map(String::as_str),
+            Some("/dev/loop0")
+        );
+    }
+
+    #[test]
+    fn resolve_state_resolves_backing_device_kernel_and_mapper_spellings() {
+        let runner = MockRunner::new();
+        let fs = FakeFs::new()
+            .with_block("/dev/dm-0")
+            .with_block("/dev/dm-5")
+            .with_block("/dev/mapper/vg0-lv")
+            .with_mapper("cryptroot");
+        let rows = vec![
+            HashMap::from([
+                ("NAME".into(), "cryptroot".into()),
+                ("KNAME".into(), "dm-5".into()),
+                ("TYPE".into(), "crypt".into()),
+                ("PKNAME".into(), "dm-0".into()),
+            ]),
+            HashMap::from([
+                ("NAME".into(), "vg0-lv".into()),
+                ("KNAME".into(), "dm-0".into()),
+                ("TYPE".into(), "lvm".into()),
+                ("PKNAME".into(), "".into()),
+            ]),
+        ];
+        let index = build_device_index_with(
+            &runner,
+            &fs,
+            &["cryptroot".to_string()],
+            &HashMap::new(),
+            Some(&rows),
+        );
+
+        // Backing device kernel name (/dev/dm-0).
+        let by_kname = crate::gather::resolve_state(
+            crate::gather::EntryBinding {
+                mapping: "dm-0".into(),
+                device: None,
+                keyfile: None,
+                in_crypttab: false,
+            },
+            Some("/dev/dm-0"),
+            Some("/dev/dm-0"),
+            &index,
+            |m| m == "cryptroot",
+            |_| true,
+        );
+        // Backing device mapper path (/dev/mapper/vg0-lv).
+        let by_mapper = crate::gather::resolve_state(
+            crate::gather::EntryBinding {
+                mapping: "vg0-lv".into(),
+                device: None,
+                keyfile: None,
+                in_crypttab: false,
+            },
+            Some("/dev/mapper/vg0-lv"),
+            Some("/dev/mapper/vg0-lv"),
+            &index,
+            |m| m == "cryptroot",
+            |_| true,
+        );
+        // Mapper-name hint (/dev/mapper/cryptroot) - the mapper itself.
+        let by_mapper_name = crate::gather::resolve_state(
+            crate::gather::EntryBinding {
+                mapping: "cryptroot".into(),
+                device: None,
+                keyfile: None,
+                in_crypttab: false,
+            },
+            Some("/dev/mapper/cryptroot"),
+            Some("/dev/mapper/cryptroot"),
+            &index,
+            |m| m == "cryptroot",
+            |_| true,
+        );
+        assert_eq!(by_kname.mapping, "cryptroot");
+        assert_eq!(by_mapper.mapping, "cryptroot");
+        assert_eq!(by_mapper_name.mapping, "cryptroot");
+        assert_eq!(by_kname.container, by_mapper.container);
+        assert_eq!(by_kname.container, by_mapper_name.container);
+        assert_eq!(by_kname.open, by_mapper.open);
+        assert_eq!(by_kname.open, by_mapper_name.open);
+        assert_eq!(by_kname.open, crate::model::OpenState::Opened);
+        assert_eq!(by_kname.container.as_deref(), Some("/dev/mapper/vg0-lv"));
     }
 }

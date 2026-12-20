@@ -275,7 +275,11 @@ fn pair_value(line: &str, key: &str) -> Option<String> {
 /// silently drop every backing detail. Retry the columns individually and
 /// merge the ones that succeed, so a limited lsblk still yields size,
 /// sectors, parent, serial and WWN.
-fn lsblk_pair_fields(runner: &dyn CommandRunner, device: &str, columns: &[&str]) -> Option<String> {
+pub(crate) fn lsblk_pair_fields(
+    runner: &dyn CommandRunner,
+    device: &str,
+    columns: &[&str],
+) -> Option<String> {
     if let Some(line) = lsblk_pair_line(runner, device, &columns.join(",")) {
         return Some(line);
     }
