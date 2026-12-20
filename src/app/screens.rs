@@ -722,18 +722,57 @@ impl<'a> App<'a> {
                 next = Some(self.add_key_form(device.to_string()));
             }
             KeyCode::Char('e') | KeyCode::Enter => {
-                let slot = header
-                    .as_ref()
-                    .and_then(|h| h.keyslots.get(*selected))
-                    .map(|slot| slot.id);
-                next = Some(self.change_key_form(device.to_string(), slot));
+                let Some(luks) = header.as_ref() else {
+                    return Ok(next);
+                };
+                let Some(slot) = luks.keyslots.get(*selected) else {
+                    return Ok(next);
+                };
+                let bound = luks.tokens_for_slot(slot.id);
+                if !bound.is_empty() {
+                    let names = bound
+                        .iter()
+                        .map(|t| format!("{} (#{})", t.kind, t.id))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    next = Some(self.message(
+                        "Token-bound keyslot",
+                        format!(
+                            "Slot {} is bound to {names}.\n\
+                             Token-bound keyslots are managed from Inspect → Tokens.\n\
+                             Press r to remove the slot and its exclusive token(s).",
+                            slot.id
+                        ),
+                    ));
+                } else {
+                    next = Some(self.change_key_form(device.to_string(), Some(slot.id)));
+                }
             }
             KeyCode::Char('t') => {
-                let slot = header
-                    .as_ref()
-                    .and_then(|h| h.keyslots.get(*selected))
-                    .map(|slot| slot.id);
-                next = Some(self.test_key_form(device.to_string(), slot));
+                let Some(luks) = header.as_ref() else {
+                    return Ok(next);
+                };
+                let Some(slot) = luks.keyslots.get(*selected) else {
+                    return Ok(next);
+                };
+                let bound = luks.tokens_for_slot(slot.id);
+                if !bound.is_empty() {
+                    let names = bound
+                        .iter()
+                        .map(|t| format!("{} (#{})", t.kind, t.id))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    next = Some(self.message(
+                        "Token-bound keyslot",
+                        format!(
+                            "Slot {} is bound to {names}.\n\
+                             Testing a key is not available for a token-bound keyslot.",
+                            slot.id
+                        ),
+                    ));
+                } else {
+                    next = Some(self.test_key_form(device.to_string(), Some(slot.id)));
+                }
             }
             KeyCode::Char('d') => {
                 let Some(luks) = header.as_ref() else {
@@ -745,7 +784,24 @@ impl<'a> App<'a> {
                         "keyslot PBKDF conversion needs a LUKS2 header; convert the header first.",
                     ));
                 } else if let Some(slot) = luks.keyslots.get(*selected).cloned() {
-                    next = Some(self.convert_key_form(device.to_string(), slot.id, Some(slot)));
+                    let bound = luks.tokens_for_slot(slot.id);
+                    if !bound.is_empty() {
+                        let names = bound
+                            .iter()
+                            .map(|t| format!("{} (#{})", t.kind, t.id))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        next = Some(self.message(
+                            "Token-bound keyslot",
+                            format!(
+                                "Slot {} is bound to {names}.\n\
+                                 Re-derive is not available for a token-bound keyslot.",
+                                slot.id
+                            ),
+                        ));
+                    } else {
+                        next = Some(self.convert_key_form(device.to_string(), slot.id, Some(slot)));
+                    }
                 }
             }
             KeyCode::Char('r') | KeyCode::Delete => {

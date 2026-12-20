@@ -1550,22 +1550,28 @@ fn render_keys(
     let normal = colored(app, Color::DarkGray);
     let sep = || Span::styled(" · ", colored(app, Color::DarkGray));
     let mut line1: Vec<Span<'static>> = vec![Span::raw(" ")];
-    if let Some(slot) = header.and_then(|h| h.keyslots.get(selected)).map(|s| s.id) {
+    let selected_slot = header.and_then(|h| h.keyslots.get(selected));
+    let selected_token_bound = selected_slot
+        .zip(header)
+        .is_some_and(|(slot, h)| !h.tokens_for_slot(slot.id).is_empty());
+    if let Some(slot) = selected_slot.map(|s| s.id) {
         line1.push(Span::styled(
             format!("slot {slot}"),
             Style::default().add_modifier(Modifier::BOLD),
         ));
         line1.push(Span::raw("   "));
     }
-    for (i, (k, label, is_destructive)) in [
-        ("⏎", "edit", false),
-        ("t", "test", false),
-        ("d", "re-derive", false),
-        ("r", "remove", true),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let actions: Vec<(&str, &str, bool)> = if selected_token_bound {
+        vec![("⏎", "token info", false), ("r", "remove", true)]
+    } else {
+        vec![
+            ("⏎", "edit", false),
+            ("t", "test", false),
+            ("d", "re-derive", false),
+            ("r", "remove", true),
+        ]
+    };
+    for (i, (k, label, is_destructive)) in actions.into_iter().enumerate() {
         if i > 0 {
             line1.push(sep());
         }
