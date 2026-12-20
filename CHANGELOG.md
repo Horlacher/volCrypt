@@ -30,8 +30,6 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [0.6.0] - 2026-12-19
 
-## [0.6.0] - 2026-12-19
-
 ### Added
 
 - LUKS2 header, key and token management from both frontends: `verify-header`

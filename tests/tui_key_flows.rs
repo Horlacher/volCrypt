@@ -388,7 +388,7 @@ fn remove_key_flow_works_for_both_sources() {
             CommandOutput::ok("")
         }
     });
-    let fs = FakeFs::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = TempDir::new().unwrap();
     let ctx = crypttab_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);

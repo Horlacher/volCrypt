@@ -144,20 +144,21 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
 
 /// Fill token metadata/keyslot links from the LUKS2 JSON dump.
 /// The text dump lacks handler fields; JSON is authoritative when available.
+/// Returns the fetched JSON (when any) so callers can reuse it.
 pub(crate) fn enrich_tokens_from_json(
     runner: &dyn crate::backend::CommandRunner,
     probe_device: &str,
     header: &mut crate::model::LuksHeader,
-) {
+) -> Option<serde_json::Value> {
     if header.version != 2 || header.tokens.is_empty() {
-        return;
+        return None;
     }
-    if let Some(json) = cryptsetup::luks_dump_json(runner, probe_device) {
-        let detailed = cryptsetup::tokens_from_json(&json);
-        if !detailed.is_empty() {
-            header.tokens = detailed;
-        }
+    let json = cryptsetup::luks_dump_json(runner, probe_device)?;
+    let detailed = cryptsetup::tokens_from_json(&json);
+    if !detailed.is_empty() {
+        header.tokens = detailed;
     }
+    Some(json)
 }
 
 fn build_inspect_report(
@@ -214,9 +215,10 @@ fn build_inspect_report(
         _ => HeaderProbe::Na,
     };
     // Enrich token metadata/keyslot links from JSON (text dump lacks handler fields).
+    let mut live_json: Option<serde_json::Value> = None;
     if let HeaderProbe::Valid(h) = &mut header {
         if let Some(device) = header_probe_dev.as_deref() {
-            enrich_tokens_from_json(ctx.runner, device, h);
+            live_json = enrich_tokens_from_json(ctx.runner, device, h);
         }
     }
     let format = device_format(hint, &header);
@@ -252,10 +254,19 @@ fn build_inspect_report(
     let backing = (!backing_info.is_empty()).then_some(backing_info);
 
     let fs: Option<FsInfo> = if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping) {
-        lsblk::fs_identity(ctx.runner, &format!("/dev/mapper/{mapping}"))
+        let path = format!("/dev/mapper/{mapping}");
+        match snapshot.and_then(|s| s.fs_info_for_path(&path)) {
+            Some(info) if info.fstype.is_empty() => None,
+            Some(info) => Some(info),
+            None => lsblk::fs_identity(ctx.runner, &path),
+        }
     } else if let Some(probe_dev) = &probe_dev {
         if ctx.fs.path_exists(probe_dev) {
-            lsblk::fs_identity(ctx.runner, probe_dev)
+            match snapshot.and_then(|s| s.fs_info_for_path(probe_dev)) {
+                Some(info) if info.fstype.is_empty() => None,
+                Some(info) => Some(info),
+                None => lsblk::fs_identity(ctx.runner, probe_dev),
+            }
         } else {
             None
         }
@@ -588,11 +599,16 @@ fn build_inspect_report(
             let backup_path = crate::actions::default_header_backup_path(&report.device.name);
             if backup_path.exists() {
                 let live_header = report.device.header.header().cloned();
+                let live_json_for_check = header_probe_dev
+                    .as_deref()
+                    .filter(|d| *d == probe_dev_path)
+                    .and(live_json.as_ref());
                 let check = crate::actions::verify_header_backup_with_live(
                     ctx.runner,
                     probe_dev_path,
                     &backup_path,
                     live_header.as_ref(),
+                    live_json_for_check,
                 );
                 if check.verdict != crate::model::HeaderBackupVerdict::Match {
                     report.device.warnings.push(crate::model::Warning {

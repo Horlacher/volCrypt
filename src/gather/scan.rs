@@ -184,14 +184,6 @@ pub fn build_device_index_with(
         }
     }
 
-    // Fallback pass for crypt rows not in open_names? No - open_names comes from dmsetup.
-    // Also fill any crypt rows from lsblk that weren't resolved (keeps old behavior for
-    // cases where index was built without dm name list oddities) - not needed.
-
-    // Preserve the original extra pass: for crypt rows with PKNAME when not already
-    // mapped (e.g. when called without precomputed rows and lsblk was re-read). This
-    // is now covered above.
-    let _ = kname_to_name;
     index
 }
 

@@ -107,8 +107,10 @@ fn parse_fullreport_json(text: &str) -> Option<LvmInventory> {
     let mut pvs_out = Vec::new();
     let mut vgs_out = Vec::new();
     let mut lvs_out = Vec::new();
+    let mut saw_section = false;
     for report in reports {
         if let Some(arr) = report.get("pv").and_then(|x| x.as_array()) {
+            saw_section = true;
             for row in arr {
                 let pv_name = row
                     .get("pv_name")
@@ -129,6 +131,7 @@ fn parse_fullreport_json(text: &str) -> Option<LvmInventory> {
             }
         }
         if let Some(arr) = report.get("vg").and_then(|x| x.as_array()) {
+            saw_section = true;
             for row in arr {
                 let vg_name = row
                     .get("vg_name")
@@ -159,6 +162,7 @@ fn parse_fullreport_json(text: &str) -> Option<LvmInventory> {
             }
         }
         if let Some(arr) = report.get("lv").and_then(|x| x.as_array()) {
+            saw_section = true;
             for row in arr {
                 let lv_path = row
                     .get("lv_path")
@@ -206,6 +210,11 @@ fn parse_fullreport_json(text: &str) -> Option<LvmInventory> {
                 });
             }
         }
+    }
+    // A non-empty report with no recognizable pv/vg/lv sections is likely a
+    // format mismatch; fall back to the per-command path.
+    if !reports.is_empty() && !saw_section {
+        return None;
     }
     let pools = lvs_out
         .iter()
@@ -500,6 +509,33 @@ mod tests {
         assert_eq!(inv.pools[0].lv_name, "pool");
         assert_eq!(inv.pools[0].data_percent, Some(93));
         assert_eq!(inv.pools[0].metadata_percent, Some(40));
+    }
+
+    #[test]
+    fn parse_fullreport_json_reads_real_shape() {
+        let json = r#"{
+          "report": [
+            {
+              "pv": [{"pv_name":"/dev/sda2","vg_name":"vg0"}],
+              "vg": [{"vg_name":"vg0","vg_size":"<100.00g","vg_free":"10.00g","lv_count":"2"}],
+              "lv": [
+                {"lv_path":"/dev/vg0/root","vg_name":"vg0","lv_name":"root","lv_size":"50.00g","lv_attr":"-wi-ao----","pool_lv":"","data_percent":"","metadata_percent":""}
+              ]
+            }
+          ]
+        }"#;
+        let inv = parse_fullreport_json(json).expect("parsed");
+        assert_eq!(inv.pvs.len(), 1);
+        assert_eq!(inv.vgs[0].vg_name, "vg0");
+        assert_eq!(inv.lvs[0].lv_path, "/dev/vg0/root");
+    }
+
+    #[test]
+    fn parse_fullreport_json_empty_report_is_some() {
+        let inv = parse_fullreport_json(r#"{"report":[]}"#).expect("empty report is valid");
+        assert!(inv.pvs.is_empty());
+        assert!(inv.vgs.is_empty());
+        assert!(inv.lvs.is_empty());
     }
 
     #[test]

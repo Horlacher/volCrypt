@@ -463,15 +463,17 @@ pub fn verify_header_backup(
     device: &str,
     input: &Path,
 ) -> HeaderBackupCheck {
-    verify_header_backup_with_live(runner, device, input, None)
+    verify_header_backup_with_live(runner, device, input, None, None)
 }
 
-/// Like [`verify_header_backup`], but reuses an already-parsed live header.
+/// Like [`verify_header_backup`], but reuses an already-parsed live header and
+/// optionally a pre-fetched live LUKS2 JSON dump.
 pub fn verify_header_backup_with_live(
     runner: &dyn CommandRunner,
     device: &str,
     input: &Path,
     live: Option<&LuksHeader>,
+    live_json: Option<&serde_json::Value>,
 ) -> HeaderBackupCheck {
     let mut check = HeaderBackupCheck {
         path: input.to_path_buf(),
@@ -571,8 +573,14 @@ pub fn verify_header_backup_with_live(
         return check;
     }
 
-    let (differences, metadata_limited) =
-        compare_headers(runner, device, input, &live_header, &backup_header);
+    let (differences, metadata_limited) = compare_headers(
+        runner,
+        device,
+        input,
+        &live_header,
+        &backup_header,
+        live_json,
+    );
     check.metadata_limited = metadata_limited;
     check.differences = differences;
     check.verdict = if check.differences.is_empty() {
@@ -596,12 +604,20 @@ fn compare_headers(
     backup: &Path,
     live: &LuksHeader,
     backup_header: &LuksHeader,
+    live_json: Option<&serde_json::Value>,
 ) -> (Vec<MetadataDifference>, bool) {
     if live.version == 2 && backup_header.version == 2 {
-        let live_json = cryptsetup::luks_dump_json(runner, device);
+        let live_json_owned;
+        let live_json = match live_json {
+            Some(v) => Some(v),
+            None => {
+                live_json_owned = cryptsetup::luks_dump_json(runner, device);
+                live_json_owned.as_ref()
+            }
+        };
         let backup_json = cryptsetup::luks_dump_json(runner, &backup.to_string_lossy());
         if let (Some(live_json), Some(backup_json)) = (live_json, backup_json) {
-            return (compare_luks2_json(&live_json, &backup_json), false);
+            return (compare_luks2_json(live_json, &backup_json), false);
         }
     }
     (compare_text_headers(live, backup_header), true)

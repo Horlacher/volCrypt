@@ -468,7 +468,7 @@ impl<'a> App<'a> {
                             .tokens
                             .iter()
                             .filter(|o| o.id != token_id)
-                            .flat_map(|o| linked(o))
+                            .flat_map(linked)
                             .collect();
                         let mut v: Vec<u32> = mine.difference(&shared).copied().collect();
                         v.sort();

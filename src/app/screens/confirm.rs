@@ -400,7 +400,7 @@ impl<'a> App<'a> {
                     .tokens
                     .iter()
                     .filter(|o| o.id != tid)
-                    .flat_map(|o| linked(o))
+                    .flat_map(&linked)
                     .collect();
                 for s in mine.difference(&shared) {
                     exp_slots.insert(*s);

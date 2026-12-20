@@ -948,4 +948,94 @@ container is active.
         );
         assert_eq!(parse_reencrypt_progress("{not json").percent, None);
     }
+
+    #[test]
+    fn detect_format_skips_config_when_dump_reports_no_label_or_subsystem() {
+        use crate::testkit::{FakeFs, MockRunner};
+        let runner = MockRunner::new();
+        let fs = FakeFs::new().with_block("/dev/sda1");
+        runner.on("cryptsetup", |args, _| {
+            if args.first().map(String::as_str) == Some("luksDump") {
+                return CommandOutput::ok(
+                    "\
+LUKS2 header:
+  Version:        2
+  UUID:           uuid-2
+  Label:          (no label)
+  Subsystem:      (no subsystem)
+  Cipher:         aes-xts-plain64
+  Cipher key:     256 bits
+  PBKDF:          argon2id
+  Keyslots:
+    0: luks2
+",
+                );
+            }
+            if args.first().map(String::as_str) == Some("config") {
+                panic!("config should not be called when dump reports label/subsystem as unset");
+            }
+            CommandOutput::ok("")
+        });
+        let header = detect_format(&runner, &fs, "/dev/sda1", None);
+        let HeaderProbe::Valid(h) = header else {
+            panic!("expected valid header");
+        };
+        assert_eq!(h.label, None);
+        assert_eq!(h.subsystem, None);
+        let config_calls: Vec<_> = runner
+            .calls_for("cryptsetup")
+            .into_iter()
+            .filter(|c| c.args.first().map(String::as_str) == Some("config"))
+            .collect();
+        assert!(
+            config_calls.is_empty(),
+            "unexpected config calls: {config_calls:?}"
+        );
+    }
+
+    #[test]
+    fn detect_format_calls_config_when_label_or_subsystem_line_missing() {
+        use crate::testkit::{FakeFs, MockRunner};
+        let runner = MockRunner::new();
+        let fs = FakeFs::new().with_block("/dev/sda1");
+        runner.on("cryptsetup", |args, _| {
+            match args.first().map(String::as_str) {
+                Some("luksDump") => CommandOutput::ok(
+                    "\
+LUKS2 header:
+  Version:        2
+  UUID:           uuid-2
+  Cipher:         aes-xts-plain64
+  Cipher key:     256 bits
+  PBKDF:          argon2id
+  Keyslots:
+    0: luks2
+",
+                ),
+                Some("config") if args.iter().any(|a| a == "--label-get") => {
+                    CommandOutput::ok("mylabel\n")
+                }
+                Some("config") if args.iter().any(|a| a == "--subsystem-get") => {
+                    CommandOutput::ok("mysub\n")
+                }
+                _ => CommandOutput::ok(""),
+            }
+        });
+        let header = detect_format(&runner, &fs, "/dev/sda1", None);
+        let HeaderProbe::Valid(h) = header else {
+            panic!("expected valid header");
+        };
+        assert_eq!(h.label.as_deref(), Some("mylabel"));
+        assert_eq!(h.subsystem.as_deref(), Some("mysub"));
+        let config_calls: Vec<_> = runner
+            .calls_for("cryptsetup")
+            .into_iter()
+            .filter(|c| c.args.first().map(String::as_str) == Some("config"))
+            .collect();
+        assert_eq!(
+            config_calls.len(),
+            2,
+            "expected label+subsystem config calls: {config_calls:?}"
+        );
+    }
 }
