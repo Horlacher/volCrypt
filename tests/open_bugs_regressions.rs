@@ -905,17 +905,21 @@ fn bug10_explicit_passphrase_overrides_crypttab_keyfile() {
 #[test]
 fn bug15_build_device_index_parses_lsblk_pairs_with_empty_middle_fields() {
     let runner = MockRunner::new();
-    runner.on("lsblk", |args, _| {
-        if args.iter().any(|arg| arg == "-P") {
-            volcrypt::backend::CommandOutput::ok(
-                "NAME=\"dm-0\" TYPE=\"crypt\" FSTYPE=\"\" UUID=\"\" PKNAME=\"sda2\"\n",
-            )
-        } else {
-            volcrypt::backend::CommandOutput::ok("dm-0 crypt  sda2\n")
-        }
-    });
     let fs = FakeFs::new();
-    let index = volcrypt::gather::build_device_index(&runner, &fs, &[]);
+    let rows = vec![std::collections::HashMap::from([
+        ("NAME".into(), "dm-0".into()),
+        ("TYPE".into(), "crypt".into()),
+        ("FSTYPE".into(), "".into()),
+        ("UUID".into(), "".into()),
+        ("PKNAME".into(), "sda2".into()),
+    ])];
+    let index = volcrypt::gather::build_device_index_with(
+        &runner,
+        &fs,
+        &["dm-0".to_string()],
+        &std::collections::HashMap::new(),
+        Some(&rows),
+    );
     assert_eq!(
         index.mapper_to_dev.get("dm-0").map(String::as_str),
         Some("/dev/sda2")

@@ -3,7 +3,7 @@
 use super::util::*;
 use super::*;
 
-/// Container <-> open mapper index (`build_device_index`).
+/// Container <-> open mapper index.
 #[derive(Debug, Default, Clone)]
 pub struct DeviceIndex {
     pub dev_to_mapper: HashMap<String, String>,
@@ -31,59 +31,7 @@ struct PartitionProbeScan {
     scanned_order: Vec<(String, Option<String>)>,
 }
 
-pub fn build_device_index(
-    runner: &dyn CommandRunner,
-    fs: &dyn FsProbe,
-    open_names: &[String],
-) -> DeviceIndex {
-    let mut index = DeviceIndex::default();
-    let loop_files = lsblk::loop_backing_files(runner);
-    for name in open_names {
-        let status = cryptsetup::status(runner, name);
-        if let Some(device) = &status.device {
-            index.mapper_to_dev.insert(name.clone(), device.clone());
-            index.dev_to_mapper.insert(device.clone(), name.clone());
-        }
-        let backing_file = status.loop_backing.clone().or_else(|| {
-            status
-                .device
-                .as_deref()
-                .and_then(|device| loop_files.get(device).cloned())
-        });
-        if let Some(file) = backing_file {
-            if let Some(resolved) = fs.resolve_link(&file) {
-                index.dev_to_mapper.insert(resolved, name.clone());
-            }
-            index.dev_to_mapper.insert(file.clone(), name.clone());
-            index.mapper_to_file.insert(name.clone(), file);
-        }
-        index.statuses.insert(name.clone(), status);
-    }
-
-    let out = runner.run("lsblk", &["-n", "-P", "-o", "NAME,TYPE,FSTYPE,UUID,PKNAME"]);
-    if !out.success {
-        return index;
-    }
-    for line in out.stdout.lines() {
-        let name = crate::backend::lsblk::lsblk_pair_value(line, "NAME");
-        let kind = crate::backend::lsblk::lsblk_pair_value(line, "TYPE");
-        let pkname = crate::backend::lsblk::lsblk_pair_value(line, "PKNAME");
-        if name.is_empty() {
-            continue;
-        }
-        if kind == "crypt" {
-            if index.mapper_to_dev.contains_key(&name) || pkname.is_empty() || pkname == name {
-                continue;
-            }
-            let device = format!("/dev/{pkname}");
-            index.mapper_to_dev.insert(name.clone(), device.clone());
-            index.dev_to_mapper.insert(device, name);
-        }
-    }
-    index
-}
-
-/// Like [`build_device_index`], but reuses precomputed loop files and an
+/// Build a container <-> open mapper index, reusing precomputed loop files and an
 /// optional lsblk tree (rows from the snapshot) to avoid redundant scans.
 pub fn build_device_index_with(
     runner: &dyn CommandRunner,
@@ -837,21 +785,6 @@ mod tests {
                 "non-crypt dm must not be indexed as crypt mapping"
             );
         }
-    }
-
-    #[test]
-    fn build_device_index_uses_lsblk_pairs_without_raw_flag() {
-        let runner = MockRunner::new();
-        let fs = FakeFs::new();
-        runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
-        runner.on("lsblk", |args, _| {
-            assert!(!args.iter().any(|a| a == "-r"));
-            assert!(args.windows(2).any(|w| w == ["-n", "-P"]));
-            CommandOutput::ok("")
-        });
-        let _ = build_device_index(&runner, &fs, &[]);
-        let calls = runner.calls_for("lsblk");
-        assert_eq!(calls.len(), 1);
     }
 
     #[test]
