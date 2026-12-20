@@ -299,14 +299,36 @@ fn find_row_for_path<'a>(
 
 fn parse_lsblk_pairs(line: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    // Reuse the existing pair parser by probing known keys. Insert when the
-    // key is present in the line (even if empty) so callers can distinguish
-    // "present but empty" from "column not in this tree".
-    for key in LSBLK_TREE_COLUMNS.split(',') {
-        let needle = format!("{key}=\"");
-        if line.contains(&needle) {
-            out.insert(key.to_string(), lsblk::lsblk_pair_value(line, key));
+    let mut rest = line;
+    while !rest.is_empty() {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace());
+        if rest.is_empty() {
+            break;
         }
+        let Some(eq) = rest.find('=') else {
+            break;
+        };
+        let key = &rest[..eq];
+        if key.is_empty()
+            || !key
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-' || c == ':')
+        {
+            rest = &rest[1..];
+            continue;
+        }
+        let after_eq = &rest[eq + 1..];
+        if !after_eq.starts_with('"') {
+            rest = after_eq;
+            continue;
+        }
+        let value_start = &after_eq[1..];
+        let Some(end) = value_start.find('"') else {
+            out.insert(key.to_string(), value_start.to_string());
+            break;
+        };
+        out.insert(key.to_string(), value_start[..end].to_string());
+        rest = &value_start[end + 1..];
     }
     out
 }
@@ -346,6 +368,22 @@ mod tests {
             found.get("NAME").map(String::as_str),
             Some("my--vg-data--1")
         );
+    }
+
+    #[test]
+    fn parse_lsblk_pairs_does_not_match_keys_inside_other_keys() {
+        let line =
+            r#"PKNAME="sda" PARTNAME="p1" PARTLABEL="System" FSTYPE="" SIZE="10G" MAJ:MIN="8:1""#;
+        let row = parse_lsblk_pairs(line);
+        assert_eq!(row.get("PKNAME").map(String::as_str), Some("sda"));
+        assert_eq!(row.get("PARTNAME").map(String::as_str), Some("p1"));
+        assert_eq!(row.get("PARTLABEL").map(String::as_str), Some("System"));
+        assert_eq!(row.get("FSTYPE").map(String::as_str), Some(""));
+        assert_eq!(row.get("SIZE").map(String::as_str), Some("10G"));
+        assert_eq!(row.get("MAJ:MIN").map(String::as_str), Some("8:1"));
+        assert!(!row.contains_key("KNAME"));
+        assert!(!row.contains_key("NAME"));
+        assert!(!row.contains_key("LABEL"));
     }
 
     #[test]
