@@ -1564,6 +1564,63 @@ fn removing_a_slot_refreshes_the_keys_screen_header() {
 }
 
 #[test]
+fn removing_a_token_bound_slot_refreshes_the_tokens_section() {
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let mut control = FlowControl::new(&header);
+    control.after_removal = Some(dump_for_header(&token_header(&[0], &[])));
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_inspect_screen(header, RowKey::KeySlot(1));
+    press(&mut app, KeyCode::Char('r'));
+
+    let backup = dir.path().join("data.pre-token-remove.bak");
+    fill_remove_key(&mut app, &backup);
+    type_confirm(&mut app);
+    assert!(matches!(app.screen, Screen::Message { .. }));
+
+    press(&mut app, KeyCode::Esc);
+
+    let Screen::Inspect { report, .. } = &app.screen else {
+        panic!(
+            "expected the refreshed inspect screen, got {:?}",
+            app.screen
+        );
+    };
+    let header = report.device.header.header().expect("valid header");
+    assert!(header.tokens.is_empty(), "{header:?}");
+    assert_eq!(header.keyslots.len(), 1, "{header:?}");
+    let sections = volcrypt::inspect_view::build_sections(report, &[]);
+    assert!(
+        !sections
+            .iter()
+            .any(|section| section.id == SectionId::Tokens),
+        "the Tokens section survived the slot removal"
+    );
+    let keyslots = sections
+        .iter()
+        .find(|section| section.id == SectionId::KeySlots)
+        .expect("keyslots section");
+    let slot_rows: Vec<&String> = keyslots
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            volcrypt::inspect_view::InspectRow::Item { text, .. }
+                if !text.trim_start().starts_with("Slot") =>
+            {
+                Some(text)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(slot_rows.len(), 1, "{slot_rows:?}");
+    assert!(slot_rows[0].trim_end().ends_with("--"), "{}", slot_rows[0]);
+}
+
+#[test]
 fn importing_a_token_refreshes_the_tokens_badge_and_key_slot_column() {
     let before = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
     let after = token_header(

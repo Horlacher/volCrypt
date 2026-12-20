@@ -415,7 +415,7 @@ pub enum TokenCommand {
         /// Skip the typed confirmation.
         #[arg(long)]
         yes: bool,
-        /// Allow removing the only token when it is also the only keyslot.
+        /// Remove the token even when it is the last unlock path for every enabled keyslot.
         #[arg(long)]
         force: bool,
     },

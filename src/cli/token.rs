@@ -272,6 +272,25 @@ fn removal_would_strand_all_slots(
     })
 }
 
+/// Keyslots a removed token used to unlock, limited to existing slots when the
+/// header could be read (stale token links are not unlock paths).
+fn linked_keyslots_for_warning(
+    token: &LuksToken,
+    enabled: &std::collections::BTreeSet<u32>,
+    header_known: bool,
+) -> Vec<u32> {
+    if header_known {
+        token
+            .keyslots
+            .iter()
+            .copied()
+            .filter(|slot| enabled.contains(slot))
+            .collect()
+    } else {
+        token.keyslots.clone()
+    }
+}
+
 /// Post-removal warning naming the keyslots the removed token used to unlock.
 fn token_remove_warning(token_id: u32, linked_keyslots: &[u32]) -> Option<String> {
     if linked_keyslots.is_empty() {
@@ -287,8 +306,24 @@ fn token_remove_warning(token_id: u32, linked_keyslots: &[u32]) -> Option<String
     ))
 }
 
-/// Success object for `token remove --json`; the warning is additive.
+/// The warning belongs to a successful removal only.
+fn token_remove_warning_after(
+    token_id: u32,
+    linked_keyslots: &[u32],
+    removed: bool,
+) -> Option<String> {
+    if removed {
+        token_remove_warning(token_id, linked_keyslots)
+    } else {
+        None
+    }
+}
+
+/// Result object for `token remove --json`; links and the warning are only
+/// part of a successful removal.
+#[allow(clippy::too_many_arguments)]
 fn token_remove_result_json(
+    removed: bool,
     device: &str,
     token_id: u32,
     backup: &Path,
@@ -302,11 +337,13 @@ fn token_remove_result_json(
         "token_id": token_id,
         "header_backup": backup,
         "token_export": export,
-        "linked_keyslots": linked_keyslots,
         "remove": remove,
     });
-    if let Some(warning) = warning {
-        obj["warning"] = serde_json::Value::String(warning.to_string());
+    if removed {
+        obj["linked_keyslots"] = serde_json::json!(linked_keyslots);
+        if let Some(warning) = warning {
+            obj["warning"] = serde_json::Value::String(warning.to_string());
+        }
     }
     obj
 }
@@ -346,7 +383,7 @@ fn token_remove(
             "removing token {token_id} would leave no usable key slot; use --force to remove it anyway"
         );
     }
-    let linked_keyslots: Vec<u32> = token.keyslots.clone();
+    let linked_keyslots = linked_keyslots_for_warning(&token, &enabled, dump.success);
 
     let name = if original.contains('/')
         || original.starts_with("UUID=")
@@ -421,13 +458,10 @@ fn token_remove(
     actions::write_token_export(&export, export_output.stdout.trim())?;
 
     let remove_output = remove_plan.run(ctx.runner);
-    let warning = if remove_output.success {
-        token_remove_warning(token_id, &linked_keyslots)
-    } else {
-        None
-    };
+    let warning = token_remove_warning_after(token_id, &linked_keyslots, remove_output.success);
     if cli.json {
         let obj = token_remove_result_json(
+            remove_output.success,
             &resolved,
             token_id,
             &backup,
@@ -594,6 +628,7 @@ mod tests {
     #[test]
     fn token_remove_json_adds_linked_keyslots_and_the_warning_only_when_present() {
         let with_warning = token_remove_result_json(
+            true,
             "/dev/sda1",
             3,
             Path::new("/backup.bak"),
@@ -606,6 +641,7 @@ mod tests {
         assert_eq!(with_warning["warning"], serde_json::json!("warning text"));
 
         let without = token_remove_result_json(
+            true,
             "/dev/sda1",
             3,
             Path::new("/backup.bak"),
@@ -616,6 +652,43 @@ mod tests {
         );
         assert_eq!(without["linked_keyslots"], serde_json::json!([]));
         assert!(without.get("warning").is_none());
+    }
+
+    #[test]
+    fn token_remove_json_keeps_the_failure_shape() {
+        let failed = token_remove_result_json(
+            false,
+            "/dev/sda1",
+            3,
+            Path::new("/backup.bak"),
+            Path::new("/token.json"),
+            &[1],
+            None,
+            serde_json::json!({"ok": false}),
+        );
+        assert!(failed.get("linked_keyslots").is_none(), "{failed}");
+        assert!(failed.get("warning").is_none(), "{failed}");
+        assert_eq!(failed["remove"], serde_json::json!({"ok": false}));
+    }
+
+    #[test]
+    fn warning_links_ignore_stale_keyslots_when_the_header_is_known() {
+        let tok = token(0, &[1, 9]);
+        assert_eq!(
+            linked_keyslots_for_warning(&tok, &enabled(&[1]), true),
+            vec![1]
+        );
+        // Without a readable header every recorded link is reported.
+        assert_eq!(
+            linked_keyslots_for_warning(&tok, &enabled(&[1]), false),
+            vec![1, 9]
+        );
+    }
+
+    #[test]
+    fn token_remove_warning_is_suppressed_when_the_removal_failed() {
+        assert!(token_remove_warning_after(3, &[1], true).is_some());
+        assert!(token_remove_warning_after(3, &[1], false).is_none());
     }
     #[test]
     fn token_remove_dry_run_applies_the_removal_set_guard() {

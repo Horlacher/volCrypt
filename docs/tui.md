@@ -265,6 +265,16 @@ A token that also unlocks another slot is kept (listed in the confirmation and
 result) and its reference to the removed slot becomes stale until re-enrolled.
 The section header offers `c` to create a new key and `K` to open the full Keys screen.
 
+The Tokens section is an aligned grid (`Token | Type | Slot | Detail`). Slot
+lists the linked keyslots (`--` when none, `(missing)` when a link points at a
+slot that no longer exists). Detail is a handler-aware summary (FIDO2 relying
+party/PIN/presence/verification, TPM2 PCR policy/PIN/pcrlock, the PKCS#11 URI,
+or the first metadata pairs for unknown handlers). `Enter` opens the token
+dialog with every stored handler field: known fields get friendly labels,
+unknown ones stay raw and sorted, long base64 values are shortened and
+secret-named values are masked. The header stores no authenticator name or
+vendor, so the dialog never claims one.
+
 | Key              | Action                          |
 | ---------------- | ------------------------------- |
 | `Esc` / `q` / `⌫` | back                           |
@@ -286,7 +296,7 @@ The section header offers `c` to create a new key and `K` to open the full Keys 
 | `X`              | upgrade a LUKS1 header to LUKS2 (destructive; backup + convert + verify) |
 | `e` / `c`        | edit crypttab entry / add crypttab entry (`e` is shown, `c` is a hidden alias) |
 | `c`              | create a key on the Key slots header |
-| `Enter` / `x` / `d` | on a token row: show details / export / remove (removal also removes slots only this token unlocks; a key source is required in that case) |
+| `Enter` / `x` / `d` | on a token row: show details / export / remove (removal also removes slots only this token unlocks; a key source is required in that case; shared slots are kept and listed) |
 | `i`              | on the Tokens header: import a token JSON file |
 | `M`              | last result details             |
 | `h` / `F1` / `?` | help for this screen            |

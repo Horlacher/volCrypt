@@ -456,11 +456,10 @@ impl<'a> App<'a> {
                             };
                             for (k, v) in &token.metadata {
                                 // Parse time already masks secret strings; the
-                                // dialog only re-checks them. Rendered scalars
-                                // (`yes`/`no`/`null`/numbers) are policy values
-                                // (e.g. boolean tpm2-pin), never secrets.
-                                let is_safe_scalar = matches!(v.as_str(), "yes" | "no" | "null")
-                                    || v.parse::<u64>().is_ok();
+                                // dialog only re-checks them. `yes`/`no`/`null`
+                                // are policy renderings (e.g. boolean tpm2-pin),
+                                // never secrets.
+                                let is_safe_scalar = matches!(v.as_str(), "yes" | "no" | "null");
                                 let display =
                                     if crate::backend::cryptsetup::is_secret_metadata_key(k)
                                         && !is_safe_scalar
