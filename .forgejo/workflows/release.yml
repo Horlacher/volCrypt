@@ -148,6 +148,7 @@ jobs:
           tag: ${{ forge.ref_name }}
           release-dir: dist
           release-notes-file: release-notes.md
+          override: true
 
   nix:
     runs-on: codeberg-medium
