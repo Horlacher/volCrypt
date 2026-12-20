@@ -463,6 +463,16 @@ pub fn verify_header_backup(
     device: &str,
     input: &Path,
 ) -> HeaderBackupCheck {
+    verify_header_backup_with_live(runner, device, input, None)
+}
+
+/// Like [`verify_header_backup`], but reuses an already-parsed live header.
+pub fn verify_header_backup_with_live(
+    runner: &dyn CommandRunner,
+    device: &str,
+    input: &Path,
+    live: Option<&LuksHeader>,
+) -> HeaderBackupCheck {
     let mut check = HeaderBackupCheck {
         path: input.to_path_buf(),
         exists: false,
@@ -530,19 +540,24 @@ pub fn verify_header_backup(
     };
     check.backup_header = Some(backup_header.clone());
 
-    let live_dump = cryptsetup::luks_dump(runner, device);
-    if !live_dump.success {
-        check.verdict = HeaderBackupVerdict::Unreadable;
-        check.error = Some(
-            first_nonempty_line(&live_dump.stderr)
-                .unwrap_or_else(|| "cannot read the live device header".into()),
-        );
-        return check;
-    }
-    let Some(live_header) = cryptsetup::parse_luks_dump(&live_dump.stdout) else {
-        check.verdict = HeaderBackupVerdict::Unreadable;
-        check.error = Some("live device header is not a readable LUKS header".into());
-        return check;
+    let live_header = if let Some(live) = live {
+        live.clone()
+    } else {
+        let live_dump = cryptsetup::luks_dump(runner, device);
+        if !live_dump.success {
+            check.verdict = HeaderBackupVerdict::Unreadable;
+            check.error = Some(
+                first_nonempty_line(&live_dump.stderr)
+                    .unwrap_or_else(|| "cannot read the live device header".into()),
+            );
+            return check;
+        }
+        let Some(parsed) = cryptsetup::parse_luks_dump(&live_dump.stdout) else {
+            check.verdict = HeaderBackupVerdict::Unreadable;
+            check.error = Some("live device header is not a readable LUKS header".into());
+            return check;
+        };
+        parsed
     };
     check.live_header = Some(live_header.clone());
 
@@ -738,15 +753,20 @@ fn compare_text_headers(live: &LuksHeader, backup: &LuksHeader) -> Vec<MetadataD
         }
     }
     // Compare token ids if present.
-    let mut live_tokens = live.tokens.clone();
-    let mut backup_tokens = backup.tokens.clone();
+    let mut live_tokens: Vec<(u32, String)> =
+        live.tokens.iter().map(|t| (t.id, t.kind.clone())).collect();
+    let mut backup_tokens: Vec<(u32, String)> = backup
+        .tokens
+        .iter()
+        .map(|t| (t.id, t.kind.clone()))
+        .collect();
     live_tokens.sort();
     backup_tokens.sort();
     for t in &live_tokens {
         if !backup_tokens.contains(t) {
             diffs.push(MetadataDifference {
                 section: "token".into(),
-                id: Some(t.clone()),
+                id: Some(format!("{}:{}", t.0, t.1)),
                 kind: "only_in_live".into(),
             });
         }
@@ -755,7 +775,7 @@ fn compare_text_headers(live: &LuksHeader, backup: &LuksHeader) -> Vec<MetadataD
         if !live_tokens.contains(t) {
             diffs.push(MetadataDifference {
                 section: "token".into(),
-                id: Some(t.clone()),
+                id: Some(format!("{}:{}", t.0, t.1)),
                 kind: "only_in_backup".into(),
             });
         }

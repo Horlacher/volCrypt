@@ -401,6 +401,8 @@ pub struct BlockNode {
     pub display: String,
     /// lsblk TYPE (`disk`, `part`, `crypt`, `lvm`, `loop`, ...).
     pub kind: String,
+    /// Filesystem/type signature (e.g. `crypto_LUKS`, `LVM2_member`).
+    pub fstype: Option<String>,
     /// Human-readable size from lsblk.
     pub size: Option<String>,
     /// "MAJ:MIN" device number — the graph key.
@@ -448,11 +450,13 @@ impl BlockGraph {
                 .get(&kname)
                 .cloned()
                 .unwrap_or_else(|| name.clone());
+            let fstype = lsblk_pair_value(line, "FSTYPE");
             let node = BlockNode {
                 name: name.clone(),
                 kname: kname.clone(),
                 display: display.clone(),
                 kind,
+                fstype: (!fstype.is_empty()).then_some(fstype),
                 size: (!size.is_empty()).then_some(size),
                 devno: devno.clone(),
             };

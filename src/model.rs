@@ -195,6 +195,9 @@ pub struct LuksToken {
     /// Keyslots this token can unlock (many-to-many).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyslots: Vec<u32>,
+    /// Handler-defined fields; not serialized (may contain sensitive material).
+    #[serde(skip)]
+    pub metadata: std::collections::BTreeMap<String, String>,
 }
 
 /// On-disk/activation format of an encrypted volume.
@@ -257,7 +260,7 @@ pub struct LuksHeader {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyslots: Vec<KeySlot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tokens: Vec<String>,
+    pub tokens: Vec<LuksToken>,
     /// LUKS2 requirements (e.g. online-reencrypt). Empty when absent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requirements: Vec<String>,
@@ -934,7 +937,16 @@ pub fn compute_warnings_with_keyfile_source(
 
     if let Some(header) = device.header.header() {
         if header.version == 2 {
+            let token_slots: std::collections::BTreeSet<u32> = header
+                .tokens
+                .iter()
+                .flat_map(|token| token.keyslots.iter().copied())
+                .collect();
             for slot in header.enabled_slots() {
+                if token_slots.contains(&slot.id) {
+                    // Token-bound keyslots use systemd's minimal PBKDF2 on purpose.
+                    continue;
+                }
                 if slot
                     .pbkdf
                     .as_deref()

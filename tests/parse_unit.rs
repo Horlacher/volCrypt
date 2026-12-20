@@ -45,7 +45,9 @@ fn parses_luks2_fixture_with_slots_and_tokens() {
     assert_eq!(header.keyslots.len(), 2);
     assert_eq!(header.keyslots[1].pbkdf.as_deref(), Some("argon2i"));
     assert_eq!(header.keyslots[1].memory_kib, Some(524288));
-    assert_eq!(header.tokens, ["0:systemd-fido2"]);
+    assert_eq!(header.tokens.len(), 1);
+    assert_eq!(header.tokens[0].id, 0);
+    assert_eq!(header.tokens[0].kind, "systemd-fido2");
 }
 
 #[test]

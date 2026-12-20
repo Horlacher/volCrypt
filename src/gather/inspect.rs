@@ -189,12 +189,25 @@ fn build_inspect_report(
         Some(entry) if entry.header_option().is_some() => entry.header_path().map(str::to_string),
         _ => probe_dev.clone(),
     };
-    let header = match &header_probe_dev {
+    let mut header = match &header_probe_dev {
         Some(device) if ctx.fs.path_exists(device) => {
             cryptsetup::detect_format(ctx.runner, ctx.fs, device, hint)
         }
         _ => HeaderProbe::Na,
     };
+    // Enrich token metadata/keyslot links from JSON (text dump lacks handler fields).
+    if let HeaderProbe::Valid(h) = &mut header {
+        if h.version == 2 && !h.tokens.is_empty() {
+            if let Some(device) = header_probe_dev.as_deref() {
+                if let Some(json) = cryptsetup::luks_dump_json(ctx.runner, device) {
+                    let detailed = cryptsetup::tokens_from_json(&json);
+                    if !detailed.is_empty() {
+                        h.tokens = detailed;
+                    }
+                }
+            }
+        }
+    }
     let format = device_format(hint, &header);
 
     let backing_info = match &device {
@@ -233,7 +246,22 @@ fn build_inspect_report(
         None
     };
 
-    let lvm_inventory = lvm::LvmInventory::scan(ctx.runner);
+    let lvm_needed = match snapshot.and_then(|s| s.graph()) {
+        Some(graph) => {
+            let has_lvm = graph
+                .nodes()
+                .any(|n| n.kind == "lvm" || n.fstype.as_deref() == Some("LVM2_member"));
+            let has_fstype_info = graph.nodes().any(|n| n.fstype.is_some());
+            // If the graph carries no FSTYPE info (minimal/degraded tree), keep old behavior.
+            has_lvm || !has_fstype_info
+        }
+        None => true,
+    };
+    let lvm_inventory = if lvm_needed {
+        lvm::LvmInventory::scan(ctx.runner)
+    } else {
+        lvm::LvmInventory::default()
+    };
     let mut mount_inventory: Option<findmnt_df::MountInventory> = None;
     let mut container_devno: Option<String> = None;
     let mut container_stack: Vec<crate::model::StackNode> = Vec::new();
@@ -380,6 +408,7 @@ fn build_inspect_report(
         lvm_report.as_ref(),
         probe_dev.as_deref(),
         mapper_size,
+        snapshot,
     );
 
     let keyfile = keyfile
@@ -510,7 +539,7 @@ fn build_inspect_report(
             for requested in token_opts.requested_types() {
                 let present = header_tokens
                     .iter()
-                    .any(|t| t.to_ascii_lowercase().contains(requested));
+                    .any(|t| t.kind.to_ascii_lowercase().contains(requested));
                 if !present {
                     report.device.warnings.push(crate::model::Warning {
                         code: "token-not-enrolled".into(),
@@ -541,8 +570,13 @@ fn build_inspect_report(
         {
             let backup_path = crate::actions::default_header_backup_path(&report.device.name);
             if backup_path.exists() {
-                let check =
-                    crate::actions::verify_header_backup(ctx.runner, probe_dev_path, &backup_path);
+                let live_header = report.device.header.header().cloned();
+                let check = crate::actions::verify_header_backup_with_live(
+                    ctx.runner,
+                    probe_dev_path,
+                    &backup_path,
+                    live_header.as_ref(),
+                );
                 if check.verdict != crate::model::HeaderBackupVerdict::Match {
                     report.device.warnings.push(crate::model::Warning {
                         code: "header-backup".into(),
@@ -921,6 +955,7 @@ fn build_available(
     lvm_report: Option<&LvmReport>,
     container: Option<&str>,
     mapper_size: Option<String>,
+    snapshot: Option<&super::snapshot::SystemSnapshot<'_>>,
 ) -> Vec<AvailableMount> {
     let mut available: Vec<AvailableMount> = Vec::new();
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -958,7 +993,10 @@ fn build_available(
                     continue;
                 }
             }
-            let Some(fs) = lsblk::fs_identity(runner, &lv.path) else {
+            let fs = snapshot
+                .and_then(|s| s.fs_info_for_path(&lv.path))
+                .or_else(|| lsblk::fs_identity(runner, &lv.path));
+            let Some(fs) = fs else {
                 continue;
             };
             if !mountable_fstype(&fs.fstype) {
@@ -1172,6 +1210,7 @@ mod tests {
             &mounts,
             Some(&lvm),
             Some("/dev/vg0/inner"),
+            None,
             None,
         );
         // cryptroot is an LVM PV (not a filesystem), root is mounted,

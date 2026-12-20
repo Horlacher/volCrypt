@@ -60,6 +60,9 @@ pub struct LvmInventory {
 
 impl LvmInventory {
     pub fn scan(runner: &dyn CommandRunner) -> Self {
+        if let Some(inv) = scan_fullreport(runner) {
+            return inv;
+        }
         let lvs = lvs(runner);
         let pools = lvs
             .iter()
@@ -79,6 +82,148 @@ impl LvmInventory {
             pools,
         }
     }
+}
+
+fn scan_fullreport(runner: &dyn CommandRunner) -> Option<LvmInventory> {
+    let out = runner.run(
+        "lvm",
+        &[
+            "fullreport",
+            "--reportformat",
+            "json",
+            "-o",
+            "pv_name,vg_name,vg_size,vg_free,lv_count,lv_path,lv_name,lv_size,lv_attr,pool_lv,data_percent,metadata_percent",
+        ],
+    );
+    if !out.success {
+        return None;
+    }
+    parse_fullreport_json(&out.stdout)
+}
+
+fn parse_fullreport_json(text: &str) -> Option<LvmInventory> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let reports = v.get("report")?.as_array()?;
+    let mut pvs_out = Vec::new();
+    let mut vgs_out = Vec::new();
+    let mut lvs_out = Vec::new();
+    for report in reports {
+        if let Some(arr) = report.get("pv").and_then(|x| x.as_array()) {
+            for row in arr {
+                let pv_name = row
+                    .get("pv_name")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if pv_name.is_empty() {
+                    continue;
+                }
+                pvs_out.push(PvRow {
+                    pv_name,
+                    vg_name: row
+                        .get("vg_name")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+        }
+        if let Some(arr) = report.get("vg").and_then(|x| x.as_array()) {
+            for row in arr {
+                let vg_name = row
+                    .get("vg_name")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if vg_name.is_empty() {
+                    continue;
+                }
+                vgs_out.push(VgRow {
+                    vg_name,
+                    size: row
+                        .get("vg_size")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    free: row
+                        .get("vg_free")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    lv_count: row
+                        .get("lv_count")
+                        .and_then(|x| x.as_str())
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0),
+                });
+            }
+        }
+        if let Some(arr) = report.get("lv").and_then(|x| x.as_array()) {
+            for row in arr {
+                let lv_path = row
+                    .get("lv_path")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if lv_path.is_empty() {
+                    continue;
+                }
+                lvs_out.push(LvRow {
+                    lv_path,
+                    vg_name: row
+                        .get("vg_name")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    lv_name: row
+                        .get("lv_name")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    size: row
+                        .get("lv_size")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    attr: row
+                        .get("lv_attr")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    pool_lv: row
+                        .get("pool_lv")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string)
+                        .filter(|s| !s.is_empty()),
+                    data_percent: row
+                        .get("data_percent")
+                        .and_then(|x| x.as_str())
+                        .and_then(parse_percent),
+                    metadata_percent: row
+                        .get("metadata_percent")
+                        .and_then(|x| x.as_str())
+                        .and_then(parse_percent),
+                });
+            }
+        }
+    }
+    let pools = lvs_out
+        .iter()
+        .filter(|lv| lv.attr.starts_with('t'))
+        .map(|lv| ThinPoolRow {
+            vg_name: lv.vg_name.clone(),
+            lv_name: lv.lv_name.clone(),
+            size: lv.size.clone(),
+            data_percent: lv.data_percent,
+            metadata_percent: lv.metadata_percent,
+        })
+        .collect();
+    Some(LvmInventory {
+        pvs: pvs_out,
+        vgs: vgs_out,
+        lvs: lvs_out,
+        pools,
+    })
 }
 
 /// Parse an LVM percent (`"92.00"`, `"-"`) as round/clamp `0..=100`.

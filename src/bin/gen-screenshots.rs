@@ -534,7 +534,20 @@ fn full_inspect_report() -> InspectReport {
             threads: None,
         });
         header.keyslots.sort_by_key(|slot| slot.id);
-        header.tokens = vec!["0: systemd-tpm2".into(), "1: systemd-fido2".into()];
+        header.tokens = vec![
+            volcrypt::model::LuksToken {
+                id: 0,
+                kind: "systemd-tpm2".into(),
+                keyslots: vec![2],
+                metadata: std::collections::BTreeMap::new(),
+            },
+            volcrypt::model::LuksToken {
+                id: 1,
+                kind: "systemd-fido2".into(),
+                keyslots: vec![1],
+                metadata: std::collections::BTreeMap::new(),
+            },
+        ];
     }
 
     let mut device = Device {

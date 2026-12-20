@@ -3035,19 +3035,26 @@ fn tokens_section(report: &InspectReport) -> Option<InspectSection> {
     let rows: Vec<InspectRow> = header
         .tokens
         .iter()
-        .enumerate()
-        .map(|(index, raw)| {
-            let (id, kind) = match raw.split_once(':') {
-                Some((id, kind)) => (
-                    id.trim().parse::<u32>().unwrap_or(index as u32),
-                    kind.trim().to_string(),
-                ),
-                None => (index as u32, raw.clone()),
+        .map(|token| {
+            let id = token.id;
+            let kind = token.kind.clone();
+            let slots = if token.keyslots.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " slot {}",
+                    token
+                        .keyslots
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
             };
             InspectRow::Item {
                 key: RowKey::Token(id),
                 glyph: Glyph::Bullet,
-                text: format!("Token {id}: {kind}"),
+                text: format!("Token {id}: {kind}{slots}"),
                 actions: vec![
                     row_action(
                         KeyCode::Enter,
@@ -3090,9 +3097,29 @@ fn tokens_section(report: &InspectReport) -> Option<InspectSection> {
         false,
         false,
     )];
+    let summary = header
+        .tokens
+        .iter()
+        .map(|t| {
+            if t.keyslots.is_empty() {
+                t.kind.clone()
+            } else {
+                format!(
+                    "{}→slot {}",
+                    t.kind,
+                    t.keyslots
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
     Some(section(
         id,
-        Some(header.tokens.join(" · ")),
+        Some(summary),
         dim_badge(format!("{}", header.tokens.len())),
         rows,
         header_actions,

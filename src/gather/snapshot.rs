@@ -102,6 +102,27 @@ impl<'a> SystemSnapshot<'a> {
         }
         Some(rows)
     }
+
+    /// Best-effort filesystem identity from the cached lsblk tree.
+    pub fn fs_info_for_path(&self, path: &str) -> Option<crate::model::FsInfo> {
+        let rows = self.lsblk_rows()?;
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let mapper = path.strip_prefix("/dev/mapper/").unwrap_or(name);
+        let row = rows.iter().find(|r| {
+            r.get("NAME").map(String::as_str) == Some(name)
+                || r.get("KNAME").map(String::as_str) == Some(name)
+                || r.get("NAME").map(String::as_str) == Some(mapper)
+        })?;
+        let fstype = row.get("FSTYPE").cloned().unwrap_or_default();
+        if fstype.is_empty() {
+            return None;
+        }
+        Some(crate::model::FsInfo {
+            fstype,
+            uuid: row.get("UUID").cloned().filter(|s| !s.is_empty()),
+            label: row.get("LABEL").cloned().filter(|s| !s.is_empty()),
+        })
+    }
 }
 
 fn parse_lsblk_pairs(line: &str) -> HashMap<String, String> {

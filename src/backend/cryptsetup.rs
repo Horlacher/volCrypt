@@ -61,7 +61,45 @@ pub fn tokens_from_json(json: &serde_json::Value) -> Vec<LuksToken> {
                         .collect()
                 })
                 .unwrap_or_default();
-            Some(LuksToken { id, kind, keyslots })
+            let mut metadata = std::collections::BTreeMap::new();
+            if let Some(obj) = value.as_object() {
+                for (k, v) in obj {
+                    if k == "type" || k == "keyslots" {
+                        continue;
+                    }
+                    let rendered = match v {
+                        serde_json::Value::String(s) => s.clone(),
+                        serde_json::Value::Bool(b) => if *b { "yes" } else { "no" }.to_string(),
+                        serde_json::Value::Number(n) => n.to_string(),
+                        serde_json::Value::Null => "null".to_string(),
+                        serde_json::Value::Array(arr) => arr
+                            .iter()
+                            .map(|x| match x {
+                                serde_json::Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        other => other.to_string(),
+                    };
+                    let lower = k.to_ascii_lowercase();
+                    let masked = if lower.contains("pin")
+                        || lower.contains("secret")
+                        || lower.contains("password")
+                    {
+                        "<redacted>".to_string()
+                    } else {
+                        rendered
+                    };
+                    metadata.insert(k.clone(), masked);
+                }
+            }
+            Some(LuksToken {
+                id,
+                kind,
+                keyslots,
+                metadata,
+            })
         })
         .collect();
     out.sort_by_key(|token| token.id);
@@ -75,6 +113,7 @@ pub fn parse_token_string(raw: &str) -> Option<LuksToken> {
         id: id.trim().parse().ok()?,
         kind: kind.trim().to_string(),
         keyslots: Vec::new(),
+        metadata: std::collections::BTreeMap::new(),
     })
 }
 
@@ -88,13 +127,7 @@ pub fn luks_tokens(runner: &dyn CommandRunner, device: &str) -> Vec<LuksToken> {
         return Vec::new();
     }
     parse_luks_dump(&output.stdout)
-        .map(|header| {
-            header
-                .tokens
-                .iter()
-                .filter_map(|token| parse_token_string(token))
-                .collect()
-        })
+        .map(|header| header.tokens)
         .unwrap_or_default()
 }
 
@@ -207,13 +240,16 @@ pub fn detect_format(
 
     let dump = luks_dump(runner, device);
     if dump.success {
-        return match parse_luks_dump(&dump.stdout) {
+        let text = dump.stdout.clone();
+        return match parse_luks_dump(&text) {
             Some(mut header) => {
                 if header.version == 2 {
-                    if header.label.is_none() {
+                    // Only fall back to `config` when the dump lacks the field entirely;
+                    // "(no label)/(no subsystem)" means the field is present but unset.
+                    if get_field(&text, "Label").is_none() {
                         header.label = config_label(runner, device);
                     }
-                    if header.subsystem.is_none() {
+                    if get_field(&text, "Subsystem").is_none() {
                         header.subsystem = config_subsystem(runner, device);
                     }
                 }
@@ -436,12 +472,16 @@ fn parse_luks2(text: &str, header: &mut LuksHeader) {
     let mut in_keyslots = false;
     let mut in_tokens = false;
     let mut current: Option<KeySlot> = None;
+    let mut current_token: Option<LuksToken> = None;
 
     for line in text.lines() {
         let trimmed = line.trim_start();
         if trimmed.starts_with("Keyslots:") {
             if let Some(slot) = current.take() {
                 header.keyslots.push(slot);
+            }
+            if let Some(token) = current_token.take() {
+                header.tokens.push(token);
             }
             in_keyslots = true;
             in_tokens = false;
@@ -458,6 +498,9 @@ fn parse_luks2(text: &str, header: &mut LuksHeader) {
         if trimmed.starts_with("Digests:") || trimmed.starts_with("Data segments:") {
             if let Some(slot) = current.take() {
                 header.keyslots.push(slot);
+            }
+            if let Some(token) = current_token.take() {
+                header.tokens.push(token);
             }
             in_keyslots = false;
             in_tokens = false;
@@ -487,22 +530,42 @@ fn parse_luks2(text: &str, header: &mut LuksHeader) {
                         "Time cost" => slot.iterations = value.parse().ok(),
                         "Memory" => slot.memory_kib = value.parse().ok(),
                         "Threads" => slot.threads = value.parse().ok(),
+                        "Iterations" => slot.iterations = value.parse().ok(),
                         _ => {}
                     }
                 }
             }
         } else if in_tokens {
             if let Some((key, value)) = trimmed.split_once(':') {
-                if key.trim().parse::<u32>().is_ok() {
-                    header
-                        .tokens
-                        .push(format!("{}:{}", key.trim(), value.trim()));
+                let key = key.trim();
+                let value = value.trim();
+                if let Ok(id) = key.parse::<u32>() {
+                    if let Some(token) = current_token.take() {
+                        header.tokens.push(token);
+                    }
+                    current_token = Some(LuksToken {
+                        id,
+                        kind: value.to_string(),
+                        keyslots: Vec::new(),
+                        metadata: std::collections::BTreeMap::new(),
+                    });
+                } else if let Some(token) = current_token.as_mut() {
+                    if key == "Keyslot" || key == "Keyslots" {
+                        token.keyslots = value
+                            .split([',', ' '])
+                            .filter(|s| !s.trim().is_empty())
+                            .filter_map(|s| s.trim().parse::<u32>().ok())
+                            .collect();
+                    }
                 }
             }
         }
     }
     if let Some(slot) = current {
         header.keyslots.push(slot);
+    }
+    if let Some(token) = current_token {
+        header.tokens.push(token);
     }
 }
 
@@ -756,7 +819,9 @@ LUKS2 header:
         assert_eq!(header.keyslots[0].memory_kib, Some(1048576));
         assert_eq!(header.keyslots[0].threads, Some(4));
         assert_eq!(header.keyslots[1].pbkdf.as_deref(), Some("argon2i"));
-        assert_eq!(header.tokens, ["0:systemd-fido2"]);
+        assert_eq!(header.tokens.len(), 1);
+        assert_eq!(header.tokens[0].id, 0);
+        assert_eq!(header.tokens[0].kind, "systemd-fido2");
     }
 
     #[test]

@@ -10,9 +10,19 @@ All notable changes to volCrypt are documented here. The format is based on
 
 - Inspect gathers the block graph, loop map, mount inventory and dm names once
   per call (per-inspect snapshot), skips the mount scan for closed non-LVM
-  volumes, and resolves open dm devices from the lsblk tree instead of probing
+  volumes, resolves open dm devices from the lsblk tree instead of probing
   every dm device with `cryptsetup status` (the inspected mapping is queried at
-  most once).
+  most once), gates the LVM inventory on LVM evidence and prefers a single
+  `lvm fullreport`, and reuses the cached lsblk tree for LV filesystem identity
+  lookups.
+- LUKS2 header probing skips redundant `cryptsetup config` label/subsystem calls
+  when the dump already reports them as unset, and header-backup verification
+  reuses the already-parsed live header.
+- Header `tokens` JSON now serializes as objects (`id`/`kind`/`keyslots`) with
+  handler metadata kept internal; token-bound LUKS2 keyslots no longer trigger a
+  `keyslot-pbkdf2` warning and PBKDF2 iterations are parsed from dumps.
+
+## [0.6.0] - 2026-12-19
 
 ## [0.6.0] - 2026-12-19
 
