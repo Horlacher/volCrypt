@@ -301,16 +301,16 @@ pub fn detect_format(
 
     let dump = luks_dump(runner, device);
     if dump.success {
-        let text = dump.stdout.clone();
-        return match parse_luks_dump(&text) {
+        let text = &dump.stdout;
+        return match parse_luks_dump(text) {
             Some(mut header) => {
                 if header.version == 2 {
                     // Only fall back to `config` when the dump lacks the field entirely;
                     // "(no label)/(no subsystem)" means the field is present but unset.
-                    if get_field(&text, "Label").is_none() {
+                    if get_field(text, "Label").is_none() {
                         header.label = config_label(runner, device);
                     }
-                    if get_field(&text, "Subsystem").is_none() {
+                    if get_field(text, "Subsystem").is_none() {
                         header.subsystem = config_subsystem(runner, device);
                     }
                 }
