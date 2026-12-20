@@ -155,11 +155,7 @@ fn parse_fullreport_json(text: &str) -> Option<LvmInventory> {
                         .and_then(|x| x.as_str())
                         .unwrap_or("")
                         .to_string(),
-                    lv_count: row
-                        .get("lv_count")
-                        .and_then(|x| x.as_str())
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(0),
+                    lv_count: json_u64(row, "lv_count").unwrap_or(0) as usize,
                 });
             }
         }
@@ -201,17 +197,26 @@ fn parse_fullreport_json(text: &str) -> Option<LvmInventory> {
                         .and_then(|x| x.as_str())
                         .map(str::to_string)
                         .filter(|s| !s.is_empty()),
-                    data_percent: row
-                        .get("data_percent")
-                        .and_then(|x| x.as_str())
-                        .and_then(parse_percent),
-                    metadata_percent: row
-                        .get("metadata_percent")
-                        .and_then(|x| x.as_str())
-                        .and_then(parse_percent),
+                    data_percent: json_percent(row, "data_percent"),
+                    metadata_percent: json_percent(row, "metadata_percent"),
                 });
             }
         }
+    }
+    let has_error_log = v
+        .get("log")
+        .and_then(|x| x.as_array())
+        .is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|e| e.get("log_type").and_then(|x| x.as_str()) == Some("error"))
+        });
+    let has_rows = !pvs_out.is_empty() || !vgs_out.is_empty() || !lvs_out.is_empty();
+    // A fullreport that logged errors but yielded no usable rows is not a
+    // successful inventory (e.g. exit-0 permission errors on this host) - fall
+    // back to the per-command path. A report that did yield rows still parses.
+    if has_error_log && !has_rows {
+        return None;
     }
     // A non-empty report missing any expected pv/vg/lv section is likely a
     // format mismatch or partial output; fall back to the per-command path
@@ -251,6 +256,34 @@ pub fn parse_percent(value: &str) -> Option<u8> {
         return None;
     }
     Some(parsed.round().clamp(0.0, 100.0) as u8)
+}
+
+fn json_u64(v: &serde_json::Value, key: &str) -> Option<u64> {
+    let x = v.get(key)?;
+    if let Some(s) = x.as_str() {
+        return s.parse().ok();
+    }
+    x.as_u64().or_else(|| {
+        x.as_f64().and_then(|n| {
+            if n.is_finite() && n >= 0.0 {
+                Some(n as u64)
+            } else {
+                None
+            }
+        })
+    })
+}
+
+fn json_percent(v: &serde_json::Value, key: &str) -> Option<u8> {
+    let x = v.get(key)?;
+    if let Some(s) = x.as_str() {
+        return parse_percent(s);
+    }
+    let n = x.as_f64()?;
+    if !n.is_finite() {
+        return None;
+    }
+    Some(n.round().clamp(0.0, 100.0) as u8)
 }
 
 /// Device-mapper name for an LV (`<vg>-<lv>` with hyphens doubled inside
@@ -551,6 +584,73 @@ mod tests {
         assert!(parse_fullreport_json(pv_only).is_none());
         let no_lv = r#"{"report":[{"pv":[{"pv_name":"/dev/sda2","vg_name":"vg0"}],"vg":[{"vg_name":"vg0","vg_size":"100.00g","vg_free":"10.00g","lv_count":"0"}]}]}"#;
         assert!(parse_fullreport_json(no_lv).is_none());
+    }
+
+    #[test]
+    fn parse_fullreport_json_empty_report_with_error_log_is_none() {
+        // Captured/sanitized shape: exit-0 fullreport on a host without dm
+        // permission (LVM 2.03.39) - no rows, but an error log.
+        let json = r#"{
+            "report": [],
+            "log": [
+                {"log_seq_num":"1","log_type":"error","log_message":"/dev/mapper/control: open failed: Permission denied"},
+                {"log_seq_num":"2","log_type":"error","log_message":"Failure to communicate with kernel device-mapper driver."}
+            ]
+        }"#;
+        assert!(parse_fullreport_json(json).is_none());
+    }
+
+    #[test]
+    fn parse_fullreport_json_warning_only_log_still_parses() {
+        let json = r#"{
+            "report": [{"pv":[],"vg":[],"lv":[]}],
+            "log": [{"log_seq_num":"1","log_type":"warning","log_message":"something odd"}]
+        }"#;
+        let inv = parse_fullreport_json(json).expect("warnings do not block a complete report");
+        assert!(inv.pvs.is_empty());
+        assert!(inv.vgs.is_empty());
+        assert!(inv.lvs.is_empty());
+    }
+
+    #[test]
+    fn fullreport_error_log_falls_back_to_three_commands() {
+        let runner = MockRunner::new();
+        let json =
+            r#"{"report":[],"log":[{"log_seq_num":"1","log_type":"error","log_message":"no dm"}]}"#
+                .to_string();
+        runner.on("lvm", move |_, _| CommandOutput::ok(json.clone()));
+        runner.on("pvs", |_, _| CommandOutput::ok("/dev/sda2|vg0\n"));
+        runner.on("vgs", |_, _| CommandOutput::ok("vg0|100.00g|10.00g|1\n"));
+        runner.on("lvs", |_, _| {
+            CommandOutput::ok("/dev/vg0/root|vg0|root|50g|-wi-ao----||- |-\n")
+        });
+        let inv = LvmInventory::scan(&runner);
+        assert_eq!(inv.pvs.len(), 1);
+        assert_eq!(inv.vgs.len(), 1);
+        assert_eq!(inv.lvs.len(), 1);
+        assert_eq!(runner.calls_for("lvm").len(), 1);
+        assert_eq!(runner.calls_for("pvs").len(), 1);
+        assert_eq!(runner.calls_for("vgs").len(), 1);
+        assert_eq!(runner.calls_for("lvs").len(), 1);
+    }
+
+    #[test]
+    fn parse_fullreport_json_accepts_string_and_number_values() {
+        let json = r#"{
+          "report": [
+            {
+              "pv": [{"pv_name":"/dev/sda2","vg_name":"vg0"}],
+              "vg": [{"vg_name":"vg0","vg_size":"100.00g","vg_free":"10.00g","lv_count":3}],
+              "lv": [
+                {"lv_path":"/dev/vg0/pool","vg_name":"vg0","lv_name":"pool","lv_size":"900g","lv_attr":"twiaotz---","pool_lv":"","data_percent":92.5,"metadata_percent":40}
+              ]
+            }
+          ]
+        }"#;
+        let inv = parse_fullreport_json(json).expect("parsed");
+        assert_eq!(inv.vgs[0].lv_count, 3);
+        assert_eq!(inv.lvs[0].data_percent, Some(93));
+        assert_eq!(inv.lvs[0].metadata_percent, Some(40));
     }
 
     #[test]
