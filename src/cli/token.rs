@@ -238,6 +238,79 @@ fn token_import(ctx: &Context<'_>, device: &str, json_file: &Path, cli: &super::
     execute_or_preview(ctx.runner, &plan, cli.dry_run, cli.json)
 }
 
+/// Whether removing `token_id` would leave every enabled keyslot without an
+/// unlock path. A token with no enabled links never strands a slot.
+fn removal_would_strand_all_slots(
+    tokens: &[LuksToken],
+    token_id: u32,
+    enabled: &std::collections::BTreeSet<u32>,
+) -> bool {
+    if enabled.is_empty() {
+        return false;
+    }
+    let linked: std::collections::BTreeSet<u32> = tokens
+        .iter()
+        .find(|token| token.id == token_id)
+        .map(|token| {
+            token
+                .keyslots
+                .iter()
+                .copied()
+                .filter(|slot| enabled.contains(slot))
+                .collect()
+        })
+        .unwrap_or_default();
+    !enabled.iter().any(|slot| {
+        !linked.contains(slot)
+            || tokens.iter().any(|other| {
+                other.id != token_id
+                    && other
+                        .keyslots
+                        .iter()
+                        .any(|linked_slot| linked_slot == slot && enabled.contains(slot))
+            })
+    })
+}
+
+/// Post-removal warning naming the keyslots the removed token used to unlock.
+fn token_remove_warning(token_id: u32, linked_keyslots: &[u32]) -> Option<String> {
+    if linked_keyslots.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "token {token_id} was linked to keyslot(s) {}; those keyslots can no longer be unlocked by this token. Remove them with `volcrypt remove-key` if they are no longer needed.",
+        linked_keyslots
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+/// Success object for `token remove --json`; the warning is additive.
+fn token_remove_result_json(
+    device: &str,
+    token_id: u32,
+    backup: &Path,
+    export: &Path,
+    linked_keyslots: &[u32],
+    warning: Option<&str>,
+    remove: serde_json::Value,
+) -> serde_json::Value {
+    let mut obj = serde_json::json!({
+        "device": device,
+        "token_id": token_id,
+        "header_backup": backup,
+        "token_export": export,
+        "linked_keyslots": linked_keyslots,
+        "remove": remove,
+    });
+    if let Some(warning) = warning {
+        obj["warning"] = serde_json::Value::String(warning.to_string());
+    }
+    obj
+}
+
 #[allow(clippy::too_many_arguments)]
 fn token_remove(
     ctx: &Context<'_>,
@@ -268,20 +341,7 @@ fn token_remove(
     } else {
         std::collections::BTreeSet::new()
     };
-    let linked: std::collections::BTreeSet<u32> = token
-        .keyslots
-        .iter()
-        .copied()
-        .filter(|s| enabled.contains(s))
-        .collect();
-    let still_unlockable = enabled.is_empty()
-        || enabled.iter().any(|s| {
-            !linked.contains(s)
-                || tokens
-                    .iter()
-                    .any(|o| o.id != token_id && o.keyslots.iter().any(|ks| *ks == *s && enabled.contains(s)))
-        });
-    if !force && !still_unlockable {
+    if !force && removal_would_strand_all_slots(&tokens, token_id, &enabled) {
         bail!(
             "removing token {token_id} would leave no usable key slot; use --force to remove it anyway"
         );
@@ -361,30 +421,21 @@ fn token_remove(
     actions::write_token_export(&export, export_output.stdout.trim())?;
 
     let remove_output = remove_plan.run(ctx.runner);
-    let warning = if remove_output.success && !linked_keyslots.is_empty() {
-        Some(format!(
-            "token {token_id} was linked to keyslot(s) {}; those keyslots can no longer be unlocked by this token. Remove them with `volcrypt remove-key` if they are no longer needed.",
-            linked_keyslots
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
+    let warning = if remove_output.success {
+        token_remove_warning(token_id, &linked_keyslots)
     } else {
         None
     };
     if cli.json {
-        let mut obj = serde_json::json!({
-            "device": resolved,
-            "token_id": token_id,
-            "header_backup": backup,
-            "token_export": export,
-            "linked_keyslots": linked_keyslots,
-            "remove": plan_value(&remove_plan, false, Some(&remove_output)),
-        });
-        if let Some(warning) = &warning {
-            obj["warning"] = serde_json::Value::String(warning.clone());
-        }
+        let obj = token_remove_result_json(
+            &resolved,
+            token_id,
+            &backup,
+            &export,
+            &linked_keyslots,
+            warning.as_deref(),
+            plan_value(&remove_plan, false, Some(&remove_output)),
+        );
         println!("{}", serde_json::to_string_pretty(&obj)?);
     } else {
         println!("backup : {}", backup.display());
@@ -426,4 +477,151 @@ fn confirm_token_removal(token_id: u32) -> Result<()> {
         bail!("confirmation text did not match");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::CommandOutput;
+    use crate::testkit::{FakeFs, MockRunner};
+    use std::collections::BTreeSet;
+
+    fn token(id: u32, keyslots: &[u32]) -> LuksToken {
+        LuksToken {
+            id,
+            kind: "systemd-fido2".into(),
+            keyslots: keyslots.to_vec(),
+            metadata: Default::default(),
+        }
+    }
+
+    fn enabled(ids: &[u32]) -> BTreeSet<u32> {
+        ids.iter().copied().collect()
+    }
+
+    #[test]
+    fn removal_set_guard_permits_useless_tokens_and_refuses_stranding_removals() {
+        assert!(!removal_would_strand_all_slots(
+            &[token(0, &[])],
+            0,
+            &enabled(&[1])
+        ));
+        // A stale link is not an unlock path, so removing the token strands nothing.
+        assert!(!removal_would_strand_all_slots(
+            &[token(0, &[9])],
+            0,
+            &enabled(&[1])
+        ));
+        assert!(removal_would_strand_all_slots(
+            &[token(0, &[1])],
+            0,
+            &enabled(&[1])
+        ));
+        // The old raw-count guard missed a token exclusively linking several slots.
+        assert!(removal_would_strand_all_slots(
+            &[token(0, &[1, 2])],
+            0,
+            &enabled(&[1, 2])
+        ));
+        assert!(!removal_would_strand_all_slots(
+            &[token(0, &[1])],
+            0,
+            &enabled(&[1, 2])
+        ));
+        assert!(!removal_would_strand_all_slots(
+            &[token(0, &[1]), token(1, &[1])],
+            0,
+            &enabled(&[1])
+        ));
+        assert!(!removal_would_strand_all_slots(
+            &[token(0, &[1])],
+            0,
+            &enabled(&[])
+        ));
+    }
+
+    #[test]
+    fn removal_warning_names_linked_keyslots_and_the_remove_key_command() {
+        assert_eq!(token_remove_warning(0, &[]), None);
+        let warning = token_remove_warning(3, &[1, 2]).unwrap();
+        assert!(warning.contains("token 3"), "{warning}");
+        assert!(warning.contains("keyslot(s) 1, 2"), "{warning}");
+        assert!(warning.contains("volcrypt remove-key"), "{warning}");
+    }
+
+    fn dry_run_token_remove(token_keyslots: &[u32]) -> Result<()> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let crypttab = dir.path().join("crypttab");
+        std::fs::write(&crypttab, "data /dev/sda1 - luks\n").unwrap();
+        let json = serde_json::json!({
+            "tokens": {"0": {
+                "type": "systemd-fido2",
+                "keyslots": token_keyslots
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>(),
+            }},
+            "keyslots": {"1": {"type": "luks2"}},
+            "segments": {},
+            "config": {},
+            "digests": {},
+        })
+        .to_string();
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", move |args, _| {
+            if args.iter().any(|arg| arg == "--dump-json-metadata") {
+                return CommandOutput::ok(json.clone());
+            }
+            match args.first().map(String::as_str) {
+                Some("luksDump") => CommandOutput::ok(
+                    "LUKS2 header:\n  Version:        2\n  UUID:           LUKS-UUID\n  Keyslots:\n    1: luks2\n\tPBKDF:      pbkdf2\n\tIterations: 1000\n  Tokens:\n    0: systemd-fido2\n\tKeyslot:    1\n",
+                ),
+                _ => CommandOutput::ok(""),
+            }
+        });
+        let fs = FakeFs::new().with_block("/dev/sda1");
+        let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+        let cli = super::super::Cli {
+            crypttab: None,
+            json: false,
+            no_color: true,
+            dry_run: true,
+            command: None,
+        };
+        token_remove(&ctx, "/dev/sda1", 0, None, true, false, &cli)
+    }
+
+    #[test]
+    fn token_remove_json_adds_linked_keyslots_and_the_warning_only_when_present() {
+        let with_warning = token_remove_result_json(
+            "/dev/sda1",
+            3,
+            Path::new("/backup.bak"),
+            Path::new("/token.json"),
+            &[1, 2],
+            Some("warning text"),
+            serde_json::json!({"ok": true}),
+        );
+        assert_eq!(with_warning["linked_keyslots"], serde_json::json!([1, 2]));
+        assert_eq!(with_warning["warning"], serde_json::json!("warning text"));
+
+        let without = token_remove_result_json(
+            "/dev/sda1",
+            3,
+            Path::new("/backup.bak"),
+            Path::new("/token.json"),
+            &[],
+            None,
+            serde_json::json!({"ok": true}),
+        );
+        assert_eq!(without["linked_keyslots"], serde_json::json!([]));
+        assert!(without.get("warning").is_none());
+    }
+    #[test]
+    fn token_remove_dry_run_applies_the_removal_set_guard() {
+        let err = dry_run_token_remove(&[1]).unwrap_err();
+        assert!(err.to_string().contains("no usable key slot"), "{err}");
+        // The token has no enabled links, so nothing is stranded.
+        dry_run_token_remove(&[9]).unwrap();
+    }
 }

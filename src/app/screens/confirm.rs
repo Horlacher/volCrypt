@@ -381,21 +381,36 @@ impl<'a> App<'a> {
         want_tokens.sort();
         want_tokens.dedup();
         let confirmed_slots: std::collections::BTreeSet<u32> = want_slots.iter().copied().collect();
-        let confirmed_tokens: std::collections::BTreeSet<u32> = want_tokens.iter().copied().collect();
+        let confirmed_tokens: std::collections::BTreeSet<u32> =
+            want_tokens.iter().copied().collect();
 
         let mut got_slots: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         let mut got_tokens: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         let mut kept_tokens: Vec<(u32, Vec<u32>)> = Vec::new();
         let mut kept_slots: Vec<(u32, Vec<u32>)> = Vec::new();
 
+        // One id can be reported as kept from several confirmed slots/tokens;
+        // merge the keeping references instead of dropping all but the first.
+        fn merge_kept(into: &mut Vec<(u32, Vec<u32>)>, id: u32, mut others: Vec<u32>) {
+            if let Some((_, existing)) = into.iter_mut().find(|(existing, _)| *existing == id) {
+                existing.append(&mut others);
+                existing.sort();
+                existing.dedup();
+            } else {
+                into.push((id, others));
+            }
+        }
+
         for &s in &want_slots {
             if enabled.contains(&s) {
                 let r = crate::actions::removal_from_slot(&live, s);
                 got_slots.extend(r.slots_to_remove.iter().copied());
                 got_tokens.extend(r.tokens_to_remove.iter().copied());
-                for kt in r.kept_tokens {
-                    if !kept_tokens.iter().any(|(id, _)| *id == kt.0) {
-                        kept_tokens.push(kt);
+                for (id, others) in r.kept_tokens {
+                    // A token already confirmed for removal is not "kept",
+                    // even when it also unlocks another slot.
+                    if !confirmed_tokens.contains(&id) {
+                        merge_kept(&mut kept_tokens, id, others);
                     }
                 }
             }
@@ -406,9 +421,9 @@ impl<'a> App<'a> {
                 let r = crate::actions::removal_from_token(&live, tid);
                 got_slots.extend(r.slots_to_remove.iter().copied());
                 got_tokens.extend(r.tokens_to_remove.iter().copied());
-                for ks in r.kept_slots {
-                    if !kept_slots.iter().any(|(id, _)| *id == ks.0) {
-                        kept_slots.push(ks);
+                for (id, others) in r.kept_slots {
+                    if !confirmed_slots.contains(&id) {
+                        merge_kept(&mut kept_slots, id, others);
                     }
                 }
             } else {
@@ -488,6 +503,17 @@ impl<'a> App<'a> {
         }
 
         let mut export_paths: Vec<(u32, PathBuf)> = Vec::new();
+        let export_summary = |paths: &[(u32, PathBuf)]| -> String {
+            if paths.is_empty() {
+                "-".to_string()
+            } else {
+                paths
+                    .iter()
+                    .map(|(id, path)| format!("#{id}={}", path.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        };
         for (tid, export_path) in &exports {
             if !live.tokens.iter().any(|t| t.id == *tid) {
                 continue;
@@ -498,9 +524,11 @@ impl<'a> App<'a> {
                 return Ok(self.message(
                     "remove failed",
                     format!(
-                        "token export failed ({}); nothing was removed\nbackup: {}",
+                        "token export failed ({}); nothing was removed\nbackup: {}\nexports: {}\nfailed export: #{tid}={}",
                         out.stderr.trim(),
-                        backup.display()
+                        backup.display(),
+                        export_summary(&export_paths),
+                        export_path.display()
                     ),
                 ));
             }
@@ -508,8 +536,10 @@ impl<'a> App<'a> {
                 return Ok(self.message(
                     "remove failed",
                     format!(
-                        "token export failed ({err}); nothing was removed\nbackup: {}",
-                        backup.display()
+                        "token export failed ({err}); nothing was removed\nbackup: {}\nexports: {}\nfailed export: #{tid}={}",
+                        backup.display(),
+                        export_summary(&export_paths),
+                        export_path.display()
                     ),
                 ));
             }
@@ -586,11 +616,7 @@ impl<'a> App<'a> {
             }
         }
 
-        let export_summary = export_paths
-            .iter()
-            .map(|(id, p)| format!("#{id}={}", p.display()))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let export_summary = export_summary(&export_paths);
         let kept_slots_line = if kept_slots.is_empty() {
             String::new()
         } else {
@@ -631,10 +657,26 @@ impl<'a> App<'a> {
                 "unlock path removed",
                 format!(
                     "removed slots: {}\nremoved tokens: {}\nbackup: {}\nexports: {}{}{}",
-                    if removed_slots.is_empty() { "-".into() } else { removed_slots.iter().map(u32::to_string).collect::<Vec<_>>().join(", ") },
-                    if removed_tokens.is_empty() { "-".into() } else { removed_tokens.iter().map(u32::to_string).collect::<Vec<_>>().join(", ") },
+                    if removed_slots.is_empty() {
+                        "-".into()
+                    } else {
+                        removed_slots
+                            .iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
+                    if removed_tokens.is_empty() {
+                        "-".into()
+                    } else {
+                        removed_tokens
+                            .iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
                     backup.display(),
-                    if export_summary.is_empty() { "-".into() } else { export_summary },
+                    export_summary,
                     kept_slots_line,
                     kept_tokens_line,
                 ),
@@ -648,7 +690,7 @@ impl<'a> App<'a> {
                     if removed_tokens.is_empty() { "-".into() } else { removed_tokens.iter().map(u32::to_string).collect::<Vec<_>>().join(", ") },
                     token_errors.join("; "),
                     backup.display(),
-                    if export_summary.is_empty() { "-".into() } else { export_summary },
+                    export_summary,
                     kept_slots_line,
                     kept_tokens_line,
                 ),

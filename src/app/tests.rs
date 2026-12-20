@@ -1968,8 +1968,24 @@ fn key_forms_expose_explicit_source_selection() {
         key_size: None,
         pbkdf: None,
         keyslots: vec![
-            crate::model::KeySlot { id: 0, kind: "luks2".into(), enabled: true, pbkdf: None, iterations: None, memory_kib: None, threads: None },
-            crate::model::KeySlot { id: 2, kind: "luks2".into(), enabled: true, pbkdf: None, iterations: None, memory_kib: None, threads: None },
+            crate::model::KeySlot {
+                id: 0,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: None,
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            },
+            crate::model::KeySlot {
+                id: 2,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: None,
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            },
         ],
         tokens: vec![],
         requirements: vec![],
@@ -2010,13 +2026,47 @@ fn key_forms_expose_explicit_source_selection() {
         key_size: None,
         pbkdf: None,
         keyslots: vec![
-            crate::model::KeySlot { id: 0, kind: "luks2".into(), enabled: true, pbkdf: None, iterations: None, memory_kib: None, threads: None },
-            crate::model::KeySlot { id: 1, kind: "luks2".into(), enabled: true, pbkdf: None, iterations: None, memory_kib: None, threads: None },
-            crate::model::KeySlot { id: 2, kind: "luks2".into(), enabled: true, pbkdf: None, iterations: None, memory_kib: None, threads: None },
+            crate::model::KeySlot {
+                id: 0,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: None,
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            },
+            crate::model::KeySlot {
+                id: 1,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: None,
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            },
+            crate::model::KeySlot {
+                id: 2,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: None,
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            },
         ],
         tokens: vec![
-            crate::model::LuksToken { id: 0, kind: "systemd-tpm2".into(), keyslots: vec![1], metadata: Default::default() },
-            crate::model::LuksToken { id: 2, kind: "systemd-fido2".into(), keyslots: vec![1, 2], metadata: Default::default() },
+            crate::model::LuksToken {
+                id: 0,
+                kind: "systemd-tpm2".into(),
+                keyslots: vec![1],
+                metadata: Default::default(),
+            },
+            crate::model::LuksToken {
+                id: 2,
+                kind: "systemd-fido2".into(),
+                keyslots: vec![1, 2],
+                metadata: Default::default(),
+            },
         ],
         requirements: vec![],
     };
@@ -2028,7 +2078,6 @@ fn key_forms_expose_explicit_source_selection() {
     assert!(note.contains("removes token 0"), "note: {note}");
     assert!(note.contains("token 2"), "note: {note}");
     assert!(note.contains("stay"), "note: {note}");
-
 
     let Screen::Form(form) = app.change_passphrase_form("/dev/sda1".into()) else {
         panic!("expected form");
@@ -5573,6 +5622,121 @@ fn refresh_keeps_the_cache_and_quick_unlock_invalidates_it() {
 }
 
 #[test]
+fn compound_removal_invalidates_the_inspect_cache_under_the_row_key() {
+    use crate::inspect_view::RowKey;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dump = "\
+LUKS2 header:
+  Version:        2
+  UUID:           LUKS-UUID
+  Keyslots:
+    0: luks2
+\tPBKDF:      argon2id
+    1: luks2
+\tPBKDF:      pbkdf2
+\tIterations: 1000
+  Tokens:
+    0: systemd-fido2
+\tKeyslot:    1
+"
+    .to_string();
+    let runner = MockRunner::new();
+    let dump_for_mock = dump;
+    runner.on("cryptsetup", move |args, _| {
+        let first = args.first().map(String::as_str).unwrap_or("");
+        if first == "luksHeaderBackup" {
+            if let Some(pos) = args.iter().position(|arg| arg == "--header-backup-file") {
+                std::fs::write(&args[pos + 1], dump_for_mock.as_bytes()).unwrap();
+            }
+            return crate::backend::CommandOutput::ok("");
+        }
+        if args.iter().any(|arg| arg == "--dump-json-metadata") {
+            return crate::backend::CommandOutput::fail(1, "no json");
+        }
+        match first {
+            "luksDump" => crate::backend::CommandOutput::ok(dump_for_mock.clone()),
+            "token" => match args.get(1).map(String::as_str) {
+                Some("export") => crate::backend::CommandOutput::ok("{\"type\":\"systemd-fido2\"}"),
+                _ => crate::backend::CommandOutput::ok(""),
+            },
+            _ => crate::backend::CommandOutput::ok(""),
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (dir, ctx) = test_context(&runner, &fs);
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut app = App::new(&ctx);
+
+    let mut report = luks_inspect_report("data", &[0, 1]);
+    if let HeaderProbe::Valid(header) = &mut report.device.header {
+        header.tokens.push(crate::model::LuksToken {
+            id: 0,
+            kind: "systemd-fido2".into(),
+            keyslots: vec![1],
+            metadata: Default::default(),
+        });
+    }
+    app.cache_insert("data".into(), report.clone(), 1);
+    app.back_stack = vec![Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Token(0),
+        collapsed: Default::default(),
+        loading: false,
+    }];
+
+    let backup = dir.path().join("data.pre-token.bak");
+    let screen = app
+        .confirm_remove_unlock_path(
+            "/dev/sda1".into(),
+            vec![1],
+            vec![0],
+            backup,
+            vec![(0, dir.path().join("data.token-0.json"))],
+            dir.path().join("key"),
+            Vec::new(),
+            crate::actions::HeaderSource::default(),
+            "remove".into(),
+            "remove",
+        )
+        .unwrap();
+    assert!(matches!(screen, Screen::Message { .. }), "{screen:?}");
+    assert!(
+        !app.inspect_cache.contains_key("data"),
+        "the row-key entry survived a compound removal"
+    );
+}
+
+#[test]
+fn replace_inspect_report_moves_a_vanished_row_to_its_section_header() {
+    use crate::inspect_view::{RowKey, SectionId};
+    let with_tokens = |ids: &[u32]| {
+        let mut report = luks_inspect_report("data", &[0, 1]);
+        if let HeaderProbe::Valid(header) = &mut report.device.header {
+            header.tokens = ids
+                .iter()
+                .map(|id| crate::model::LuksToken {
+                    id: *id,
+                    kind: "systemd-fido2".into(),
+                    keyslots: vec![1],
+                    metadata: Default::default(),
+                })
+                .collect();
+        }
+        report
+    };
+    let old = with_tokens(&[0]);
+    let new = with_tokens(&[1]);
+    let mut collapsed = Default::default();
+    let mut selected = RowKey::Token(0);
+
+    App::replace_inspect_report(&old, &new, &mut collapsed, &mut selected);
+
+    assert_eq!(selected, RowKey::Section(SectionId::Tokens));
+}
+
+#[test]
 fn crypttab_save_clears_the_whole_cache() {
     let dir = tempfile::tempdir().unwrap();
     let runner = MockRunner::new();
@@ -5945,6 +6109,116 @@ fn inspect_escape_from_keyslot_edit_returns_to_inspect() {
         app.screen
     );
     assert!(matches!(app.back_stack.as_slice(), [Screen::Main]));
+}
+
+fn inspect_report_with_token(kind: &str, keyslots: &[u32]) -> crate::model::InspectReport {
+    let mut report = luks_inspect_report("data", &[0, 1]);
+    if let crate::model::HeaderProbe::Valid(header) = &mut report.device.header {
+        header.tokens.push(crate::model::LuksToken {
+            id: 0,
+            kind: kind.into(),
+            keyslots: keyslots.to_vec(),
+            metadata: Default::default(),
+        });
+    }
+    report
+}
+
+#[test]
+fn inspect_enter_on_token_row_shows_handler_fields_without_leaking_secrets() {
+    use crate::inspect_view::RowKey;
+    let runner = MockRunner::new();
+    let long_salt = "A".repeat(80);
+    let long_key = "B".repeat(80);
+    let long_blob = "C".repeat(80);
+    runner.on("cryptsetup", move |args, _| {
+        if args.iter().any(|arg| arg == "--dump-json-metadata") {
+            crate::backend::CommandOutput::ok(
+                serde_json::json!({
+                    "tokens": {"0": {
+                        "type": "systemd-tpm2",
+                        "keyslots": ["1"],
+                        "tpm2-pin": true,
+                        "tpm2_pcrlock": true,
+                        "tpm2_salt": long_salt,
+                        "tpm2-blob": [long_blob],
+                        "pkcs11-key": long_key,
+                        "fido2-pin": "1234",
+                    }}
+                })
+                .to_string(),
+            )
+        } else {
+            crate::backend::CommandOutput::ok("LUKS2 header:\n  Version: 2\n  UUID: uuid\n")
+        }
+    });
+    let fs = FakeFs::new().with_mapper("data");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Inspect {
+        report: Box::new(inspect_report_with_token("systemd-tpm2", &[1])),
+        device_key: "data".into(),
+        selected: RowKey::Token(0),
+        collapsed: Default::default(),
+        loading: false,
+    };
+    app.back_stack = vec![Screen::Main];
+
+    press(&mut app, KeyCode::Enter);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the token dialog, got {:?}", app.screen);
+    };
+    assert_eq!(title, "Token 0");
+    for needle in [
+        "type    : systemd-tpm2",
+        "keyslots: 1",
+        "TPM2 PIN: yes",
+        "TPM2 PCR lock: yes",
+        "TPM2 salt: AAAAAAAAAAAAAAAA… (80 chars)",
+        "TPM2 blob: CCCCCCCCCCCCCCCC… (80 chars)",
+        "PKCS#11 key: BBBBBBBBBBBBBBBB… (80 chars)",
+        "fido2-pin: <redacted>",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?}:\n{text}");
+    }
+    assert!(!text.contains(&"A".repeat(80)), "{text}");
+    assert!(!text.contains(&"B".repeat(80)), "{text}");
+    assert!(!text.contains(&"C".repeat(80)), "{text}");
+    assert!(!text.contains("1234"), "{text}");
+}
+
+#[test]
+fn inspect_token_dialog_says_metadata_is_unavailable_without_a_json_dump() {
+    use crate::inspect_view::RowKey;
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|arg| arg == "--dump-json-metadata") {
+            crate::backend::CommandOutput::fail(1, "unsupported")
+        } else {
+            crate::backend::CommandOutput::ok(
+                "LUKS2 header:\n  Version:        2\n  UUID:           LUKS-UUID\n  Keyslots:\n    0: luks2\n\tPBKDF:      argon2id\n  Tokens:\n    0: systemd-fido2\n\tKeyslot:    0\n",
+            )
+        }
+    });
+    let fs = FakeFs::new().with_mapper("data");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Inspect {
+        report: Box::new(inspect_report_with_token("systemd-fido2", &[0])),
+        device_key: "data".into(),
+        selected: RowKey::Token(0),
+        collapsed: Default::default(),
+        loading: false,
+    };
+    app.back_stack = vec![Screen::Main];
+
+    press(&mut app, KeyCode::Enter);
+
+    let Screen::Message { text, .. } = &app.screen else {
+        panic!("expected the token dialog, got {:?}", app.screen);
+    };
+    assert!(text.contains("metadata: unavailable"), "{text}");
 }
 
 #[test]

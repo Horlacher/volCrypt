@@ -3125,11 +3125,15 @@ fn tokens_section(report: &InspectReport) -> Option<InspectSection> {
             match (bank, pcrs) {
                 (Some(bank), Some(pcrs)) => parts.push(format!("pcr {bank}:{pcrs}")),
                 (None, Some(pcrs)) => parts.push(format!("pcr {pcrs}")),
-                (Some(bank), None) => parts.push(format!("pcr {bank}")),
+                // A bank without a PCR list is not a `pcr bank:mask` value.
+                (Some(bank), None) => parts.push(format!("bank {bank}")),
                 (None, None) => {}
             }
-            let has_policy = pcrs.is_some() || bank.is_some() || m.contains_key("tpm2-pin")
-                || m.contains_key("tpm2_pcrlock") || m.contains_key("tpm2-pcrlock");
+            let has_policy = pcrs.is_some()
+                || bank.is_some()
+                || m.contains_key("tpm2-pin")
+                || m.contains_key("tpm2_pcrlock")
+                || m.contains_key("tpm2-pcrlock");
             if let Some(v) = m.get("tpm2-pin") {
                 parts.push(format!("pin {v}"));
             } else if has_policy {
@@ -3271,7 +3275,7 @@ fn tokens_section(report: &InspectReport) -> Option<InspectSection> {
                 t.kind.clone()
             } else {
                 format!(
-                    "{}→slot {}",
+                    "{} → slot {}",
                     t.kind,
                     t.keyslots
                         .iter()
@@ -6289,6 +6293,257 @@ mod tests {
             "{}",
             keyfile_detail_value(&keyfile)
         );
+    }
+
+    type TokenSpec<'a> = (u32, &'a str, &'a [u32], &'a [(&'a str, &'a str)]);
+
+    fn token_report(slots: &[u32], tokens: &[TokenSpec<'_>]) -> InspectReport {
+        let mut report = report();
+        let mut header = report.device.header.header().cloned().unwrap();
+        header.keyslots = slots
+            .iter()
+            .map(|id| KeySlot {
+                id: *id,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: Some("argon2id".into()),
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            })
+            .collect();
+        header.tokens = tokens
+            .iter()
+            .map(|(id, kind, keyslots, metadata)| crate::model::LuksToken {
+                id: *id,
+                kind: (*kind).into(),
+                keyslots: keyslots.to_vec(),
+                metadata: metadata
+                    .iter()
+                    .map(|(key, value)| ((*key).into(), (*value).into()))
+                    .collect(),
+            })
+            .collect();
+        report.device.header = HeaderProbe::Valid(header);
+        report
+    }
+
+    fn section(sections: &[InspectSection], id: SectionId) -> &InspectSection {
+        sections
+            .iter()
+            .find(|section| section.id == id)
+            .unwrap_or_else(|| panic!("missing section {id:?}"))
+    }
+
+    fn row_text(section: &InspectSection, key: &RowKey) -> String {
+        section
+            .rows
+            .iter()
+            .find_map(|row| match row {
+                InspectRow::Item {
+                    key: row_key, text, ..
+                } if row_key == key => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing row {key:?}: {:?}", section.rows))
+    }
+
+    fn row_action_keys(section: &InspectSection, key: &RowKey) -> Vec<(KeyCode, &'static str)> {
+        section
+            .rows
+            .iter()
+            .find_map(|row| match row {
+                InspectRow::Item {
+                    key: row_key,
+                    actions,
+                    ..
+                } if row_key == key => Some(
+                    actions
+                        .iter()
+                        .map(|action| (action.key, action.label))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing row {key:?}: {:?}", section.rows))
+    }
+
+    #[test]
+    fn keyslots_grid_marks_token_bound_rows_and_hides_edit_and_rerive() {
+        let report = token_report(&[0, 1], &[(0, "systemd-fido2", &[1], &[])]);
+        let sections = build_sections(&report, &[]);
+        let keyslots = section(&sections, SectionId::KeySlots);
+
+        assert_eq!(
+            keyslots.summary.as_deref(),
+            Some("2 enabled · 1 token-bound")
+        );
+        assert!(
+            row_text(keyslots, &RowKey::Section(SectionId::KeySlots)).contains("Token"),
+            "missing Token header"
+        );
+        assert!(row_text(keyslots, &RowKey::KeySlot(1)).contains("fido2 #0"));
+        assert!(row_text(keyslots, &RowKey::KeySlot(0))
+            .trim_end()
+            .ends_with("--"));
+
+        assert_eq!(
+            row_action_keys(keyslots, &RowKey::KeySlot(1)),
+            vec![
+                (KeyCode::Enter, "show token"),
+                (KeyCode::Char('r'), "remove")
+            ]
+        );
+        assert_eq!(
+            row_action_keys(keyslots, &RowKey::KeySlot(0)),
+            vec![
+                (KeyCode::Enter, "edit"),
+                (KeyCode::Char('r'), "remove"),
+                (KeyCode::Char('d'), "re-derive"),
+            ]
+        );
+    }
+
+    #[test]
+    fn keyslots_grid_lists_every_token_on_a_slot() {
+        let report = token_report(
+            &[0, 1],
+            &[
+                (0, "systemd-fido2", &[1], &[]),
+                (2, "systemd-tpm2", &[1], &[]),
+            ],
+        );
+        let sections = build_sections(&report, &[]);
+        let text = row_text(section(&sections, SectionId::KeySlots), &RowKey::KeySlot(1));
+        assert!(text.contains("fido2 #0,tpm2 #2"), "{text}");
+    }
+
+    #[test]
+    fn tokens_grid_lists_type_slot_and_type_aware_detail() {
+        let report = token_report(
+            &[0, 1, 2],
+            &[
+                (
+                    0,
+                    "systemd-fido2",
+                    &[1],
+                    &[
+                        ("fido2-rp", "io.systemd.cryptsetup"),
+                        ("fido2-clientPin-required", "no"),
+                        ("fido2-up-required", "yes"),
+                        ("fido2-uv-required", "no"),
+                    ],
+                ),
+                (
+                    1,
+                    "systemd-tpm2",
+                    &[2],
+                    &[
+                        ("tpm2-pcrs", "0, 7"),
+                        ("tpm2-pcr-bank", "sha256"),
+                        ("tpm2-pin", "yes"),
+                        ("tpm2_pcrlock", "yes"),
+                    ],
+                ),
+                (
+                    2,
+                    "systemd-pkcs11",
+                    &[],
+                    &[("pkcs11-uri", "pkcs11:token=disk")],
+                ),
+            ],
+        );
+        let sections = build_sections(&report, &[]);
+        let tokens = section(&sections, SectionId::Tokens);
+
+        assert_eq!(tokens.badge.as_ref().map(|b| b.text.as_str()), Some("3"));
+        assert!(
+            tokens
+                .summary
+                .as_deref()
+                .unwrap_or_default()
+                .contains("systemd-fido2 → slot 1"),
+            "{:?}",
+            tokens.summary
+        );
+        assert!(row_text(tokens, &RowKey::Token(0))
+            .contains("rp io.systemd.cryptsetup · pin no · up yes · uv no"));
+        assert!(
+            row_text(tokens, &RowKey::Token(1)).contains("pcr sha256:0, 7 · pin yes · pcrlock yes")
+        );
+        assert!(row_text(tokens, &RowKey::Token(2)).contains("pkcs11:token=disk"));
+
+        assert_eq!(
+            row_action_keys(tokens, &RowKey::Token(0)),
+            vec![
+                (KeyCode::Enter, "show"),
+                (KeyCode::Char('x'), "export"),
+                (KeyCode::Char('d'), "remove"),
+            ]
+        );
+        assert!(tokens
+            .actions
+            .iter()
+            .any(|action| action.key == KeyCode::Char('i')));
+    }
+
+    #[test]
+    fn tokens_grid_marks_missing_slot_links_and_empty_metadata() {
+        let report = token_report(&[0], &[(0, "systemd-fido2", &[9], &[])]);
+        let sections = build_sections(&report, &[]);
+        let tokens = section(&sections, SectionId::Tokens);
+        let text = row_text(tokens, &RowKey::Token(0));
+        assert!(text.contains("9 (missing)"), "{text}");
+        assert!(text.trim_end().ends_with("--"), "{text}");
+    }
+
+    #[test]
+    fn tokens_grid_unknown_handler_shows_the_first_two_metadata_pairs() {
+        let report = token_report(
+            &[0],
+            &[(
+                0,
+                "vendor-handler",
+                &[],
+                &[("a", "1"), ("b", "2"), ("c", "3")],
+            )],
+        );
+        let sections = build_sections(&report, &[]);
+        let detail = row_text(section(&sections, SectionId::Tokens), &RowKey::Token(0));
+        assert!(detail.contains("a=1 · b=2"), "{detail}");
+        assert!(!detail.contains("c=3"), "{detail}");
+    }
+
+    #[test]
+    fn tpm2_detail_does_not_invent_pcrlock_and_labels_bank_only() {
+        let bank_only = token_report(
+            &[0],
+            &[(0, "systemd-tpm2", &[], &[("tpm2-pcr-bank", "sha256")])],
+        );
+        let sections = build_sections(&bank_only, &[]);
+        let detail = row_text(section(&sections, SectionId::Tokens), &RowKey::Token(0));
+        assert!(detail.contains("bank sha256"), "{detail}");
+        assert!(!detail.contains("pcr sha256"), "{detail}");
+        assert!(!detail.contains("pcrlock"), "{detail}");
+
+        let no_pin = token_report(&[0], &[(0, "systemd-tpm2", &[], &[("tpm2-pcrs", "0")])]);
+        let sections = build_sections(&no_pin, &[]);
+        let detail = row_text(section(&sections, SectionId::Tokens), &RowKey::Token(0));
+        assert!(detail.contains("pcr 0 · pin no"), "{detail}");
+    }
+
+    #[test]
+    fn token_detail_fallback_is_capped() {
+        let long = "x".repeat(100);
+        let report = token_report(
+            &[0],
+            &[(0, "vendor-handler", &[], &[("a", &long), ("b", &long)])],
+        );
+        let sections = build_sections(&report, &[]);
+        let row = row_text(section(&sections, SectionId::Tokens), &RowKey::Token(0));
+        let detail = row.split("  ").last().unwrap_or_default();
+        assert!(detail.chars().count() <= 72, "{detail}");
+        assert!(detail.ends_with('…'), "{detail}");
     }
 
     #[test]

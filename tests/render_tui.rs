@@ -671,6 +671,44 @@ fn keys_footer_scopes_entry_actions_to_the_selected_slot() {
 }
 
 #[test]
+fn keys_footer_for_a_token_bound_slot_offers_only_token_info_and_remove() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.settings.color = true;
+    let mut header = two_slot_header();
+    header.tokens.push(volcrypt::model::LuksToken {
+        id: 0,
+        kind: "systemd-fido2".into(),
+        keyslots: vec![1],
+        metadata: Default::default(),
+    });
+    app.screen = Screen::Keys {
+        device: "/dev/sda1".into(),
+        header: Some(header),
+        selected: 1,
+        backup_exists: false,
+        backup_check: None,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let entry = text
+        .lines()
+        .find(|line| line.contains("slot 1"))
+        .unwrap_or_else(|| panic!("no slot-scoped footer line:\n{text}"));
+    assert!(entry.contains("token info"), "{entry}");
+    assert!(entry.contains("remove"), "{entry}");
+    for hidden in ["edit", "test", "re-derive"] {
+        assert!(!entry.contains(hidden), "{hidden} still offered: {entry}");
+    }
+}
+
+#[test]
 fn keys_footer_marks_destructive_actions_when_color_is_off() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

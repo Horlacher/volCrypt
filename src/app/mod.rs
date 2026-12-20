@@ -1273,7 +1273,16 @@ impl<'a> App<'a> {
             &new_sections,
             std::mem::take(collapsed),
         );
-        *selected = crate::inspect_view::normalize_selection(&new_sections, collapsed, selected);
+        let selectable = crate::inspect_view::selectable_keys(&new_sections, collapsed);
+        if !selectable.iter().any(|key| key == selected) {
+            // Prefer the header of the section the vanished row belonged to.
+            let section_header = crate::inspect_view::RowKey::Section(selected.section_id());
+            *selected = if selectable.contains(&section_header) {
+                section_header
+            } else {
+                crate::inspect_view::normalize_selection(&new_sections, collapsed, selected)
+            };
+        }
     }
 
     pub fn apply_inspect_result(

@@ -33,7 +33,11 @@ pub fn luks_dump_json(runner: &dyn CommandRunner, device: &str) -> Option<serde_
     serde_json::from_str(out.stdout.trim()).ok()
 }
 
-fn is_secret_metadata_key(key: &str) -> bool {
+/// Whether a handler field name carries a secret value (PIN, password, ...).
+///
+/// Policy flags such as `*-pin-required` are not secrets. Shared with the
+/// token dialog so parse-time and display-time masking agree on the names.
+pub(crate) fn is_secret_metadata_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     lower.contains("secret")
         || lower.contains("password")

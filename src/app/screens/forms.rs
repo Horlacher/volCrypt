@@ -70,8 +70,12 @@ impl<'a> App<'a> {
             Vec::new(),
         );
         sync_key_form(&mut form, &self.settings.keyfile_dir);
-        let exclusive_names: Vec<String> =
-            removal.tokens_to_remove.iter().copied().map(&token_name).collect();
+        let exclusive_names: Vec<String> = removal
+            .tokens_to_remove
+            .iter()
+            .copied()
+            .map(&token_name)
+            .collect();
         let kept_names: Vec<String> = removal
             .kept_tokens
             .iter()

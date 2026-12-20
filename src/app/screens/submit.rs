@@ -503,7 +503,11 @@ impl<'a> App<'a> {
             header.apply(&mut plan);
             return Ok(Some(Screen::Confirm {
                 title: format!("Remove key slot {slot}"),
-                text: format!("{}{}\nType 'remove' to confirm.", plan.shell_line(), kept_line),
+                text: format!(
+                    "{}{}\nType 'remove' to confirm.",
+                    plan.shell_line(),
+                    kept_line
+                ),
                 typed: String::new(),
                 action: ConfirmAction::RunPlan {
                     title: "remove key".into(),

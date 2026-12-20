@@ -14,8 +14,10 @@ use volcrypt::actions::{CommandPlan, SecretFile};
 use volcrypt::app::{App, ConfirmAction, Screen};
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
+use volcrypt::inspect_view::{RowKey, SectionId};
 use volcrypt::model::{
-    CrypttabEntry, Device, DeviceSource, HeaderProbe, KeySlot, LuksHeader, OpenState,
+    CrypttabEntry, Device, DeviceSource, HeaderProbe, InspectReport, KeySlot, LuksHeader,
+    LuksToken, OpenState,
 };
 use volcrypt::testkit::{FakeFs, MockRunner};
 
@@ -113,6 +115,254 @@ fn keys_screen() -> Screen {
         backup_exists: false,
         backup_check: None,
     }
+}
+
+fn token_header(slots: &[u32], tokens: &[(u32, &str, &[u32])]) -> LuksHeader {
+    let mut header = header();
+    header.keyslots = slots
+        .iter()
+        .map(|id| KeySlot {
+            id: *id,
+            kind: "luks2".into(),
+            enabled: true,
+            pbkdf: Some("argon2id".into()),
+            iterations: None,
+            memory_kib: None,
+            threads: None,
+        })
+        .collect();
+    header.tokens = tokens
+        .iter()
+        .map(|(id, kind, keyslots)| LuksToken {
+            id: *id,
+            kind: (*kind).into(),
+            keyslots: keyslots.to_vec(),
+            metadata: Default::default(),
+        })
+        .collect();
+    header
+}
+
+fn token_keys_screen(header: LuksHeader, selected: usize) -> Screen {
+    Screen::Keys {
+        device: "/dev/sda1".into(),
+        header: Some(header),
+        selected,
+        backup_exists: false,
+        backup_check: None,
+    }
+}
+
+/// Text `luksDump` for a header, so the mocked live probe and the screen
+/// header describe the same keyslots and token links.
+fn dump_for_header(header: &LuksHeader) -> String {
+    let mut out = String::from(
+        "LUKS2 header:\n  Version:        2\n  UUID:           LUKS-UUID\n  \
+         Label:          (no label)\n  Subsystem:      (no subsystem)\n  \
+         Cipher:         aes-xts-plain64\n  Cipher key:     512 bits\n  \
+         PBKDF:          argon2id\n  Time cost:      4\n  Memory:         1048576\n  \
+         Threads:        4\n  Keyslots:\n",
+    );
+    for slot in header.keyslots.iter().filter(|slot| slot.enabled) {
+        out.push_str(&format!("    {}: {}\n", slot.id, slot.kind));
+        out.push_str(
+            "\tPBKDF:      argon2id\n\tTime cost:  8\n\tMemory:     1048576\n\tThreads:    4\n",
+        );
+    }
+    out.push_str("  Tokens:\n");
+    for token in &header.tokens {
+        out.push_str(&format!("    {}: {}\n", token.id, token.kind));
+        if !token.keyslots.is_empty() {
+            out.push_str(&format!(
+                "\tKeyslot:    {}\n",
+                token
+                    .keyslots
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
+        }
+    }
+    out
+}
+
+fn token_inspect_report(header: LuksHeader) -> InspectReport {
+    let mut device = device();
+    device.header = HeaderProbe::Valid(header);
+    InspectReport {
+        device,
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        lvm: None,
+        available: Vec::new(),
+        header_backup: None,
+        container_file: None,
+    }
+}
+
+fn token_inspect_screen(header: LuksHeader, selected: RowKey) -> Screen {
+    Screen::Inspect {
+        report: Box::new(token_inspect_report(header)),
+        device_key: "data".into(),
+        selected,
+        collapsed: Default::default(),
+        loading: false,
+    }
+}
+
+/// Records the mocked header state shared by a compound-removal test.
+#[derive(Clone)]
+struct FlowControl {
+    dump: Arc<std::sync::Mutex<String>>,
+    after_removal: Option<String>,
+    after_kill: Option<String>,
+    backup_text: Option<String>,
+    export_fail: bool,
+    kill_fail: Option<String>,
+    token_remove_fail: bool,
+}
+
+impl FlowControl {
+    fn new(header: &LuksHeader) -> Self {
+        Self {
+            dump: Arc::new(std::sync::Mutex::new(dump_for_header(header))),
+            after_removal: None,
+            after_kill: None,
+            backup_text: None,
+            export_fail: false,
+            kill_fail: None,
+            token_remove_fail: false,
+        }
+    }
+
+    fn set_live(&self, header: &LuksHeader) {
+        *self.dump.lock().unwrap() = dump_for_header(header);
+    }
+}
+
+fn flow_runner(control: &FlowControl) -> MockRunner {
+    let runner = MockRunner::new();
+    let dump = control.dump.clone();
+    let after_removal = control.after_removal.clone();
+    let after_kill = control.after_kill.clone();
+    let backup_text = control.backup_text.clone();
+    let export_fail = control.export_fail;
+    let kill_fail = control.kill_fail.clone();
+    let token_remove_fail = control.token_remove_fail;
+    runner.on("cryptsetup", move |args, _| {
+        let first = args.first().map(String::as_str).unwrap_or("");
+        match first {
+            "luksHeaderBackup" => {
+                if let Some(pos) = args.iter().position(|arg| arg == "--header-backup-file") {
+                    std::fs::write(&args[pos + 1], dump.lock().unwrap().as_bytes())
+                        .expect("write the mocked header backup");
+                }
+                CommandOutput::ok("")
+            }
+            "luksDump" => {
+                if args.iter().any(|arg| arg == "--dump-json-metadata") {
+                    return CommandOutput::fail(1, "no json");
+                }
+                let target = args.get(1).map(String::as_str).unwrap_or("");
+                // The backup is verified by dumping its file; every other dump
+                // is the live device.
+                if target != "/dev/sda1" {
+                    if let Some(text) = &backup_text {
+                        return CommandOutput::ok(text.clone());
+                    }
+                    return CommandOutput::ok(dump.lock().unwrap().clone());
+                }
+                CommandOutput::ok(dump.lock().unwrap().clone())
+            }
+            "token" => match args.get(1).map(String::as_str) {
+                Some("export") => {
+                    if export_fail {
+                        CommandOutput::fail(1, "export broke")
+                    } else {
+                        CommandOutput::ok(r#"{"type":"systemd-fido2","keyslots":["1"]}"#)
+                    }
+                }
+                Some("remove") => {
+                    if token_remove_fail {
+                        CommandOutput::fail(1, "token remove broke")
+                    } else {
+                        if let Some(after) = &after_removal {
+                            *dump.lock().unwrap() = after.clone();
+                        }
+                        CommandOutput::ok("")
+                    }
+                }
+                _ => CommandOutput::ok(""),
+            },
+            "luksKillSlot" => match &kill_fail {
+                Some(err) => {
+                    if err.to_ascii_lowercase().contains("not active") {
+                        if let Some(after) = &after_kill {
+                            *dump.lock().unwrap() = after.clone();
+                        }
+                    }
+                    CommandOutput::fail(1, err.clone())
+                }
+                None => {
+                    if let Some(after) = &after_kill {
+                        *dump.lock().unwrap() = after.clone();
+                    }
+                    CommandOutput::ok("")
+                }
+            },
+            _ => CommandOutput::ok(""),
+        }
+    });
+    runner
+}
+
+fn private_tempdir() -> TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+fn actions_in_order(runner: &MockRunner) -> Vec<String> {
+    runner
+        .calls_for("cryptsetup")
+        .iter()
+        .map(|call| {
+            let first = call.args.first().map(String::as_str).unwrap_or("");
+            if first == "token" {
+                format!(
+                    "token {}",
+                    call.args.get(1).map(String::as_str).unwrap_or("")
+                )
+            } else {
+                first.to_string()
+            }
+        })
+        .collect()
+}
+
+fn assert_mutation_order(runner: &MockRunner) {
+    let actions = actions_in_order(runner);
+    let position = |needle: &str| {
+        actions
+            .iter()
+            .position(|action| action == needle)
+            .unwrap_or_else(|| panic!("missing {needle} in {actions:?}"))
+    };
+    let backup = position("luksHeaderBackup");
+    let export = position("token export");
+    let kill = position("luksKillSlot");
+    let token_remove = position("token remove");
+    assert!(
+        backup < export && export < kill && kill < token_remove,
+        "wrong order: {actions:?}"
+    );
+    assert!(
+        actions[backup + 1..export].iter().any(|a| a == "luksDump"),
+        "the backup was not verified before exporting: {actions:?}"
+    );
 }
 
 fn crypttab_context<'a>(runner: &'a MockRunner, fs: &'a FakeFs, dir: &TempDir) -> Context<'a> {
@@ -598,6 +848,796 @@ fn remove_key_failure_keeps_the_form_for_a_retry() {
         ),
         other => panic!("expected the removal form for a retry, got {other:?}"),
     }
+}
+
+#[test]
+fn compound_removal_from_a_slot_runs_backup_verify_export_kill_token() {
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let mut control = FlowControl::new(&header);
+    control.after_removal = Some(dump_for_header(&token_header(&[0], &[])));
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+
+    let backup = dir.path().join("data.pre-token-remove.bak");
+    set_field(&mut app, "header backup path", &backup.to_string_lossy());
+    set_field(&mut app, "passphrase", "old-pass");
+    focus_field(&mut app, "passphrase");
+    enter(&mut app);
+
+    let Screen::Confirm {
+        action:
+            ConfirmAction::RemoveUnlockPath {
+                slots,
+                token_ids,
+                exports,
+                ..
+            },
+        ..
+    } = &app.screen
+    else {
+        panic!("expected the compound confirmation, got {:?}", app.screen);
+    };
+    assert_eq!(slots, &vec![1]);
+    assert_eq!(token_ids.as_slice(), [0]);
+    assert_eq!(exports, &vec![(0, backup.with_extension("token-0.json"))]);
+
+    type_text(&mut app, "remove");
+    enter(&mut app);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the result message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "unlock path removed", "{text}");
+    assert!(text.contains("removed slots: 1"), "{text}");
+    assert!(text.contains("removed tokens: 0"), "{text}");
+    assert!(text.contains(&backup.display().to_string()), "{text}");
+    let export = backup.with_extension("token-0.json");
+    assert!(text.contains(&export.display().to_string()), "{text}");
+
+    assert!(backup.exists(), "header backup missing");
+    let mode =
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&export).unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(std::fs::read_to_string(&export)
+        .unwrap()
+        .contains("systemd-fido2"));
+    assert_mutation_order(&runner);
+}
+
+fn fill_remove_key(app: &mut App<'_>, backup: &std::path::Path) {
+    set_field(app, "header backup path", &backup.to_string_lossy());
+    set_field(app, "passphrase", "old-pass");
+    focus_field(app, "passphrase");
+    enter(app);
+}
+
+fn fill_token_only(app: &mut App<'_>, backup: &std::path::Path, confirmation: &str) {
+    set_field(app, "header backup path", &backup.to_string_lossy());
+    set_field(app, "confirmation", confirmation);
+    focus_field(app, "confirmation");
+    enter(app);
+}
+
+fn confirm_token(app: &App<'_>) -> String {
+    match &app.screen {
+        Screen::Confirm {
+            action: ConfirmAction::RemoveUnlockPath { token, .. },
+            ..
+        } => token.clone(),
+        other => panic!("expected a compound confirmation, got {other:?}"),
+    }
+}
+
+fn type_confirm(app: &mut App<'_>) {
+    let token = confirm_token(app);
+    type_text(app, &token);
+    enter(app);
+}
+
+fn kill_slots(runner: &MockRunner) -> Vec<u32> {
+    runner
+        .calls_for("cryptsetup")
+        .iter()
+        .filter(|call| call.args.first().map(String::as_str) == Some("luksKillSlot"))
+        .map(|call| call.args[2].parse().unwrap())
+        .collect()
+}
+
+#[test]
+fn compound_removal_from_a_token_kills_only_its_exclusive_slots() {
+    let header = token_header(&[0, 1, 2], &[(0, "systemd-fido2", &[1, 2])]);
+    let control = FlowControl::new(&header);
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_inspect_screen(header, RowKey::Token(0));
+    press(&mut app, KeyCode::Char('d'));
+
+    let backup = dir.path().join("data.pre-token.bak");
+    fill_remove_key(&mut app, &backup);
+    assert_eq!(confirm_token(&app), "REMOVE TOKEN 0 SLOT 1, 2");
+    type_confirm(&mut app);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the result message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "unlock path removed", "{text}");
+    assert!(text.contains("removed slots: 1, 2"), "{text}");
+    assert_eq!(kill_slots(&runner), vec![1, 2]);
+    assert_mutation_order(&runner);
+}
+
+#[test]
+fn compound_removal_aborts_before_export_when_the_backup_does_not_match() {
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let mut control = FlowControl::new(&header);
+    control.backup_text = Some(dump_for_header(&header).replace("LUKS-UUID", "OTHER-UUID"));
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+
+    let backup = dir.path().join("data.pre-token-remove.bak");
+    fill_remove_key(&mut app, &backup);
+    type_confirm(&mut app);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the failure message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "remove failed", "{text}");
+    assert!(text.contains("backup verification failed"), "{text}");
+    assert!(text.contains(&backup.display().to_string()), "{text}");
+    assert!(!backup.with_extension("token-0.json").exists());
+    assert!(kill_slots(&runner).is_empty());
+    assert!(!actions_in_order(&runner).contains(&"token remove".to_string()));
+}
+
+#[test]
+fn compound_removal_aborts_before_kill_when_token_export_fails() {
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let mut control = FlowControl::new(&header);
+    control.export_fail = true;
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+
+    let backup = dir.path().join("data.pre-token-remove.bak");
+    fill_remove_key(&mut app, &backup);
+    type_confirm(&mut app);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the failure message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "remove failed", "{text}");
+    assert!(text.contains("token export failed"), "{text}");
+    assert!(text.contains(&backup.display().to_string()), "{text}");
+    assert!(backup.exists(), "the verified backup was removed");
+    assert!(kill_slots(&runner).is_empty());
+    assert!(!actions_in_order(&runner).contains(&"token remove".to_string()));
+}
+
+#[test]
+fn compound_removal_reports_a_preexisting_export_path_without_killing() {
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let control = FlowControl::new(&header);
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+
+    let backup = dir.path().join("data.pre-token-remove.bak");
+    fill_remove_key(&mut app, &backup);
+    let export = backup.with_extension("token-0.json");
+    std::fs::write(&export, "already here").unwrap();
+    type_confirm(&mut app);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the failure message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "remove failed", "{text}");
+    assert!(text.contains("refusing to overwrite"), "{text}");
+    assert_eq!(std::fs::read_to_string(&export).unwrap(), "already here");
+    assert!(kill_slots(&runner).is_empty());
+}
+
+#[test]
+fn compound_removal_kill_failure_keeps_the_form_for_a_retry() {
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let mut control = FlowControl::new(&header);
+    control.kill_fail = Some("bad passphrase".into());
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+
+    let backup = dir.path().join("data.pre-token-remove.bak");
+    fill_remove_key(&mut app, &backup);
+    type_confirm(&mut app);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the failure message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "remove failed", "{text}");
+    assert!(text.contains("tokens were not removed"), "{text}");
+    assert!(text.contains(&backup.display().to_string()), "{text}");
+    assert!(!actions_in_order(&runner).contains(&"token remove".to_string()));
+
+    press(&mut app, KeyCode::Esc);
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected the retained form, got {:?}", app.screen);
+    };
+    assert!(matches!(
+        form.purpose,
+        volcrypt::app::FormPurpose::RemoveKey { slot: 1, .. }
+    ));
+}
+
+#[test]
+fn compound_removal_treats_an_inactive_slot_as_already_gone() {
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let mut control = FlowControl::new(&header);
+    control.kill_fail = Some("Keyslot 1 is not active.".into());
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+
+    let backup = dir.path().join("data.pre-token-remove.bak");
+    fill_remove_key(&mut app, &backup);
+    type_confirm(&mut app);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the result message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "unlock path removed", "{text}");
+    assert!(text.contains("removed slots: -"), "{text}");
+    assert!(text.contains("removed tokens: 0"), "{text}");
+}
+
+#[test]
+fn compound_removal_token_failure_reports_partial_progress_and_drops_the_form() {
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let mut control = FlowControl::new(&header);
+    control.token_remove_fail = true;
+    control.after_kill = Some(dump_for_header(&token_header(
+        &[0],
+        &[(0, "systemd-fido2", &[1])],
+    )));
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+
+    let backup = dir.path().join("data.pre-token-remove.bak");
+    fill_remove_key(&mut app, &backup);
+    type_confirm(&mut app);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the failure message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "remove partially failed", "{text}");
+    assert!(text.contains("removed slots: 1"), "{text}");
+    assert!(text.contains("errors: token 0"), "{text}");
+    assert!(text.contains(&backup.display().to_string()), "{text}");
+    assert!(text.contains(&backup.with_extension("token-0.json").display().to_string()));
+
+    let row_slots = app
+        .devices
+        .iter()
+        .find(|row| row.key == "data")
+        .and_then(|row| row.header.header())
+        .map(|header| {
+            header
+                .keyslots
+                .iter()
+                .map(|slot| slot.id)
+                .collect::<Vec<_>>()
+        });
+    assert_eq!(row_slots, Some(vec![0]), "the device row was not refreshed");
+
+    press(&mut app, KeyCode::Esc);
+    assert!(
+        matches!(app.screen, Screen::Keys { .. }),
+        "the stale form was kept: {:?}",
+        app.screen
+    );
+}
+
+#[test]
+fn compound_removal_refuses_the_last_slot_at_submit_and_confirm() {
+    // Submit: the live header lost the other slot after the form was built.
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let control = FlowControl::new(&header);
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+    control.set_live(&token_header(&[1], &[(0, "systemd-fido2", &[1])]));
+    let backup = dir.path().join("data.pre-token-remove.bak");
+    fill_remove_key(&mut app, &backup);
+    assert!(
+        form_error(&app).contains("refusing to remove the last usable key slot"),
+        "{}",
+        form_error(&app)
+    );
+
+    // Confirm: the header shrinks after the confirmation was built.
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let control = FlowControl::new(&header);
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+    fill_remove_key(&mut app, &backup);
+    assert!(matches!(app.screen, Screen::Confirm { .. }));
+    runner.clear_calls();
+    control.set_live(&token_header(&[1], &[(0, "systemd-fido2", &[1])]));
+    type_confirm(&mut app);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the refusal, got {:?}", app.screen);
+    };
+    assert_eq!(title, "remove refused", "{text}");
+    assert!(text.contains("no usable key slot"), "{text}");
+    assert!(
+        !actions_in_order(&runner).contains(&"luksHeaderBackup".to_string()),
+        "a backup was taken before the guard"
+    );
+}
+
+#[test]
+fn compound_submit_refuses_when_a_kept_token_becomes_exclusive() {
+    let header = token_header(&[0, 1, 2], &[(2, "systemd-tpm2", &[1, 2])]);
+    let control = FlowControl::new(&header);
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+    control.set_live(&token_header(&[0, 1, 2], &[(2, "systemd-tpm2", &[1])]));
+
+    set_field(&mut app, "passphrase", "old-pass");
+    focus_field(&mut app, "passphrase");
+    enter(&mut app);
+
+    assert!(
+        form_error(&app).contains("the token/slot mapping changed"),
+        "{}",
+        form_error(&app)
+    );
+    assert!(actions_in_order(&runner)
+        .iter()
+        .all(|action| action != "luksHeaderBackup" && action != "luksKillSlot"));
+}
+
+#[test]
+fn compound_confirm_refuses_when_a_new_exclusive_token_appears() {
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let control = FlowControl::new(&header);
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+
+    let backup = dir.path().join("data.pre-token-remove.bak");
+    fill_remove_key(&mut app, &backup);
+    assert!(matches!(app.screen, Screen::Confirm { .. }));
+    runner.clear_calls();
+    control.set_live(&token_header(
+        &[0, 1],
+        &[(0, "systemd-fido2", &[1]), (1, "systemd-tpm2", &[1])],
+    ));
+    type_confirm(&mut app);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the refusal, got {:?}", app.screen);
+    };
+    assert_eq!(title, "remove refused", "{text}");
+    assert!(text.contains("header changed"), "{text}");
+    assert!(!actions_in_order(&runner).contains(&"luksHeaderBackup".to_string()));
+}
+
+#[test]
+fn compound_removal_of_many_tokens_on_one_slot_exports_each_distinctly() {
+    let header = token_header(
+        &[0, 1],
+        &[(0, "systemd-fido2", &[1]), (1, "systemd-tpm2", &[1])],
+    );
+    let control = FlowControl::new(&header);
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+
+    let backup = dir.path().join("custom.pre-token-remove.bak");
+    fill_remove_key(&mut app, &backup);
+
+    let Screen::Confirm {
+        action: ConfirmAction::RemoveUnlockPath {
+            exports, token_ids, ..
+        },
+        ..
+    } = &app.screen
+    else {
+        panic!("expected the compound confirmation, got {:?}", app.screen);
+    };
+    assert_eq!(token_ids.as_slice(), [0, 1]);
+    assert_eq!(
+        exports,
+        &vec![
+            (0, backup.with_extension("token-0.json")),
+            (1, backup.with_extension("token-1.json")),
+        ]
+    );
+
+    type_confirm(&mut app);
+    let Screen::Message { text, .. } = &app.screen else {
+        panic!("expected the result message, got {:?}", app.screen);
+    };
+    assert!(text.contains("removed tokens: 0, 1"), "{text}");
+}
+
+#[test]
+fn removing_a_token_keeps_slots_shared_with_another_token() {
+    let header = token_header(
+        &[0, 1, 2],
+        &[(0, "systemd-fido2", &[1, 2]), (1, "systemd-tpm2", &[2])],
+    );
+    let control = FlowControl::new(&header);
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_inspect_screen(header, RowKey::Token(0));
+    press(&mut app, KeyCode::Char('d'));
+
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected the remove form, got {:?}", app.screen);
+    };
+    assert!(
+        form.note
+            .as_deref()
+            .unwrap_or("")
+            .contains("Slot(s) 2 stay"),
+        "note: {:?}",
+        form.note
+    );
+
+    let backup = dir.path().join("data.pre-token.bak");
+    fill_remove_key(&mut app, &backup);
+    let Screen::Confirm { text, .. } = &app.screen else {
+        panic!("expected the compound confirmation, got {:?}", app.screen);
+    };
+    assert!(
+        text.contains("keep: slot 2 (also used by token 1)"),
+        "{text}"
+    );
+
+    type_confirm(&mut app);
+
+    let Screen::Message { text, .. } = &app.screen else {
+        panic!("expected the result message, got {:?}", app.screen);
+    };
+    assert!(text.contains("kept slots: slot 2 (token 1)"), "{text}");
+    assert!(!text.contains("kept tokens:"), "{text}");
+    assert_eq!(kill_slots(&runner), vec![1]);
+    let removed_tokens = actions_in_order(&runner)
+        .iter()
+        .filter(|action| action.as_str() == "token remove")
+        .count();
+    assert_eq!(removed_tokens, 1);
+}
+
+#[test]
+fn removing_a_slot_shared_by_tokens_takes_the_ordinary_path_and_lists_keeps() {
+    let header = token_header(
+        &[0, 1, 2, 3],
+        &[(0, "systemd-fido2", &[1, 2]), (1, "systemd-tpm2", &[2, 3])],
+    );
+    let control = FlowControl::new(&header);
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 2);
+    press(&mut app, KeyCode::Char('r'));
+
+    set_field(&mut app, "passphrase", "old-pass");
+    focus_field(&mut app, "passphrase");
+    enter(&mut app);
+
+    let Screen::Confirm {
+        text,
+        action: ConfirmAction::RunPlan { token, .. },
+        ..
+    } = &app.screen
+    else {
+        panic!(
+            "expected the ordinary removal confirmation, got {:?}",
+            app.screen
+        );
+    };
+    assert_eq!(token.as_deref(), Some("remove"));
+    assert!(
+        text.contains("keep: token 0 (also registered on slot 1)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("token 1 (also registered on slot 3)"),
+        "{text}"
+    );
+
+    runner.clear_calls();
+    type_text(&mut app, "remove");
+    enter(&mut app);
+    let actions = actions_in_order(&runner);
+    assert!(
+        !actions.contains(&"luksHeaderBackup".to_string()),
+        "{actions:?}"
+    );
+    assert!(
+        !actions.contains(&"token export".to_string()),
+        "{actions:?}"
+    );
+    assert!(actions.contains(&"luksKillSlot".to_string()), "{actions:?}");
+}
+
+#[test]
+fn token_only_removal_skips_the_key_source_when_no_enabled_slot_is_removed() {
+    let header = token_header(&[0], &[(0, "systemd-fido2", &[9])]);
+    let control = FlowControl::new(&header);
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_inspect_screen(header, RowKey::Token(0));
+    press(&mut app, KeyCode::Char('d'));
+
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected the remove form, got {:?}", app.screen);
+    };
+    assert!(
+        !form
+            .fields
+            .iter()
+            .any(|field| field.label == "source" || field.label == "passphrase"),
+        "{:?}",
+        form.fields
+    );
+    assert!(form
+        .fields
+        .iter()
+        .any(|field| field.label == "confirmation"));
+
+    let backup = dir.path().join("data.pre-token.bak");
+    fill_token_only(&mut app, &backup, "REMOVE TOKEN 0");
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the result message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "token removed", "{text}");
+    assert!(kill_slots(&runner).is_empty());
+    assert!(backup.exists());
+}
+
+#[test]
+fn removing_a_token_refreshes_the_inspect_view_and_its_token_column() {
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let mut control = FlowControl::new(&header);
+    control.after_removal = Some(dump_for_header(&token_header(&[0], &[])));
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_inspect_screen(header, RowKey::Token(0));
+    press(&mut app, KeyCode::Char('d'));
+
+    let backup = dir.path().join("data.pre-token.bak");
+    fill_remove_key(&mut app, &backup);
+    type_confirm(&mut app);
+    assert!(matches!(app.screen, Screen::Message { .. }));
+
+    press(&mut app, KeyCode::Esc);
+
+    let Screen::Inspect { report, .. } = &app.screen else {
+        panic!(
+            "expected the refreshed inspect screen, got {:?}",
+            app.screen
+        );
+    };
+    let header = report.device.header.header().expect("valid header");
+    assert!(header.tokens.is_empty(), "{header:?}");
+    let sections = volcrypt::inspect_view::build_sections(report, &[]);
+    assert!(!sections
+        .iter()
+        .any(|section| section.id == volcrypt::inspect_view::SectionId::Tokens));
+    let keyslots = sections
+        .iter()
+        .find(|section| section.id == volcrypt::inspect_view::SectionId::KeySlots)
+        .expect("keyslots section");
+    let slot_rows: Vec<&String> = keyslots
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            volcrypt::inspect_view::InspectRow::Item { text, .. }
+                if !text.trim_start().starts_with("Slot") =>
+            {
+                Some(text)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!slot_rows.is_empty(), "no keyslot rows");
+    for row in slot_rows {
+        assert!(row.trim_end().ends_with("--"), "{row}");
+    }
+}
+
+#[test]
+fn removing_a_slot_refreshes_the_keys_screen_header() {
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let mut control = FlowControl::new(&header);
+    control.after_removal = Some(dump_for_header(&token_header(&[0], &[])));
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+
+    let backup = dir.path().join("data.pre-token-remove.bak");
+    fill_remove_key(&mut app, &backup);
+    type_confirm(&mut app);
+    assert!(matches!(app.screen, Screen::Message { .. }));
+
+    press(&mut app, KeyCode::Esc);
+
+    let Screen::Keys { header, .. } = &app.screen else {
+        panic!("expected the refreshed keys screen, got {:?}", app.screen);
+    };
+    let header = header.as_ref().expect("valid header");
+    assert_eq!(header.keyslots.len(), 1, "{header:?}");
+    assert!(header.tokens.is_empty(), "{header:?}");
+}
+
+#[test]
+fn importing_a_token_refreshes_the_tokens_badge_and_key_slot_column() {
+    let before = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let after = token_header(
+        &[0, 1],
+        &[(0, "systemd-fido2", &[1]), (1, "systemd-tpm2", &[1])],
+    );
+    let dump = Arc::new(std::sync::Mutex::new(dump_for_header(&before)));
+    let dump_for_mock = dump.clone();
+    let after_dump = dump_for_header(&after);
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", move |args, _| {
+        let first = args.first().map(String::as_str).unwrap_or("");
+        if first == "token" && args.get(1).map(String::as_str) == Some("import") {
+            *dump_for_mock.lock().unwrap() = after_dump.clone();
+            return CommandOutput::ok("");
+        }
+        if args.iter().any(|arg| arg == "--dump-json-metadata") {
+            return CommandOutput::fail(1, "no json");
+        }
+        match first {
+            "luksDump" => CommandOutput::ok(dump_for_mock.lock().unwrap().clone()),
+            _ => CommandOutput::ok(""),
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_inspect_screen(before, RowKey::Section(SectionId::Tokens));
+
+    press(&mut app, KeyCode::Char('i'));
+    let json_file = dir.path().join("token.json");
+    std::fs::write(&json_file, r#"{"type":"systemd-tpm2","keyslots":["1"]}"#).unwrap();
+    set_field(&mut app, "json file", &json_file.to_string_lossy());
+    focus_field(&mut app, "json file");
+    enter(&mut app);
+
+    let Screen::Message { title, .. } = &app.screen else {
+        panic!("expected the import result, got {:?}", app.screen);
+    };
+    assert_eq!(title, "token imported");
+
+    press(&mut app, KeyCode::Esc);
+    let Screen::Inspect { report, .. } = &app.screen else {
+        panic!(
+            "expected the refreshed inspect screen, got {:?}",
+            app.screen
+        );
+    };
+    let sections = volcrypt::inspect_view::build_sections(report, &[]);
+    let tokens = sections
+        .iter()
+        .find(|section| section.id == SectionId::Tokens)
+        .expect("tokens section");
+    assert_eq!(
+        tokens.badge.as_ref().map(|badge| badge.text.as_str()),
+        Some("2")
+    );
+    let slot_row = sections
+        .iter()
+        .find(|section| section.id == SectionId::KeySlots)
+        .and_then(|section| {
+            section.rows.iter().find_map(|row| match row {
+                volcrypt::inspect_view::InspectRow::Item { text, .. }
+                    if text.trim_start().starts_with("1 ") =>
+                {
+                    Some(text)
+                }
+                _ => None,
+            })
+        })
+        .expect("slot 1 row");
+    assert!(slot_row.contains("fido2 #0,tpm2 #1"), "{slot_row}");
 }
 
 #[test]
@@ -1439,6 +2479,153 @@ fn keys_screen_clears_the_table_for_an_invalid_header_when_popped() {
             assert_eq!(*selected, 0);
         }
         other => panic!("expected the refreshed keys screen, got {other:?}"),
+    }
+}
+
+#[test]
+fn keys_screen_guards_token_bound_slot_actions() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let header = token_header(
+        &[0, 1, 2],
+        &[(0, "systemd-fido2", &[1]), (2, "systemd-tpm2", &[1, 2])],
+    );
+
+    for (key, needle) in [
+        (KeyCode::Enter, "managed from Inspect → Tokens"),
+        (KeyCode::Char('e'), "managed from Inspect → Tokens"),
+        (KeyCode::Char('d'), "Re-derive is not available"),
+        (KeyCode::Char('t'), "Testing a key is not available"),
+    ] {
+        app.screen = token_keys_screen(header.clone(), 1);
+        app.back_stack.clear();
+        press(&mut app, key);
+        match &app.screen {
+            Screen::Message { title, text } => {
+                assert_eq!(title, "Token-bound keyslot", "{key:?}");
+                assert!(text.contains(needle), "{key:?}: {text}");
+            }
+            other => panic!("{key:?} opened {other:?} instead of a guard message"),
+        }
+    }
+
+    app.screen = token_keys_screen(header, 1);
+    app.back_stack.clear();
+    press(&mut app, KeyCode::Char('r'));
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected the remove form, got {:?}", app.screen);
+    };
+    match &form.purpose {
+        volcrypt::app::FormPurpose::RemoveKey {
+            slot,
+            token_ids,
+            kept_token_ids,
+            ..
+        } => {
+            assert_eq!(*slot, 1);
+            assert_eq!(token_ids.as_slice(), [0]);
+            assert_eq!(kept_token_ids, &vec![(2, vec![2])]);
+        }
+        other => panic!("unexpected purpose {other:?}"),
+    }
+    assert!(
+        form.note.as_deref().unwrap_or("").contains("token 2")
+            && form.note.as_deref().unwrap_or("").contains("stay"),
+        "note: {:?}",
+        form.note
+    );
+}
+
+#[test]
+fn keys_screen_token_guards_survive_a_refresh_from_the_device_list() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|arg| arg == "--dump-json-metadata") {
+            CommandOutput::ok(
+                r#"{"tokens":{"0":{"type":"systemd-fido2","keyslots":["1"],"fido2-rp":"io.systemd.cryptsetup"}}}"#,
+            )
+        } else {
+            CommandOutput::ok(
+                "LUKS2 header:\n  Version:        2\n  UUID:           LUKS-UUID\n  Keyslots:\n    0: luks2\n\tPBKDF:      argon2id\n    1: luks2\n\tPBKDF:      pbkdf2\n\tIterations: 1000\n  Tokens:\n    0: systemd-fido2\n\tKeyslot:    1\n",
+            )
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    for text_token in [
+        // Text dump knows the link but has no handler metadata.
+        volcrypt::model::LuksToken {
+            id: 0,
+            kind: "systemd-fido2".into(),
+            keyslots: vec![1],
+            metadata: Default::default(),
+        },
+        // Old dump: no keyslot link at all; JSON is the only source.
+        volcrypt::model::LuksToken {
+            id: 0,
+            kind: "systemd-fido2".into(),
+            keyslots: Vec::new(),
+            metadata: Default::default(),
+        },
+    ] {
+        let mut row = device();
+        if let HeaderProbe::Valid(header) = &mut row.header {
+            header.tokens = vec![text_token.clone()];
+        }
+        app.devices = vec![row];
+        app.back_stack = vec![Screen::Keys {
+            device: "/dev/sda1".into(),
+            header: Some(token_header(&[0, 1], &[(0, "systemd-fido2", &[])])),
+            selected: 1,
+            backup_exists: false,
+            backup_check: None,
+        }];
+        if let Screen::Keys {
+            header: Some(header),
+            ..
+        } = app.back_stack.last_mut().unwrap()
+        {
+            header.tokens = vec![text_token];
+        }
+        app.screen = Screen::Message {
+            title: "token".into(),
+            text: "ok".into(),
+        };
+
+        press(&mut app, KeyCode::Enter);
+
+        let Screen::Keys {
+            header: Some(header),
+            selected,
+            ..
+        } = &app.screen
+        else {
+            panic!("expected the refreshed keys screen, got {:?}", app.screen);
+        };
+        assert_eq!(header.tokens[0].keyslots, vec![1]);
+        assert_eq!(
+            header.tokens[0]
+                .metadata
+                .get("fido2-rp")
+                .map(String::as_str),
+            Some("io.systemd.cryptsetup")
+        );
+        assert_eq!(*selected, 1);
+
+        press(&mut app, KeyCode::Enter);
+        match &app.screen {
+            Screen::Message { title, text } => {
+                assert_eq!(title, "Token-bound keyslot");
+                assert!(text.contains("managed from Inspect → Tokens"), "{text}");
+            }
+            other => panic!("guard did not survive the refresh: {other:?}"),
+        }
     }
 }
 

@@ -440,7 +440,8 @@ impl<'a> App<'a> {
                                     "fido2-uv-required" => "User verification required".into(),
                                     "tpm2-pcrs" => "TPM2 PCRs".into(),
                                     "tpm2-pcr-bank" => "TPM2 PCR bank".into(),
-                                    "tpm2-pubkey" | "tpm2-pubkey-pcrs" | "tpm2_pubkey" | "tpm2_pubkey_pcrs" => "TPM2 public key".into(),
+                                    "tpm2-pubkey" | "tpm2-pubkey-pcrs" | "tpm2_pubkey"
+                                    | "tpm2_pubkey_pcrs" => "TPM2 public key".into(),
                                     "tpm2-pin" => "TPM2 PIN".into(),
                                     "tpm2-pcrlock" | "tpm2_pcrlock" => "TPM2 PCR lock".into(),
                                     "tpm2-policy-hash" => "TPM2 policy hash".into(),
@@ -454,19 +455,20 @@ impl<'a> App<'a> {
                                 }
                             };
                             for (k, v) in &token.metadata {
-                                let lower = k.to_ascii_lowercase();
-                                let is_secret = lower.contains("secret")
-                                    || lower.contains("password")
-                                    || (lower.contains("pin")
-                                        && !lower.contains("required")
-                                        && !lower.contains("policy"));
+                                // Parse time already masks secret strings; the
+                                // dialog only re-checks them. Rendered scalars
+                                // (`yes`/`no`/`null`/numbers) are policy values
+                                // (e.g. boolean tpm2-pin), never secrets.
                                 let is_safe_scalar = matches!(v.as_str(), "yes" | "no" | "null")
                                     || v.parse::<u64>().is_ok();
-                                let display = if is_secret && !is_safe_scalar {
-                                    "<redacted>".to_string()
-                                } else {
-                                    crate::backend::cryptsetup::truncate_metadata_string(v)
-                                };
+                                let display =
+                                    if crate::backend::cryptsetup::is_secret_metadata_key(k)
+                                        && !is_safe_scalar
+                                    {
+                                        "<redacted>".to_string()
+                                    } else {
+                                        crate::backend::cryptsetup::truncate_metadata_string(v)
+                                    };
                                 lines.push(format!("{}: {}", label(k), display));
                             }
                         }

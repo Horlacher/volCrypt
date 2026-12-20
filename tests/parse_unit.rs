@@ -213,13 +213,22 @@ fn tokens_from_json_tpm2_boolean_pin_visible_and_blobs_truncated() {
     let tokens = volcrypt::backend::cryptsetup::tokens_from_json(&json);
     let t = &tokens[0];
     assert_eq!(t.metadata.get("tpm2-pin").map(String::as_str), Some("yes"));
-    assert_eq!(t.metadata.get("tpm2_pcrlock").map(String::as_str), Some("yes"));
-    assert_eq!(t.metadata.get("tpm2-pcrs").map(String::as_str), Some("0, 7"));
+    assert_eq!(
+        t.metadata.get("tpm2_pcrlock").map(String::as_str),
+        Some("yes")
+    );
+    assert_eq!(
+        t.metadata.get("tpm2-pcrs").map(String::as_str),
+        Some("0, 7")
+    );
     let salt = t.metadata.get("tpm2_salt").unwrap();
     assert!(salt.contains("… (80 chars)"), "salt not truncated: {salt}");
     assert!(!salt.contains(&"A".repeat(80)));
     let blob = t.metadata.get("tpm2-blob").unwrap();
-    assert!(blob.contains("… (80 chars)"), "blob element not truncated: {blob}");
+    assert!(
+        blob.contains("… (80 chars)"),
+        "blob element not truncated: {blob}"
+    );
     assert!(blob.contains("short"), "short element lost: {blob}");
     assert!(!t.metadata.contains_key("type"));
     assert!(!t.metadata.contains_key("keyslots"));
