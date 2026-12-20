@@ -1518,6 +1518,7 @@ fn inspect_global_scans_are_bounded() {
         })
         .collect();
     assert_eq!(tree_scans.len(), 1, "lsblk tree scans: {lsblk:?}");
+    assert_eq!(lsblk.len(), 5, "total lsblk calls: {lsblk:?}");
 }
 
 #[test]
@@ -2181,4 +2182,104 @@ fn inspect_fullreport_and_fallback_produce_equal_reports() {
         !full_thin.is_empty(),
         "test must exercise thin-pool warnings: {full_thin:?}"
     );
+}
+
+#[test]
+fn inspect_short_column_tree_keeps_gate_and_identity() {
+    let dir = TempDir::new().unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, "cryptroot\tUUID=root-uuid\tnone\tluks\n").unwrap();
+
+    let runner = MockRunner::new();
+    runner.on("dmsetup", |_, _| CommandOutput::ok("cryptroot\n"));
+    runner.on("losetup", |_, _| CommandOutput::ok(""));
+    runner.on("cryptsetup", |args, _| match args.first().map(String::as_str) {
+        Some("luksDump") => CommandOutput::ok(LUKS2.to_string()),
+        Some("status") => {
+            let mapper = args.get(1).map(String::as_str).unwrap_or("");
+            if mapper == "cryptroot" {
+                CommandOutput::ok("  type: LUKS2\n  cipher: aes-xts-plain64\n  keysize: 512 bits\n  device: /dev/sda2\n  mode: read/write\n")
+            } else {
+                CommandOutput::fail(1, "not open")
+            }
+        }
+        Some("luksUUID") => CommandOutput::ok("root-uuid\n"),
+        Some("config") => CommandOutput::fail(1, ""),
+        _ => CommandOutput::fail(1, ""),
+    });
+    runner.on("lsblk", |args, _| {
+        let cols = args
+            .windows(2)
+            .find(|w| w[0] == "-o")
+            .map(|w| w[1].as_str())
+            .unwrap_or("");
+        let is_tree = args.iter().any(|a| a == "-P")
+            && !args.iter().any(|a| a == "-s")
+            && !args.iter().any(|a| a == "-d");
+        if is_tree {
+            if cols.contains("PARTNAME") || cols.contains("PARTLABEL") {
+                return CommandOutput::fail(1, "lsblk: unknown column: PARTNAME");
+            }
+            if cols.contains("FSTYPE") && cols.contains("MAJ:MIN") {
+                // Fallback set 1: no PARTNAME/PARTLABEL, but FSTYPE and backing cols present.
+                return CommandOutput::ok(
+                    "NAME=\"sda\" KNAME=\"sda\" TYPE=\"disk\" PKNAME=\"\" SIZE=\"100G\" MAJ:MIN=\"8:0\" FSTYPE=\"\" UUID=\"\" LABEL=\"\" MODEL=\"TestDisk\" SERIAL=\"SER1\" WWN=\"\" LOG-SEC=\"512\" PHY-SEC=\"512\" RO=\"0\"\n\
+                     NAME=\"sda2\" KNAME=\"sda2\" TYPE=\"part\" PKNAME=\"sda\" SIZE=\"50G\" MAJ:MIN=\"8:2\" FSTYPE=\"crypto_LUKS\" UUID=\"root-uuid\" LABEL=\"\" MODEL=\"\" SERIAL=\"\" WWN=\"\" LOG-SEC=\"512\" PHY-SEC=\"512\" RO=\"0\"\n\
+                     NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"50G\" MAJ:MIN=\"253:0\" FSTYPE=\"ext4\" UUID=\"fs-uuid\" LABEL=\"rootfs\" MODEL=\"\" SERIAL=\"\" WWN=\"\" LOG-SEC=\"512\" PHY-SEC=\"512\" RO=\"0\"\n".to_string(),
+                );
+            }
+            return CommandOutput::fail(1, "unsupported");
+        }
+        if args.iter().any(|a| a == "-s") {
+            return CommandOutput::ok("");
+        }
+        if args.iter().any(|a| a == "-d") {
+            // Targeted missing-column fill from backing_info_for.
+            return CommandOutput::ok("PARTNAME=\"\" PARTLABEL=\"\"\n");
+        }
+        CommandOutput::ok("")
+    });
+    runner.on("findmnt", |_, _| CommandOutput::ok(""));
+    runner.on("lvm", |_, _| CommandOutput::fail(1, "unexpected lvm"));
+    runner.on("pvs", |_, _| CommandOutput::fail(1, "unexpected pvs"));
+    runner.on("vgs", |_, _| CommandOutput::fail(1, "unexpected vgs"));
+    runner.on("lvs", |_, _| CommandOutput::fail(1, "unexpected lvs"));
+
+    let fs = FakeFs::new()
+        .with_mapper("cryptroot")
+        .with_block("/dev/sda2")
+        .with_block("/dev/sda");
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    let report = inspect_target(&ctx, "cryptroot").unwrap();
+
+    if let Some(lvm) = report.lvm.as_ref() {
+        assert!(lvm.vgs.is_empty());
+        assert!(lvm.lvs.is_empty());
+        assert!(lvm.pools.is_empty());
+    }
+    assert!(
+        runner.calls_for("lvm").is_empty(),
+        "lvm calls: {:?}",
+        runner.calls_for("lvm")
+    );
+    assert!(runner.calls_for("pvs").is_empty());
+    assert!(runner.calls_for("vgs").is_empty());
+    assert!(runner.calls_for("lvs").is_empty());
+
+    let backing = report.device.backing.as_ref().expect("backing");
+    assert_eq!(backing.model.as_deref(), Some("TestDisk"));
+    assert_eq!(backing.serial.as_deref(), Some("SER1"));
+    assert_eq!(backing.logical_sector, Some(512));
+
+    let lsblk_calls = runner.calls_for("lsblk");
+    let tree_scans: Vec<_> = lsblk_calls
+        .iter()
+        .filter(|c| {
+            c.args.iter().any(|a| a == "-P")
+                && !c.args.iter().any(|a| a == "-s")
+                && !c.args.iter().any(|a| a == "-d")
+        })
+        .collect();
+    assert_eq!(tree_scans.len(), 2, "tree scans: {tree_scans:?}");
+    assert_eq!(lsblk_calls.len(), 5, "total lsblk calls: {lsblk_calls:?}");
 }

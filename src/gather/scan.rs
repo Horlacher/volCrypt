@@ -674,6 +674,172 @@ mod tests {
     use crate::testkit::{FakeFs, MockRunner};
 
     #[test]
+    fn build_device_index_with_falls_back_on_empty_pkname() {
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", |args, _| {
+            if args.first().map(String::as_str) == Some("status") {
+                let name = args.get(1).map(String::as_str).unwrap_or("");
+                if name == "cryptroot" {
+                    return CommandOutput::ok(
+                        "  type: LUKS2\n  device: /dev/sda2\n  mode: read/write\n",
+                    );
+                }
+            }
+            CommandOutput::fail(1, "not open")
+        });
+        let fs = FakeFs::new().with_block("/dev/sda2");
+        let rows = vec![HashMap::from([
+            ("NAME".into(), "cryptroot".into()),
+            ("KNAME".into(), "dm-0".into()),
+            ("TYPE".into(), "crypt".into()),
+            ("PKNAME".into(), "".into()),
+        ])];
+        let index = build_device_index_with(
+            &runner,
+            &fs,
+            &["cryptroot".to_string()],
+            &HashMap::new(),
+            Some(&rows),
+        );
+        assert_eq!(
+            index.mapper_to_dev.get("cryptroot").map(String::as_str),
+            Some("/dev/sda2")
+        );
+        assert_eq!(
+            index.dev_to_mapper.get("/dev/sda2").map(String::as_str),
+            Some("cryptroot")
+        );
+        let status_calls: Vec<_> = runner
+            .calls_for("cryptsetup")
+            .into_iter()
+            .filter(|c| c.args.first().map(String::as_str) == Some("status"))
+            .collect();
+        assert_eq!(status_calls.len(), 1, "status calls: {status_calls:?}");
+    }
+
+    #[test]
+    fn build_device_index_with_lsblk_unavailable_matches_status_index() {
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", |args, _| {
+            if args.first().map(String::as_str) == Some("status") {
+                let name = args.get(1).map(String::as_str).unwrap_or("");
+                return match name {
+                    "cryptroot" => CommandOutput::ok(
+                        "  type: LUKS2\n  device: /dev/sda2\n  mode: read/write\n",
+                    ),
+                    "data" => CommandOutput::ok(
+                        "  type: LUKS2\n  device: /dev/loop0\n  loop: /home/u/data.img\n  mode: read/write\n",
+                    ),
+                    _ => CommandOutput::fail(1, "not open"),
+                };
+            }
+            CommandOutput::fail(1, "")
+        });
+        let fs = FakeFs::new()
+            .with_block("/dev/sda2")
+            .with_block("/dev/loop0")
+            .with_link("/home/u/data.img", "/home/u/data.img");
+        let open = vec!["cryptroot".to_string(), "data".to_string()];
+        let index = build_device_index_with(&runner, &fs, &open, &HashMap::new(), None);
+
+        assert_eq!(
+            index.mapper_to_dev.get("cryptroot").map(String::as_str),
+            Some("/dev/sda2")
+        );
+        assert_eq!(
+            index.dev_to_mapper.get("/dev/sda2").map(String::as_str),
+            Some("cryptroot")
+        );
+        assert_eq!(
+            index.mapper_to_dev.get("data").map(String::as_str),
+            Some("/dev/loop0")
+        );
+        assert_eq!(
+            index.mapper_to_file.get("data").map(String::as_str),
+            Some("/home/u/data.img")
+        );
+        assert_eq!(
+            index
+                .dev_to_mapper
+                .get("/home/u/data.img")
+                .map(String::as_str),
+            Some("data")
+        );
+        let status_calls: Vec<_> = runner
+            .calls_for("cryptsetup")
+            .into_iter()
+            .filter(|c| c.args.first().map(String::as_str) == Some("status"))
+            .collect();
+        assert_eq!(status_calls.len(), 2, "status calls: {status_calls:?}");
+    }
+
+    #[test]
+    fn build_device_index_with_skips_status_for_non_crypt_dm_names() {
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", |args, _| {
+            if args.first().map(String::as_str) == Some("status") {
+                let name = args.get(1).map(String::as_str).unwrap_or("");
+                if name == "crypta" || name == "cryptb" {
+                    return CommandOutput::ok(format!(
+                        "  type: LUKS2\n  device: /dev/{name}_dev\n  mode: read/write\n"
+                    ));
+                }
+            }
+            CommandOutput::fail(1, "not open")
+        });
+        let fs = FakeFs::new();
+        let mut rows = vec![
+            HashMap::from([
+                ("NAME".into(), "crypta".into()),
+                ("KNAME".into(), "dm-0".into()),
+                ("TYPE".into(), "crypt".into()),
+                ("PKNAME".into(), "sda".into()),
+            ]),
+            HashMap::from([
+                ("NAME".into(), "cryptb".into()),
+                ("KNAME".into(), "dm-1".into()),
+                ("TYPE".into(), "crypt".into()),
+                ("PKNAME".into(), "sdb".into()),
+            ]),
+        ];
+        let mut open = vec!["crypta".to_string(), "cryptb".to_string()];
+        for i in 0..8 {
+            let name = format!("vg0-lv{i}");
+            rows.push(HashMap::from([
+                ("NAME".into(), name.clone()),
+                ("KNAME".into(), format!("dm-{}", i + 2)),
+                ("TYPE".into(), "lvm".into()),
+                ("PKNAME".into(), "dm-0".into()),
+            ]));
+            open.push(name);
+        }
+        let index = build_device_index_with(&runner, &fs, &open, &HashMap::new(), Some(&rows));
+        let status_calls: Vec<_> = runner
+            .calls_for("cryptsetup")
+            .into_iter()
+            .filter(|c| c.args.first().map(String::as_str) == Some("status"))
+            .collect();
+        assert!(
+            status_calls.is_empty(),
+            "crypt rows resolved from tree; status calls: {status_calls:?}"
+        );
+        assert_eq!(
+            index.mapper_to_dev.get("crypta").map(String::as_str),
+            Some("/dev/sda")
+        );
+        assert_eq!(
+            index.mapper_to_dev.get("cryptb").map(String::as_str),
+            Some("/dev/sdb")
+        );
+        for i in 0..8 {
+            assert!(
+                !index.mapper_to_dev.contains_key(&format!("vg0-lv{i}")),
+                "non-crypt dm must not be indexed as crypt mapping"
+            );
+        }
+    }
+
+    #[test]
     fn build_device_index_uses_lsblk_pairs_without_raw_flag() {
         let runner = MockRunner::new();
         let fs = FakeFs::new();
