@@ -1730,4 +1730,69 @@ Keyslots:
             .iter()
             .any(|p| p.contains("no longer unlocks")));
     }
+
+    #[test]
+    fn verify_header_backup_reuses_live_header_and_json() {
+        let runner = MockRunner::new();
+        let luks2_text = "\
+LUKS2 header:
+  Version:        2
+  UUID:           uuid-2
+  Label:          (no label)
+  Subsystem:      (no subsystem)
+  Cipher:         aes-xts-plain64
+  Cipher key:     256 bits
+  PBKDF:          argon2id
+  Keyslots:
+    0: luks2
+";
+        let luks2_json = r#"{"keyslots":{"0":{"type":"luks2"}},"tokens":{},"digests":{"0":{"type":"pbkdf2"}},"segments":{"0":{"type":"crypt"}},"config":{"json_size":"12288","keyslots_size":"16744448"}}"#;
+        let luks2_text = luks2_text.to_string();
+        let luks2_json = luks2_json.to_string();
+        let luks2_text2 = luks2_text.clone();
+        let luks2_json2 = luks2_json.clone();
+        runner.on("cryptsetup", move |args, _| {
+            if args.iter().any(|a| a == "luksDump")
+                && args.iter().any(|a| a == "--dump-json-metadata")
+            {
+                return CommandOutput::ok(luks2_json2.clone());
+            }
+            if args.first().map(String::as_str) == Some("luksDump") {
+                return CommandOutput::ok(luks2_text2.clone());
+            }
+            CommandOutput::ok("")
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("header.img");
+        std::fs::write(&backup, b"backup").unwrap();
+
+        let baseline = verify_header_backup_with_live(&runner, "/dev/sda1", &backup, None, None);
+        let baseline_calls = runner.calls_for("cryptsetup").len();
+
+        runner.clear_calls();
+
+        let live = crate::backend::cryptsetup::parse_luks_dump(&luks2_text).unwrap();
+        let live_json: serde_json::Value = serde_json::from_str(&luks2_json).unwrap();
+        let reused = verify_header_backup_with_live(
+            &runner,
+            "/dev/sda1",
+            &backup,
+            Some(&live),
+            Some(&live_json),
+        );
+        let reused_calls = runner.calls_for("cryptsetup");
+
+        assert_eq!(baseline.verdict, reused.verdict);
+        assert_eq!(baseline.metadata_limited, reused.metadata_limited);
+        assert_eq!(baseline.uuid_match, reused.uuid_match);
+        let live_dumps: Vec<_> = reused_calls
+            .iter()
+            .filter(|c| c.args.iter().any(|a| a == "/dev/sda1"))
+            .collect();
+        assert!(
+            live_dumps.is_empty(),
+            "live device dumped again: {live_dumps:?}"
+        );
+        assert!(reused_calls.len() < baseline_calls);
+    }
 }

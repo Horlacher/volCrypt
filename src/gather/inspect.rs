@@ -130,7 +130,7 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         ctx.fs,
         &open_names,
         snapshot.loop_files(),
-        snapshot.lsblk_rows().as_deref(),
+        snapshot.lsblk_rows(),
     );
     let state = InspectResolver::new(ctx, &entries, &index).resolve(target)?;
     Ok(build_inspect_report(
@@ -140,6 +140,20 @@ pub fn inspect_target(ctx: &Context<'_>, target: &str) -> Result<InspectReport> 
         Some(&snapshot),
         Some(&index),
     ))
+}
+
+/// Fill token metadata/keyslot links from an already-fetched LUKS2 JSON dump.
+pub(crate) fn enrich_tokens_from_json_value(
+    header: &mut crate::model::LuksHeader,
+    json: &serde_json::Value,
+) {
+    if header.version != 2 || header.tokens.is_empty() {
+        return;
+    }
+    let detailed = cryptsetup::tokens_from_json(json);
+    if !detailed.is_empty() {
+        header.tokens = detailed;
+    }
 }
 
 /// Fill token metadata/keyslot links from the LUKS2 JSON dump.
@@ -154,10 +168,7 @@ pub(crate) fn enrich_tokens_from_json(
         return None;
     }
     let json = cryptsetup::luks_dump_json(runner, probe_device)?;
-    let detailed = cryptsetup::tokens_from_json(&json);
-    if !detailed.is_empty() {
-        header.tokens = detailed;
-    }
+    enrich_tokens_from_json_value(header, &json);
     Some(json)
 }
 
@@ -215,10 +226,16 @@ fn build_inspect_report(
         _ => HeaderProbe::Na,
     };
     // Enrich token metadata/keyslot links from JSON (text dump lacks handler fields).
+    // Lazily fetched once and shared with backup verification below.
     let mut live_json: Option<serde_json::Value> = None;
     if let HeaderProbe::Valid(h) = &mut header {
-        if let Some(device) = header_probe_dev.as_deref() {
-            live_json = enrich_tokens_from_json(ctx.runner, device, h);
+        if h.version == 2 && !h.tokens.is_empty() {
+            if let Some(device) = header_probe_dev.as_deref() {
+                live_json = cryptsetup::luks_dump_json(ctx.runner, device);
+                if let Some(json) = &live_json {
+                    enrich_tokens_from_json_value(h, json);
+                }
+            }
         }
     }
     let format = device_format(hint, &header);
@@ -599,6 +616,13 @@ fn build_inspect_report(
             let backup_path = crate::actions::default_header_backup_path(&report.device.name);
             if backup_path.exists() {
                 let live_header = report.device.header.header().cloned();
+                // Fetch live JSON once (lazily) if token enrichment didn't need it.
+                if live_json.is_none() && live_header.as_ref().is_some_and(|h| h.version == 2) {
+                    if let Some(dev) = header_probe_dev.as_deref().filter(|d| *d == probe_dev_path)
+                    {
+                        live_json = cryptsetup::luks_dump_json(ctx.runner, dev);
+                    }
+                }
                 let live_json_for_check = header_probe_dev
                     .as_deref()
                     .filter(|d| *d == probe_dev_path)

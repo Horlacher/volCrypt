@@ -200,15 +200,13 @@ fn find_row_for_path<'a>(
 ) -> Option<&'a HashMap<String, String>> {
     let name = path.rsplit('/').next().unwrap_or(path);
     let mapper = path.strip_prefix("/dev/mapper/").unwrap_or(name);
-    // /dev/<vg>/<lv> -> "vg-lv" (approximate LVM dm-name form).
+    // /dev/<vg>/<lv> -> LVM dm-name form (dashes doubled inside components).
     let vg_lv = path.strip_prefix("/dev/").and_then(|rest| {
-        let mut parts = rest.splitn(2, '/');
-        let vg = parts.next()?;
-        let lv = parts.next()?;
+        let (vg, lv) = rest.split_once('/')?;
         if vg.is_empty() || lv.is_empty() || lv.contains('/') {
             return None;
         }
-        Some(format!("{vg}-{lv}"))
+        Some(crate::backend::lvm::dm_name(vg, lv))
     });
     rows.iter().find(|r| {
         let rname = r.get("NAME").map(String::as_str).unwrap_or("");
@@ -255,6 +253,21 @@ mod tests {
         assert_eq!(found.get("NAME").map(String::as_str), Some("vg0-root"));
         let found = find_row_for_path(&rows, "/dev/dm-3").expect("kname");
         assert_eq!(found.get("NAME").map(String::as_str), Some("vg0-root"));
+    }
+
+    #[test]
+    fn find_row_for_path_matches_dashed_vg_lv_names() {
+        let mut row = HashMap::new();
+        row.insert("NAME".into(), "my--vg-data--1".into());
+        row.insert("KNAME".into(), "dm-5".into());
+        row.insert("TYPE".into(), "lvm".into());
+        row.insert("FSTYPE".into(), "xfs".into());
+        let rows = vec![row];
+        let found = find_row_for_path(&rows, "/dev/my-vg/data-1").expect("dashed alias");
+        assert_eq!(
+            found.get("NAME").map(String::as_str),
+            Some("my--vg-data--1")
+        );
     }
 
     #[test]
