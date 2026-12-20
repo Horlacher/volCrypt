@@ -1279,6 +1279,96 @@ mod tests {
     }
 
     #[test]
+    fn build_available_snapshot_matches_per_lv_probe() {
+        fn runner() -> MockRunner {
+            let runner = MockRunner::new();
+            runner.on("lsblk", |args, _| {
+                if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                    return CommandOutput::ok(
+                        "NAME=\"vg0-lv0\" KNAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:1\" FSTYPE=\"ext4\" UUID=\"u0\" LABEL=\"rootfs\"\n\
+                         NAME=\"vg0-lv1\" KNAME=\"dm-2\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:2\" FSTYPE=\"\" UUID=\"\" LABEL=\"\"\n\
+                         NAME=\"vg0-lv2\" KNAME=\"dm-3\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:3\" FSTYPE=\"xfs\" UUID=\"u2\" LABEL=\"data\"\n\
+                         NAME=\"vg0-lv4\" KNAME=\"dm-4\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:4\" FSTYPE=\"swap\" UUID=\"swap-uuid\" LABEL=\"\"\n",
+                    );
+                }
+                let dev = args.last().map(String::as_str).unwrap_or("");
+                let line = match dev {
+                    "/dev/vg0/lv0" => "FSTYPE=\"ext4\" UUID=\"u0\" LABEL=\"rootfs\"",
+                    "/dev/vg0/lv2" => "FSTYPE=\"xfs\" UUID=\"u2\" LABEL=\"data\"",
+                    "/dev/vg0/lv4" => "FSTYPE=\"swap\" UUID=\"swap-uuid\" LABEL=\"\"",
+                    _ => "FSTYPE=\"\" UUID=\"\" LABEL=\"\"",
+                };
+                CommandOutput::ok(format!("{line}\n"))
+            });
+            runner
+        }
+        let lv_info = |path: &str, vg: &str, name: &str| LvInfo {
+            path: path.into(),
+            vg: vg.into(),
+            name: name.into(),
+            size: "10g".into(),
+            pool: None,
+            attr: "-wi-ao----".into(),
+        };
+        let mut thin_pool = lv_info("/dev/vg0/lv3", "vg0", "lv3");
+        thin_pool.attr = "twiaotz---".into();
+        let lvm = LvmReport {
+            vgs: Vec::new(),
+            lvs: vec![
+                lv_info("/dev/vg0/lv0", "vg0", "lv0"),
+                lv_info("/dev/vg0/lv1", "vg0", "lv1"),
+                lv_info("/dev/vg0/lv2", "vg0", "lv2"),
+                thin_pool,
+                lv_info("/dev/vg0/lv4", "vg0", "lv4"),
+            ],
+            pools: Vec::new(),
+        };
+
+        let snap_runner = runner();
+        let fs = FakeFs::new();
+        let ctx = Context::new(&snap_runner, &fs);
+        let snapshot = super::super::snapshot::SystemSnapshot::new(&ctx);
+        let via_snapshot = build_available(
+            &snap_runner,
+            "cryptroot",
+            OpenState::Opened,
+            None,
+            &[],
+            Some(&lvm),
+            None,
+            None,
+            Some(&snapshot),
+        );
+
+        let probe_runner = runner();
+        let via_probe = build_available(
+            &probe_runner,
+            "cryptroot",
+            OpenState::Opened,
+            None,
+            &[],
+            Some(&lvm),
+            None,
+            None,
+            None,
+        );
+
+        assert_eq!(via_snapshot, via_probe);
+        let sources: Vec<&str> = via_snapshot.iter().map(|a| a.source.as_str()).collect();
+        assert_eq!(sources, vec!["/dev/vg0/lv0", "/dev/vg0/lv2"]);
+        let per_lv_calls = |runner: &MockRunner| {
+            runner
+                .calls_for("lsblk")
+                .iter()
+                .filter(|c| c.args.iter().any(|a| a == "FSTYPE,UUID,LABEL"))
+                .count()
+        };
+        assert_eq!(per_lv_calls(&snap_runner), 0, "snapshot path probed per LV");
+        // lv0, lv1 (empty), lv2 and lv4 (swap) are probed; thin pool is not.
+        assert_eq!(per_lv_calls(&probe_runner), 4);
+    }
+
+    #[test]
     fn thin_pool_warnings_at_thresholds() {
         let report = LvmReport {
             vgs: Vec::new(),

@@ -1615,3 +1615,343 @@ fn inspect_skips_status_for_non_crypt_dm_devices() {
     let losetup = runner.calls_for("losetup");
     assert_eq!(losetup.len(), 1, "losetup calls: {losetup:?}");
 }
+
+/// Bespoke inspect world with a full lsblk tree (NAME/KNAME/TYPE/PKNAME/
+/// FSTYPE/... rows), unlike `World` whose tree rows carry no FSTYPE column.
+struct BespokeInspect {
+    _dir: TempDir,
+    crypttab: PathBuf,
+    runner: MockRunner,
+    fs: FakeFs,
+}
+
+fn bespoke_inspect(
+    tree_rows: &str,
+    dm_names: &str,
+    lvs_out: &str,
+    fullreport: Option<&str>,
+    fs_fields: HashMap<String, (String, String, String)>,
+) -> BespokeInspect {
+    let dir = TempDir::new().unwrap();
+    let crypttab = dir.path().join("crypttab");
+    std::fs::write(&crypttab, "cryptroot\t/dev/sda2\t-\tluks\n").unwrap();
+
+    let runner = MockRunner::new();
+    let dm = dm_names.to_string();
+    runner.on("dmsetup", move |_, _| CommandOutput::ok(dm.clone()));
+    runner.on("losetup", |_, _| CommandOutput::ok(""));
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "--dump-json-metadata") {
+            return CommandOutput::fail(1, "no json");
+        }
+        match args.first().map(String::as_str) {
+            Some("luksDump") => CommandOutput::ok(LUKS2.to_string()),
+            Some("status") => {
+                let mapper = args.get(1).map(String::as_str).unwrap_or("");
+                if mapper == "cryptroot" {
+                    CommandOutput::ok("  type: LUKS2\n  cipher: aes-xts-plain64\n  keysize: 512 bits\n  device: /dev/sda2\n  mode: read/write\n")
+                } else {
+                    CommandOutput::fail(1, "not open")
+                }
+            }
+            Some("luksUUID") => CommandOutput::ok("ROOT-UUID-7\n"),
+            _ => CommandOutput::fail(1, ""),
+        }
+    });
+    let tree = tree_rows.to_string();
+    runner.on("lsblk", move |args, _| {
+        if args.iter().any(|a| a == "-s") {
+            return CommandOutput::ok("");
+        }
+        if args.iter().any(|a| a.contains("MAJ:MIN")) {
+            return CommandOutput::ok(tree.clone());
+        }
+        if args.iter().any(|a| a == "FSTYPE,UUID,LABEL") {
+            let dev = args.last().map(String::as_str).unwrap_or("");
+            let (f, u, l) = fs_fields
+                .get(dev)
+                .cloned()
+                .unwrap_or_else(|| (String::new(), String::new(), String::new()));
+            return CommandOutput::ok(format!(
+                "FSTYPE=\"{f}\" UUID=\"{u}\" LABEL=\"{l}\"\n"
+            ));
+        }
+        if args.iter().any(|a| a.contains("MODEL,SIZE")) {
+            return CommandOutput::ok("MODEL=\"TestDisk\" SIZE=\"500G\" LOG-SEC=\"512\" PHY-SEC=\"512\" RO=\"0\" PARTNAME=\"\" PARTLABEL=\"\" PKNAME=\"sda\" SERIAL=\"SER1\" WWN=\"\"\n");
+        }
+        CommandOutput::ok("")
+    });
+    runner.on("findmnt", |_, _| CommandOutput::ok(""));
+    runner.on("df", |_, _| CommandOutput::ok(""));
+    runner.on("blkid", |_, _| CommandOutput::ok(""));
+    runner.on("stat", |_, _| CommandOutput::ok("600\n"));
+    runner.on("findfs", |_, _| CommandOutput::fail(1, ""));
+    let fr = fullreport.map(str::to_string);
+    runner.on("lvm", move |_, _| match &fr {
+        Some(json) => CommandOutput::ok(json.clone()),
+        None => CommandOutput::fail(1, "no fullreport"),
+    });
+    runner.on("pvs", |_, _| {
+        CommandOutput::ok("/dev/mapper/cryptroot|vg0\n")
+    });
+    runner.on("vgs", |_, _| CommandOutput::ok("vg0|100.00g|10.00g|8\n"));
+    let lvs = lvs_out.to_string();
+    runner.on("lvs", move |_, _| CommandOutput::ok(lvs.clone()));
+
+    let mut fs = FakeFs::new()
+        .with_block("/dev/sda2")
+        .with_block("/dev/sda")
+        .with_mapper("cryptroot");
+    for i in 0..9 {
+        fs = fs.with_block(format!("/dev/dm-{i}"));
+    }
+    for name in dm_names.lines() {
+        if !name.is_empty() {
+            fs = fs.with_mapper(name);
+        }
+    }
+    BespokeInspect {
+        _dir: dir,
+        crypttab,
+        runner,
+        fs,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tree_row(
+    name: &str,
+    kname: &str,
+    kind: &str,
+    pkname: &str,
+    devno: &str,
+    fstype: &str,
+    uuid: &str,
+    label: &str,
+    model: &str,
+    serial: &str,
+) -> String {
+    format!(
+        "NAME=\"{name}\" KNAME=\"{kname}\" TYPE=\"{kind}\" PKNAME=\"{pkname}\" SIZE=\"10G\" MAJ:MIN=\"{devno}\" FSTYPE=\"{fstype}\" UUID=\"{uuid}\" LABEL=\"{label}\" MODEL=\"{model}\" SERIAL=\"{serial}\" WWN=\"\" LOG-SEC=\"512\" PHY-SEC=\"512\" RO=\"0\" PARTNAME=\"\" PARTLABEL=\"\"\n"
+    )
+}
+
+#[test]
+fn inspect_k_lv_uses_snapshot_identity_without_per_lv_probes() {
+    let mut tree = String::new();
+    tree.push_str(&tree_row(
+        "sda", "sda", "disk", "", "8:0", "", "", "", "TestDisk", "SER1",
+    ));
+    tree.push_str(&tree_row(
+        "sda2",
+        "sda2",
+        "part",
+        "sda",
+        "8:2",
+        "crypto_LUKS",
+        "ROOT-UUID-7",
+        "",
+        "",
+        "",
+    ));
+    tree.push_str(&tree_row(
+        "cryptroot",
+        "dm-0",
+        "crypt",
+        "sda2",
+        "253:0",
+        "LVM2_member",
+        "",
+        "",
+        "",
+        "",
+    ));
+    let lv_fstypes = [
+        ("lv0", "ext4", "lv0-uuid", "rootfs"),
+        ("lv1", "xfs", "lv1-uuid", "data"),
+        ("lv2", "ext4", "lv2-uuid", ""),
+        ("lv3", "btrfs", "lv3-uuid", ""),
+        ("lv4", "swap", "swap-uuid", ""),
+        ("lv5", "", "", ""),
+        ("lv6", "", "", ""),
+        ("lv7", "ext4", "lv7-uuid", ""),
+    ];
+    for (i, (lv, fstype, uuid, label)) in lv_fstypes.iter().enumerate() {
+        tree.push_str(&tree_row(
+            &format!("vg0-{lv}"),
+            &format!("dm-{}", i + 1),
+            "lvm",
+            "dm-0",
+            &format!("253:{}", i + 1),
+            fstype,
+            uuid,
+            label,
+            "",
+            "",
+        ));
+    }
+    let mut lvs_out = String::new();
+    for i in 0..8 {
+        let attr = if i == 6 { "twiaotz---" } else { "-wi-ao----" };
+        let pct = if i == 6 { "|50.00|10.00" } else { "|- |-" };
+        lvs_out.push_str(&format!("/dev/vg0/lv{i}|vg0|lv{i}|10g|{attr}|{pct}\n"));
+    }
+    let mut fs_fields: HashMap<String, (String, String, String)> = HashMap::new();
+    for (lv, fstype, uuid, label) in lv_fstypes {
+        fs_fields.insert(
+            format!("/dev/vg0/{lv}"),
+            (fstype.to_string(), uuid.to_string(), label.to_string()),
+        );
+    }
+    fs_fields.insert(
+        "/dev/mapper/cryptroot".into(),
+        ("LVM2_member".into(), String::new(), String::new()),
+    );
+
+    let world = bespoke_inspect(
+        &tree,
+        "cryptroot\nvg0-lv0\nvg0-lv1\nvg0-lv2\nvg0-lv3\nvg0-lv4\nvg0-lv5\nvg0-lv6\nvg0-lv7\n",
+        &lvs_out,
+        None,
+        fs_fields,
+    );
+    let ctx = Context::new(&world.runner, &world.fs).with_crypttab(world.crypttab.clone());
+    let report = inspect_target(&ctx, "cryptroot").unwrap();
+
+    // lv4 swap, lv5 empty-FSTYPE and lv6 thin pool are excluded; the mapper
+    // itself is an LVM PV, not a mountable filesystem.
+    let sources: Vec<&str> = report.available.iter().map(|a| a.source.as_str()).collect();
+    assert_eq!(
+        sources,
+        vec![
+            "/dev/vg0/lv0",
+            "/dev/vg0/lv1",
+            "/dev/vg0/lv2",
+            "/dev/vg0/lv3",
+            "/dev/vg0/lv7"
+        ]
+    );
+    let lv0 = report
+        .available
+        .iter()
+        .find(|a| a.source == "/dev/vg0/lv0")
+        .unwrap();
+    assert_eq!(lv0.fstype.as_deref(), Some("ext4"));
+    assert_eq!(lv0.uuid.as_deref(), Some("lv0-uuid"));
+    assert_eq!(lv0.label.as_deref(), Some("rootfs"));
+
+    let lsblk_calls = world.runner.calls_for("lsblk");
+    let per_lv = lsblk_calls
+        .iter()
+        .filter(|c| c.args.iter().any(|a| a == "FSTYPE,UUID,LABEL"))
+        .count();
+    assert_eq!(per_lv, 0, "per-LV lsblk probes: {lsblk_calls:?}");
+    let backing_probes = lsblk_calls
+        .iter()
+        .filter(|c| c.args.iter().any(|a| a.contains("MODEL,SIZE")))
+        .count();
+    assert_eq!(backing_probes, 0, "backing probes: {lsblk_calls:?}");
+    assert_eq!(world.runner.calls_for("blkid").len(), 0);
+    let tree_scans = lsblk_calls
+        .iter()
+        .filter(|c| {
+            c.args.iter().any(|a| a.contains("MAJ:MIN")) && !c.args.iter().any(|a| a == "-s")
+        })
+        .count();
+    assert_eq!(tree_scans, 1, "tree scans: {lsblk_calls:?}");
+
+    // Backing model/serial come from the tree ancestor walk, not a probe.
+    let backing = report.device.backing.as_ref().expect("backing");
+    assert_eq!(backing.model.as_deref(), Some("TestDisk"));
+    assert_eq!(backing.serial.as_deref(), Some("SER1"));
+}
+
+const FULLREPORT_JSON: &str = r#"{"report":[{"pv":[{"pv_name":"/dev/mapper/cryptroot","vg_name":"vg0"}],"vg":[{"vg_name":"vg0","vg_size":"100.00g","vg_free":"10.00g","lv_count":"1"}],"lv":[{"lv_path":"/dev/vg0/lv0","vg_name":"vg0","lv_name":"lv0","lv_size":"10g","lv_attr":"-wi-ao----","pool_lv":"","data_percent":"","metadata_percent":""}]}]}"#;
+
+#[test]
+fn inspect_lvm_gate_call_counts() {
+    fn rows(crypt_fstype: &str, with_lv: bool) -> String {
+        let mut tree = String::new();
+        tree.push_str(&tree_row(
+            "sda", "sda", "disk", "", "8:0", "", "", "", "", "",
+        ));
+        tree.push_str(&tree_row(
+            "sda2",
+            "sda2",
+            "part",
+            "sda",
+            "8:2",
+            "crypto_LUKS",
+            "ROOT-UUID-7",
+            "",
+            "",
+            "",
+        ));
+        tree.push_str(&tree_row(
+            "cryptroot",
+            "dm-0",
+            "crypt",
+            "sda2",
+            "253:0",
+            crypt_fstype,
+            "",
+            "",
+            "",
+            "",
+        ));
+        if with_lv {
+            tree.push_str(&tree_row(
+                "vg0-lv0", "dm-1", "lvm", "dm-0", "253:1", "ext4", "lv0-uuid", "", "", "",
+            ));
+        }
+        tree
+    }
+    fn counts(world: &BespokeInspect) -> (usize, usize, usize, usize) {
+        (
+            world.runner.calls_for("lvm").len(),
+            world.runner.calls_for("pvs").len(),
+            world.runner.calls_for("vgs").len(),
+            world.runner.calls_for("lvs").len(),
+        )
+    }
+    let lvs_out = "/dev/vg0/lv0|vg0|lv0|10g|-wi-ao----||- |-\n";
+    let run = |tree: &str, dm: &str, fr: Option<&str>| {
+        let world = bespoke_inspect(tree, dm, lvs_out, fr, HashMap::new());
+        let ctx = Context::new(&world.runner, &world.fs).with_crypttab(world.crypttab.clone());
+        let _ = inspect_target(&ctx, "cryptroot").unwrap();
+        counts(&world)
+    };
+
+    // No LVM anywhere (but FSTYPE info present): no LVM command at all.
+    assert_eq!(
+        run(&rows("", false), "cryptroot\n", Some(FULLREPORT_JSON)),
+        (0, 0, 0, 0),
+        "no-LVM graph"
+    );
+    // One lvm node: single fullreport, no fallback commands.
+    assert_eq!(
+        run(
+            &rows("", true),
+            "cryptroot\nvg0-lv0\n",
+            Some(FULLREPORT_JSON)
+        ),
+        (1, 0, 0, 0),
+        "lvm node"
+    );
+    // LVM2_member only (crypt mapper is the PV): single fullreport.
+    assert_eq!(
+        run(
+            &rows("LVM2_member", false),
+            "cryptroot\n",
+            Some(FULLREPORT_JSON)
+        ),
+        (1, 0, 0, 0),
+        "LVM2_member only"
+    );
+    // Fullreport fails: fallback to pvs/vgs/lvs, one call each.
+    assert_eq!(
+        run(&rows("", true), "cryptroot\nvg0-lv0\n", None),
+        (1, 1, 1, 1),
+        "fullreport fallback"
+    );
+}
