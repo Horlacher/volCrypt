@@ -263,14 +263,12 @@ fn json_u64(v: &serde_json::Value, key: &str) -> Option<u64> {
     if let Some(s) = x.as_str() {
         return s.parse().ok();
     }
+    // Mirror the string path: a count must be an integer, so fractional
+    // numbers are rejected instead of silently truncated.
     x.as_u64().or_else(|| {
-        x.as_f64().and_then(|n| {
-            if n.is_finite() && n >= 0.0 {
-                Some(n as u64)
-            } else {
-                None
-            }
-        })
+        x.as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0)
+            .map(|n| n as u64)
     })
 }
 
@@ -651,6 +649,25 @@ mod tests {
         assert_eq!(inv.vgs[0].lv_count, 3);
         assert_eq!(inv.lvs[0].data_percent, Some(93));
         assert_eq!(inv.lvs[0].metadata_percent, Some(40));
+    }
+
+    #[test]
+    fn json_u64_accepts_integral_numbers_only() {
+        let v = serde_json::json!({
+            "string": "7",
+            "integer": 8,
+            "float_integral": 9.0,
+            "float_fraction": 9.5,
+            "negative": -1,
+            "null": null,
+        });
+        assert_eq!(json_u64(&v, "string"), Some(7));
+        assert_eq!(json_u64(&v, "integer"), Some(8));
+        assert_eq!(json_u64(&v, "float_integral"), Some(9));
+        assert_eq!(json_u64(&v, "float_fraction"), None);
+        assert_eq!(json_u64(&v, "negative"), None);
+        assert_eq!(json_u64(&v, "null"), None);
+        assert_eq!(json_u64(&v, "missing"), None);
     }
 
     #[test]
