@@ -6,6 +6,8 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-20
+
 ### Changed
 
 - Inspect gathers the block graph, loop map, mount inventory and dm names once
