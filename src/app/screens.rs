@@ -445,7 +445,37 @@ impl<'a> App<'a> {
                 self.token_export_form(device, token_id)
             }
             InspectAction::RemoveToken { device, token_id } => {
-                self.token_remove_form(device, token_id)
+                let slots = report
+                    .device
+                    .header
+                    .header()
+                    .map(|h| {
+                        let enabled: std::collections::BTreeSet<u32> =
+                            h.enabled_slots().iter().map(|s| s.id).collect();
+                        let linked =
+                            |t: &crate::model::LuksToken| -> std::collections::BTreeSet<u32> {
+                                t.keyslots
+                                    .iter()
+                                    .copied()
+                                    .filter(|s| enabled.contains(s))
+                                    .collect()
+                            };
+                        let Some(tok) = h.tokens.iter().find(|t| t.id == token_id) else {
+                            return Vec::new();
+                        };
+                        let mine = linked(tok);
+                        let shared: std::collections::BTreeSet<u32> = h
+                            .tokens
+                            .iter()
+                            .filter(|o| o.id != token_id)
+                            .flat_map(|o| linked(o))
+                            .collect();
+                        let mut v: Vec<u32> = mine.difference(&shared).copied().collect();
+                        v.sort();
+                        v
+                    })
+                    .unwrap_or_default();
+                self.token_remove_form(device, token_id, slots)
             }
             InspectAction::ImportToken { device } => self.token_import_form(device),
             InspectAction::VerifyHeaderBackup { device } => {

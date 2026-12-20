@@ -70,6 +70,18 @@ pub enum ConfirmAction {
         secrets: Vec<std::sync::Arc<SecretFile>>,
         header: crate::actions::HeaderSource,
     },
+    RemoveUnlockPath {
+        device: String,
+        slots: Vec<u32>,
+        token_ids: Vec<u32>,
+        backup: PathBuf,
+        exports: Vec<(u32, PathBuf)>,
+        key_file: PathBuf,
+        secrets: Vec<std::sync::Arc<SecretFile>>,
+        header: crate::actions::HeaderSource,
+        /// Typed confirmation token shown/required on the confirm screen.
+        token: String,
+    },
     EnrollToken {
         device: String,
         probe_target: String,
@@ -116,6 +128,7 @@ impl ConfirmAction {
             | ConfirmAction::RepairHeader { .. } => true,
             ConfirmAction::ConvertToLuks2 { .. } => true,
             ConfirmAction::ConvertKeyPbkdf { .. } => true,
+            ConfirmAction::RemoveUnlockPath { .. } => true,
             // Formatting an existing target destroys it; creating a new
             // container file (no token) overwrites nothing.
             ConfirmAction::Format { expected_token, .. } => expected_token.is_some(),
@@ -136,5 +149,28 @@ impl ConfirmAction {
             ConfirmAction::Unmount { .. } => true,
             _ => self.is_destructive(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn remove_unlock_path_is_destructive_and_requires_token() {
+        let action = ConfirmAction::RemoveUnlockPath {
+            device: "/dev/sda1".into(),
+            slots: vec![1],
+            token_ids: vec![0],
+            backup: PathBuf::from("/tmp/bak"),
+            exports: vec![(0, PathBuf::from("/tmp/tok.json"))],
+            key_file: PathBuf::from("/tmp/key"),
+            secrets: Vec::new(),
+            header: crate::actions::HeaderSource::default(),
+            token: "remove".into(),
+        };
+        assert!(action.is_destructive());
+        assert!(action.requires_token());
     }
 }

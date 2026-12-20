@@ -125,6 +125,8 @@ argv and key handling are verified on a real host.
 `token remove` takes a verified header backup and exports the token to a unique
 `0600` JSON file before removing it, and asks for the typed confirmation
 `REMOVE TOKEN <id>` (or `--yes`). It removes the token only, never its keyslot.
+To remove a now-unusable keyslot too, use `volcrypt remove-key` (the TUI can
+remove a token and its exclusive keyslot together).
 
 ## Man page
 

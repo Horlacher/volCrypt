@@ -51,6 +51,19 @@ impl<'a> App<'a> {
             } => self.confirm_convert_key(
                 device, slot, backup, pbkdf, key_file, secrets, token, header, typed,
             ),
+            ConfirmAction::RemoveUnlockPath {
+                device,
+                slots,
+                token_ids,
+                backup,
+                exports,
+                key_file,
+                secrets,
+                header,
+                token,
+            } => self.confirm_remove_unlock_path(
+                device, slots, token_ids, backup, exports, key_file, secrets, header, token, typed,
+            ),
             ConfirmAction::ChangePassphrase {
                 device,
                 slots,
@@ -325,6 +338,300 @@ impl<'a> App<'a> {
                 self.refresh();
                 Ok(self.message("lock failed", err.to_string()))
             }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app) fn confirm_remove_unlock_path(
+        &mut self,
+        device: String,
+        slots: Vec<u32>,
+        token_ids: Vec<u32>,
+        backup: PathBuf,
+        exports: Vec<(u32, PathBuf)>,
+        key_file: PathBuf,
+        _secrets: Vec<std::sync::Arc<crate::actions::SecretFile>>,
+        header: crate::actions::HeaderSource,
+        token: String,
+        typed: &str,
+    ) -> Result<Screen> {
+        if typed.trim() != token {
+            return Ok(self.message(
+                "confirmation mismatch",
+                format!("type '{token}' to confirm"),
+            ));
+        }
+        let probe = header.probe_target(&device).into_owned();
+        let live = match crate::backend::cryptsetup::detect_format(
+            self.ctx.runner,
+            self.ctx.fs,
+            &probe,
+            None,
+        ) {
+            crate::model::HeaderProbe::Valid(h) => h,
+            _ => return Ok(self.message("remove failed", "could not read a valid LUKS header")),
+        };
+        let enabled: std::collections::BTreeSet<u32> =
+            live.enabled_slots().iter().map(|s| s.id).collect();
+        let linked = |t: &crate::model::LuksToken| -> std::collections::BTreeSet<u32> {
+            t.keyslots
+                .iter()
+                .copied()
+                .filter(|s| enabled.contains(s))
+                .collect()
+        };
+        let mut exp_slots: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        let mut exp_tokens: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        for &s in &slots {
+            if enabled.contains(&s) {
+                exp_slots.insert(s);
+            }
+            for t in &live.tokens {
+                if linked(t) == std::collections::BTreeSet::from([s]) {
+                    exp_tokens.insert(t.id);
+                }
+            }
+        }
+        for &tid in &token_ids {
+            if let Some(t) = live.tokens.iter().find(|t| t.id == tid) {
+                exp_tokens.insert(tid);
+                let mine = linked(t);
+                let shared: std::collections::BTreeSet<u32> = live
+                    .tokens
+                    .iter()
+                    .filter(|o| o.id != tid)
+                    .flat_map(|o| linked(o))
+                    .collect();
+                for s in mine.difference(&shared) {
+                    exp_slots.insert(*s);
+                }
+            } else {
+                exp_tokens.insert(tid);
+            }
+        }
+        let mut want_slots = slots.clone();
+        want_slots.sort();
+        want_slots.dedup();
+        let mut want_tokens = token_ids.clone();
+        want_tokens.sort();
+        want_tokens.dedup();
+        let got_slots: std::collections::BTreeSet<u32> = exp_slots.iter().copied().collect();
+        let got_tokens: std::collections::BTreeSet<u32> = exp_tokens.iter().copied().collect();
+        let confirmed_slots: std::collections::BTreeSet<u32> = want_slots.iter().copied().collect();
+        let confirmed_tokens: std::collections::BTreeSet<u32> =
+            want_tokens.iter().copied().collect();
+        if got_slots.iter().any(|s| !confirmed_slots.contains(s))
+            || got_tokens.iter().any(|t| !confirmed_tokens.contains(t))
+        {
+            return Ok(self.message(
+                "remove refused",
+                "the header changed while the form was open; please retry",
+            ));
+        }
+        for s in &want_slots {
+            if enabled.contains(s) && !got_slots.contains(s) {
+                return Ok(self.message(
+                    "remove refused",
+                    "the header changed while the form was open; please retry",
+                ));
+            }
+        }
+        for t in &want_tokens {
+            if live.tokens.iter().any(|x| x.id == *t) && !got_tokens.contains(t) {
+                return Ok(self.message(
+                    "remove refused",
+                    "the header changed while the form was open; please retry",
+                ));
+            }
+        }
+
+        let slots_to_actually_remove: Vec<u32> = want_slots
+            .iter()
+            .copied()
+            .filter(|s| enabled.contains(s))
+            .collect();
+        if !slots_to_actually_remove.is_empty()
+            && live.enabled_slots().len() <= slots_to_actually_remove.len()
+        {
+            return Ok(self.message("remove refused", "this would leave no usable key slot"));
+        }
+
+        let backup_out = crate::actions::run_header_backup_with_header(
+            self.ctx.runner,
+            &device,
+            &backup,
+            &header,
+        )?;
+        if !backup_out.success {
+            return Ok(self.message(
+                "remove failed",
+                format!(
+                    "header backup failed; nothing was removed\n{}\n{}",
+                    backup_out.stdout.trim(),
+                    backup_out.stderr.trim()
+                ),
+            ));
+        }
+        let check = crate::actions::verify_header_backup(self.ctx.runner, &probe, &backup);
+        if check.verdict != crate::model::HeaderBackupVerdict::Match {
+            return Ok(self.message(
+                "remove failed",
+                format!(
+                    "backup verification failed ({}); nothing was removed\nbackup: {}",
+                    crate::actions::summarize_backup_check(&check),
+                    backup.display()
+                ),
+            ));
+        }
+
+        let mut export_paths: Vec<(u32, PathBuf)> = Vec::new();
+        for (tid, export_path) in &exports {
+            if !live.tokens.iter().any(|t| t.id == *tid) {
+                continue;
+            }
+            let out = crate::actions::token_export_plan_with_header(&device, *tid, &header)
+                .run(self.ctx.runner);
+            if !out.success {
+                return Ok(self.message(
+                    "remove failed",
+                    format!(
+                        "token export failed ({}); nothing was removed\nbackup: {}",
+                        out.stderr.trim(),
+                        backup.display()
+                    ),
+                ));
+            }
+            if let Err(err) = crate::actions::write_token_export(export_path, out.stdout.trim()) {
+                return Ok(self.message(
+                    "remove failed",
+                    format!(
+                        "token export failed ({err}); nothing was removed\nbackup: {}",
+                        backup.display()
+                    ),
+                ));
+            }
+            export_paths.push((*tid, export_path.clone()));
+        }
+
+        let mut removed_slots: Vec<u32> = Vec::new();
+        for slot in &slots_to_actually_remove {
+            let mut plan = crate::actions::remove_key_plan(&device, &key_file, *slot);
+            header.apply(&mut plan);
+            let out = plan.run(self.ctx.runner);
+            if !out.success {
+                let stderr = out.stderr.trim();
+                let already_gone = stderr.to_ascii_lowercase().contains("not active")
+                    || stderr.to_ascii_lowercase().contains("inactive");
+                if already_gone {
+                    continue;
+                }
+                let details = format!(
+                    "failed to remove key slot {slot} ({}); tokens were not removed\nbackup: {}\nexports: {}",
+                    stderr,
+                    backup.display(),
+                    export_paths.iter().map(|(id,p)| format!("#{id}={}", p.display())).collect::<Vec<_>>().join(", ")
+                );
+                self.refresh();
+                self.invalidate_inspect_cache(Some(&device));
+                let probe2 = header.probe_target(&device).into_owned();
+                if probe2 != device {
+                    self.invalidate_inspect_cache(Some(&probe2));
+                }
+                return Ok(self.message("remove failed", details));
+            }
+            removed_slots.push(*slot);
+        }
+
+        let mut removed_tokens: Vec<u32> = Vec::new();
+        let mut token_errors: Vec<String> = Vec::new();
+        for tid in &want_tokens {
+            if !live.tokens.iter().any(|t| t.id == *tid) {
+                continue;
+            }
+            let out = crate::actions::token_remove_plan_with_header(&device, *tid, &header)
+                .run(self.ctx.runner);
+            if !out.success {
+                token_errors.push(format!("token {tid}: {}", out.stderr.trim()));
+            } else {
+                removed_tokens.push(*tid);
+            }
+        }
+
+        self.refresh();
+        self.invalidate_inspect_cache(Some(&device));
+        let probe2 = header.probe_target(&device).into_owned();
+        if probe2 != device {
+            self.invalidate_inspect_cache(Some(&probe2));
+        }
+
+        let export_summary = export_paths
+            .iter()
+            .map(|(id, p)| format!("#{id}={}", p.display()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if token_errors.is_empty() {
+            Ok(self.message(
+                "unlock path removed",
+                format!(
+                    "removed slots: {}\nremoved tokens: {}\nbackup: {}\nexports: {}",
+                    if removed_slots.is_empty() {
+                        "-".into()
+                    } else {
+                        removed_slots
+                            .iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
+                    if removed_tokens.is_empty() {
+                        "-".into()
+                    } else {
+                        removed_tokens
+                            .iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
+                    backup.display(),
+                    if export_summary.is_empty() {
+                        "-".into()
+                    } else {
+                        export_summary
+                    },
+                ),
+            ))
+        } else {
+            Ok(self.message(
+                "remove partially failed",
+                format!(
+                    "removed slots: {}\nremoved tokens: {}\nerrors: {}\nbackup: {}\nexports: {}",
+                    if removed_slots.is_empty() {
+                        "-".into()
+                    } else {
+                        removed_slots
+                            .iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
+                    if removed_tokens.is_empty() {
+                        "-".into()
+                    } else {
+                        removed_tokens
+                            .iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
+                    token_errors.join("; "),
+                    backup.display(),
+                    if export_summary.is_empty() {
+                        "-".into()
+                    } else {
+                        export_summary
+                    },
+                ),
+            ))
         }
     }
 

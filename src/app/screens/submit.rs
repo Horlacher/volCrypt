@@ -21,9 +21,11 @@ impl<'a> App<'a> {
                 self.submit_token_export(form, device, token_id)
             }
             FormPurpose::TokenImport { device } => self.submit_token_import(form, device),
-            FormPurpose::TokenRemove { device, token_id } => {
-                self.submit_token_remove(form, device, token_id)
-            }
+            FormPurpose::TokenRemove {
+                device,
+                token_id,
+                slots,
+            } => self.submit_token_remove(form, device, token_id, slots),
             FormPurpose::Wipe { device } => self.submit_wipe(form, device),
             FormPurpose::EditLabel { device } => self.submit_edit_label(form, device),
             FormPurpose::CrypttabEntry { original } => self.submit_crypttab_entry(form, original),
@@ -1172,6 +1174,10 @@ impl<'a> App<'a> {
         match actions::write_token_export(&output, result.stdout.trim()) {
             Ok(()) => {
                 self.invalidate_inspect_cache(Some(&device));
+                let probe = header.probe_target(&target).into_owned();
+                if probe != device {
+                    self.invalidate_inspect_cache(Some(&probe));
+                }
                 Ok(Some(self.message(
                     "token exported",
                     format!("wrote token {token_id} to {}", output.display()),
@@ -1208,7 +1214,12 @@ impl<'a> App<'a> {
                 format!("{command}\n\n{}", result.stderr.trim()),
             )));
         }
+        self.refresh();
         self.invalidate_inspect_cache(Some(&device));
+        let probe = header.probe_target(&target).into_owned();
+        if probe != device {
+            self.invalidate_inspect_cache(Some(&probe));
+        }
         Ok(Some(self.message(
             "token imported",
             "the token may not unlock anything until its keyslot exists",
@@ -1220,7 +1231,126 @@ impl<'a> App<'a> {
         form: Form,
         device: String,
         token_id: u32,
+        slots: Vec<u32>,
     ) -> Result<Option<Screen>> {
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
+        };
+        let target = self.resolve_header_device(&device);
+        let probe = header.probe_target(&target).into_owned();
+        let live = match crate::backend::cryptsetup::detect_format(
+            self.ctx.runner,
+            self.ctx.fs,
+            &probe,
+            None,
+        ) {
+            crate::model::HeaderProbe::Valid(h) => h,
+            _ => return Ok(Some(form_error(form, "could not read a valid LUKS header"))),
+        };
+        let enabled: std::collections::BTreeSet<u32> =
+            live.enabled_slots().iter().map(|s| s.id).collect();
+        let linked = |t: &crate::model::LuksToken| -> std::collections::BTreeSet<u32> {
+            t.keyslots
+                .iter()
+                .copied()
+                .filter(|s| enabled.contains(s))
+                .collect()
+        };
+        let Some(tok) = live.tokens.iter().find(|t| t.id == token_id).cloned() else {
+            return Ok(Some(form_error(
+                form,
+                format!("token {token_id} no longer exists"),
+            )));
+        };
+        let mine = linked(&tok);
+        let shared: std::collections::BTreeSet<u32> = live
+            .tokens
+            .iter()
+            .filter(|o| o.id != token_id)
+            .flat_map(|o| linked(o))
+            .collect();
+        let mut slots_to_remove: Vec<u32> = mine.difference(&shared).copied().collect();
+        slots_to_remove.sort();
+        let mut expected_slots = slots.clone();
+        expected_slots.sort();
+        expected_slots.dedup();
+        // Drift check against what the form was built with.
+        if slots_to_remove != expected_slots {
+            return Ok(Some(form_error(
+                form,
+                "the token/slot mapping changed; please retry",
+            )));
+        }
+
+        let backup = PathBuf::from(form.value_by_label("header backup path").trim());
+        if backup.as_os_str().is_empty() {
+            return Ok(Some(form_error(form, "header backup path is required")));
+        }
+        let name = target.rsplit('/').next().unwrap_or(&target);
+
+        // Compound case: token + slots that only it unlocks.
+        if !slots_to_remove.is_empty() {
+            if live.enabled_slots().len() <= slots_to_remove.len() {
+                return Ok(Some(form_error(
+                    form,
+                    "this would leave no usable key slot",
+                )));
+            }
+            let source = form.value_by_label("source");
+            let (key, secret) = match key_input(&form, source, "").and_then(KeyInput::into_key_file)
+            {
+                Ok(key) => key,
+                Err(msg) => return Ok(Some(form_error(form, msg))),
+            };
+            let secrets: Vec<_> = secret.into_iter().collect();
+            let export = actions::available_header_backup_path(
+                &actions::default_header_backup_path(name)
+                    .with_extension(format!("token-{token_id}.json")),
+            );
+            let token_label = format!("token {token_id}");
+            let slot_list = slots_to_remove
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let kept_slots: Vec<String> = mine
+                .intersection(&shared)
+                .map(|s| format!("slot {s}"))
+                .collect();
+            let keep_line = if kept_slots.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\nkeep: {} (still used by other tokens)",
+                    kept_slots.join(", ")
+                )
+            };
+            let text = format!(
+                "Remove {token_label} and keyslot(s) {slot_list}?{keep_line}\n\nbackup: {}\nexport: {}\n\nThis removes the token and the slot(s) only it unlocks. A token and its keyslot cannot be used separately.\nType 'REMOVE TOKEN {token_id} SLOT {slot_list}' to confirm.",
+                backup.display(),
+                export.display(),
+            );
+            let confirm_token = format!("REMOVE TOKEN {token_id} SLOT {slot_list}");
+            return Ok(Some(Screen::Confirm {
+                title: format!("Remove token {token_id} + slot(s)"),
+                text,
+                typed: String::new(),
+                action: ConfirmAction::RemoveUnlockPath {
+                    device: target,
+                    slots: slots_to_remove,
+                    token_ids: vec![token_id],
+                    backup,
+                    exports: vec![(token_id, export)],
+                    key_file: key,
+                    secrets,
+                    header,
+                    token: confirm_token,
+                },
+            }));
+        }
+
+        // Token-only removal (no slots removed).
         let expected = format!("REMOVE TOKEN {token_id}");
         if form.value_by_label("confirmation").trim() != expected {
             return Ok(Some(form_error(
@@ -1228,29 +1358,8 @@ impl<'a> App<'a> {
                 format!("type '{expected}' to confirm"),
             )));
         }
-        let backup = PathBuf::from(form.value_by_label("header backup path").trim());
-        if backup.as_os_str().is_empty() {
-            return Ok(Some(form_error(form, "header backup path is required")));
-        }
-        let header = match self.header_source_for(&device) {
-            Ok(header) => header,
-            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
-        };
-        let target = self.resolve_header_device(&device);
-        let probe = header.probe_target(&target).into_owned();
-        let tokens = crate::backend::cryptsetup::luks_tokens(self.ctx.runner, &probe);
-        let enabled_slots = actions::enabled_slot_count(self.ctx.runner, &probe).unwrap_or(0);
-        if tokens.len() <= 1 && enabled_slots <= 1 {
-            return Ok(Some(form_error(
-                form,
-                format!(
-                    "removing token {token_id} would leave no other unlock path ({} token(s), {enabled_slots} enabled keyslot(s)); use the CLI with --force",
-                    tokens.len()
-                ),
-            )));
-        }
         let export = actions::available_header_backup_path(
-            &actions::default_header_backup_path(target.rsplit('/').next().unwrap_or(&target))
+            &actions::default_header_backup_path(name)
                 .with_extension(format!("token-{token_id}.json")),
         );
         let runner = self.ctx.runner;
@@ -1304,7 +1413,12 @@ impl<'a> App<'a> {
         });
         match result {
             Ok(details) => {
+                self.refresh();
                 self.invalidate_inspect_cache(Some(&device));
+                let probe2 = header.probe_target(&target).into_owned();
+                if probe2 != device {
+                    self.invalidate_inspect_cache(Some(&probe2));
+                }
                 Ok(Some(self.message(
                     "token removed",
                     format!("token {token_id} removed; its keyslot is unchanged.\n{details}"),

@@ -282,7 +282,7 @@ new key and `K` to open the full Keys screen.
 | `X`              | upgrade a LUKS1 header to LUKS2 (destructive; backup + convert + verify) |
 | `e` / `c`        | edit crypttab entry / add crypttab entry (`e` is shown, `c` is a hidden alias) |
 | `c`              | create a key on the Key slots header |
-| `Enter` / `x` / `d` | on a token row: show / export / remove |
+| `Enter` / `x` / `d` | on a token row: show details / export / remove (removal also removes slots only this token unlocks; a key source is required in that case) |
 | `i`              | on the Tokens header: import a token JSON file |
 | `M`              | last result details             |
 | `h` / `F1` / `?` | help for this screen            |

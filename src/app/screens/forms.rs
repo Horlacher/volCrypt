@@ -236,21 +236,38 @@ impl<'a> App<'a> {
         Screen::Form(form)
     }
 
-    pub(in crate::app) fn token_remove_form(&self, device: String, token_id: u32) -> Screen {
+    pub(in crate::app) fn token_remove_form(
+        &self,
+        device: String,
+        token_id: u32,
+        slots: Vec<u32>,
+    ) -> Screen {
         let mut form = Form::new(
             format!("Remove token {token_id} of {device}"),
             FormPurpose::TokenRemove {
                 device: device.clone(),
                 token_id,
+                slots: slots.clone(),
             },
             Vec::new(),
         );
         sync_key_form(&mut form, &self.settings.keyfile_dir);
-        form.note = Some(
+        form.note = Some(if slots.is_empty() {
             "A verified header backup is taken and the token is exported before removal. This \
              removes the token only, not its keyslot."
-                .into(),
-        );
+                .into()
+        } else {
+            let slot_list = slots
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "A verified header backup is taken and the token is exported before removal. \
+                 This also removes keyslot(s) {slot_list} that only this token unlocks. \
+                 Use a key from a slot that is not being removed."
+            )
+        });
         Screen::Form(form)
     }
 
