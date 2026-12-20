@@ -106,13 +106,7 @@ impl<'a> SystemSnapshot<'a> {
     /// Best-effort filesystem identity from the cached lsblk tree.
     pub fn fs_info_for_path(&self, path: &str) -> Option<crate::model::FsInfo> {
         let rows = self.lsblk_rows()?;
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let mapper = path.strip_prefix("/dev/mapper/").unwrap_or(name);
-        let row = rows.iter().find(|r| {
-            r.get("NAME").map(String::as_str) == Some(name)
-                || r.get("KNAME").map(String::as_str) == Some(name)
-                || r.get("NAME").map(String::as_str) == Some(mapper)
-        })?;
+        let row = find_row_for_path(&rows, path)?;
         let fstype = row.get("FSTYPE").cloned().unwrap_or_default();
         if fstype.is_empty() {
             return None;
@@ -123,6 +117,68 @@ impl<'a> SystemSnapshot<'a> {
             label: row.get("LABEL").cloned().filter(|s| !s.is_empty()),
         })
     }
+
+    /// Backing-device attributes from the cached lsblk tree (no per-device spawn).
+    pub fn backing_info_for(&self, device: &str) -> Option<crate::model::LsblkInfo> {
+        let rows = self.lsblk_rows()?;
+        let row = find_row_for_path(&rows, device)?;
+        let mut info = crate::model::LsblkInfo {
+            model: row.get("MODEL").cloned().filter(|v| !v.is_empty()),
+            size: row.get("SIZE").cloned().filter(|v| !v.is_empty()),
+            logical_sector: row.get("LOG-SEC").and_then(|v| v.parse().ok()),
+            physical_sector: row.get("PHY-SEC").and_then(|v| v.parse().ok()),
+            read_only: row.get("RO").map(String::as_str) == Some("1"),
+            partname: row.get("PARTNAME").cloned().filter(|v| !v.is_empty()),
+            partlabel: row.get("PARTLABEL").cloned().filter(|v| !v.is_empty()),
+            pkname: row.get("PKNAME").cloned().filter(|v| !v.is_empty()),
+            serial: row.get("SERIAL").cloned().filter(|v| !v.is_empty()),
+            wwn: row.get("WWN").cloned().filter(|v| !v.is_empty()),
+        };
+        let mut visited: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut parent = info.pkname.clone();
+        for _ in 0..4 {
+            if info.model.is_some() {
+                break;
+            }
+            let Some(pkname) = parent.take() else { break };
+            if pkname.is_empty() || !visited.insert(pkname.clone()) {
+                break;
+            }
+            let Some(parent_row) = rows.iter().find(|r| {
+                r.get("KNAME").map(String::as_str) == Some(pkname.as_str())
+                    || r.get("NAME").map(String::as_str) == Some(pkname.as_str())
+            }) else {
+                break;
+            };
+            if info.model.is_none() {
+                info.model = parent_row.get("MODEL").cloned().filter(|v| !v.is_empty());
+            }
+            if info.serial.is_none() {
+                info.serial = parent_row.get("SERIAL").cloned().filter(|v| !v.is_empty());
+            }
+            if info.wwn.is_none() {
+                info.wwn = parent_row.get("WWN").cloned().filter(|v| !v.is_empty());
+            }
+            parent = parent_row.get("PKNAME").cloned().filter(|v| !v.is_empty());
+        }
+        // If the tree didn't carry full backing fields (common for minimal/mock trees),
+        // fall back to the per-device probe which handles column degradation.
+        info.model.as_ref()?;
+        Some(info)
+    }
+}
+
+fn find_row_for_path<'a>(
+    rows: &'a [HashMap<String, String>],
+    path: &str,
+) -> Option<&'a HashMap<String, String>> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let mapper = path.strip_prefix("/dev/mapper/").unwrap_or(name);
+    rows.iter().find(|r| {
+        r.get("NAME").map(String::as_str) == Some(name)
+            || r.get("KNAME").map(String::as_str) == Some(name)
+            || r.get("NAME").map(String::as_str) == Some(mapper)
+    })
 }
 
 fn parse_lsblk_pairs(line: &str) -> HashMap<String, String> {

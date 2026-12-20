@@ -211,9 +211,9 @@ fn build_inspect_report(
     let format = device_format(hint, &header);
 
     let backing_info = match &device {
-        Some(device) if ctx.fs.is_block_device(device) => {
-            lsblk::backing_info(ctx.runner, ctx.fs, device)
-        }
+        Some(device) if ctx.fs.is_block_device(device) => snapshot
+            .and_then(|s| s.backing_info_for(device))
+            .unwrap_or_else(|| lsblk::backing_info(ctx.runner, ctx.fs, device)),
         Some(device) if ctx.fs.is_regular_file(device) => {
             let size = ctx.fs.file_size(device).map(human_size_string);
             if size.is_some() {
@@ -222,13 +222,19 @@ fn build_inspect_report(
                     ..Default::default()
                 }
             } else if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping) {
-                lsblk::backing_info(ctx.runner, ctx.fs, &format!("/dev/mapper/{mapping}"))
+                let mapper = format!("/dev/mapper/{mapping}");
+                snapshot
+                    .and_then(|s| s.backing_info_for(&mapper))
+                    .unwrap_or_else(|| lsblk::backing_info(ctx.runner, ctx.fs, &mapper))
             } else {
                 LsblkInfo::default()
             }
         }
         _ if open == OpenState::Opened && ctx.fs.is_mapper_present(&mapping) => {
-            lsblk::backing_info(ctx.runner, ctx.fs, &format!("/dev/mapper/{mapping}"))
+            let mapper = format!("/dev/mapper/{mapping}");
+            snapshot
+                .and_then(|s| s.backing_info_for(&mapper))
+                .unwrap_or_else(|| lsblk::backing_info(ctx.runner, ctx.fs, &mapper))
         }
         _ => LsblkInfo::default(),
     };

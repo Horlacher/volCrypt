@@ -2665,30 +2665,55 @@ fn keyslots_section(
         iterations: String,
         memory: String,
         threads: String,
+        token: String,
     }
 
     let rows_data: Vec<SlotCols> = slots
         .iter()
-        .map(|slot| SlotCols {
-            slot: slot.id.to_string(),
-            kind: slot.kind.clone(),
-            pbkdf: slot.pbkdf.clone().unwrap_or_else(|| "--".to_string()),
-            iterations: slot
-                .iterations
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "--".to_string()),
-            memory: slot
-                .memory_kib
-                .map(|v| format!("{v} KiB"))
-                .unwrap_or_else(|| "--".to_string()),
-            threads: slot
-                .threads
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "--".to_string()),
+        .map(|slot| {
+            let toks: Vec<String> = header
+                .tokens
+                .iter()
+                .filter(|t| t.keyslots.contains(&slot.id))
+                .map(|t| {
+                    let short = t.kind.strip_prefix("systemd-").unwrap_or(&t.kind);
+                    format!("{short} #{}", t.id)
+                })
+                .collect();
+            SlotCols {
+                slot: slot.id.to_string(),
+                kind: slot.kind.clone(),
+                pbkdf: slot.pbkdf.clone().unwrap_or_else(|| "--".to_string()),
+                iterations: slot
+                    .iterations
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "--".to_string()),
+                memory: slot
+                    .memory_kib
+                    .map(|v| format!("{v} KiB"))
+                    .unwrap_or_else(|| "--".to_string()),
+                threads: slot
+                    .threads
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "--".to_string()),
+                token: if toks.is_empty() {
+                    "--".to_string()
+                } else {
+                    toks.join(",")
+                },
+            }
         })
         .collect();
 
-    let headers = ["Slot", "Kind", "PBKDF", "Iterations", "Memory", "Threads"];
+    let headers = [
+        "Slot",
+        "Kind",
+        "PBKDF",
+        "Iterations",
+        "Memory",
+        "Threads",
+        "Token",
+    ];
     let mut widths = headers.map(UnicodeWidthStr::width);
     for row in &rows_data {
         widths[0] = widths[0].max(UnicodeWidthStr::width(row.slot.as_str()));
@@ -2697,9 +2722,10 @@ fn keyslots_section(
         widths[3] = widths[3].max(UnicodeWidthStr::width(row.iterations.as_str()));
         widths[4] = widths[4].max(UnicodeWidthStr::width(row.memory.as_str()));
         widths[5] = widths[5].max(UnicodeWidthStr::width(row.threads.as_str()));
+        widths[6] = widths[6].max(UnicodeWidthStr::width(row.token.as_str()));
     }
 
-    let format_row = |cols: [&str; 6]| -> String {
+    let format_row = |cols: [&str; 7]| -> String {
         // Right-align numeric-ish columns: Iterations, Memory, Threads.
         [
             pad_cell(cols[0], widths[0], Align::Left),
@@ -2708,6 +2734,7 @@ fn keyslots_section(
             pad_cell(cols[3], widths[3], Align::Right),
             pad_cell(cols[4], widths[4], Align::Right),
             pad_cell(cols[5], widths[5], Align::Right),
+            pad_cell(cols[6], widths[6], Align::Left),
         ]
         .join("  ")
     };
@@ -2720,18 +2747,36 @@ fn keyslots_section(
         actions: Vec::new(),
     });
     for (slot, cols) in slots.iter().zip(rows_data.iter()) {
-        rows.push(InspectRow::Item {
-            key: RowKey::KeySlot(slot.id),
-            glyph: Glyph::Bullet,
-            text: format_row([
-                cols.slot.as_str(),
-                cols.kind.as_str(),
-                cols.pbkdf.as_str(),
-                cols.iterations.as_str(),
-                cols.memory.as_str(),
-                cols.threads.as_str(),
-            ]),
-            actions: vec![
+        let slot_tokens: Vec<_> = header
+            .tokens
+            .iter()
+            .filter(|t| t.keyslots.contains(&slot.id))
+            .collect();
+        let actions = if let Some(tok) = slot_tokens.first() {
+            vec![
+                row_action(
+                    KeyCode::Enter,
+                    "show token",
+                    InspectAction::ShowToken {
+                        device: report.device.key.clone(),
+                        token_id: tok.id,
+                    },
+                    false,
+                    true,
+                ),
+                row_action(
+                    KeyCode::Char('r'),
+                    "remove",
+                    InspectAction::RemoveKey {
+                        device: report.device.key.clone(),
+                        slot: slot.id,
+                    },
+                    true,
+                    false,
+                ),
+            ]
+        } else {
+            vec![
                 row_action(
                     KeyCode::Enter,
                     "edit",
@@ -2762,7 +2807,21 @@ fn keyslots_section(
                     false,
                     false,
                 ),
-            ],
+            ]
+        };
+        rows.push(InspectRow::Item {
+            key: RowKey::KeySlot(slot.id),
+            glyph: Glyph::Bullet,
+            text: format_row([
+                cols.slot.as_str(),
+                cols.kind.as_str(),
+                cols.pbkdf.as_str(),
+                cols.iterations.as_str(),
+                cols.memory.as_str(),
+                cols.threads.as_str(),
+                cols.token.as_str(),
+            ]),
+            actions,
         });
     }
     let mut actions = vec![row_action(
@@ -2775,9 +2834,18 @@ fn keyslots_section(
         false,
     )];
     actions.extend(volume_actions_filtered(volume_actions, &[ActionItem::Keys]));
+    let token_bound = slots
+        .iter()
+        .filter(|slot| header.tokens.iter().any(|t| t.keyslots.contains(&slot.id)))
+        .count();
+    let summary = if token_bound > 0 {
+        format!("{} enabled · {token_bound} token-bound", slots.len())
+    } else {
+        format!("{} enabled", slots.len())
+    };
     Some(section(
         SectionId::KeySlots,
-        Some(format!("{} enabled", slots.len())),
+        Some(summary),
         None,
         rows,
         actions,
