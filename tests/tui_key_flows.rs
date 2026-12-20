@@ -172,16 +172,9 @@ fn dump_for_header(header: &LuksHeader) -> String {
     out.push_str("  Tokens:\n");
     for token in &header.tokens {
         out.push_str(&format!("    {}: {}\n", token.id, token.kind));
-        if !token.keyslots.is_empty() {
-            out.push_str(&format!(
-                "\tKeyslot:    {}\n",
-                token
-                    .keyslots
-                    .iter()
-                    .map(u32::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ));
+        // Real cryptsetup prints one `Keyslot:` line per linked keyslot.
+        for keyslot in &token.keyslots {
+            out.push_str(&format!("\tKeyslot:    {keyslot}\n"));
         }
     }
     out

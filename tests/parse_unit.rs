@@ -54,6 +54,31 @@ fn parses_luks2_fixture_with_slots_and_tokens() {
 }
 
 #[test]
+fn token_keyslot_lines_accumulate() {
+    // cryptsetup prints one `Keyslot:` line per link, and older dumps may use
+    // a single `Keyslots:` line with a comma-separated list. Both must survive.
+    let text = "\
+LUKS header information
+Version:        2
+UUID:           uuid-2-42
+Keyslots:
+  0: luks2
+  1: luks2
+  2: luks2
+Tokens:
+  0: systemd-fido2
+\tKeyslot:    0
+\tKeyslot:    2
+  1: systemd-tpm2
+\tKeyslots:   0, 1
+";
+    let header = parse_luks_dump(text).unwrap();
+    assert_eq!(header.tokens.len(), 2);
+    assert_eq!(header.tokens[0].keyslots, vec![0, 2]);
+    assert_eq!(header.tokens[1].keyslots, vec![0, 1]);
+}
+
+#[test]
 fn luks2_placeholders_parse_as_unset() {
     let text = "\
 LUKS header information
@@ -238,4 +263,30 @@ fn tokens_from_json_tpm2_boolean_pin_visible_and_blobs_truncated() {
     assert!(blob.contains("short"), "short element lost: {blob}");
     assert!(!t.metadata.contains_key("type"));
     assert!(!t.metadata.contains_key("keyslots"));
+}
+
+#[test]
+fn tokens_from_json_masks_secret_named_arrays_whole() {
+    let json = serde_json::json!({
+        "tokens": {
+            "0": {
+                "type": "vendor-handler",
+                "pin-retries": [3, 5],
+                "tpm2-pcrs": ["0", "7"]
+            }
+        }
+    });
+    let tokens = volcrypt::backend::cryptsetup::tokens_from_json(&json);
+    let t = &tokens[0];
+    // Secret-named arrays are masked whatever the element types, so the
+    // dialog's string-level re-check cannot disagree with the parser.
+    assert_eq!(
+        t.metadata.get("pin-retries").map(String::as_str),
+        Some("<redacted>")
+    );
+    // Ordinary arrays still render per element.
+    assert_eq!(
+        t.metadata.get("tpm2-pcrs").map(String::as_str),
+        Some("0, 7")
+    );
 }

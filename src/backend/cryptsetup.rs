@@ -90,11 +90,10 @@ fn render_metadata_value(key: &str, v: &serde_json::Value) -> String {
             }
         }
         serde_json::Value::Array(arr) => {
-            if is_secret_metadata_key(key)
-                && arr
-                    .iter()
-                    .all(|x| matches!(x, serde_json::Value::String(_)))
-            {
+            // A secret-named array is masked whole, whatever its element
+            // types, so the dialog's re-check (which only sees the rendered
+            // string) agrees with this policy.
+            if is_secret_metadata_key(key) {
                 "<redacted>".to_string()
             } else {
                 arr.iter()
@@ -108,13 +107,7 @@ fn render_metadata_value(key: &str, v: &serde_json::Value) -> String {
                         }
                         serde_json::Value::Number(n) => n.to_string(),
                         serde_json::Value::Null => "null".to_string(),
-                        serde_json::Value::String(s) => {
-                            if is_secret_metadata_key(key) {
-                                "<redacted>".to_string()
-                            } else {
-                                truncate_metadata_string(s)
-                            }
-                        }
+                        serde_json::Value::String(s) => truncate_metadata_string(s),
                         other => other.to_string(),
                     })
                     .collect::<Vec<_>>()
@@ -550,7 +543,9 @@ fn parse_luks2(text: &str, header: &mut LuksHeader) {
 
     for line in text.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("Keyslots:") {
+        // Inside Tokens an indented `Keyslot(s):` line belongs to the token
+        // above it; only outside does `Keyslots:` start a section.
+        if trimmed.starts_with("Keyslots:") && !in_tokens {
             if let Some(slot) = current.take() {
                 header.keyslots.push(slot);
             }
@@ -625,11 +620,15 @@ fn parse_luks2(text: &str, header: &mut LuksHeader) {
                     });
                 } else if let Some(token) = current_token.as_mut() {
                     if key == "Keyslot" || key == "Keyslots" {
-                        token.keyslots = value
-                            .split([',', ' '])
-                            .filter(|s| !s.trim().is_empty())
-                            .filter_map(|s| s.trim().parse::<u32>().ok())
-                            .collect();
+                        // cryptsetup prints one `Keyslot:` line per link (and
+                        // older dumps may use one comma-separated line), so
+                        // every line contributes.
+                        token.keyslots.extend(
+                            value
+                                .split([',', ' '])
+                                .filter(|s| !s.trim().is_empty())
+                                .filter_map(|s| s.trim().parse::<u32>().ok()),
+                        );
                     }
                 }
             }
@@ -640,6 +639,10 @@ fn parse_luks2(text: &str, header: &mut LuksHeader) {
     }
     if let Some(token) = current_token {
         header.tokens.push(token);
+    }
+    for token in &mut header.tokens {
+        token.keyslots.sort_unstable();
+        token.keyslots.dedup();
     }
 }
 

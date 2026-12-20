@@ -427,7 +427,9 @@ impl<'a> App<'a> {
                         lines.push(format!("keyslots: {}", keyslots));
                         if token.metadata.is_empty() {
                             lines.push(String::new());
-                            lines.push("metadata: unavailable (JSON dump not available)".into());
+                            lines.push(
+                                "metadata: unavailable (no handler metadata in the dump)".into(),
+                            );
                         } else {
                             lines.push(String::new());
                             let label = |k: &str| -> String {

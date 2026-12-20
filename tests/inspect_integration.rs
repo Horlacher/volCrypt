@@ -15,6 +15,8 @@ struct World {
     crypttab: String,
     luks: HashMap<String, String>,
     dump: Option<String>,
+    /// `luksDump --dump-json-metadata` output per device; absent = failure.
+    json: HashMap<String, String>,
     bitlk: HashMap<String, String>,
     status: HashMap<String, String>,
     loop_backing: HashMap<String, String>,
@@ -55,11 +57,19 @@ impl World {
         let runner = MockRunner::new();
         let luks = self.luks.clone();
         let dump = self.dump.clone();
+        let json = self.json.clone();
         let bitlk = self.bitlk.clone();
         let status = self.status.clone();
         let loop_backing = self.loop_backing.clone();
         runner.on("cryptsetup", move |args, _| match args.first().map(String::as_str) {
             Some("luksDump") => {
+                if args.iter().any(|arg| arg == "--dump-json-metadata") {
+                    let dev = args.last().map(String::as_str).unwrap_or("");
+                    return match json.get(dev) {
+                        Some(json) => CommandOutput::ok(json.clone()),
+                        None => CommandOutput::fail(1, "no json"),
+                    };
+                }
                 if let Some(dump) = &dump {
                     return CommandOutput::ok(dump.clone());
                 }
@@ -362,6 +372,16 @@ impl World {
     }
 }
 
+/// Devices targeted by `luksDump --dump-json-metadata` calls.
+fn json_dump_targets(runner: &MockRunner) -> Vec<String> {
+    runner
+        .calls_for("cryptsetup")
+        .into_iter()
+        .filter(|call| call.args.iter().any(|arg| arg == "--dump-json-metadata"))
+        .map(|call| call.args.last().cloned().unwrap_or_default())
+        .collect()
+}
+
 const LUKS2: &str = "\
 LUKS header information
 Version:        2
@@ -379,6 +399,32 @@ Keyslots:
 \tTime cost:  4
 \tMemory:     1048576
 \tThreads:    4
+";
+
+/// LUKS2 header with a PBKDF2 keyslot and a token whose text dump carries no
+/// `Keyslot:` link (old cryptsetup); only the JSON metadata knows the link.
+const LUKS2_TOKEN_NO_LINK: &str = "\
+LUKS header information
+Version:        2
+UUID:           TOKEN-UUID
+Cipher:         aes-xts-plain64
+Cipher key:     512 bits
+PBKDF:          argon2id
+Time cost:      4
+Memory:         1048576
+Threads:        4
+Keyslots:
+  0: luks2
+\tPBKDF:      argon2id
+\tTime cost:  4
+\tMemory:     1048576
+\tThreads:    4
+  1: luks2
+\tPBKDF:      pbkdf2
+\tHash:       sha256
+\tIterations: 1000
+Tokens:
+  0: systemd-fido2
 ";
 
 #[test]
@@ -1435,6 +1481,83 @@ TARGET=\"/data/logs\" SOURCE=\"/dev/mapper/vg0-data[/@logs]\" FSTYPE=\"btrfs\" O
             .all(|m| m.df.as_ref().is_some_and(|df| df.estimated)),
         "{:#?}",
         report.device.mounts
+    );
+}
+
+#[test]
+fn inspect_enriches_tokens_from_one_json_dump() {
+    let json = r#"{"tokens":{"0":{"type":"systemd-fido2","keyslots":["1"],"fido2-rp":"io.systemd.cryptsetup"}}}"#;
+    let world = World {
+        crypttab: "tokendata /dev/sda1 - luks,fido2-device=auto\n".into(),
+        luks: HashMap::from([("/dev/sda1".into(), "TOKEN-UUID".into())]),
+        dump: Some(LUKS2_TOKEN_NO_LINK.into()),
+        json: HashMap::from([("/dev/sda1".into(), json.into())]),
+        block: vec!["/dev/sda1".into()],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "tokendata").unwrap();
+
+    let header = report.device.header.header().expect("valid LUKS2 header");
+    assert_eq!(header.tokens[0].keyslots, vec![1]);
+    assert_eq!(
+        header.tokens[0]
+            .metadata
+            .get("fido2-rp")
+            .map(String::as_str),
+        Some("io.systemd.cryptsetup")
+    );
+    assert!(
+        !report
+            .device
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "keyslot-pbkdf2"),
+        "the JSON-enriched token link did not silence the pbkdf2 warning: {:?}",
+        report.device.warnings
+    );
+    assert!(
+        !report
+            .device
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "token-not-enrolled"),
+        "crypttab fido2 option did not match the structured token kind: {:?}",
+        report.device.warnings
+    );
+    // One enrichment dump only, on the device that carries the header.
+    assert_eq!(json_dump_targets(&built.runner), vec!["/dev/sda1"]);
+}
+
+#[test]
+fn inspect_enriches_tokens_from_the_detached_header_not_the_data_device() {
+    let header_path = "/etc/luks/header.img";
+    let json = r#"{"tokens":{"0":{"type":"systemd-fido2","keyslots":["1"],"fido2-rp":"io.systemd.cryptsetup"}}}"#;
+    let world = World {
+        crypttab: format!("tokendata /dev/sda1 - luks,header={header_path}\n"),
+        luks: HashMap::from([("/dev/sda1".into(), "TOKEN-UUID".into())]),
+        dump: Some(LUKS2_TOKEN_NO_LINK.into()),
+        json: HashMap::from([(header_path.into(), json.into())]),
+        block: vec!["/dev/sda1".into()],
+        regular: vec![header_path.into()],
+        ..World::default()
+    };
+    let built = world.build();
+    let ctx = Context::new(&built.runner, &built.fs).with_crypttab(built.crypttab);
+    let report = inspect_target(&ctx, "tokendata").unwrap();
+
+    // The JSON dump is keyed by path in the mock: a probe of the data device
+    // would neither enrich nor appear here.
+    assert_eq!(json_dump_targets(&built.runner), vec![header_path]);
+    let header = report.device.header.header().expect("valid LUKS2 header");
+    assert_eq!(header.tokens[0].keyslots, vec![1]);
+    assert_eq!(
+        header.tokens[0]
+            .metadata
+            .get("fido2-rp")
+            .map(String::as_str),
+        Some("io.systemd.cryptsetup")
     );
 }
 
