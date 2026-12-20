@@ -44,6 +44,19 @@ pub(crate) fn is_secret_metadata_key(key: &str) -> bool {
         || (lower.contains("pin") && !lower.contains("required") && !lower.contains("policy"))
 }
 
+/// Whether a rendered handler field is policy/configuration data, not a secret.
+///
+/// Bool, number and null JSON values render to `yes`/`no`, a decimal string or
+/// `null` and are never secrets (e.g. the boolean `tpm2-pin`), regardless of the
+/// field name. The token dialog only sees rendered strings, so it uses this to
+/// apply the same policy as [`render_metadata_value`].
+pub(crate) fn metadata_value_is_policy(value: &str) -> bool {
+    matches!(value, "yes" | "no")
+        || serde_json::from_str::<serde_json::Value>(value)
+            .map(|parsed| !parsed.is_string())
+            .unwrap_or(false)
+}
+
 pub(crate) fn truncate_metadata_string(s: &str) -> String {
     let char_count = s.chars().count();
     let is_b64ish = char_count > 24
@@ -960,6 +973,16 @@ container is active.
         assert_eq!(tokens[1].kind, "systemd-fido2");
         assert_eq!(tokens[1].keyslots, vec![0, 2]);
         assert!(tokens_from_json(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn policy_renderings_are_recognized_without_a_field_name() {
+        for value in ["yes", "no", "null", "0", "1000", "-2", "1.5"] {
+            assert!(metadata_value_is_policy(value), "{value}");
+        }
+        for value in ["", "io.systemd.cryptsetup", "<redacted>", "abc123", "0, 7"] {
+            assert!(!metadata_value_is_policy(value), "{value}");
+        }
     }
 
     #[test]

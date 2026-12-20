@@ -1440,6 +1440,163 @@ fn removing_a_slot_shared_by_tokens_takes_the_ordinary_path_and_lists_keeps() {
 }
 
 #[test]
+fn remove_slot_submit_refuses_when_the_slot_disappeared() {
+    let header = token_header(&[0, 1], &[]);
+    let control = FlowControl::new(&header);
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+
+    control.set_live(&token_header(&[0], &[]));
+    set_field(&mut app, "passphrase", "old-pass");
+    focus_field(&mut app, "passphrase");
+    enter(&mut app);
+
+    assert!(
+        form_error(&app).contains("key slot 1 no longer exists"),
+        "{}",
+        form_error(&app)
+    );
+    assert!(
+        !actions_in_order(&runner).contains(&"luksKillSlot".to_string()),
+        "a stale slot was killed"
+    );
+}
+
+#[test]
+fn remove_slot_form_notes_kept_tokens_without_exclusive_ones() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = TempDir::new().unwrap();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(token_header(&[0, 1, 2], &[(1, "systemd-tpm2", &[1, 2])]), 1);
+
+    press(&mut app, KeyCode::Char('r'));
+
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected the remove form, got {:?}", app.screen);
+    };
+    let note = form.note.as_deref().unwrap_or("");
+    assert!(note.contains("does not remove the token(s)"), "{note}");
+    assert!(note.contains("token 1 (systemd-tpm2)"), "{note}");
+    assert!(
+        !form
+            .fields
+            .iter()
+            .any(|field| field.label == "header backup path"),
+        "a kept-only removal must not promise a token export: {:?}",
+        form.fields
+    );
+}
+
+#[test]
+fn token_only_removal_reports_kept_slots() {
+    let header = token_header(
+        &[0, 1, 2],
+        &[(0, "systemd-fido2", &[1, 2]), (1, "systemd-tpm2", &[1, 2])],
+    );
+    let control = FlowControl::new(&header);
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_inspect_screen(header, RowKey::Token(0));
+    press(&mut app, KeyCode::Char('d'));
+
+    let backup = dir.path().join("data.pre-token.bak");
+    fill_token_only(&mut app, &backup, "REMOVE TOKEN 0");
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the result message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "token removed", "{text}");
+    assert!(
+        text.contains("its keyslot(s) stay: slot 1, slot 2"),
+        "{text}"
+    );
+}
+
+#[test]
+fn compound_result_lists_kept_tokens() {
+    let header = token_header(
+        &[0, 1, 2],
+        &[(0, "systemd-fido2", &[1]), (1, "systemd-tpm2", &[1, 2])],
+    );
+    let control = FlowControl::new(&header);
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.screen = token_keys_screen(header, 1);
+    press(&mut app, KeyCode::Char('r'));
+
+    let backup = dir.path().join("data.pre-token-remove.bak");
+    fill_remove_key(&mut app, &backup);
+    type_confirm(&mut app);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected the result message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "unlock path removed", "{text}");
+    assert!(text.contains("removed tokens: 0"), "{text}");
+    assert!(text.contains("kept tokens: token 1 (slot 2)"), "{text}");
+}
+
+#[test]
+fn removing_a_token_bound_slot_from_the_keys_screen_refreshes_inspect() {
+    let header = token_header(&[0, 1], &[(0, "systemd-fido2", &[1])]);
+    let mut control = FlowControl::new(&header);
+    control.after_removal = Some(dump_for_header(&token_header(&[0], &[])));
+    let runner = flow_runner(&control);
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![device()];
+    app.back_stack = vec![token_inspect_screen(header.clone(), RowKey::KeySlot(1))];
+    app.screen = token_keys_screen(header, 1);
+
+    press(&mut app, KeyCode::Char('r'));
+    let backup = dir.path().join("data.pre-token-remove.bak");
+    fill_remove_key(&mut app, &backup);
+    type_confirm(&mut app);
+    assert!(
+        matches!(app.screen, Screen::Message { .. }),
+        "{:?}",
+        app.screen
+    );
+
+    press(&mut app, KeyCode::Esc);
+    assert!(
+        matches!(app.screen, Screen::Keys { .. }),
+        "{:?}",
+        app.screen
+    );
+    press(&mut app, KeyCode::Esc);
+
+    let Screen::Inspect { report, .. } = &app.screen else {
+        panic!(
+            "expected the refreshed inspect screen, got {:?}",
+            app.screen
+        );
+    };
+    let header = report.device.header.header().expect("valid header");
+    assert!(header.tokens.is_empty(), "{header:?}");
+    assert_eq!(header.keyslots.len(), 1, "{header:?}");
+}
+
+#[test]
 fn token_only_removal_skips_the_key_source_when_no_enabled_slot_is_removed() {
     let header = token_header(&[0], &[(0, "systemd-fido2", &[9])]);
     let control = FlowControl::new(&header);

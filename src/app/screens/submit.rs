@@ -451,6 +451,12 @@ impl<'a> App<'a> {
         };
 
         let removal = crate::actions::removal_from_slot(&live, slot);
+        if removal.slots_to_remove.is_empty() {
+            return Ok(Some(form_error(
+                form,
+                format!("key slot {slot} no longer exists; please retry"),
+            )));
+        }
         let mut expected_token_ids = token_ids.clone();
         expected_token_ids.sort();
         expected_token_ids.dedup();

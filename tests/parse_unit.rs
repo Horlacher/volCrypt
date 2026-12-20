@@ -164,7 +164,8 @@ fn tokens_from_json_extracts_metadata_and_masks_secrets() {
                 "fido2-rp": "io.systemd.cryptsetup",
                 "fido2-clientPin-required": false,
                 "fido2-salt": "abc",
-                "fido2-pin": "1234"
+                "fido2-pin": "1234",
+                "fido2-pin-retries": 3
             }
         }
     });
@@ -186,10 +187,15 @@ fn tokens_from_json_extracts_metadata_and_masks_secrets() {
     );
     assert!(!t.metadata.contains_key("type"));
     assert!(!t.metadata.contains_key("keyslots"));
-    // secret-like fields are masked
+    // secret-like string fields are masked
     assert_eq!(
         t.metadata.get("fido2-pin").map(String::as_str),
         Some("<redacted>")
+    );
+    // numbers are policy/data, never secrets, even under a secret-like name
+    assert_eq!(
+        t.metadata.get("fido2-pin-retries").map(String::as_str),
+        Some("3")
     );
 }
 

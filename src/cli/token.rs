@@ -1,7 +1,7 @@
 //! `token` subcommands: list / export / import / remove.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
 
@@ -433,12 +433,86 @@ fn token_remove(
         confirm_token_removal(token_id)?;
     }
 
-    let backup_output =
-        actions::run_header_backup_with_header(ctx.runner, &resolved, &backup, &header)?;
+    let outcome = remove_token_with_backup(
+        ctx.runner,
+        &resolved,
+        &probe,
+        token_id,
+        &backup,
+        &export,
+        &header,
+        &linked_keyslots,
+    )?;
+    if cli.json {
+        let obj = token_remove_result_json(
+            outcome.remove.success,
+            &resolved,
+            token_id,
+            &outcome.backup,
+            &outcome.export,
+            &outcome.linked_keyslots,
+            outcome.warning.as_deref(),
+            plan_value(&remove_plan, false, Some(&outcome.remove)),
+        );
+        println!("{}", serde_json::to_string_pretty(&obj)?);
+    } else {
+        println!("backup : {}", outcome.backup.display());
+        println!("export : {}", outcome.export.display());
+        println!("{}", remove_plan.shell_line());
+        if !outcome.remove.stdout.trim().is_empty() {
+            print!(
+                "{}",
+                crate::render::table::sanitize_text_block(&outcome.remove.stdout)
+            );
+        }
+        if !outcome.remove.stderr.trim().is_empty() {
+            eprint!(
+                "{}",
+                crate::render::table::sanitize_text_block(&outcome.remove.stderr)
+            );
+        }
+        if let Some(warning) = &outcome.warning {
+            eprintln!("warning: {warning}");
+        }
+    }
+    if !outcome.remove.success {
+        bail!(
+            "token removal failed; header backup: {}",
+            outcome.backup.display()
+        );
+    }
+    Ok(())
+}
+
+/// Effects of the mutating part of a token removal, for reporting.
+struct TokenRemoveOutcome {
+    backup: PathBuf,
+    export: PathBuf,
+    linked_keyslots: Vec<u32>,
+    warning: Option<String>,
+    remove: crate::backend::CommandOutput,
+}
+
+/// Back up, verify, export and remove a token.
+///
+/// Split from [`token_remove`] so the warning/reporting wiring is testable
+/// without root privileges or a real device.
+#[allow(clippy::too_many_arguments)]
+fn remove_token_with_backup(
+    runner: &dyn crate::backend::CommandRunner,
+    resolved: &str,
+    probe: &str,
+    token_id: u32,
+    backup: &Path,
+    export: &Path,
+    header: &crate::actions::HeaderSource,
+    linked_keyslots: &[u32],
+) -> Result<TokenRemoveOutcome> {
+    let backup_output = actions::run_header_backup_with_header(runner, resolved, backup, header)?;
     if !backup_output.success {
         bail!("header backup failed; token was not removed");
     }
-    let check = actions::verify_header_backup(ctx.runner, &probe, &backup);
+    let check = actions::verify_header_backup(runner, probe, backup);
     if check.verdict != crate::model::HeaderBackupVerdict::Match {
         bail!(
             "backup verification failed ({}); token was not removed. Backup: {}",
@@ -447,7 +521,8 @@ fn token_remove(
         );
     }
 
-    let export_output = export_plan.run(ctx.runner);
+    let export_output =
+        actions::token_export_plan_with_header(resolved, token_id, header).run(runner);
     if !export_output.success {
         bail!(
             "token export failed ({}); token was not removed. Header backup: {}",
@@ -455,46 +530,17 @@ fn token_remove(
             backup.display()
         );
     }
-    actions::write_token_export(&export, export_output.stdout.trim())?;
+    actions::write_token_export(export, export_output.stdout.trim())?;
 
-    let remove_output = remove_plan.run(ctx.runner);
-    let warning = token_remove_warning_after(token_id, &linked_keyslots, remove_output.success);
-    if cli.json {
-        let obj = token_remove_result_json(
-            remove_output.success,
-            &resolved,
-            token_id,
-            &backup,
-            &export,
-            &linked_keyslots,
-            warning.as_deref(),
-            plan_value(&remove_plan, false, Some(&remove_output)),
-        );
-        println!("{}", serde_json::to_string_pretty(&obj)?);
-    } else {
-        println!("backup : {}", backup.display());
-        println!("export : {}", export.display());
-        println!("{}", remove_plan.shell_line());
-        if !remove_output.stdout.trim().is_empty() {
-            print!(
-                "{}",
-                crate::render::table::sanitize_text_block(&remove_output.stdout)
-            );
-        }
-        if !remove_output.stderr.trim().is_empty() {
-            eprint!(
-                "{}",
-                crate::render::table::sanitize_text_block(&remove_output.stderr)
-            );
-        }
-        if let Some(warning) = &warning {
-            eprintln!("warning: {warning}");
-        }
-    }
-    if !remove_output.success {
-        bail!("token removal failed; header backup: {}", backup.display());
-    }
-    Ok(())
+    let remove = actions::token_remove_plan_with_header(resolved, token_id, header).run(runner);
+    let warning = token_remove_warning_after(token_id, linked_keyslots, remove.success);
+    Ok(TokenRemoveOutcome {
+        backup: backup.to_path_buf(),
+        export: export.to_path_buf(),
+        linked_keyslots: linked_keyslots.to_vec(),
+        warning,
+        remove,
+    })
 }
 
 fn confirm_token_removal(token_id: u32) -> Result<()> {
@@ -583,7 +629,7 @@ mod tests {
         assert!(warning.contains("volcrypt remove-key"), "{warning}");
     }
 
-    fn dry_run_token_remove(token_keyslots: &[u32]) -> Result<()> {
+    fn dry_run_token_remove(token_keyslots: &[u32], force: bool) -> Result<()> {
         let dir = tempfile::TempDir::new().unwrap();
         let crypttab = dir.path().join("crypttab");
         std::fs::write(&crypttab, "data /dev/sda1 - luks\n").unwrap();
@@ -622,7 +668,7 @@ mod tests {
             dry_run: true,
             command: None,
         };
-        token_remove(&ctx, "/dev/sda1", 0, None, true, false, &cli)
+        token_remove(&ctx, "/dev/sda1", 0, None, true, force, &cli)
     }
 
     #[test]
@@ -692,9 +738,133 @@ mod tests {
     }
     #[test]
     fn token_remove_dry_run_applies_the_removal_set_guard() {
-        let err = dry_run_token_remove(&[1]).unwrap_err();
+        let err = dry_run_token_remove(&[1], false).unwrap_err();
         assert!(err.to_string().contains("no usable key slot"), "{err}");
+        // --force overrides the guard.
+        dry_run_token_remove(&[1], true).unwrap();
         // The token has no enabled links, so nothing is stranded.
-        dry_run_token_remove(&[9]).unwrap();
+        dry_run_token_remove(&[9], false).unwrap();
+    }
+
+    fn private_tempdir() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
+
+    const REMOVAL_HEADER: &str = "LUKS2 header:\n  Version:        2\n  UUID:           LUKS-UUID\n  Keyslots:\n    0: luks2\n\tPBKDF:      argon2id\n    1: luks2\n\tPBKDF:      pbkdf2\n\tIterations: 1000\n  Tokens:\n    0: systemd-fido2\n\tKeyslot:    1\n";
+
+    fn removal_runner(remove_fails: bool) -> MockRunner {
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", move |args, _| {
+            let first = args.first().map(String::as_str).unwrap_or("");
+            if first == "luksHeaderBackup" {
+                if let Some(pos) = args.iter().position(|arg| arg == "--header-backup-file") {
+                    std::fs::write(&args[pos + 1], REMOVAL_HEADER).unwrap();
+                }
+                return CommandOutput::ok("");
+            }
+            if args.iter().any(|arg| arg == "--dump-json-metadata") {
+                return CommandOutput::fail(1, "no json");
+            }
+            match first {
+                "luksDump" => CommandOutput::ok(REMOVAL_HEADER),
+                "token" => match args.get(1).map(String::as_str) {
+                    Some("export") => {
+                        CommandOutput::ok(r#"{"type":"systemd-fido2","keyslots":["1"]}"#)
+                    }
+                    Some("remove") if remove_fails => CommandOutput::fail(1, "remove broke"),
+                    _ => CommandOutput::ok(""),
+                },
+                _ => CommandOutput::ok(""),
+            }
+        });
+        runner
+    }
+
+    #[test]
+    fn successful_removal_reports_the_linked_keyslots_warning() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = private_tempdir();
+        let backup = dir.path().join("data.pre-token.bak");
+        let export = dir.path().join("data.token-0.json");
+        let runner = removal_runner(false);
+        let outcome = remove_token_with_backup(
+            &runner,
+            "/dev/sda1",
+            "/dev/sda1",
+            0,
+            &backup,
+            &export,
+            &crate::actions::HeaderSource::default(),
+            &[1],
+        )
+        .unwrap();
+
+        assert!(outcome.remove.success);
+        assert_eq!(outcome.linked_keyslots, vec![1]);
+        let warning = outcome
+            .warning
+            .as_deref()
+            .expect("warning after a successful removal");
+        assert!(warning.contains("keyslot(s) 1"), "{warning}");
+        assert!(backup.exists(), "header backup missing");
+        let mode = std::fs::metadata(&export).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "token export is not private");
+
+        let calls: Vec<String> = runner
+            .calls_for("cryptsetup")
+            .iter()
+            .map(|call| {
+                let first = call.args.first().map(String::as_str).unwrap_or("");
+                if first == "token" {
+                    format!(
+                        "token {}",
+                        call.args.get(1).map(String::as_str).unwrap_or("")
+                    )
+                } else {
+                    first.to_string()
+                }
+            })
+            .collect();
+        let position = |needle: &str| {
+            calls
+                .iter()
+                .position(|call| call == needle)
+                .unwrap_or_else(|| panic!("missing {needle} in {calls:?}"))
+        };
+        let backup_at = position("luksHeaderBackup");
+        let export_at = position("token export");
+        assert!(backup_at < export_at, "{calls:?}");
+        assert!(export_at < position("token remove"), "{calls:?}");
+        assert!(
+            calls[backup_at + 1..export_at]
+                .iter()
+                .any(|call| call == "luksDump"),
+            "the backup was not verified before exporting: {calls:?}"
+        );
+    }
+
+    #[test]
+    fn failed_removal_has_no_warning() {
+        let dir = private_tempdir();
+        let backup = dir.path().join("data.pre-token.bak");
+        let runner = removal_runner(true);
+        let outcome = remove_token_with_backup(
+            &runner,
+            "/dev/sda1",
+            "/dev/sda1",
+            0,
+            &backup,
+            &dir.path().join("data.token-0.json"),
+            &crate::actions::HeaderSource::default(),
+            &[1],
+        )
+        .unwrap();
+
+        assert!(!outcome.remove.success);
+        assert!(outcome.warning.is_none());
+        assert!(backup.exists(), "the backup must survive a failed removal");
     }
 }

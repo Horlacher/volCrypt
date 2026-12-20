@@ -6144,6 +6144,7 @@ fn inspect_enter_on_token_row_shows_handler_fields_without_leaking_secrets() {
                         "tpm2-blob": [long_blob],
                         "pkcs11-key": long_key,
                         "fido2-pin": "1234",
+                        "fido2-pin-retries": 3,
                     }}
                 })
                 .to_string(),
@@ -6179,6 +6180,7 @@ fn inspect_enter_on_token_row_shows_handler_fields_without_leaking_secrets() {
         "TPM2 blob: CCCCCCCCCCCCCCCC… (80 chars)",
         "PKCS#11 key: BBBBBBBBBBBBBBBB… (80 chars)",
         "fido2-pin: <redacted>",
+        "fido2-pin-retries: 3",
     ] {
         assert!(text.contains(needle), "missing {needle:?}:\n{text}");
     }
