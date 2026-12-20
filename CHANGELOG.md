@@ -15,6 +15,9 @@ All notable changes to volCrypt are documented here. The format is based on
   most once), gates the LVM inventory on LVM evidence and prefers a single
   `lvm fullreport`, and reuses the cached lsblk tree for LV filesystem identity
   lookups.
+- Inspect `container` paths for dm-backed parents are canonicalized to
+  `/dev/mapper/<display>` instead of `/dev/dm-N` or the invalid
+  `/dev/<vg>-<lv>` alias.
 - LUKS2 header probing skips redundant `cryptsetup config` label/subsystem calls
   when the dump already reports them as unset, and header-backup verification
   reuses the already-parsed live header.
