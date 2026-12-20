@@ -376,13 +376,12 @@ pub(super) fn run_format(
                 value = serde_json::json!({ "plan": value, "create_keyfile": create_keyfile_json });
             }
         }
-        // Print before the failure check so a failed format still reports
-        // any container/keyfile creation (`created: true`) on stdout; the
-        // error object follows and the exit code stays non-zero.
-        println!("{}", serde_json::to_string_pretty(&value)?);
+        // Print a single JSON document on both success and failure so
+        // scripts can see any container/keyfile creation (`created: true`)
+        // and the error without parsing concatenated objects.
         if let Some(output) = &output {
             if !output.success {
-                bail!(
+                let err = format!(
                     "command failed with status {:?}{}",
                     output.code,
                     orphan_note(
@@ -391,8 +390,16 @@ pub(super) fn run_format(
                         header.as_ref().is_some_and(|path| path.exists())
                     )
                 );
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("error".into(), serde_json::Value::String(err));
+                } else {
+                    value = serde_json::json!({ "result": value, "error": err });
+                }
+                println!("{}", serde_json::to_string_pretty(&value)?);
+                std::process::exit(1);
             }
         }
+        println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         if let Err(err) = execute_or_preview(ctx.runner, &plan, !execute, false) {
             bail!(
