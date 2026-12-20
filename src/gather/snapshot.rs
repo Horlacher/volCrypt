@@ -309,26 +309,26 @@ fn parse_lsblk_pairs(line: &str) -> HashMap<String, String> {
             break;
         };
         let key = &rest[..eq];
-        if key.is_empty()
-            || !key
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-' || c == ':')
-        {
-            rest = &rest[1..];
-            continue;
-        }
         let after_eq = &rest[eq + 1..];
         if !after_eq.starts_with('"') {
             rest = after_eq;
             continue;
         }
         let value_start = &after_eq[1..];
-        let Some(end) = value_start.find('"') else {
-            out.insert(key.to_string(), value_start.to_string());
-            break;
+        let (value, next) = match value_start.find('"') {
+            Some(end) => (&value_start[..end], &value_start[end + 1..]),
+            None => (value_start, ""),
         };
-        out.insert(key.to_string(), value_start[..end].to_string());
-        rest = &value_start[end + 1..];
+        // Consume the whole field even for an unrecognized key: advancing one
+        // byte would re-parse its tail (FOO_NAME -> NAME).
+        if !key.is_empty()
+            && key
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-' || c == ':')
+        {
+            out.insert(key.to_string(), value.to_string());
+        }
+        rest = next;
     }
     out
 }
@@ -384,6 +384,24 @@ mod tests {
         assert!(!row.contains_key("KNAME"));
         assert!(!row.contains_key("NAME"));
         assert!(!row.contains_key("LABEL"));
+    }
+
+    #[test]
+    fn parse_lsblk_pairs_keeps_spaces_and_equals_in_values() {
+        let line = r#"NAME="sda" LABEL="My Disk" UUID="a=b c" FSTYPE="""#;
+        let row = parse_lsblk_pairs(line);
+        assert_eq!(row.get("LABEL").map(String::as_str), Some("My Disk"));
+        assert_eq!(row.get("UUID").map(String::as_str), Some("a=b c"));
+        assert_eq!(row.get("FSTYPE").map(String::as_str), Some(""));
+    }
+
+    #[test]
+    fn parse_lsblk_pairs_skips_unknown_keys_without_synthesizing_suffixes() {
+        let line = r#"NAME="sda" FOO_NAME="spurious" ID_FS_TYPE="ext4""#;
+        let row = parse_lsblk_pairs(line);
+        assert_eq!(row.get("NAME").map(String::as_str), Some("sda"));
+        assert!(!row.contains_key("TYPE"));
+        assert_eq!(row.len(), 1, "{row:?}");
     }
 
     #[test]
