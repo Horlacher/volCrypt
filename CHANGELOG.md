@@ -21,6 +21,12 @@ All notable changes to volCrypt are documented here. The format is based on
 - Header `tokens` JSON now serializes as objects (`id`/`kind`/`keyslots`) with
   handler metadata kept internal; token-bound LUKS2 keyslots no longer trigger a
   `keyslot-pbkdf2` warning and PBKDF2 iterations are parsed from dumps.
+- TUI Inspect shows token metadata (Token/Type/Slot/Detail grid, full detail
+  dialog) and a Token column for key slots; token-bound keyslot rows show token
+  info instead of edit/re-derive. Removing a token or a token-bound keyslot
+  removes both halves of that unlock path after a verified header backup and
+  token export, refuses to remove the last keyslot, and refreshes both views
+  (CLI `token remove` stays token-only).
 
 ## [0.6.0] - 2026-12-19
 

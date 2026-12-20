@@ -192,6 +192,8 @@ pub enum FormPurpose {
     RemoveKey {
         device: String,
         slot: u32,
+        /// Token ids bound to this slot that should be removed with it.
+        token_ids: Vec<u32>,
     },
     ChangeKey {
         device: String,
@@ -811,7 +813,9 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
                 }
             }
         }
-        FormPurpose::RemoveKey { .. } => {
+        FormPurpose::RemoveKey {
+            device, token_ids, ..
+        } => {
             let source = old
                 .iter()
                 .find(|field| field.label == "source")
@@ -828,6 +832,20 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
                 false,
                 "",
             );
+            if !token_ids.is_empty() {
+                let name = device.rsplit('/').next().unwrap_or(device);
+                let backup = preserved_value(&old, "header backup path").unwrap_or_else(|| {
+                    crate::actions::available_header_backup_path(
+                        &crate::actions::default_header_backup_path(name)
+                            .with_extension("pre-token-remove.bak"),
+                    )
+                    .to_string_lossy()
+                    .into_owned()
+                });
+                fields.push(
+                    FormField::text("header backup path", backup).with_browse(Browse::SaveFile),
+                );
+            }
         }
         FormPurpose::ChangeKey { .. } => {
             let current_source = old

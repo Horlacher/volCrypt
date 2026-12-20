@@ -2575,6 +2575,7 @@ fn choice_field_renders_selector_without_text_cursor() {
         purpose: FormPurpose::RemoveKey {
             device: "/dev/sda1".into(),
             slot: 1,
+            token_ids: vec![],
         },
         error: None,
         note: None,

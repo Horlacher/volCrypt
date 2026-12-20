@@ -1959,7 +1959,7 @@ fn key_forms_expose_explicit_source_selection() {
         .any(|f| f.label == "repeat new passphrase"));
     assert!(!form.fields.iter().any(|f| f.label == "new key file path"));
 
-    let Screen::Form(form) = app.remove_key_form("/dev/sda1".into(), 2) else {
+    let Screen::Form(form) = app.remove_key_form("/dev/sda1".into(), 2, vec![]) else {
         panic!("expected form");
     };
     assert_eq!(form.value_by_label("source"), "passphrase");
@@ -2006,6 +2006,7 @@ fn key_form_rejects_mixed_or_missing_source_input() {
         FormPurpose::RemoveKey {
             device: "/dev/sda1".into(),
             slot: 1,
+            token_ids: vec![],
         },
         Vec::new(),
     );
@@ -2021,6 +2022,7 @@ fn key_form_rejects_mixed_or_missing_source_input() {
         FormPurpose::RemoveKey {
             device: "/dev/sda1".into(),
             slot: 1,
+            token_ids: vec![],
         },
         vec![
             FormField::choice("source", vec!["passphrase".into(), "key file".into()], 0),
@@ -2089,6 +2091,7 @@ fn sync_key_form_sets_fields_per_purpose_and_source() {
         FormPurpose::RemoveKey {
             device: "/dev/sda1".into(),
             slot: 2,
+            token_ids: vec![],
         },
         Vec::new(),
     );
@@ -5945,7 +5948,7 @@ fn inspect_r_on_keyslot_row_opens_remove_key_form() {
     };
     assert!(matches!(
         &form.purpose,
-        FormPurpose::RemoveKey { device, slot: 1 } if device == "data"
+        FormPurpose::RemoveKey { device, slot: 1, .. } if device == "data"
     ));
 }
 

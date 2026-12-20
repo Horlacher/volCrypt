@@ -44,13 +44,35 @@ impl<'a> App<'a> {
         Screen::Form(form)
     }
 
-    pub(in crate::app) fn remove_key_form(&self, device: String, slot: u32) -> Screen {
+    pub(in crate::app) fn remove_key_form(
+        &self,
+        device: String,
+        slot: u32,
+        tokens: Vec<crate::model::LuksToken>,
+    ) -> Screen {
+        let token_ids: Vec<u32> = tokens.iter().map(|t| t.id).collect();
         let mut form = Form::new(
             format!("Remove slot {slot} from {device}"),
-            FormPurpose::RemoveKey { device, slot },
+            FormPurpose::RemoveKey {
+                device: device.clone(),
+                slot,
+                token_ids,
+            },
             Vec::new(),
         );
         sync_key_form(&mut form, &self.settings.keyfile_dir);
+        if !tokens.is_empty() {
+            let names = tokens
+                .iter()
+                .map(|t| format!("token {} ({})", t.id, t.kind))
+                .collect::<Vec<_>>()
+                .join(", ");
+            form.note = Some(format!(
+                "This slot is bound to {names}. Removing it removes the token(s) that only it unlocks; \
+                 the token(s) are exported and a header backup is taken first. \
+                 The keyslot cannot be used again without re-importing the token."
+            ));
+        }
         Screen::Form(form)
     }
 

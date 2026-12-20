@@ -501,20 +501,33 @@ impl<'a> App<'a> {
                 )
             }
             InspectAction::RemoveKey { device, slot } => {
-                // Reuse the Keys screen guard verbatim: refuse when this is the
-                // only enabled slot, with the same message screen.
-                if report
-                    .device
-                    .header
-                    .header()
-                    .is_some_and(|h| h.enabled_slots().len() <= 1)
-                {
+                let Some(luks) = report.device.header.header().cloned() else {
+                    return Ok(Some(self.message("no header", "not a LUKS device")));
+                };
+                let enabled_set: std::collections::BTreeSet<u32> =
+                    luks.enabled_slots().iter().map(|s| s.id).collect();
+                let exclusive_tokens: Vec<crate::model::LuksToken> = luks
+                    .tokens
+                    .iter()
+                    .filter(|t| {
+                        let linked: std::collections::BTreeSet<u32> = t
+                            .keyslots
+                            .iter()
+                            .copied()
+                            .filter(|s| enabled_set.contains(s))
+                            .collect();
+                        linked == std::collections::BTreeSet::from([slot])
+                    })
+                    .cloned()
+                    .collect();
+                let slots_to_remove = usize::from(enabled_set.contains(&slot));
+                if slots_to_remove > 0 && luks.enabled_slots().len() <= slots_to_remove {
                     self.message(
                         "refusing to remove the last key",
                         "This is the only usable key slot. Create another key first.",
                     )
                 } else {
-                    self.remove_key_form(device, slot)
+                    self.remove_key_form(device, slot, exclusive_tokens)
                 }
             }
         }))
@@ -842,14 +855,32 @@ impl<'a> App<'a> {
                     return Ok(next);
                 }
                 let enabled = luks.enabled_slots().len();
-                let slot = luks.keyslots.get(*selected).map(|slot| slot.id);
+                let Some(slot) = luks.keyslots.get(*selected).map(|slot| slot.id) else {
+                    return Ok(next);
+                };
                 if enabled <= 1 {
                     next = Some(Screen::Message {
                         title: "refusing to remove the last key".into(),
                         text: "This is the only usable key slot. Create another key first.".into(),
                     });
-                } else if let Some(slot) = slot {
-                    next = Some(self.remove_key_form(device.to_string(), slot));
+                } else {
+                    let enabled_set: std::collections::BTreeSet<u32> =
+                        luks.enabled_slots().iter().map(|s| s.id).collect();
+                    let exclusive_tokens: Vec<crate::model::LuksToken> = luks
+                        .tokens
+                        .iter()
+                        .filter(|t| {
+                            let linked: std::collections::BTreeSet<u32> = t
+                                .keyslots
+                                .iter()
+                                .copied()
+                                .filter(|s| enabled_set.contains(s))
+                                .collect();
+                            linked == std::collections::BTreeSet::from([slot])
+                        })
+                        .cloned()
+                        .collect();
+                    next = Some(self.remove_key_form(device.to_string(), slot, exclusive_tokens));
                 }
             }
             KeyCode::Char('b') => {

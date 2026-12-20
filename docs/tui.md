@@ -256,10 +256,12 @@ Mounted entries show a check marker and have no action (browse them from
 Filesystem); unmounted entries keep `Enter` to mount.
 
 The Key slots section shows enabled slots as an aligned grid (slot, kind,
-PBKDF, iterations, memory, threads; missing values as `--`). `Enter` on a
-slot row opens the edit-keyslot form prefilled with that slot; `r` opens the
-guarded remove form for that slot. The section header offers `c` to create a
-new key and `K` to open the full Keys screen.
+PBKDF, iterations, memory, threads, token; missing values as `--`). For a
+normal slot, `Enter` opens the edit-keyslot form prefilled with that slot and
+`r` opens the guarded remove form. For a token-bound slot, `Enter` shows the
+token, re-derive is not offered, and `r` removes the slot and its exclusive
+token(s) after a verified header backup and token export (typed confirmation).
+The section header offers `c` to create a new key and `K` to open the full Keys screen.
 
 | Key              | Action                          |
 | ---------------- | ------------------------------- |

@@ -1363,6 +1363,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         purpose: FormPurpose::RemoveKey {
             device: "/dev/sda1".into(),
             slot: 1,
+            token_ids: vec![],
         },
         error: None,
         note: None,

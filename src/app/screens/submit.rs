@@ -6,7 +6,11 @@ impl<'a> App<'a> {
         match form.purpose.clone() {
             FormPurpose::Unlock { target } => self.submit_unlock(form, target),
             FormPurpose::AddKey { device, .. } => self.submit_add_key(form, device),
-            FormPurpose::RemoveKey { device, slot } => self.submit_remove_key(form, device, slot),
+            FormPurpose::RemoveKey {
+                device,
+                slot,
+                token_ids,
+            } => self.submit_remove_key(form, device, slot, token_ids),
             FormPurpose::TestKey { device, slot } => self.submit_test_key(form, device, slot),
             FormPurpose::ChangeKey { device } => self.submit_change_key(form, device),
             FormPurpose::ChangePassphrase { device } => self.submit_change_passphrase(form, device),
@@ -419,6 +423,7 @@ impl<'a> App<'a> {
         form: Form,
         device: String,
         slot: u32,
+        token_ids: Vec<u32>,
     ) -> Result<Option<Screen>> {
         let source = form.value_by_label("source");
         let (key, secret) = match key_input(&form, source, "").and_then(KeyInput::into_key_file) {
@@ -430,34 +435,119 @@ impl<'a> App<'a> {
             Ok(header) => header,
             Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
-        let device = self.resolve_header_device(&device);
-        match actions::enabled_slot_count(self.ctx.runner, &header.probe_target(&device)) {
-            Some(1) => {
-                return Ok(Some(form_error(
-                    form,
-                    "refusing to remove the last usable key slot",
-                )));
-            }
-            None => {
-                return Ok(Some(form_error(
-                    form,
-                    "cannot verify the remaining key slots; refusing to remove a key slot",
-                )));
-            }
-            _ => {}
+        let target_device = self.resolve_header_device(&device);
+        let probe = header.probe_target(&target_device).into_owned();
+        let live = match crate::backend::cryptsetup::detect_format(
+            self.ctx.runner,
+            self.ctx.fs,
+            &probe,
+            None,
+        ) {
+            crate::model::HeaderProbe::Valid(h) => h,
+            _ => return Ok(Some(form_error(form, "could not read a valid LUKS header"))),
+        };
+        let enabled_set: std::collections::BTreeSet<u32> =
+            live.enabled_slots().iter().map(|s| s.id).collect();
+        let mut exclusive_tokens: Vec<u32> = live
+            .tokens
+            .iter()
+            .filter(|t| {
+                let linked: std::collections::BTreeSet<u32> = t
+                    .keyslots
+                    .iter()
+                    .copied()
+                    .filter(|s| enabled_set.contains(s))
+                    .collect();
+                linked == std::collections::BTreeSet::from([slot])
+            })
+            .map(|t| t.id)
+            .collect();
+        exclusive_tokens.sort();
+        let mut expected_token_ids = token_ids.clone();
+        expected_token_ids.sort();
+        if exclusive_tokens != expected_token_ids {
+            return Ok(Some(form_error(
+                form,
+                "the token/slot mapping changed; please retry",
+            )));
         }
-        let mut plan = actions::remove_key_plan(&device, &key, slot);
+
+        let slots_to_remove = usize::from(enabled_set.contains(&slot));
+        if slots_to_remove > 0 && live.enabled_slots().len() <= slots_to_remove {
+            return Ok(Some(form_error(
+                form,
+                "refusing to remove the last usable key slot",
+            )));
+        }
+        if enabled_set.is_empty() {
+            return Ok(Some(form_error(
+                form,
+                "cannot verify the remaining key slots; refusing to remove a key slot",
+            )));
+        }
+
+        if expected_token_ids.is_empty() {
+            let mut plan = actions::remove_key_plan(&target_device, &key, slot);
+            header.apply(&mut plan);
+            return Ok(Some(Screen::Confirm {
+                title: format!("Remove key slot {slot}"),
+                text: format!("{}\nType 'remove' to confirm.", plan.shell_line()),
+                typed: String::new(),
+                action: ConfirmAction::RunPlan {
+                    title: "remove key".into(),
+                    plan,
+                    token: Some("remove".into()),
+                    device: Some(target_device),
+                    secrets,
+                },
+            }));
+        }
+
+        let backup = PathBuf::from(form.value_by_label("header backup path").trim());
+        if backup.as_os_str().is_empty() {
+            return Ok(Some(form_error(form, "header backup path is required")));
+        }
+        let name = target_device.rsplit('/').next().unwrap_or(&target_device);
+        let mut exports: Vec<(u32, PathBuf)> = Vec::new();
+        for tid in &expected_token_ids {
+            let export = actions::available_header_backup_path(
+                &actions::default_header_backup_path(name)
+                    .with_extension(format!("token-{tid}.json")),
+            );
+            exports.push((*tid, export));
+        }
+        let token_list = expected_token_ids
+            .iter()
+            .map(|id| format!("token {id}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let export_list = exports
+            .iter()
+            .map(|(id, p)| format!("#{id} -> {}", p.display()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut plan = actions::remove_key_plan(&target_device, &key, slot);
         header.apply(&mut plan);
+        let text = format!(
+            "Remove key slot {slot} and {token_list}?\n\n{}\n\nbackup: {}\nexports:\n{}\n\nThis removes the token(s) that only this slot unlocks. A token and its keyslot cannot be used separately.\nType 'remove' to confirm.",
+            plan.shell_line(),
+            backup.display(),
+            export_list,
+        );
         Ok(Some(Screen::Confirm {
-            title: format!("Remove key slot {slot}"),
-            text: format!("{}\nType 'remove' to confirm.", plan.shell_line()),
+            title: format!("Remove key slot {slot} + token(s)"),
+            text,
             typed: String::new(),
-            action: ConfirmAction::RunPlan {
-                title: "remove key".into(),
-                plan,
-                token: Some("remove".into()),
-                device: Some(device),
+            action: ConfirmAction::RemoveUnlockPath {
+                device: target_device,
+                slots: vec![slot],
+                token_ids: expected_token_ids,
+                backup,
+                exports,
+                key_file: key,
                 secrets,
+                header,
+                token: "remove".into(),
             },
         }))
     }
