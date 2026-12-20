@@ -107,10 +107,12 @@ fn parse_fullreport_json(text: &str) -> Option<LvmInventory> {
     let mut pvs_out = Vec::new();
     let mut vgs_out = Vec::new();
     let mut lvs_out = Vec::new();
-    let mut saw_section = false;
+    let mut saw_pv = false;
+    let mut saw_vg = false;
+    let mut saw_lv = false;
     for report in reports {
         if let Some(arr) = report.get("pv").and_then(|x| x.as_array()) {
-            saw_section = true;
+            saw_pv = true;
             for row in arr {
                 let pv_name = row
                     .get("pv_name")
@@ -131,7 +133,7 @@ fn parse_fullreport_json(text: &str) -> Option<LvmInventory> {
             }
         }
         if let Some(arr) = report.get("vg").and_then(|x| x.as_array()) {
-            saw_section = true;
+            saw_vg = true;
             for row in arr {
                 let vg_name = row
                     .get("vg_name")
@@ -162,7 +164,7 @@ fn parse_fullreport_json(text: &str) -> Option<LvmInventory> {
             }
         }
         if let Some(arr) = report.get("lv").and_then(|x| x.as_array()) {
-            saw_section = true;
+            saw_lv = true;
             for row in arr {
                 let lv_path = row
                     .get("lv_path")
@@ -211,9 +213,12 @@ fn parse_fullreport_json(text: &str) -> Option<LvmInventory> {
             }
         }
     }
-    // A non-empty report with no recognizable pv/vg/lv sections is likely a
-    // format mismatch; fall back to the per-command path.
-    if !reports.is_empty() && !saw_section {
+    // A non-empty report missing any expected pv/vg/lv section is likely a
+    // format mismatch or partial output; fall back to the per-command path
+    // rather than silently producing a partial inventory. An empty report
+    // (no VGs) stays valid.
+    let complete = reports.is_empty() || (saw_pv && saw_vg && saw_lv);
+    if !complete {
         return None;
     }
     let pools = lvs_out
@@ -536,6 +541,65 @@ mod tests {
         assert!(inv.pvs.is_empty());
         assert!(inv.vgs.is_empty());
         assert!(inv.lvs.is_empty());
+    }
+
+    #[test]
+    fn parse_fullreport_json_partial_report_is_none() {
+        // Only a pv section: partial output must fall back, not parse as a
+        // partial inventory.
+        let pv_only = r#"{"report":[{"pv":[{"pv_name":"/dev/sda2","vg_name":"vg0"}]}]}"#;
+        assert!(parse_fullreport_json(pv_only).is_none());
+        let no_lv = r#"{"report":[{"pv":[{"pv_name":"/dev/sda2","vg_name":"vg0"}],"vg":[{"vg_name":"vg0","vg_size":"100.00g","vg_free":"10.00g","lv_count":"0"}]}]}"#;
+        assert!(parse_fullreport_json(no_lv).is_none());
+    }
+
+    #[test]
+    fn scan_fullreport_matches_fallback_inventory() {
+        let fullreport = r#"{
+          "report": [
+            {
+              "pv": [{"pv_name":"/dev/mapper/cryptroot","vg_name":"vg0"}],
+              "vg": [{"vg_name":"vg0","vg_size":"100.00g","vg_free":"10.00g","lv_count":"3"}],
+              "lv": [
+                {"lv_path":"/dev/vg0/root","vg_name":"vg0","lv_name":"root","lv_size":"50g","lv_attr":"-wi-ao----","pool_lv":"","data_percent":"","metadata_percent":""},
+                {"lv_path":"/dev/vg0/pool","vg_name":"vg0","lv_name":"pool","lv_size":"900g","lv_attr":"twiaotz---","pool_lv":"","data_percent":"92.50","metadata_percent":"40.00"},
+                {"lv_path":"/dev/vg0/thin1","vg_name":"vg0","lv_name":"thin1","lv_size":"10g","lv_attr":"Vwi-ao----","pool_lv":"pool","data_percent":"92.50","metadata_percent":"40.00"}
+              ]
+            }
+          ]
+        }"#;
+        let via_fullreport = MockRunner::new();
+        let json = fullreport.to_string();
+        via_fullreport.on("lvm", move |_, _| CommandOutput::ok(json.clone()));
+        via_fullreport.on("pvs", |_, _| CommandOutput::ok(""));
+        via_fullreport.on("vgs", |_, _| CommandOutput::ok(""));
+        via_fullreport.on("lvs", |_, _| CommandOutput::ok(""));
+
+        let via_fallback = MockRunner::new();
+        via_fallback.on("lvm", |_, _| CommandOutput::fail(1, "no fullreport"));
+        via_fallback.on("pvs", |_, _| {
+            CommandOutput::ok("/dev/mapper/cryptroot|vg0\n")
+        });
+        via_fallback.on("vgs", |_, _| CommandOutput::ok("vg0|100.00g|10.00g|3\n"));
+        via_fallback.on("lvs", |_, _| {
+            CommandOutput::ok(
+                "/dev/vg0/root|vg0|root|50g|-wi-ao----||- |-\n\
+                 /dev/vg0/pool|vg0|pool|900g|twiaotz---||92.50|40.00\n\
+                 /dev/vg0/thin1|vg0|thin1|10g|Vwi-ao----|pool|92.50|40.00\n",
+            )
+        });
+
+        let inv_full = LvmInventory::scan(&via_fullreport);
+        let inv_fallback = LvmInventory::scan(&via_fallback);
+        assert_eq!(inv_full, inv_fallback);
+        assert_eq!(via_fullreport.calls_for("lvm").len(), 1);
+        assert_eq!(via_fullreport.calls_for("pvs").len(), 0);
+        assert_eq!(via_fullreport.calls_for("vgs").len(), 0);
+        assert_eq!(via_fullreport.calls_for("lvs").len(), 0);
+        assert_eq!(via_fallback.calls_for("lvm").len(), 1);
+        assert_eq!(via_fallback.calls_for("pvs").len(), 1);
+        assert_eq!(via_fallback.calls_for("vgs").len(), 1);
+        assert_eq!(via_fallback.calls_for("lvs").len(), 1);
     }
 
     #[test]
