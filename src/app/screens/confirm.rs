@@ -373,53 +373,52 @@ impl<'a> App<'a> {
         };
         let enabled: std::collections::BTreeSet<u32> =
             live.enabled_slots().iter().map(|s| s.id).collect();
-        let linked = |t: &crate::model::LuksToken| -> std::collections::BTreeSet<u32> {
-            t.keyslots
-                .iter()
-                .copied()
-                .filter(|s| enabled.contains(s))
-                .collect()
-        };
-        let mut exp_slots: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
-        let mut exp_tokens: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
-        for &s in &slots {
-            if enabled.contains(&s) {
-                exp_slots.insert(s);
-            }
-            for t in &live.tokens {
-                if linked(t) == std::collections::BTreeSet::from([s]) {
-                    exp_tokens.insert(t.id);
-                }
-            }
-        }
-        for &tid in &token_ids {
-            if let Some(t) = live.tokens.iter().find(|t| t.id == tid) {
-                exp_tokens.insert(tid);
-                let mine = linked(t);
-                let shared: std::collections::BTreeSet<u32> = live
-                    .tokens
-                    .iter()
-                    .filter(|o| o.id != tid)
-                    .flat_map(&linked)
-                    .collect();
-                for s in mine.difference(&shared) {
-                    exp_slots.insert(*s);
-                }
-            } else {
-                exp_tokens.insert(tid);
-            }
-        }
+
         let mut want_slots = slots.clone();
         want_slots.sort();
         want_slots.dedup();
         let mut want_tokens = token_ids.clone();
         want_tokens.sort();
         want_tokens.dedup();
-        let got_slots: std::collections::BTreeSet<u32> = exp_slots.iter().copied().collect();
-        let got_tokens: std::collections::BTreeSet<u32> = exp_tokens.iter().copied().collect();
         let confirmed_slots: std::collections::BTreeSet<u32> = want_slots.iter().copied().collect();
-        let confirmed_tokens: std::collections::BTreeSet<u32> =
-            want_tokens.iter().copied().collect();
+        let confirmed_tokens: std::collections::BTreeSet<u32> = want_tokens.iter().copied().collect();
+
+        let mut got_slots: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        let mut got_tokens: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        let mut kept_tokens: Vec<(u32, Vec<u32>)> = Vec::new();
+        let mut kept_slots: Vec<(u32, Vec<u32>)> = Vec::new();
+
+        for &s in &want_slots {
+            if enabled.contains(&s) {
+                let r = crate::actions::removal_from_slot(&live, s);
+                got_slots.extend(r.slots_to_remove.iter().copied());
+                got_tokens.extend(r.tokens_to_remove.iter().copied());
+                for kt in r.kept_tokens {
+                    if !kept_tokens.iter().any(|(id, _)| *id == kt.0) {
+                        kept_tokens.push(kt);
+                    }
+                }
+            }
+            // slot not enabled anymore: already-gone allowance (no contribution)
+        }
+        for &tid in &want_tokens {
+            if live.tokens.iter().any(|t| t.id == tid) {
+                let r = crate::actions::removal_from_token(&live, tid);
+                got_slots.extend(r.slots_to_remove.iter().copied());
+                got_tokens.extend(r.tokens_to_remove.iter().copied());
+                for ks in r.kept_slots {
+                    if !kept_slots.iter().any(|(id, _)| *id == ks.0) {
+                        kept_slots.push(ks);
+                    }
+                }
+            } else {
+                // already gone: allow
+                got_tokens.insert(tid);
+            }
+        }
+        kept_tokens.sort_by_key(|(id, _)| *id);
+        kept_slots.sort_by_key(|(id, _)| *id);
+
         if got_slots.iter().any(|s| !confirmed_slots.contains(s))
             || got_tokens.iter().any(|t| !confirmed_tokens.contains(t))
         {
@@ -450,9 +449,13 @@ impl<'a> App<'a> {
             .copied()
             .filter(|s| enabled.contains(s))
             .collect();
-        if !slots_to_actually_remove.is_empty()
-            && live.enabled_slots().len() <= slots_to_actually_remove.len()
-        {
+        let removal_for_guard = crate::actions::UnlockPathRemoval {
+            slots_to_remove: slots_to_actually_remove.clone(),
+            tokens_to_remove: want_tokens.clone(),
+            kept_slots: kept_slots.clone(),
+            kept_tokens: kept_tokens.clone(),
+        };
+        if crate::actions::removal_guard_refuses(&live, &removal_for_guard) {
             return Ok(self.message("remove refused", "this would leave no usable key slot"));
         }
 
@@ -529,13 +532,26 @@ impl<'a> App<'a> {
                     "failed to remove key slot {slot} ({}); tokens were not removed\nbackup: {}\nexports: {}",
                     stderr,
                     backup.display(),
-                    export_paths.iter().map(|(id,p)| format!("#{id}={}", p.display())).collect::<Vec<_>>().join(", ")
+                    export_paths
+                        .iter()
+                        .map(|(id, p)| format!("#{id}={}", p.display()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 );
                 self.refresh();
                 self.invalidate_inspect_cache(Some(&device));
                 let probe2 = header.probe_target(&device).into_owned();
                 if probe2 != device {
                     self.invalidate_inspect_cache(Some(&probe2));
+                }
+                if let Some(row_key) = self.inspected_device_key() {
+                    let row_key = row_key.to_string();
+                    if row_key != device && row_key != probe2 {
+                        self.invalidate_inspect_cache(Some(&row_key));
+                    }
+                }
+                if !removed_slots.is_empty() {
+                    self.discard_submitted_form();
                 }
                 return Ok(self.message("remove failed", details));
             }
@@ -563,76 +579,89 @@ impl<'a> App<'a> {
         if probe2 != device {
             self.invalidate_inspect_cache(Some(&probe2));
         }
+        if let Some(row_key) = self.inspected_device_key() {
+            let row_key = row_key.to_string();
+            if row_key != device && row_key != probe2 {
+                self.invalidate_inspect_cache(Some(&row_key));
+            }
+        }
 
         let export_summary = export_paths
             .iter()
             .map(|(id, p)| format!("#{id}={}", p.display()))
             .collect::<Vec<_>>()
             .join(", ");
-        if token_errors.is_empty() {
-            Ok(self.message(
+        let kept_slots_line = if kept_slots.is_empty() {
+            String::new()
+        } else {
+            let names = kept_slots
+                .iter()
+                .map(|(slot, toks)| {
+                    let others = toks
+                        .iter()
+                        .map(|t| t.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("slot {slot} (token {others})")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("\nkept slots: {names}")
+        };
+        let kept_tokens_line = if kept_tokens.is_empty() {
+            String::new()
+        } else {
+            let names = kept_tokens
+                .iter()
+                .map(|(tid, slots)| {
+                    let others = slots
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("token {tid} (slot {others})")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("\nkept tokens: {names}")
+        };
+
+        let result = if token_errors.is_empty() {
+            self.message(
                 "unlock path removed",
                 format!(
-                    "removed slots: {}\nremoved tokens: {}\nbackup: {}\nexports: {}",
-                    if removed_slots.is_empty() {
-                        "-".into()
-                    } else {
-                        removed_slots
-                            .iter()
-                            .map(u32::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    },
-                    if removed_tokens.is_empty() {
-                        "-".into()
-                    } else {
-                        removed_tokens
-                            .iter()
-                            .map(u32::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    },
+                    "removed slots: {}\nremoved tokens: {}\nbackup: {}\nexports: {}{}{}",
+                    if removed_slots.is_empty() { "-".into() } else { removed_slots.iter().map(u32::to_string).collect::<Vec<_>>().join(", ") },
+                    if removed_tokens.is_empty() { "-".into() } else { removed_tokens.iter().map(u32::to_string).collect::<Vec<_>>().join(", ") },
                     backup.display(),
-                    if export_summary.is_empty() {
-                        "-".into()
-                    } else {
-                        export_summary
-                    },
+                    if export_summary.is_empty() { "-".into() } else { export_summary },
+                    kept_slots_line,
+                    kept_tokens_line,
                 ),
-            ))
+            )
         } else {
-            Ok(self.message(
+            self.message(
                 "remove partially failed",
                 format!(
-                    "removed slots: {}\nremoved tokens: {}\nerrors: {}\nbackup: {}\nexports: {}",
-                    if removed_slots.is_empty() {
-                        "-".into()
-                    } else {
-                        removed_slots
-                            .iter()
-                            .map(u32::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    },
-                    if removed_tokens.is_empty() {
-                        "-".into()
-                    } else {
-                        removed_tokens
-                            .iter()
-                            .map(u32::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    },
+                    "removed slots: {}\nremoved tokens: {}\nerrors: {}\nbackup: {}\nexports: {}{}{}",
+                    if removed_slots.is_empty() { "-".into() } else { removed_slots.iter().map(u32::to_string).collect::<Vec<_>>().join(", ") },
+                    if removed_tokens.is_empty() { "-".into() } else { removed_tokens.iter().map(u32::to_string).collect::<Vec<_>>().join(", ") },
                     token_errors.join("; "),
                     backup.display(),
-                    if export_summary.is_empty() {
-                        "-".into()
-                    } else {
-                        export_summary
-                    },
+                    if export_summary.is_empty() { "-".into() } else { export_summary },
+                    kept_slots_line,
+                    kept_tokens_line,
                 ),
-            ))
+            )
+        };
+
+        // Full success or partial progress (slots removed, token removal failed):
+        // discard the stale submitted form. Retry is a fresh flow from Tokens.
+        // If nothing was mutated (kill failure on first slot), keep the form.
+        if token_errors.is_empty() || !removed_slots.is_empty() {
+            self.discard_submitted_form();
         }
+        Ok(result)
     }
 
     pub(in crate::app) fn confirm_wipe(

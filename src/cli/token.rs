@@ -257,22 +257,36 @@ fn token_remove(
     require_luks2_header(ctx, &probe)?;
     actions::ensure_no_reencryption(ctx, &probe, device)?;
     let tokens = cryptsetup::luks_tokens(ctx.runner, &probe);
-    if !tokens.iter().any(|token| token.id == token_id) {
+    let Some(token) = tokens.iter().find(|token| token.id == token_id).cloned() else {
         bail!("token {token_id} does not exist on {resolved}");
-    }
-    let dump = cryptsetup::luks_dump(ctx.runner, &probe);
-    let enabled_slots = if dump.success {
-        cryptsetup::parse_luks_dump(&dump.stdout)
-            .map(|header| header.enabled_slots().len())
-            .unwrap_or(0)
-    } else {
-        0
     };
-    if !force && tokens.len() <= 1 && enabled_slots <= 1 {
+    let dump = cryptsetup::luks_dump(ctx.runner, &probe);
+    let enabled: std::collections::BTreeSet<u32> = if dump.success {
+        cryptsetup::parse_luks_dump(&dump.stdout)
+            .map(|header| header.enabled_slots().iter().map(|s| s.id).collect())
+            .unwrap_or_default()
+    } else {
+        std::collections::BTreeSet::new()
+    };
+    let linked: std::collections::BTreeSet<u32> = token
+        .keyslots
+        .iter()
+        .copied()
+        .filter(|s| enabled.contains(s))
+        .collect();
+    let still_unlockable = enabled.is_empty()
+        || enabled.iter().any(|s| {
+            !linked.contains(s)
+                || tokens
+                    .iter()
+                    .any(|o| o.id != token_id && o.keyslots.iter().any(|ks| *ks == *s && enabled.contains(s)))
+        });
+    if !force && !still_unlockable {
         bail!(
-            "removing token {token_id} would leave no other unlock path (1 token, {enabled_slots} keyslot); use --force"
+            "removing token {token_id} would leave no usable key slot; use --force to remove it anyway"
         );
     }
+    let linked_keyslots: Vec<u32> = token.keyslots.clone();
 
     let name = if original.contains('/')
         || original.starts_with("UUID=")
@@ -347,17 +361,31 @@ fn token_remove(
     actions::write_token_export(&export, export_output.stdout.trim())?;
 
     let remove_output = remove_plan.run(ctx.runner);
+    let warning = if remove_output.success && !linked_keyslots.is_empty() {
+        Some(format!(
+            "token {token_id} was linked to keyslot(s) {}; those keyslots can no longer be unlocked by this token. Remove them with `volcrypt remove-key` if they are no longer needed.",
+            linked_keyslots
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    } else {
+        None
+    };
     if cli.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "device": resolved,
-                "token_id": token_id,
-                "header_backup": backup,
-                "token_export": export,
-                "remove": plan_value(&remove_plan, false, Some(&remove_output)),
-            }))?
-        );
+        let mut obj = serde_json::json!({
+            "device": resolved,
+            "token_id": token_id,
+            "header_backup": backup,
+            "token_export": export,
+            "linked_keyslots": linked_keyslots,
+            "remove": plan_value(&remove_plan, false, Some(&remove_output)),
+        });
+        if let Some(warning) = &warning {
+            obj["warning"] = serde_json::Value::String(warning.clone());
+        }
+        println!("{}", serde_json::to_string_pretty(&obj)?);
     } else {
         println!("backup : {}", backup.display());
         println!("export : {}", export.display());
@@ -373,6 +401,9 @@ fn token_remove(
                 "{}",
                 crate::render::table::sanitize_text_block(&remove_output.stderr)
             );
+        }
+        if let Some(warning) = &warning {
+            eprintln!("warning: {warning}");
         }
     }
     if !remove_output.success {

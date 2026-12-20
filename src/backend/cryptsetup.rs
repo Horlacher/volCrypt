@@ -33,6 +33,87 @@ pub fn luks_dump_json(runner: &dyn CommandRunner, device: &str) -> Option<serde_
     serde_json::from_str(out.stdout.trim()).ok()
 }
 
+fn is_secret_metadata_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("secret")
+        || lower.contains("password")
+        || (lower.contains("pin") && !lower.contains("required") && !lower.contains("policy"))
+}
+
+pub(crate) fn truncate_metadata_string(s: &str) -> String {
+    let char_count = s.chars().count();
+    let is_b64ish = char_count > 24
+        && s.chars().all(|c| {
+            c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=' || c == '-' || c == '_'
+        });
+    if is_b64ish {
+        let prefix: String = s.chars().take(16).collect();
+        format!("{prefix}… ({char_count} chars)")
+    } else {
+        s.to_string()
+    }
+}
+
+fn render_metadata_value(key: &str, v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Bool(b) => {
+            if *b {
+                "yes".to_string()
+            } else {
+                "no".to_string()
+            }
+        }
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::Null => "null".to_string(),
+        serde_json::Value::String(s) => {
+            if is_secret_metadata_key(key) {
+                "<redacted>".to_string()
+            } else {
+                truncate_metadata_string(s)
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            if is_secret_metadata_key(key)
+                && arr
+                    .iter()
+                    .all(|x| matches!(x, serde_json::Value::String(_)))
+            {
+                "<redacted>".to_string()
+            } else {
+                arr.iter()
+                    .map(|x| match x {
+                        serde_json::Value::Bool(b) => {
+                            if *b {
+                                "yes".to_string()
+                            } else {
+                                "no".to_string()
+                            }
+                        }
+                        serde_json::Value::Number(n) => n.to_string(),
+                        serde_json::Value::Null => "null".to_string(),
+                        serde_json::Value::String(s) => {
+                            if is_secret_metadata_key(key) {
+                                "<redacted>".to_string()
+                            } else {
+                                truncate_metadata_string(s)
+                            }
+                        }
+                        other => other.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        }
+        other => {
+            if is_secret_metadata_key(key) {
+                "<redacted>".to_string()
+            } else {
+                other.to_string()
+            }
+        }
+    }
+}
+
 /// Tokens from `luksDump --dump-json-metadata`, sorted by id.
 pub fn tokens_from_json(json: &serde_json::Value) -> Vec<LuksToken> {
     let Some(tokens) = json.get("tokens").and_then(|value| value.as_object()) else {
@@ -67,35 +148,7 @@ pub fn tokens_from_json(json: &serde_json::Value) -> Vec<LuksToken> {
                     if k == "type" || k == "keyslots" {
                         continue;
                     }
-                    let rendered = match v {
-                        serde_json::Value::String(s) => s.clone(),
-                        serde_json::Value::Bool(b) => if *b { "yes" } else { "no" }.to_string(),
-                        serde_json::Value::Number(n) => n.to_string(),
-                        serde_json::Value::Null => "null".to_string(),
-                        serde_json::Value::Array(arr) => arr
-                            .iter()
-                            .map(|x| match x {
-                                serde_json::Value::String(s) => s.clone(),
-                                other => other.to_string(),
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        other => other.to_string(),
-                    };
-                    let lower = k.to_ascii_lowercase();
-                    // Mask secrets (PIN value, passwords). Policy flags like
-                    // "*-pin-required" are not secrets and must remain visible.
-                    let is_secret = lower.contains("secret")
-                        || lower.contains("password")
-                        || (lower.contains("pin")
-                            && !lower.contains("required")
-                            && !lower.contains("policy"));
-                    let masked = if is_secret {
-                        "<redacted>".to_string()
-                    } else {
-                        rendered
-                    };
-                    metadata.insert(k.clone(), masked);
+                    metadata.insert(k.clone(), render_metadata_value(k, v));
                 }
             }
             Some(LuksToken {

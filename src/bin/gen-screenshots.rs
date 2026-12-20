@@ -1364,6 +1364,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
             device: "/dev/sda1".into(),
             slot: 1,
             token_ids: vec![],
+            kept_token_ids: vec![],
         },
         error: None,
         note: None,

@@ -192,3 +192,35 @@ fn tokens_from_json_extracts_metadata_and_masks_secrets() {
         Some("<redacted>")
     );
 }
+
+#[test]
+fn tokens_from_json_tpm2_boolean_pin_visible_and_blobs_truncated() {
+    let long = "A".repeat(80);
+    let json = serde_json::json!({
+        "tokens": {
+            "1": {
+                "type": "systemd-tpm2",
+                "keyslots": ["2"],
+                "tpm2-pcrs": ["0","7"],
+                "tpm2-pcr-bank": "sha256",
+                "tpm2-pin": true,
+                "tpm2_pcrlock": true,
+                "tpm2_salt": long,
+                "tpm2-blob": [long, "short"]
+            }
+        }
+    });
+    let tokens = volcrypt::backend::cryptsetup::tokens_from_json(&json);
+    let t = &tokens[0];
+    assert_eq!(t.metadata.get("tpm2-pin").map(String::as_str), Some("yes"));
+    assert_eq!(t.metadata.get("tpm2_pcrlock").map(String::as_str), Some("yes"));
+    assert_eq!(t.metadata.get("tpm2-pcrs").map(String::as_str), Some("0, 7"));
+    let salt = t.metadata.get("tpm2_salt").unwrap();
+    assert!(salt.contains("… (80 chars)"), "salt not truncated: {salt}");
+    assert!(!salt.contains(&"A".repeat(80)));
+    let blob = t.metadata.get("tpm2-blob").unwrap();
+    assert!(blob.contains("… (80 chars)"), "blob element not truncated: {blob}");
+    assert!(blob.contains("short"), "short element lost: {blob}");
+    assert!(!t.metadata.contains_key("type"));
+    assert!(!t.metadata.contains_key("keyslots"));
+}

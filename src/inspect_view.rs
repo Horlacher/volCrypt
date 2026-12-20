@@ -3120,16 +3120,22 @@ fn tokens_section(report: &InspectReport) -> Option<InspectSection> {
                 parts.push(format!("uv {v}"));
             }
         } else if t.kind == "systemd-tpm2" {
-            if let Some(pcrs) = m.get("tpm2-pcrs") {
-                parts.push(format!("pcr {pcrs}"));
+            let pcrs = m.get("tpm2-pcrs");
+            let bank = m.get("tpm2-pcr-bank");
+            match (bank, pcrs) {
+                (Some(bank), Some(pcrs)) => parts.push(format!("pcr {bank}:{pcrs}")),
+                (None, Some(pcrs)) => parts.push(format!("pcr {pcrs}")),
+                (Some(bank), None) => parts.push(format!("pcr {bank}")),
+                (None, None) => {}
             }
-            if let Some(bank) = m.get("tpm2-pcr-bank") {
-                parts.push(format!("bank {bank}"));
-            }
+            let has_policy = pcrs.is_some() || bank.is_some() || m.contains_key("tpm2-pin")
+                || m.contains_key("tpm2_pcrlock") || m.contains_key("tpm2-pcrlock");
             if let Some(v) = m.get("tpm2-pin") {
                 parts.push(format!("pin {v}"));
+            } else if has_policy {
+                parts.push("pin no".into());
             }
-            if let Some(v) = m.get("tpm2-pcrlock") {
+            if let Some(v) = m.get("tpm2-pcrlock").or_else(|| m.get("tpm2_pcrlock")) {
                 parts.push(format!("pcrlock {v}"));
             }
         } else if t.kind == "systemd-pkcs11" {
@@ -3141,7 +3147,7 @@ fn tokens_section(report: &InspectReport) -> Option<InspectSection> {
                 parts.push(format!("{k}={v}"));
             }
         }
-        if parts.is_empty() {
+        let s = if parts.is_empty() {
             if m.is_empty() {
                 "--".to_string()
             } else {
@@ -3152,14 +3158,14 @@ fn tokens_section(report: &InspectReport) -> Option<InspectSection> {
                     .join(" · ")
             }
         } else {
-            let s = parts.join(" · ");
-            if s.chars().count() > 72 {
-                let mut out: String = s.chars().take(71).collect();
-                out.push('…');
-                out
-            } else {
-                s
-            }
+            parts.join(" · ")
+        };
+        if s.chars().count() > 72 {
+            let mut out: String = s.chars().take(71).collect();
+            out.push('…');
+            out
+        } else {
+            s
         }
     };
 

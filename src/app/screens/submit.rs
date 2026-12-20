@@ -10,7 +10,8 @@ impl<'a> App<'a> {
                 device,
                 slot,
                 token_ids,
-            } => self.submit_remove_key(form, device, slot, token_ids),
+                kept_token_ids,
+            } => self.submit_remove_key(form, device, slot, token_ids, kept_token_ids),
             FormPurpose::TestKey { device, slot } => self.submit_test_key(form, device, slot),
             FormPurpose::ChangeKey { device } => self.submit_change_key(form, device),
             FormPurpose::ChangePassphrase { device } => self.submit_change_passphrase(form, device),
@@ -29,7 +30,8 @@ impl<'a> App<'a> {
                 device,
                 token_id,
                 slots,
-            } => self.submit_token_remove(form, device, token_id, slots),
+                kept_slots,
+            } => self.submit_token_remove(form, device, token_id, slots, kept_slots),
             FormPurpose::Wipe { device } => self.submit_wipe(form, device),
             FormPurpose::EditLabel { device } => self.submit_edit_label(form, device),
             FormPurpose::CrypttabEntry { original } => self.submit_crypttab_entry(form, original),
@@ -424,6 +426,7 @@ impl<'a> App<'a> {
         device: String,
         slot: u32,
         token_ids: Vec<u32>,
+        kept_token_ids: Vec<(u32, Vec<u32>)>,
     ) -> Result<Option<Screen>> {
         let source = form.value_by_label("source");
         let (key, secret) = match key_input(&form, source, "").and_then(KeyInput::into_key_file) {
@@ -446,52 +449,61 @@ impl<'a> App<'a> {
             crate::model::HeaderProbe::Valid(h) => h,
             _ => return Ok(Some(form_error(form, "could not read a valid LUKS header"))),
         };
-        let enabled_set: std::collections::BTreeSet<u32> =
-            live.enabled_slots().iter().map(|s| s.id).collect();
-        let mut exclusive_tokens: Vec<u32> = live
-            .tokens
-            .iter()
-            .filter(|t| {
-                let linked: std::collections::BTreeSet<u32> = t
-                    .keyslots
-                    .iter()
-                    .copied()
-                    .filter(|s| enabled_set.contains(s))
-                    .collect();
-                linked == std::collections::BTreeSet::from([slot])
-            })
-            .map(|t| t.id)
-            .collect();
-        exclusive_tokens.sort();
+
+        let removal = crate::actions::removal_from_slot(&live, slot);
         let mut expected_token_ids = token_ids.clone();
         expected_token_ids.sort();
-        if exclusive_tokens != expected_token_ids {
+        expected_token_ids.dedup();
+        let mut expected_kept = kept_token_ids.clone();
+        expected_kept.sort_by_key(|(id, _)| *id);
+        for (_, slots) in &mut expected_kept {
+            slots.sort();
+            slots.dedup();
+        }
+        if removal.tokens_to_remove != expected_token_ids || removal.kept_tokens != expected_kept {
             return Ok(Some(form_error(
                 form,
                 "the token/slot mapping changed; please retry",
             )));
         }
-
-        let slots_to_remove = usize::from(enabled_set.contains(&slot));
-        if slots_to_remove > 0 && live.enabled_slots().len() <= slots_to_remove {
+        if crate::actions::removal_guard_refuses(&live, &removal) {
             return Ok(Some(form_error(
                 form,
                 "refusing to remove the last usable key slot",
             )));
         }
-        if enabled_set.is_empty() {
+        if live.enabled_slots().is_empty() {
             return Ok(Some(form_error(
                 form,
                 "cannot verify the remaining key slots; refusing to remove a key slot",
             )));
         }
 
+        let kept_line = if removal.kept_tokens.is_empty() {
+            String::new()
+        } else {
+            let names = removal
+                .kept_tokens
+                .iter()
+                .map(|(tid, other_slots)| {
+                    let others = other_slots
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("token {tid} (also registered on slot {others})")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("\nkeep: {names}")
+        };
+
         if expected_token_ids.is_empty() {
             let mut plan = actions::remove_key_plan(&target_device, &key, slot);
             header.apply(&mut plan);
             return Ok(Some(Screen::Confirm {
                 title: format!("Remove key slot {slot}"),
-                text: format!("{}\nType 'remove' to confirm.", plan.shell_line()),
+                text: format!("{}{}\nType 'remove' to confirm.", plan.shell_line(), kept_line),
                 typed: String::new(),
                 action: ConfirmAction::RunPlan {
                     title: "remove key".into(),
@@ -507,12 +519,10 @@ impl<'a> App<'a> {
         if backup.as_os_str().is_empty() {
             return Ok(Some(form_error(form, "header backup path is required")));
         }
-        let name = target_device.rsplit('/').next().unwrap_or(&target_device);
         let mut exports: Vec<(u32, PathBuf)> = Vec::new();
         for tid in &expected_token_ids {
             let export = actions::available_header_backup_path(
-                &actions::default_header_backup_path(name)
-                    .with_extension(format!("token-{tid}.json")),
+                &backup.with_extension(format!("token-{tid}.json")),
             );
             exports.push((*tid, export));
         }
@@ -529,7 +539,7 @@ impl<'a> App<'a> {
         let mut plan = actions::remove_key_plan(&target_device, &key, slot);
         header.apply(&mut plan);
         let text = format!(
-            "Remove key slot {slot} and {token_list}?\n\n{}\n\nbackup: {}\nexports:\n{}\n\nThis removes the token(s) that only this slot unlocks. A token and its keyslot cannot be used separately.\nType 'remove' to confirm.",
+            "Remove key slot {slot} and {token_list}?{kept_line}\n\n{}\n\nbackup: {}\nexports:\n{}\n\nThis removes the token(s) that only this slot unlocks. A token and its keyslot cannot be used separately.\nType 'remove' to confirm.",
             plan.shell_line(),
             backup.display(),
             export_list,
@@ -1322,6 +1332,7 @@ impl<'a> App<'a> {
         device: String,
         token_id: u32,
         slots: Vec<u32>,
+        kept_slots: Vec<(u32, Vec<u32>)>,
     ) -> Result<Option<Screen>> {
         let header = match self.header_source_for(&device) {
             Ok(header) => header,
@@ -1338,35 +1349,23 @@ impl<'a> App<'a> {
             crate::model::HeaderProbe::Valid(h) => h,
             _ => return Ok(Some(form_error(form, "could not read a valid LUKS header"))),
         };
-        let enabled: std::collections::BTreeSet<u32> =
-            live.enabled_slots().iter().map(|s| s.id).collect();
-        let linked = |t: &crate::model::LuksToken| -> std::collections::BTreeSet<u32> {
-            t.keyslots
-                .iter()
-                .copied()
-                .filter(|s| enabled.contains(s))
-                .collect()
-        };
-        let Some(tok) = live.tokens.iter().find(|t| t.id == token_id).cloned() else {
+        let removal = crate::actions::removal_from_token(&live, token_id);
+        if !live.tokens.iter().any(|t| t.id == token_id) {
             return Ok(Some(form_error(
                 form,
                 format!("token {token_id} no longer exists"),
             )));
-        };
-        let mine = linked(&tok);
-        let shared: std::collections::BTreeSet<u32> = live
-            .tokens
-            .iter()
-            .filter(|o| o.id != token_id)
-            .flat_map(linked)
-            .collect();
-        let mut slots_to_remove: Vec<u32> = mine.difference(&shared).copied().collect();
-        slots_to_remove.sort();
+        }
         let mut expected_slots = slots.clone();
         expected_slots.sort();
         expected_slots.dedup();
-        // Drift check against what the form was built with.
-        if slots_to_remove != expected_slots {
+        let mut expected_kept = kept_slots.clone();
+        expected_kept.sort_by_key(|(id, _)| *id);
+        for (_, toks) in &mut expected_kept {
+            toks.sort();
+            toks.dedup();
+        }
+        if removal.slots_to_remove != expected_slots || removal.kept_slots != expected_kept {
             return Ok(Some(form_error(
                 form,
                 "the token/slot mapping changed; please retry",
@@ -1377,11 +1376,29 @@ impl<'a> App<'a> {
         if backup.as_os_str().is_empty() {
             return Ok(Some(form_error(form, "header backup path is required")));
         }
-        let name = target.rsplit('/').next().unwrap_or(&target);
+
+        let kept_line = if removal.kept_slots.is_empty() {
+            String::new()
+        } else {
+            let names = removal
+                .kept_slots
+                .iter()
+                .map(|(slot, other_tokens)| {
+                    let others = other_tokens
+                        .iter()
+                        .map(|t| t.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("slot {slot} (also used by token {others})")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("\nkeep: {names}")
+        };
 
         // Compound case: token + slots that only it unlocks.
-        if !slots_to_remove.is_empty() {
-            if live.enabled_slots().len() <= slots_to_remove.len() {
+        if !removal.slots_to_remove.is_empty() {
+            if crate::actions::removal_guard_refuses(&live, &removal) {
                 return Ok(Some(form_error(
                     form,
                     "this would leave no usable key slot",
@@ -1395,29 +1412,17 @@ impl<'a> App<'a> {
             };
             let secrets: Vec<_> = secret.into_iter().collect();
             let export = actions::available_header_backup_path(
-                &actions::default_header_backup_path(name)
-                    .with_extension(format!("token-{token_id}.json")),
+                &backup.with_extension(format!("token-{token_id}.json")),
             );
             let token_label = format!("token {token_id}");
-            let slot_list = slots_to_remove
+            let slot_list = removal
+                .slots_to_remove
                 .iter()
                 .map(u32::to_string)
                 .collect::<Vec<_>>()
                 .join(", ");
-            let kept_slots: Vec<String> = mine
-                .intersection(&shared)
-                .map(|s| format!("slot {s}"))
-                .collect();
-            let keep_line = if kept_slots.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "\nkeep: {} (still used by other tokens)",
-                    kept_slots.join(", ")
-                )
-            };
             let text = format!(
-                "Remove {token_label} and keyslot(s) {slot_list}?{keep_line}\n\nbackup: {}\nexport: {}\n\nThis removes the token and the slot(s) only it unlocks. A token and its keyslot cannot be used separately.\nType 'REMOVE TOKEN {token_id} SLOT {slot_list}' to confirm.",
+                "Remove {token_label} and keyslot(s) {slot_list}?{kept_line}\n\nbackup: {}\nexport: {}\n\nThis removes the token and the slot(s) only it unlocks. A token and its keyslot cannot be used separately.\nType 'REMOVE TOKEN {token_id} SLOT {slot_list}' to confirm.",
                 backup.display(),
                 export.display(),
             );
@@ -1428,7 +1433,7 @@ impl<'a> App<'a> {
                 typed: String::new(),
                 action: ConfirmAction::RemoveUnlockPath {
                     device: target,
-                    slots: slots_to_remove,
+                    slots: removal.slots_to_remove.clone(),
                     token_ids: vec![token_id],
                     backup,
                     exports: vec![(token_id, export)],
@@ -1449,8 +1454,7 @@ impl<'a> App<'a> {
             )));
         }
         let export = actions::available_header_backup_path(
-            &actions::default_header_backup_path(name)
-                .with_extension(format!("token-{token_id}.json")),
+            &backup.with_extension(format!("token-{token_id}.json")),
         );
         let runner = self.ctx.runner;
         let run_target = target.clone();
@@ -1509,9 +1513,20 @@ impl<'a> App<'a> {
                 if probe2 != device {
                     self.invalidate_inspect_cache(Some(&probe2));
                 }
+                let kept_msg = if removal.kept_slots.is_empty() {
+                    "its keyslot is unchanged.".to_string()
+                } else {
+                    let names = removal
+                        .kept_slots
+                        .iter()
+                        .map(|(slot, _)| format!("slot {slot}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("its keyslot(s) stay: {names}.")
+                };
                 Ok(Some(self.message(
                     "token removed",
-                    format!("token {token_id} removed; its keyslot is unchanged.\n{details}"),
+                    format!("token {token_id} removed; {kept_msg}\n{details}"),
                 )))
             }
             Err(err) => Ok(Some(self.message("token removal failed", err.to_string()))),

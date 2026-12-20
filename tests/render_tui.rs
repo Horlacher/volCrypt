@@ -2576,6 +2576,7 @@ fn choice_field_renders_selector_without_text_cursor() {
             device: "/dev/sda1".into(),
             slot: 1,
             token_ids: vec![],
+            kept_token_ids: vec![],
         },
         error: None,
         note: None,

@@ -25,8 +25,10 @@ All notable changes to volCrypt are documented here. The format is based on
   dialog) and a Token column for key slots; token-bound keyslot rows show token
   info instead of edit/re-derive. Removing a token or a token-bound keyslot
   removes both halves of that unlock path after a verified header backup and
-  token export, refuses to remove the last keyslot, and refreshes both views
-  (CLI `token remove` stays token-only).
+  token export, refuses to remove the last keyslot, lists kept shared
+  tokens/slots in confirmations/results, and refreshes both views
+  (CLI `token remove` stays token-only and warns when linked keyslots become
+  unusable by that token).
 
 ## [0.6.0] - 2026-12-19
 

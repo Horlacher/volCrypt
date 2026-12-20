@@ -261,6 +261,8 @@ normal slot, `Enter` opens the edit-keyslot form prefilled with that slot and
 `r` opens the guarded remove form. For a token-bound slot, `Enter` shows the
 token, re-derive is not offered, and `r` removes the slot and its exclusive
 token(s) after a verified header backup and token export (typed confirmation).
+A token that also unlocks another slot is kept (listed in the confirmation and
+result) and its reference to the removed slot becomes stale until re-enrolled.
 The section header offers `c` to create a new key and `K` to open the full Keys screen.
 
 | Key              | Action                          |

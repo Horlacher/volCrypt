@@ -48,31 +48,75 @@ impl<'a> App<'a> {
         &self,
         device: String,
         slot: u32,
-        tokens: Vec<crate::model::LuksToken>,
+        removal: &crate::actions::UnlockPathRemoval,
+        header: &crate::model::LuksHeader,
     ) -> Screen {
-        let token_ids: Vec<u32> = tokens.iter().map(|t| t.id).collect();
+        let token_name = |id: u32| -> String {
+            header
+                .tokens
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| format!("token {} ({})", t.id, t.kind))
+                .unwrap_or_else(|| format!("token {id}"))
+        };
         let mut form = Form::new(
             format!("Remove slot {slot} from {device}"),
             FormPurpose::RemoveKey {
                 device: device.clone(),
                 slot,
-                token_ids,
+                token_ids: removal.tokens_to_remove.clone(),
+                kept_token_ids: removal.kept_tokens.clone(),
             },
             Vec::new(),
         );
         sync_key_form(&mut form, &self.settings.keyfile_dir);
-        if !tokens.is_empty() {
-            let names = tokens
-                .iter()
-                .map(|t| format!("token {} ({})", t.id, t.kind))
-                .collect::<Vec<_>>()
-                .join(", ");
-            form.note = Some(format!(
-                "This slot is bound to {names}. Removing it removes the token(s) that only it unlocks; \
+        let exclusive_names: Vec<String> =
+            removal.tokens_to_remove.iter().copied().map(&token_name).collect();
+        let kept_names: Vec<String> = removal
+            .kept_tokens
+            .iter()
+            .map(|(id, other_slots)| {
+                let others = other_slots
+                    .iter()
+                    .map(|s| format!("slot {s}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{} (also unlocks {others})", token_name(*id))
+            })
+            .collect();
+        form.note = if !exclusive_names.is_empty() && kept_names.is_empty() {
+            Some(format!(
+                "This slot is bound to {}. Removing it removes the token(s) that only it unlocks; \
                  the token(s) are exported and a header backup is taken first. \
-                 The keyslot cannot be used again without re-importing the token."
-            ));
-        }
+                 The keyslot cannot be used again without re-importing the token.",
+                exclusive_names.join(", ")
+            ))
+        } else if !exclusive_names.is_empty() && !kept_names.is_empty() {
+            Some(format!(
+                "This slot is bound to {}. Removing it removes {}; {} stay(s) (its reference to slot {slot} becomes stale). \
+                 The removed token(s) are exported and a header backup is taken first. \
+                 The keyslot cannot be used again without re-importing the token.",
+                removal
+                    .tokens_to_remove
+                    .iter()
+                    .chain(removal.kept_tokens.iter().map(|(id, _)| id))
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(&token_name)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                exclusive_names.join(", "),
+                kept_names.join(", "),
+            ))
+        } else if !kept_names.is_empty() {
+            Some(format!(
+                "This slot is bound to {}. Removing it does not remove the token(s); they also unlock other slots and stay (their reference to slot {slot} becomes stale).",
+                kept_names.join(", "),
+            ))
+        } else {
+            None
+        };
         Screen::Form(form)
     }
 
@@ -263,6 +307,7 @@ impl<'a> App<'a> {
         device: String,
         token_id: u32,
         slots: Vec<u32>,
+        kept_slots: Vec<(u32, Vec<u32>)>,
     ) -> Screen {
         let mut form = Form::new(
             format!("Remove token {token_id} of {device}"),
@@ -270,14 +315,26 @@ impl<'a> App<'a> {
                 device: device.clone(),
                 token_id,
                 slots: slots.clone(),
+                kept_slots: kept_slots.clone(),
             },
             Vec::new(),
         );
         sync_key_form(&mut form, &self.settings.keyfile_dir);
+        let kept_list = if kept_slots.is_empty() {
+            String::new()
+        } else {
+            let ks = kept_slots
+                .iter()
+                .map(|(s, _)| s.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(" Slot(s) {ks} stay (also used by other tokens).")
+        };
         form.note = Some(if slots.is_empty() {
-            "A verified header backup is taken and the token is exported before removal. This \
-             removes the token only, not its keyslot."
-                .into()
+            format!(
+                "A verified header backup is taken and the token is exported before removal. This \
+                 removes the token only, not its keyslot.{kept_list}"
+            )
         } else {
             let slot_list = slots
                 .iter()
@@ -286,7 +343,7 @@ impl<'a> App<'a> {
                 .join(", ");
             format!(
                 "A verified header backup is taken and the token is exported before removal. \
-                 This also removes keyslot(s) {slot_list} that only this token unlocks. \
+                 This also removes keyslot(s) {slot_list} that only this token unlocks.{kept_list} \
                  Use a key from a slot that is not being removed."
             )
         });

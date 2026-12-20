@@ -1959,7 +1959,23 @@ fn key_forms_expose_explicit_source_selection() {
         .any(|f| f.label == "repeat new passphrase"));
     assert!(!form.fields.iter().any(|f| f.label == "new key file path"));
 
-    let Screen::Form(form) = app.remove_key_form("/dev/sda1".into(), 2, vec![]) else {
+    let header = crate::model::LuksHeader {
+        version: 2,
+        uuid: "uuid".into(),
+        label: None,
+        subsystem: None,
+        cipher: None,
+        key_size: None,
+        pbkdf: None,
+        keyslots: vec![
+            crate::model::KeySlot { id: 0, kind: "luks2".into(), enabled: true, pbkdf: None, iterations: None, memory_kib: None, threads: None },
+            crate::model::KeySlot { id: 2, kind: "luks2".into(), enabled: true, pbkdf: None, iterations: None, memory_kib: None, threads: None },
+        ],
+        tokens: vec![],
+        requirements: vec![],
+    };
+    let removal = crate::actions::removal_from_slot(&header, 2);
+    let Screen::Form(form) = app.remove_key_form("/dev/sda1".into(), 2, &removal, &header) else {
         panic!("expected form");
     };
     assert_eq!(form.value_by_label("source"), "passphrase");
@@ -1984,6 +2000,36 @@ fn key_forms_expose_explicit_source_selection() {
         .any(|f| f.label == "repeat new passphrase"));
     assert_eq!(form.value_by_label("slot (empty = auto)"), "2");
 
+    // Token-bound remove form shows kept shared tokens in the note.
+    let header = crate::model::LuksHeader {
+        version: 2,
+        uuid: "uuid".into(),
+        label: None,
+        subsystem: None,
+        cipher: None,
+        key_size: None,
+        pbkdf: None,
+        keyslots: vec![
+            crate::model::KeySlot { id: 0, kind: "luks2".into(), enabled: true, pbkdf: None, iterations: None, memory_kib: None, threads: None },
+            crate::model::KeySlot { id: 1, kind: "luks2".into(), enabled: true, pbkdf: None, iterations: None, memory_kib: None, threads: None },
+            crate::model::KeySlot { id: 2, kind: "luks2".into(), enabled: true, pbkdf: None, iterations: None, memory_kib: None, threads: None },
+        ],
+        tokens: vec![
+            crate::model::LuksToken { id: 0, kind: "systemd-tpm2".into(), keyslots: vec![1], metadata: Default::default() },
+            crate::model::LuksToken { id: 2, kind: "systemd-fido2".into(), keyslots: vec![1, 2], metadata: Default::default() },
+        ],
+        requirements: vec![],
+    };
+    let removal = crate::actions::removal_from_slot(&header, 1);
+    let Screen::Form(form) = app.remove_key_form("/dev/sda1".into(), 1, &removal, &header) else {
+        panic!("expected form");
+    };
+    let note = form.note.as_deref().unwrap_or("");
+    assert!(note.contains("removes token 0"), "note: {note}");
+    assert!(note.contains("token 2"), "note: {note}");
+    assert!(note.contains("stay"), "note: {note}");
+
+
     let Screen::Form(form) = app.change_passphrase_form("/dev/sda1".into()) else {
         panic!("expected form");
     };
@@ -2007,6 +2053,7 @@ fn key_form_rejects_mixed_or_missing_source_input() {
             device: "/dev/sda1".into(),
             slot: 1,
             token_ids: vec![],
+            kept_token_ids: vec![],
         },
         Vec::new(),
     );
@@ -2023,6 +2070,7 @@ fn key_form_rejects_mixed_or_missing_source_input() {
             device: "/dev/sda1".into(),
             slot: 1,
             token_ids: vec![],
+            kept_token_ids: vec![],
         },
         vec![
             FormField::choice("source", vec!["passphrase".into(), "key file".into()], 0),
@@ -2092,6 +2140,7 @@ fn sync_key_form_sets_fields_per_purpose_and_source() {
             device: "/dev/sda1".into(),
             slot: 2,
             token_ids: vec![],
+            kept_token_ids: vec![],
         },
         Vec::new(),
     );

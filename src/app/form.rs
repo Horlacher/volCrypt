@@ -192,8 +192,11 @@ pub enum FormPurpose {
     RemoveKey {
         device: String,
         slot: u32,
-        /// Token ids bound to this slot that should be removed with it.
+        /// Token ids removed with this slot (exclusively bound to it).
         token_ids: Vec<u32>,
+        /// Tokens bound to this slot but kept because they also unlock other enabled slots.
+        /// Each entry is (token_id, other_enabled_slots).
+        kept_token_ids: Vec<(u32, Vec<u32>)>,
     },
     ChangeKey {
         device: String,
@@ -233,8 +236,11 @@ pub enum FormPurpose {
     TokenRemove {
         device: String,
         token_id: u32,
-        /// Enabled keyslots that only this token unlocks (removed with it).
+        /// Enabled keyslots removed with this token (only it unlocks them).
         slots: Vec<u32>,
+        /// Enabled keyslots kept because another token also references them.
+        /// Each entry is (slot_id, other_token_ids).
+        kept_slots: Vec<(u32, Vec<u32>)>,
     },
     Wipe {
         device: String,
@@ -1005,6 +1011,7 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
             device,
             token_id,
             slots,
+            ..
         } => {
             let name = device.rsplit('/').next().unwrap_or(device);
             let backup = preserved_value(&old, "header backup path").unwrap_or_else(|| {

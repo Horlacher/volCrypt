@@ -336,15 +336,58 @@ impl<'a> App<'a> {
                 title: format!("Browse {target}"),
                 mount_source: None,
             },
-            InspectAction::EditKey { device, slot } => self.change_key_form(device, Some(slot)),
+            InspectAction::EditKey { device, slot } => {
+                let bound = report
+                    .device
+                    .header
+                    .header()
+                    .map(|h| h.tokens_for_slot(slot))
+                    .unwrap_or_default();
+                if !bound.is_empty() {
+                    let names = bound
+                        .iter()
+                        .map(|t| format!("{} (#{})", t.kind, t.id))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.message(
+                        "Token-bound keyslot",
+                        format!(
+                            "Slot {slot} is bound to {names}.\n\
+                             Token-bound keyslots are managed from Inspect → Tokens.\n\
+                             Press r to remove the slot and its exclusive token(s)."
+                        ),
+                    )
+                } else {
+                    self.change_key_form(device, Some(slot))
+                }
+            }
             InspectAction::CreateKey { device } => self.add_key_form(device),
             InspectAction::ConvertKey { device, slot } => {
+                let bound = report
+                    .device
+                    .header
+                    .header()
+                    .map(|h| h.tokens_for_slot(slot))
+                    .unwrap_or_default();
                 let current = report
                     .device
                     .header
                     .header()
                     .and_then(|h| h.keyslots.iter().find(|s| s.id == slot).cloned());
-                if report
+                if !bound.is_empty() {
+                    let names = bound
+                        .iter()
+                        .map(|t| format!("{} (#{})", t.kind, t.id))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.message(
+                        "Token-bound keyslot",
+                        format!(
+                            "Slot {slot} is bound to {names}.\n\
+                             Re-derive is not available for a token-bound keyslot.",
+                        ),
+                    )
+                } else if report
                     .device
                     .header
                     .header()
@@ -397,40 +440,32 @@ impl<'a> App<'a> {
                                     "fido2-uv-required" => "User verification required".into(),
                                     "tpm2-pcrs" => "TPM2 PCRs".into(),
                                     "tpm2-pcr-bank" => "TPM2 PCR bank".into(),
-                                    "tpm2-pubkey" | "tpm2-pubkey-pcrs" => "TPM2 public key".into(),
+                                    "tpm2-pubkey" | "tpm2-pubkey-pcrs" | "tpm2_pubkey" | "tpm2_pubkey_pcrs" => "TPM2 public key".into(),
                                     "tpm2-pin" => "TPM2 PIN".into(),
-                                    "tpm2-pcrlock" => "TPM2 PCR lock".into(),
+                                    "tpm2-pcrlock" | "tpm2_pcrlock" => "TPM2 PCR lock".into(),
                                     "tpm2-policy-hash" => "TPM2 policy hash".into(),
-                                    "tpm2-salt" => "TPM2 salt".into(),
+                                    "tpm2-salt" | "tpm2_salt" => "TPM2 salt".into(),
+                                    "tpm2-srk" | "tpm2_srk" => "TPM2 SRK".into(),
+                                    "tpm2-blob" => "TPM2 blob".into(),
+                                    "tpm2-primary-alg" => "TPM2 primary alg".into(),
                                     "pkcs11-uri" => "PKCS#11 URI".into(),
+                                    "pkcs11-key" => "PKCS#11 key".into(),
                                     _ => k.to_string(),
                                 }
                             };
                             for (k, v) in &token.metadata {
                                 let lower = k.to_ascii_lowercase();
-                                let display = if lower.contains("secret")
+                                let is_secret = lower.contains("secret")
                                     || lower.contains("password")
                                     || (lower.contains("pin")
                                         && !lower.contains("required")
-                                        && !lower.contains("policy"))
-                                {
+                                        && !lower.contains("policy"));
+                                let is_safe_scalar = matches!(v.as_str(), "yes" | "no" | "null")
+                                    || v.parse::<u64>().is_ok();
+                                let display = if is_secret && !is_safe_scalar {
                                     "<redacted>".to_string()
                                 } else {
-                                    let is_b64ish = v.len() > 24
-                                        && v.chars().all(|c| {
-                                            c.is_ascii_alphanumeric()
-                                                || c == '+'
-                                                || c == '/'
-                                                || c == '='
-                                                || c == '-'
-                                                || c == '_'
-                                        });
-                                    if is_b64ish {
-                                        let prefix: String = v.chars().take(16).collect();
-                                        format!("{prefix}… ({} chars)", v.chars().count())
-                                    } else {
-                                        v.clone()
-                                    }
+                                    crate::backend::cryptsetup::truncate_metadata_string(v)
                                 };
                                 lines.push(format!("{}: {}", label(k), display));
                             }
@@ -445,37 +480,16 @@ impl<'a> App<'a> {
                 self.token_export_form(device, token_id)
             }
             InspectAction::RemoveToken { device, token_id } => {
-                let slots = report
+                let (slots, kept_slots) = report
                     .device
                     .header
                     .header()
                     .map(|h| {
-                        let enabled: std::collections::BTreeSet<u32> =
-                            h.enabled_slots().iter().map(|s| s.id).collect();
-                        let linked =
-                            |t: &crate::model::LuksToken| -> std::collections::BTreeSet<u32> {
-                                t.keyslots
-                                    .iter()
-                                    .copied()
-                                    .filter(|s| enabled.contains(s))
-                                    .collect()
-                            };
-                        let Some(tok) = h.tokens.iter().find(|t| t.id == token_id) else {
-                            return Vec::new();
-                        };
-                        let mine = linked(tok);
-                        let shared: std::collections::BTreeSet<u32> = h
-                            .tokens
-                            .iter()
-                            .filter(|o| o.id != token_id)
-                            .flat_map(linked)
-                            .collect();
-                        let mut v: Vec<u32> = mine.difference(&shared).copied().collect();
-                        v.sort();
-                        v
+                        let r = crate::actions::removal_from_token(h, token_id);
+                        (r.slots_to_remove, r.kept_slots)
                     })
                     .unwrap_or_default();
-                self.token_remove_form(device, token_id, slots)
+                self.token_remove_form(device, token_id, slots, kept_slots)
             }
             InspectAction::ImportToken { device } => self.token_import_form(device),
             InspectAction::VerifyHeaderBackup { device } => {
@@ -504,30 +518,14 @@ impl<'a> App<'a> {
                 let Some(luks) = report.device.header.header().cloned() else {
                     return Ok(Some(self.message("no header", "not a LUKS device")));
                 };
-                let enabled_set: std::collections::BTreeSet<u32> =
-                    luks.enabled_slots().iter().map(|s| s.id).collect();
-                let exclusive_tokens: Vec<crate::model::LuksToken> = luks
-                    .tokens
-                    .iter()
-                    .filter(|t| {
-                        let linked: std::collections::BTreeSet<u32> = t
-                            .keyslots
-                            .iter()
-                            .copied()
-                            .filter(|s| enabled_set.contains(s))
-                            .collect();
-                        linked == std::collections::BTreeSet::from([slot])
-                    })
-                    .cloned()
-                    .collect();
-                let slots_to_remove = usize::from(enabled_set.contains(&slot));
-                if slots_to_remove > 0 && luks.enabled_slots().len() <= slots_to_remove {
+                let removal = crate::actions::removal_from_slot(&luks, slot);
+                if crate::actions::removal_guard_refuses(&luks, &removal) {
                     self.message(
                         "refusing to remove the last key",
                         "This is the only usable key slot. Create another key first.",
                     )
                 } else {
-                    self.remove_key_form(device, slot, exclusive_tokens)
+                    self.remove_key_form(device, slot, &removal, &luks)
                 }
             }
         }))
@@ -854,33 +852,17 @@ impl<'a> App<'a> {
                 if luks.keyslots.is_empty() {
                     return Ok(next);
                 }
-                let enabled = luks.enabled_slots().len();
                 let Some(slot) = luks.keyslots.get(*selected).map(|slot| slot.id) else {
                     return Ok(next);
                 };
-                if enabled <= 1 {
+                let removal = crate::actions::removal_from_slot(luks, slot);
+                if crate::actions::removal_guard_refuses(luks, &removal) {
                     next = Some(Screen::Message {
                         title: "refusing to remove the last key".into(),
                         text: "This is the only usable key slot. Create another key first.".into(),
                     });
                 } else {
-                    let enabled_set: std::collections::BTreeSet<u32> =
-                        luks.enabled_slots().iter().map(|s| s.id).collect();
-                    let exclusive_tokens: Vec<crate::model::LuksToken> = luks
-                        .tokens
-                        .iter()
-                        .filter(|t| {
-                            let linked: std::collections::BTreeSet<u32> = t
-                                .keyslots
-                                .iter()
-                                .copied()
-                                .filter(|s| enabled_set.contains(s))
-                                .collect();
-                            linked == std::collections::BTreeSet::from([slot])
-                        })
-                        .cloned()
-                        .collect();
-                    next = Some(self.remove_key_form(device.to_string(), slot, exclusive_tokens));
+                    next = Some(self.remove_key_form(device.to_string(), slot, &removal, luks));
                 }
             }
             KeyCode::Char('b') => {

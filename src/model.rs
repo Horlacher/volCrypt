@@ -948,7 +948,7 @@ pub fn compute_warnings_with_keyfile_source(
             // Token-bound slots use systemd's minimal PBKDF2 on purpose
             // (high-entropy token secret). If an old text dump lacks Keyslot:
             // lines we cannot prove the link and will still warn; inspect is
-            // covered by JSON enrichment (Item 2).
+            // covered by JSON enrichment.
             let token_slots: std::collections::BTreeSet<u32> = header
                 .tokens
                 .iter()

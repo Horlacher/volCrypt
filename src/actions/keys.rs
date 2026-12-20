@@ -1,13 +1,150 @@
 //! Key-slot planning.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
 
 use crate::backend::{cryptsetup, CommandRunner};
-use crate::model::KeySlot;
+use crate::model::{KeySlot, LuksHeader};
 
 use super::{CommandPlan, PlanStep};
+
+/// Computed removal set for a token/keyslot compound removal.
+///
+/// All slot/token ids are enabled/real only (stale links ignored) and sorted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnlockPathRemoval {
+    /// Enabled slots that would be removed.
+    pub slots_to_remove: Vec<u32>,
+    /// Tokens that would be removed.
+    pub tokens_to_remove: Vec<u32>,
+    /// Slots kept because another token also references them: (slot, other token ids).
+    pub kept_slots: Vec<(u32, Vec<u32>)>,
+    /// Tokens kept because they also unlock another enabled slot: (token, other slot ids).
+    pub kept_tokens: Vec<(u32, Vec<u32>)>,
+}
+
+fn enabled_slot_set(header: &LuksHeader) -> BTreeSet<u32> {
+    header.enabled_slots().iter().map(|s| s.id).collect()
+}
+
+fn token_enabled_links(header: &LuksHeader, token_id: u32) -> BTreeSet<u32> {
+    let enabled = enabled_slot_set(header);
+    header
+        .tokens
+        .iter()
+        .find(|t| t.id == token_id)
+        .map(|t| {
+            t.keyslots
+                .iter()
+                .copied()
+                .filter(|s| enabled.contains(s))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Compute the removal set when removing key slot `slot`.
+///
+/// Tokens whose enabled-linked set is exactly `{slot}` are removed with it.
+/// Tokens that also unlock other enabled slots are kept and reported.
+pub fn removal_from_slot(header: &LuksHeader, slot: u32) -> UnlockPathRemoval {
+    let enabled = enabled_slot_set(header);
+    let slots_to_remove = if enabled.contains(&slot) {
+        vec![slot]
+    } else {
+        Vec::new()
+    };
+
+    let mut tokens_to_remove = Vec::new();
+    let mut kept_tokens = Vec::new();
+    for token in &header.tokens {
+        let linked: BTreeSet<u32> = token
+            .keyslots
+            .iter()
+            .copied()
+            .filter(|s| enabled.contains(s))
+            .collect();
+        if !linked.contains(&slot) {
+            continue;
+        }
+        let others: Vec<u32> = linked.iter().copied().filter(|s| *s != slot).collect();
+        if others.is_empty() {
+            tokens_to_remove.push(token.id);
+        } else {
+            kept_tokens.push((token.id, others));
+        }
+    }
+    tokens_to_remove.sort();
+    tokens_to_remove.dedup();
+    kept_tokens.sort_by_key(|(id, _)| *id);
+
+    UnlockPathRemoval {
+        slots_to_remove,
+        tokens_to_remove,
+        kept_slots: Vec::new(),
+        kept_tokens,
+    }
+}
+
+/// Compute the removal set when removing token `token_id`.
+///
+/// Enabled slots linked only by this token are removed with it. Slots also
+/// referenced by another token are kept and reported. A token with no enabled
+/// links removes no slots.
+pub fn removal_from_token(header: &LuksHeader, token_id: u32) -> UnlockPathRemoval {
+    let enabled = enabled_slot_set(header);
+    let mine = token_enabled_links(header, token_id);
+
+    let mut slots_to_remove = Vec::new();
+    let mut kept_slots = Vec::new();
+    for slot in &mine {
+        let other_tokens: Vec<u32> = header
+            .tokens
+            .iter()
+            .filter(|t| t.id != token_id)
+            .filter(|t| t.keyslots.iter().any(|s| s == slot && enabled.contains(s)))
+            .map(|t| t.id)
+            .collect();
+        if other_tokens.is_empty() {
+            slots_to_remove.push(*slot);
+        } else {
+            let mut others = other_tokens;
+            others.sort();
+            others.dedup();
+            kept_slots.push((*slot, others));
+        }
+    }
+    slots_to_remove.sort();
+    slots_to_remove.dedup();
+    kept_slots.sort_by_key(|(id, _)| *id);
+
+    let tokens_to_remove = if header.tokens.iter().any(|t| t.id == token_id) {
+        vec![token_id]
+    } else {
+        // Token already absent: nothing to remove; keep computation harmless.
+        Vec::new()
+    };
+
+    UnlockPathRemoval {
+        slots_to_remove,
+        tokens_to_remove,
+        kept_slots,
+        kept_tokens: Vec::new(),
+    }
+}
+
+/// Whether applying `removal` would leave no usable (enabled) key slot.
+pub fn removal_guard_refuses(header: &LuksHeader, removal: &UnlockPathRemoval) -> bool {
+    if removal.slots_to_remove.is_empty() {
+        return false;
+    }
+    let enabled = enabled_slot_set(header);
+    let remove: BTreeSet<u32> = removal.slots_to_remove.iter().copied().collect();
+    let remaining = enabled.difference(&remove).count();
+    remaining == 0
+}
 
 pub fn verify_key_plan(device: &str, key_file: &Path) -> CommandPlan {
     let mut args = vec![
@@ -317,7 +454,6 @@ pub fn describe_pbkdf(pbkdf: &KeySlotPbkdf) -> String {
         ),
     }
 }
-
 /// Map a benchmark to Argon2id keyslot parameters, keeping explicit overrides.
 pub fn recommend_convert_key_pbkdf(
     bench: &crate::benchmark::Benchmark,
@@ -1034,5 +1170,157 @@ Keyslots:
             threads: Some(4),
         };
         assert!(compare_converted_slot(before.as_ref(), Some(&after), &matching).is_empty());
+    }
+
+    fn rm_header(slots: &[u32], tokens: &[(u32, &[u32])]) -> crate::model::LuksHeader {
+        crate::model::LuksHeader {
+            version: 2,
+            uuid: "uuid".into(),
+            label: None,
+            subsystem: None,
+            cipher: None,
+            key_size: None,
+            pbkdf: None,
+            keyslots: slots
+                .iter()
+                .map(|id| crate::model::KeySlot {
+                    id: *id,
+                    kind: "luks2".into(),
+                    enabled: true,
+                    pbkdf: None,
+                    iterations: None,
+                    memory_kib: None,
+                    threads: None,
+                })
+                .collect(),
+            tokens: tokens
+                .iter()
+                .map(|(id, ks)| crate::model::LuksToken {
+                    id: *id,
+                    kind: "systemd-tpm2".into(),
+                    keyslots: ks.to_vec(),
+                    metadata: std::collections::BTreeMap::new(),
+                })
+                .collect(),
+            requirements: Vec::new(),
+        }
+    }
+
+    fn disabled_slot(id: u32) -> crate::model::KeySlot {
+        crate::model::KeySlot {
+            id,
+            kind: "luks2".into(),
+            enabled: false,
+            pbkdf: None,
+            iterations: None,
+            memory_kib: None,
+            threads: None,
+        }
+    }
+
+    #[test]
+    fn removal_from_slot_one_to_one() {
+        let h = rm_header(&[0, 1], &[(0, &[1])]);
+        let r = removal_from_slot(&h, 1);
+        assert_eq!(r.slots_to_remove, vec![1]);
+        assert_eq!(r.tokens_to_remove, vec![0]);
+        assert!(r.kept_slots.is_empty());
+        assert!(r.kept_tokens.is_empty());
+        assert!(!removal_guard_refuses(&h, &r));
+    }
+
+    #[test]
+    fn removal_from_token_one_token_two_slots() {
+        let h = rm_header(&[0, 1, 2], &[(0, &[1, 2])]);
+        let r = removal_from_token(&h, 0);
+        assert_eq!(r.slots_to_remove, vec![1, 2]);
+        assert_eq!(r.tokens_to_remove, vec![0]);
+        assert!(r.kept_slots.is_empty());
+        assert!(r.kept_tokens.is_empty());
+        assert!(!removal_guard_refuses(&h, &r));
+    }
+
+    #[test]
+    fn removal_from_token_two_tokens_one_slot() {
+        let h = rm_header(&[0, 1], &[(0, &[1]), (1, &[1])]);
+        let r = removal_from_token(&h, 0);
+        assert!(r.slots_to_remove.is_empty());
+        assert_eq!(r.tokens_to_remove, vec![0]);
+        assert_eq!(r.kept_slots, vec![(1, vec![1])]);
+        assert!(r.kept_tokens.is_empty());
+        assert!(!removal_guard_refuses(&h, &r));
+    }
+
+    #[test]
+    fn removal_from_token_shared_and_exclusive_slots() {
+        let h = rm_header(&[0, 1, 2], &[(0, &[1, 2]), (2, &[2])]);
+        let r = removal_from_token(&h, 0);
+        assert_eq!(r.slots_to_remove, vec![1]);
+        assert_eq!(r.tokens_to_remove, vec![0]);
+        assert_eq!(r.kept_slots, vec![(2, vec![2])]);
+        assert!(r.kept_tokens.is_empty());
+        assert!(!removal_guard_refuses(&h, &r));
+    }
+
+    #[test]
+    fn removal_from_token_missing_slot_only() {
+        let h = rm_header(&[0], &[(0, &[9])]);
+        let r = removal_from_token(&h, 0);
+        assert!(r.slots_to_remove.is_empty());
+        assert_eq!(r.tokens_to_remove, vec![0]);
+        assert!(r.kept_slots.is_empty());
+        assert!(r.kept_tokens.is_empty());
+        assert!(!removal_guard_refuses(&h, &r));
+    }
+
+    #[test]
+    fn removal_from_token_no_slots() {
+        let h = rm_header(&[0], &[(0, &[])]);
+        let r = removal_from_token(&h, 0);
+        assert!(r.slots_to_remove.is_empty());
+        assert_eq!(r.tokens_to_remove, vec![0]);
+        assert!(r.kept_slots.is_empty());
+        assert!(r.kept_tokens.is_empty());
+        assert!(!removal_guard_refuses(&h, &r));
+    }
+
+    #[test]
+    fn removal_from_slot_shared_token_kept() {
+        let h = rm_header(&[0, 2, 3], &[(0, &[0, 2]), (1, &[2, 3])]);
+        let r = removal_from_slot(&h, 2);
+        assert_eq!(r.slots_to_remove, vec![2]);
+        assert!(r.tokens_to_remove.is_empty());
+        assert!(r.kept_slots.is_empty());
+        assert_eq!(r.kept_tokens, vec![(0, vec![0]), (1, vec![3])]);
+        assert!(!removal_guard_refuses(&h, &r));
+    }
+
+    #[test]
+    fn removal_from_slot_shared_token_kept_real() {
+        let h = rm_header(&[0, 1, 2], &[(0, &[1, 2]), (1, &[2])]);
+        let r = removal_from_slot(&h, 2);
+        assert_eq!(r.slots_to_remove, vec![2]);
+        assert_eq!(r.tokens_to_remove, vec![1]);
+        assert!(r.kept_slots.is_empty());
+        assert_eq!(r.kept_tokens, vec![(0, vec![1])]);
+        assert!(!removal_guard_refuses(&h, &r));
+    }
+
+    #[test]
+    fn removal_guard_refuses_when_last_enabled_slot_removed() {
+        let h = rm_header(&[1], &[(0, &[1])]);
+        let r = removal_from_token(&h, 0);
+        assert_eq!(r.slots_to_remove, vec![1]);
+        assert!(removal_guard_refuses(&h, &r));
+    }
+
+    #[test]
+    fn removal_ignores_disabled_slots() {
+        let mut h = rm_header(&[0, 1], &[(0, &[1, 2])]);
+        h.keyslots.push(disabled_slot(2));
+        let r = removal_from_token(&h, 0);
+        assert_eq!(r.slots_to_remove, vec![1]);
+        assert!(r.kept_slots.is_empty());
+        assert!(!removal_guard_refuses(&h, &r));
     }
 }
