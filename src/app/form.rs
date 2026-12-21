@@ -316,6 +316,7 @@ pub struct Form {
     pub purpose: FormPurpose,
     pub error: Option<String>,
     pub note: Option<String>,
+    pub warnings: Vec<String>,
     /// Cursor position (in chars) inside the focused field.
     pub cursor: usize,
     /// Built-in file browser opened on the focused path field.
@@ -337,6 +338,7 @@ impl Form {
             purpose,
             error: None,
             note: None,
+            warnings: Vec::new(),
             cursor,
             picker: None,
             warning_confirmed: false,
@@ -1336,6 +1338,32 @@ pub fn sync_key_form_with_backup_dir(
     // Keep focus on a field with the same label if possible; otherwise clamp.
     let focused_label = old.get(form.focus).map(|field| field.label.clone());
     form.fields = fields;
+    form.warnings.clear();
+    let has_source = matches!(
+        form.purpose,
+        FormPurpose::AddKey { .. }
+            | FormPurpose::RemoveKey { .. }
+            | FormPurpose::ChangeKey { .. }
+            | FormPurpose::TestKey { .. }
+            | FormPurpose::ConvertToLuks2 { .. }
+            | FormPurpose::Unlock { .. }
+    );
+    if has_source {
+        for (kind, configured, header_has) in [
+            ("fido2", caps.crypttab_fido2, caps.header_fido2),
+            ("tpm2", caps.crypttab_tpm2, caps.header_tpm2),
+        ] {
+            if configured && !header_has {
+                form.warnings.push(format!(
+                    "crypttab configures a {kind} token, but the LUKS header has none; the header is authoritative."
+                ));
+            } else if !configured && header_has {
+                form.warnings.push(format!(
+                    "the LUKS header has a {kind} token, but crypttab does not configure it."
+                ));
+            }
+        }
+    }
     if matches!(&form.purpose, FormPurpose::CrypttabEntry { .. }) && crypttab_create_keyfile {
         let name = form
             .fields

@@ -2058,9 +2058,18 @@ impl<'a> App<'a> {
 
     pub fn key_source_caps_for_device(&self, device: &str) -> key_source::KeySourceCaps {
         let row = self.devices.iter().find(|row| row.key == device);
-        let luks2 = row
-            .map(|row| row.volume_format() == crate::model::VolumeFormat::Luks2)
-            .unwrap_or(true);
+        let luks2 = match row {
+            Some(row) => row.volume_format() == crate::model::VolumeFormat::Luks2,
+            None => matches!(
+                crate::backend::cryptsetup::detect_format(
+                    self.ctx.runner,
+                    self.ctx.fs,
+                    device,
+                    None,
+                ),
+                crate::model::HeaderProbe::Valid(header) if header.version == 2
+            ),
+        };
         let detached_header = self
             .header_source_for(device)
             .map(|source| source.detached.is_some())
@@ -2156,13 +2165,14 @@ impl<'a> App<'a> {
             return self.key_source_caps_for_device(device);
         }
         if matches!(form.purpose, FormPurpose::CrypttabEntry { .. }) {
-            let dev = form.value_by_label("device");
-            if !dev.trim().is_empty() {
+            let dev = form.value_by_label("device").trim().to_string();
+            if !dev.is_empty() {
                 if let Some(row) = self.devices.iter().find(|r| {
-                    r.key == dev || r.device_path.as_deref() == Some(dev) || r.name == dev
+                    r.key == dev || r.device_path.as_deref() == Some(dev.as_str()) || r.name == dev
                 }) {
                     return self.key_source_caps_for_device(&row.key);
                 }
+                return self.key_source_caps_for_device(&dev);
             }
         }
         key_source::KeySourceCaps::passphrase_only()

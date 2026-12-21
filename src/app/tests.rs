@@ -10234,11 +10234,17 @@ fn format_post_key_file_field_starts_in_the_key_directory() {
 #[test]
 fn add_key_form_shows_hardware_sources_only_for_add_key() {
     let runner = MockRunner::new();
-    let fs = FakeFs::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let app = App::new(&ctx);
 
-    // Unknown device context defaults to LUKS2-capable; hardware choices are shown.
+    // Unknown device probes as LUKS2; hardware choices are shown.
     let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
         panic!("expected form");
     };
@@ -11425,6 +11431,12 @@ fn confirm_enroll_token_missing_crypttab_entry_reports_success_no_change() {
 #[test]
 fn form_defaults_use_configured_backup_dir() {
     let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = tempfile::tempdir().unwrap();
     let backup_dir = dir.path().join("backups");
@@ -11631,6 +11643,12 @@ fn non_interactive_plan_still_uses_animated_runner() {
 #[test]
 fn add_key_fido2_authorize_requires_explicit_device_when_enrolling_fido2() {
     let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
     let fs = FakeFs::new().with_block("/dev/sda1");
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
@@ -11695,6 +11713,12 @@ fn add_key_fido2_authorize_requires_explicit_device_when_enrolling_fido2() {
 #[test]
 fn change_key_fido2_authorize_requires_explicit_device_when_enrolling_fido2() {
     let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
     let fs = FakeFs::new().with_block("/dev/sda1");
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
@@ -11759,6 +11783,12 @@ fn change_key_fido2_authorize_requires_explicit_device_when_enrolling_fido2() {
 #[test]
 fn add_key_fido2_authorize_allows_auto_when_enrolling_tpm2() {
     let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
     let fs = FakeFs::new().with_block("/dev/sda1");
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
@@ -11815,48 +11845,129 @@ fn add_key_fido2_authorize_allows_auto_when_enrolling_tpm2() {
 #[test]
 fn change_key_toggling_new_source_preserves_slot() {
     let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
     let fs = FakeFs::new().with_block("/dev/sda1");
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
-    let mut app = App::new(&ctx);
+    let app = App::new(&ctx);
 
     let Screen::Form(mut form) = app.change_key_form("/dev/sda1".into(), None) else {
         panic!("expected form");
     };
-    form.fields.iter_mut().find(|f| f.label == "slot (empty = auto)").unwrap().value = "3".into();
-    form.fields.iter_mut().find(|f| f.label == "new source").unwrap().value = "fido2".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "slot (empty = auto)")
+        .unwrap()
+        .value = "3".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
     app.sync_key_form(&mut form);
-    assert_eq!(form.fields.iter().find(|f| f.label == "slot (empty = auto)").unwrap().value, "3");
-    form.fields.iter_mut().find(|f| f.label == "new source").unwrap().value = "passphrase".into();
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|f| f.label == "slot (empty = auto)")
+            .unwrap()
+            .value,
+        "3"
+    );
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "passphrase".into();
     app.sync_key_form(&mut form);
-    assert_eq!(form.fields.iter().find(|f| f.label == "slot (empty = auto)").unwrap().value, "3");
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|f| f.label == "slot (empty = auto)")
+            .unwrap()
+            .value,
+        "3"
+    );
 }
 
 #[test]
 fn change_key_wipe_rejects_non_numeric_slot() {
     let runner = MockRunner::new();
-    let fs = FakeFs::new().with_block("/dev/sda1").with_regular("/tmp/existing.key");
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/tmp/existing.key");
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
     let Screen::Form(mut form) = app.change_key_form("/dev/sda1".into(), None) else {
         panic!("expected form");
     };
-    form.fields.iter_mut().find(|f| f.label == "current source").unwrap().value = "key file".into();
-    form.fields.iter_mut().find(|f| f.label == "new source").unwrap().value = "fido2".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "current source")
+        .unwrap()
+        .value = "key file".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
     app.sync_key_form(&mut form);
-    if let Some(f) = form.fields.iter_mut().find(|f| f.label == "current key file path") {
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "current key file path")
+    {
         f.value = "/tmp/existing.key".into();
     }
-    if let Some(f) = form.fields.iter_mut().find(|f| f.label == "slot (empty = auto)") {
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "slot (empty = auto)")
+    {
         f.value = "abc".into();
     }
-    if let Some(f) = form.fields.iter_mut().find(|f| f.label == "fido2 device") { f.value = "auto".into(); }
-    if let Some(f) = form.fields.iter_mut().find(|f| f.label == "fido2 client pin") { f.value = "no".into(); }
-    if let Some(f) = form.fields.iter_mut().find(|f| f.label == "fido2 user presence") { f.value = "yes".into(); }
-    if let Some(f) = form.fields.iter_mut().find(|f| f.label == "fido2 user verification") { f.value = "no".into(); }
+    if let Some(f) = form.fields.iter_mut().find(|f| f.label == "fido2 device") {
+        f.value = "auto".into();
+    }
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 client pin")
+    {
+        f.value = "no".into();
+    }
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 user presence")
+    {
+        f.value = "yes".into();
+    }
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 user verification")
+    {
+        f.value = "no".into();
+    }
 
-    let screen = app.submit_change_key(form, "/dev/sda1".into()).unwrap().unwrap();
-    let Screen::Form(form) = screen else { panic!("expected form error"); };
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error");
+    };
     let err = form.error.unwrap_or_default();
     assert!(err.contains("slot must be a number or empty"), "{err}");
 }

@@ -69,6 +69,15 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
         }
         note_lines.push(Line::from(""));
     }
+    let mut warning_lines: Vec<Line<'static>> = Vec::new();
+    for warning in &form.warnings {
+        for line in sanitize_text_block(warning).lines() {
+            warning_lines.push(Line::from(Span::styled(
+                format!(" ! {line}"),
+                colored(app, Color::Yellow),
+            )));
+        }
+    }
     let label_width = form
         .fields
         .iter()
@@ -120,7 +129,8 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
     // Focus-driven window over the field lines. The note, status, error and
     // bottom hint stay pinned; only fields scroll.
     let inner_height = area.height.saturating_sub(2) as usize;
-    let reserved = note_lines.len() + status_lines.len() + error_lines.len() + 1;
+    let reserved =
+        note_lines.len() + warning_lines.len() + status_lines.len() + error_lines.len() + 1;
     let visible = inner_height.saturating_sub(reserved).max(1);
     let total: usize = field_lines.iter().map(Vec::len).sum();
     let focus_start: usize = field_lines
@@ -140,6 +150,7 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
         scroll = scroll.min(total - visible);
     }
     let mut lines = note_lines;
+    lines.extend(warning_lines);
     lines.extend(status_lines);
     lines.extend(field_lines.into_iter().flatten().skip(scroll).take(visible));
     lines.extend(error_lines);
