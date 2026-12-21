@@ -392,6 +392,27 @@ pub fn scroll_padding(viewport: usize) -> usize {
     (viewport / 10).clamp(1, 5)
 }
 
+/// First visible row for a list of `len` rows showing `viewport` rows with
+/// `selected` highlighted, keeping [`scroll_padding`] rows visible below the
+/// selection.
+///
+/// Widgets with native padding (`List`) do this themselves; use this for
+/// widgets that only expose an offset (`TableState::with_offset`).
+pub fn scroll_offset(selected: usize, len: usize, viewport: usize) -> usize {
+    if viewport == 0 || len == 0 {
+        return 0;
+    }
+    let selected = selected.min(len - 1);
+    // Same reduction `List` applies when the viewport cannot fit the padding
+    // rows around the selection.
+    let padding = scroll_padding(viewport).min(viewport.saturating_sub(1) / 2);
+    selected
+        .saturating_add(padding)
+        .saturating_add(1)
+        .saturating_sub(viewport)
+        .min(len.saturating_sub(viewport))
+}
+
 pub fn centered_area(
     area: ratatui::layout::Rect,
     percent_x: u16,
@@ -474,7 +495,7 @@ pub fn render_busy_frame(frame: &mut Frame, color: bool, label: &str, tick: usiz
 
 #[cfg(test)]
 mod tests {
-    use super::scroll_padding;
+    use super::{scroll_offset, scroll_padding};
 
     #[test]
     fn scroll_padding_grows_with_viewport() {
@@ -484,5 +505,28 @@ mod tests {
         assert_eq!(scroll_padding(30), 3);
         assert_eq!(scroll_padding(50), 5);
         assert_eq!(scroll_padding(100), 5);
+    }
+
+    #[test]
+    fn scroll_offset_keeps_padding_below_the_selection() {
+        // Short list: no scrolling at all.
+        assert_eq!(scroll_offset(3, 5, 10), 0);
+        // Selection still inside the first viewport minus padding.
+        assert_eq!(scroll_offset(8, 50, 10), 0);
+        // One row past that, the window follows so one row stays below.
+        assert_eq!(scroll_offset(9, 50, 10), 1);
+        assert_eq!(scroll_offset(20, 50, 10), 12);
+        // Larger viewports get more padding.
+        assert_eq!(scroll_offset(30, 100, 30), 4);
+        // Near the end the offset stops at the last full viewport.
+        assert_eq!(scroll_offset(49, 50, 10), 40);
+    }
+
+    #[test]
+    fn scroll_offset_handles_empty_and_tiny_viewports() {
+        assert_eq!(scroll_offset(0, 0, 10), 0);
+        assert_eq!(scroll_offset(5, 10, 0), 0);
+        assert_eq!(scroll_offset(0, 10, 1), 0);
+        assert_eq!(scroll_offset(9, 10, 1), 9);
     }
 }

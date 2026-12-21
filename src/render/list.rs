@@ -20,7 +20,7 @@ use crate::render::table::{
     format_size, main_layout, sanitize_controls, take_end_cells, truncate_end, truncate_middle,
     uuid_display_with_peers, MainColumn, MainLayout,
 };
-use crate::render::{append_chips, chips_width, colored, hint_spans, Chip};
+use crate::render::{append_chips, chips_width, colored, hint_spans, scroll_offset, Chip};
 
 pub fn render_main(frame: &mut Frame, app: &App) {
     let area = frame.area();
@@ -192,8 +192,11 @@ fn render_table(frame: &mut Frame, app: &App, area: Rect, show_scrollbar: bool) 
         .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
         .highlight_symbol("▶ ");
 
-    let mut state =
-        TableState::default().with_selected(Some(app.selected.min(row_count.saturating_sub(1))));
+    let selected = app.selected.min(row_count.saturating_sub(1));
+    let offset = scroll_offset(selected, row_count, body_height);
+    let mut state = TableState::default()
+        .with_selected(Some(selected))
+        .with_offset(offset);
     let table_rect = Rect {
         x: area.x,
         y: area.y,
@@ -222,7 +225,7 @@ fn render_table(frame: &mut Frame, app: &App, area: Rect, show_scrollbar: bool) 
             height: area.height.saturating_sub(1),
         };
         let mut sb_state = ScrollbarState::new(row_count)
-            .position(app.selected.min(row_count.saturating_sub(1)))
+            .position(offset)
             .viewport_content_length(body_height.max(1));
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
             .style(colored(app, Color::DarkGray));
