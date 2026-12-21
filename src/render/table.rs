@@ -416,6 +416,256 @@ fn compare_digit_runs(left: &str, right: &str) -> Ordering {
         .then_with(|| left_significant.cmp(right_significant))
 }
 
+/// Column in the Volumes (main) table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainColumn {
+    Name,
+    Ctab,
+    State,
+    Warn,
+    Size,
+    Device,
+    Label,
+    Uuid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainSection {
+    pub column: MainColumn,
+    pub width: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainLayout {
+    pub sections: Vec<MainSection>,
+    /// State and Warn share one `St` cell below 80 columns.
+    pub merged_state: bool,
+}
+
+struct MainSpec {
+    column: MainColumn,
+    base: usize,
+    min: usize,
+    max: usize,
+}
+
+/// `area_width` is the full table area, including the 2-cell `▶ ` marker.
+pub fn main_layout(area_width: usize) -> MainLayout {
+    let usable = area_width.saturating_sub(2);
+    let merged_state = area_width < 80;
+
+    let mut specs: Vec<MainSpec> = Vec::new();
+    // Display order is MAIN_COLUMNS. Gates:
+    // Name always, Ctab >=70, State always, Warn >=80 (merged below),
+    // Size >=50, Device >=55, Label >=80, UUID >=90.
+    let include = |col: MainColumn| -> bool {
+        match col {
+            MainColumn::Name => true,
+            MainColumn::Ctab => area_width >= 70,
+            MainColumn::State => true,
+            MainColumn::Warn => area_width >= 80,
+            MainColumn::Size => area_width >= 50,
+            MainColumn::Device => area_width >= 55,
+            MainColumn::Label => area_width >= 80,
+            MainColumn::Uuid => area_width >= 90,
+        }
+    };
+
+    for column in [
+        MainColumn::Name,
+        MainColumn::Ctab,
+        MainColumn::State,
+        MainColumn::Warn,
+        MainColumn::Size,
+        MainColumn::Device,
+        MainColumn::Label,
+        MainColumn::Uuid,
+    ] {
+        if !include(column) {
+            continue;
+        }
+        if merged_state && column == MainColumn::Warn {
+            continue;
+        }
+        let (base, min, max) = match column {
+            MainColumn::Name => (20usize, 4usize, 36usize),
+            MainColumn::Ctab => (5, 4, 5),
+            MainColumn::State => {
+                if merged_state {
+                    (3, 2, 4)
+                } else {
+                    (9, 9, 9)
+                }
+            }
+            MainColumn::Warn => (4, 2, 4),
+            MainColumn::Size => (8, 6, 8),
+            MainColumn::Device => (20, 12, 20),
+            MainColumn::Label => (12, 8, 24),
+            MainColumn::Uuid => (5, 5, 36),
+        };
+        specs.push(MainSpec {
+            column,
+            base,
+            min,
+            max,
+        });
+    }
+
+    // Hard floor: drop columns (reverse priority) until minimum fits, allowing
+    // State to drop only at the very end.
+    loop {
+        let min_total: usize = specs.iter().map(|s| s.min).sum();
+        let seps = specs.len().saturating_sub(1);
+        if min_total + seps <= usable || specs.len() <= 1 {
+            break;
+        }
+        // Drop in reverse priority: UUID, Label, Warn (if present), Ctab, Device, Size, State, Name(last)
+        let drop_order = [
+            MainColumn::Uuid,
+            MainColumn::Label,
+            MainColumn::Warn,
+            MainColumn::Ctab,
+            MainColumn::Device,
+            MainColumn::Size,
+            MainColumn::State,
+            MainColumn::Name,
+        ];
+        let mut dropped = false;
+        for col in drop_order {
+            if let Some(pos) = specs.iter().rposition(|s| s.column == col) {
+                // never drop Name if it's the only one
+                if col == MainColumn::Name && specs.len() == 1 {
+                    continue;
+                }
+                specs.remove(pos);
+                dropped = true;
+                break;
+            }
+        }
+        if !dropped {
+            break;
+        }
+    }
+
+    let mut widths: Vec<usize> = specs.iter().map(|s| s.base).collect();
+    // Clamp base to min/max.
+    for (w, s) in widths.iter_mut().zip(specs.iter()) {
+        *w = (*w).clamp(s.min, s.max);
+    }
+
+    let total_with_seps =
+        |ws: &[usize]| -> usize { ws.iter().sum::<usize>() + ws.len().saturating_sub(1) };
+
+    // Shrink in reverse priority if over budget.
+    if total_with_seps(&widths) > usable {
+        let mut deficit = total_with_seps(&widths) - usable;
+        let shrink_order = [
+            MainColumn::Uuid,
+            MainColumn::Label,
+            MainColumn::Warn,
+            MainColumn::Ctab,
+            MainColumn::Device,
+            MainColumn::Size,
+            MainColumn::State,
+            MainColumn::Name,
+        ];
+        for col in shrink_order {
+            if deficit == 0 {
+                break;
+            }
+            if let Some(pos) = specs.iter().position(|s| s.column == col) {
+                let room = widths[pos].saturating_sub(specs[pos].min);
+                let take = room.min(deficit);
+                widths[pos] -= take;
+                deficit -= take;
+                // Special case: drop State words to merged if still over budget and State is words.
+                if col == MainColumn::State && deficit > 0 && !merged_state {
+                    // convert to merged (width 3 min 2)
+                    let extra = widths[pos].saturating_sub(2);
+                    let take2 = extra.min(deficit);
+                    widths[pos] -= take2;
+                    deficit -= take2;
+                }
+            }
+        }
+        // If still over budget, drop columns.
+        while total_with_seps(&widths) > usable && specs.len() > 1 {
+            let drop_order = [
+                MainColumn::Uuid,
+                MainColumn::Label,
+                MainColumn::Warn,
+                MainColumn::Ctab,
+                MainColumn::Device,
+                MainColumn::Size,
+                MainColumn::State,
+                MainColumn::Name,
+            ];
+            let mut dropped = false;
+            for col in drop_order {
+                if let Some(pos) = specs.iter().rposition(|s| s.column == col) {
+                    if col == MainColumn::Name && specs.len() == 1 {
+                        continue;
+                    }
+                    specs.remove(pos);
+                    widths.remove(pos);
+                    dropped = true;
+                    break;
+                }
+            }
+            if !dropped {
+                break;
+            }
+        }
+    }
+
+    // Grow in order: Name to 36, Label to 24, UUID to 36.
+    if total_with_seps(&widths) < usable {
+        let mut spare = usable - total_with_seps(&widths);
+        for (col, max) in [
+            (MainColumn::Name, 36usize),
+            (MainColumn::Label, 24usize),
+            (MainColumn::Uuid, 36usize),
+        ] {
+            if spare == 0 {
+                break;
+            }
+            if let Some(pos) = specs.iter().position(|s| s.column == col) {
+                let room = max
+                    .saturating_sub(widths[pos])
+                    .min(specs[pos].max.saturating_sub(widths[pos]));
+                let give = room.min(spare);
+                widths[pos] += give;
+                spare -= give;
+            }
+        }
+    }
+
+    // Recompute merged_state: if Warn was dropped or State ended up narrow we treat as merged when <80.
+    // merged_state is determined by area_width < 80 per spec.
+    let has_warn = specs.iter().any(|s| s.column == MainColumn::Warn);
+    let final_merged = merged_state
+        || (!has_warn && specs.iter().any(|s| s.column == MainColumn::State) && area_width < 80);
+
+    // Hard floor: single column may need to shrink below nominal min.
+    if specs.len() == 1 && !widths.is_empty() {
+        widths[0] = widths[0].min(usable.max(1));
+    }
+
+    let sections = specs
+        .into_iter()
+        .zip(widths)
+        .map(|(s, width)| MainSection {
+            column: s.column,
+            width,
+        })
+        .collect();
+
+    MainLayout {
+        sections,
+        merged_state: final_merged,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +729,100 @@ mod tests {
             paths,
             ["/dev/sda1", "/dev/sda2", "/dev/sda10", "/dev/sda10a"]
         );
+    }
+
+    fn cols(layout: &MainLayout) -> Vec<MainColumn> {
+        layout.sections.iter().map(|s| s.column).collect()
+    }
+
+    #[test]
+    fn main_layout_column_sets_at_every_gate() {
+        use MainColumn::*;
+        let cases = [
+            (
+                140,
+                vec![Name, Ctab, State, Warn, Size, Device, Label, Uuid],
+            ),
+            (
+                100,
+                vec![Name, Ctab, State, Warn, Size, Device, Label, Uuid],
+            ),
+            (90, vec![Name, Ctab, State, Warn, Size, Device, Label, Uuid]),
+            (89, vec![Name, Ctab, State, Warn, Size, Device, Label]),
+            (80, vec![Name, Ctab, State, Warn, Size, Device, Label]),
+            (79, vec![Name, Ctab, State, Size, Device]),
+            (70, vec![Name, Ctab, State, Size, Device]),
+            (69, vec![Name, State, Size, Device]),
+            (60, vec![Name, State, Size, Device]),
+            (55, vec![Name, State, Size, Device]),
+            (54, vec![Name, State, Size]),
+            (50, vec![Name, State, Size]),
+            (49, vec![Name, State]),
+            (20, vec![Name, State]),
+            (10, vec![Name, State]),
+            (5, vec![Name]),
+        ];
+        for (width, expected) in cases {
+            let l = main_layout(width);
+            assert_eq!(cols(&l), expected, "width {width}");
+        }
+    }
+
+    #[test]
+    fn main_layout_never_exceeds_the_width() {
+        for width in [5, 10, 20, 40, 50, 55, 70, 79, 80, 90, 100, 140, 200] {
+            let l = main_layout(width);
+            let total: usize = l.sections.iter().map(|s| s.width).sum::<usize>()
+                + l.sections.len().saturating_sub(1);
+            let usable = width.saturating_sub(2);
+            assert!(
+                total <= usable,
+                "width {width} total {total} usable {usable}"
+            );
+        }
+    }
+
+    #[test]
+    fn main_layout_keeps_name_and_state() {
+        for width in [10, 20, 40, 80, 140] {
+            let l = main_layout(width);
+            assert_eq!(l.sections.first().unwrap().column, MainColumn::Name);
+            assert!(l.sections.iter().any(|s| s.column == MainColumn::State));
+        }
+        let tiny = main_layout(5);
+        assert_eq!(cols(&tiny), vec![MainColumn::Name]);
+    }
+
+    #[test]
+    fn main_layout_merges_state_below_80() {
+        assert!(main_layout(79).merged_state);
+        assert!(!main_layout(80).merged_state);
+        assert!(!main_layout(100).merged_state);
+    }
+
+    #[test]
+    fn main_layout_grows_name_then_label_then_uuid() {
+        let l = main_layout(140);
+        let name = l
+            .sections
+            .iter()
+            .find(|s| s.column == MainColumn::Name)
+            .unwrap()
+            .width;
+        let label = l
+            .sections
+            .iter()
+            .find(|s| s.column == MainColumn::Label)
+            .unwrap()
+            .width;
+        let uuid = l
+            .sections
+            .iter()
+            .find(|s| s.column == MainColumn::Uuid)
+            .unwrap()
+            .width;
+        assert!(name >= 30, "name {name}");
+        assert!(label >= 20, "label {label}");
+        assert!(uuid >= 20, "uuid {uuid}");
     }
 }

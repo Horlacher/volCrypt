@@ -146,22 +146,27 @@ fn main_table_shortens_uuid_and_responsive_width_never_hard_clips() {
         render_to_text(&terminal)
     };
 
-    let full = render_at(140);
+    let full = render_at(160);
     assert!(
         full.contains("3f2a9c1d-1234-5678-9abc-def012345678"),
         "{full}"
     );
 
-    let narrowed = render_at(80);
-    assert!(narrowed.contains("3f2a9…"), "{narrowed}");
-    assert!(narrowed.contains("UUID"), "{narrowed}");
+    let w90 = render_at(90);
+    assert!(w90.contains("Label"), "{w90}");
+    assert!(w90.contains("UUID"), "{w90}");
 
-    let hidden = render_at(76);
-    assert!(!hidden.contains("UUID"), "{hidden}");
-    assert!(!hidden.contains("Label"), "{hidden}");
-    assert!(!hidden.contains("3f2a"), "{hidden}");
-    for column in ["Name", "Ctab", "State", "Warn", "Size", "Device"] {
-        assert!(hidden.contains(column), "missing {column}:\n{hidden}");
+    let w80 = render_at(80);
+    assert!(w80.contains("Label"), "{w80}");
+    assert!(!w80.contains("UUID"), "{w80}");
+
+    let w79 = render_at(79);
+    assert!(!w79.contains("UUID"), "{w79}");
+    assert!(!w79.contains("Label"), "{w79}");
+    assert!(w79.contains("St"), "{w79}");
+    assert!(!w79.contains("Warn"), "{w79}");
+    for column in ["Name", "Ctab", "Size", "Device"] {
+        assert!(w79.contains(column), "missing {column}:\n{w79}");
     }
 }
 
@@ -215,7 +220,7 @@ fn offline_device_shows_na_in_warn_column() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    assert!(text.contains("✕ offli"), "{text}");
+    assert!(text.contains("✕ offline"), "{text}");
     assert!(text.contains("·"), "{text}");
     assert!(!text.contains("● open"), "{text}");
 }

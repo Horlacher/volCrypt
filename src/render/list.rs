@@ -9,44 +9,14 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, SortColumn, Tab};
 use crate::model::{Device, OpenState, Severity, WarningIndicator};
-use crate::render::glyphs::{severity_style, state_glyph, volume_glyph, warning_glyph};
+use crate::render::glyphs::{
+    merged_glyph, severity_style, state_glyph, volume_glyph, warning_glyph,
+};
 use crate::render::table::{
-    format_size, pad_right, responsive_layout, truncate_end, truncate_middle,
-    uuid_display_with_peers, MAIN_COLUMNS,
+    format_size, main_layout, pad_right, truncate_end, truncate_middle, uuid_display_with_peers,
+    MainColumn, MainLayout,
 };
 use crate::render::{colored, hint_line, hint_spans};
-
-/// Gap between the fixed footer columns.
-const FOOTER_GAP: usize = 2;
-
-/// Comfortable widths for identity, mount and actions. The footer stops
-/// growing once these fit; it never stretches across the full terminal.
-const FOOTER_BASE_WIDTHS: [usize; 3] = [25, 24, 58];
-
-/// The device column stays readable but never dominates: 14 to 25 cells.
-const FOOTER_IDENTITY_MIN: usize = 14;
-
-/// Fixed footer columns `[identity, mount, actions]` for a given width.
-///
-/// Columns keep their base width on wide terminals and shrink proportionally
-/// as the terminal narrows, so content is ellipsized instead of losing its
-/// alignment. The device column is clamped to a readable range while the
-/// remaining room is split between the mount point and the actions hint.
-fn footer_columns(total_width: usize) -> [usize; 3] {
-    let available = total_width.saturating_sub(1 + 2 * FOOTER_GAP);
-    let base_total: usize = FOOTER_BASE_WIDTHS.iter().sum();
-    if available >= base_total {
-        return FOOTER_BASE_WIDTHS;
-    }
-    let identity = (available * FOOTER_BASE_WIDTHS[0] / base_total)
-        .clamp(FOOTER_IDENTITY_MIN, FOOTER_BASE_WIDTHS[0])
-        .min(available);
-    let rest = available - identity;
-    let mount_base = FOOTER_BASE_WIDTHS[1];
-    let mount = (rest * mount_base / (mount_base + FOOTER_BASE_WIDTHS[2])).min(mount_base);
-    [identity, mount, rest - mount]
-}
-
 pub fn render_main(frame: &mut Frame, app: &App) {
     let area = frame.area();
     let chunks = Layout::vertical([
@@ -62,137 +32,143 @@ pub fn render_main(frame: &mut Frame, app: &App) {
 }
 
 fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
-    let table_width = area.width.saturating_sub(2) as usize;
-    let layout = responsive_layout(table_width);
-    let widths = layout.all_widths();
-    let name_width = widths[0];
-    let state_width = widths[2];
-    let warn_width = widths[3];
-    let size_width = widths[4];
-    let device_width = widths[5];
-    let label_width = layout.label_width;
-    let uuid_width = layout.uuid_width;
-
     let indices = app.visible_indices();
+    let layout = main_layout(area.width as usize);
+    let widths = layout_widths(&layout);
+
     let uuid_peers: Vec<&str> = indices
         .iter()
         .filter_map(|index| app.devices[*index].uid.as_deref())
         .filter(|uuid| !uuid.is_empty())
         .collect();
+
     let rows: Vec<Row> = indices
         .iter()
         .map(|index| {
             let device = &app.devices[*index];
-            let state_style = match device.open {
-                OpenState::Opened => colored(app, Color::Green),
-                OpenState::Offline => colored(app, Color::Red),
-                OpenState::Closed => colored(app, Color::DarkGray),
-            };
-            let warning = device.warning_indicator();
-            let warn_count = warning_count(device, warning);
-            let warn_style = warning_style_for(app, warning);
-            let state_g = state_glyph(device.open);
-            let warn_g = warning_glyph(warning, warn_count);
-            let size = format_size(
-                device
-                    .backing
-                    .as_ref()
-                    .and_then(|backing| backing.size.as_deref())
-                    .filter(|size| !size.is_empty())
-                    .unwrap_or("-"),
-            );
-            let ctab_style = match device.ctab_label() {
-                "YES" => colored(app, Color::Cyan),
-                "TMP" => colored(app, Color::Yellow),
-                _ => colored(app, Color::DarkGray),
-            };
-            let name = device.display_name().to_string();
-            let name_cell = if let Some(glyph) = volume_glyph(device) {
-                let glyph_w = UnicodeWidthStr::width(glyph);
-                let name_w = name_width.saturating_sub(glyph_w + 1);
-                Cell::from(Line::from(vec![
-                    Span::styled(glyph.to_string(), glyph_color(app, glyph)),
-                    Span::raw(" "),
-                    Span::raw(truncate_end(&name, name_w)),
-                ]))
-            } else {
-                Cell::from(truncate_end(&name, name_width))
-            };
-            let mut cells = vec![
-                name_cell,
-                Cell::from(device.ctab_label()).style(ctab_style),
-                Cell::from(truncate_end(
-                    &format!("{state_g} {}", device.open.short_label()),
-                    state_width,
-                ))
-                .style(state_style),
-                Cell::from(truncate_end(&warn_g, warn_width)).style(warn_style),
-                Cell::from(Line::from(truncate_end(&size, size_width)).alignment(Alignment::Right)),
-                Cell::from(truncate_middle(
-                    device.device_path.as_deref().unwrap_or("-"),
-                    device_width,
-                )),
-            ];
-            if let Some(label_width) = label_width {
-                cells.push(Cell::from(truncate_end(&device.label_text(), label_width)));
-            }
-            if let Some(uuid_width) = uuid_width {
-                cells.push(
-                    Cell::from(uuid_display_with_peers(
-                        device.uid.as_deref(),
-                        uuid_width,
-                        &uuid_peers,
-                    ))
-                    .style(colored(app, Color::DarkGray)),
-                );
-            }
-            Row::new(cells)
+            row_for_device(app, device, &layout, &widths, &uuid_peers)
         })
         .collect();
 
-    let mut columns: Vec<(&str, usize, SortColumn)> = vec![
-        (MAIN_COLUMNS[0], widths[0], SortColumn::Mapping),
-        (MAIN_COLUMNS[1], widths[1], SortColumn::Crypttab),
-        (MAIN_COLUMNS[2], widths[2], SortColumn::Status),
-        (MAIN_COLUMNS[3], widths[3], SortColumn::Warn),
-        (MAIN_COLUMNS[4], widths[4], SortColumn::Size),
-        (MAIN_COLUMNS[5], widths[5], SortColumn::Device),
-    ];
-    if let Some(width) = label_width {
-        columns.push((MAIN_COLUMNS[6], width, SortColumn::Label));
-    }
-    if let Some(width) = uuid_width {
-        columns.push((MAIN_COLUMNS[7], width, SortColumn::Uid));
-    }
-    let headers: Vec<Cell> = columns
-        .into_iter()
-        .map(|(label, width, column)| {
-            let active = app.sort == column;
-            let mut text = label.to_string();
-            if active {
-                text.push(if app.sort_desc { '↓' } else { '↑' });
-            }
-            let style = if active {
-                colored(app, Color::Cyan).add_modifier(Modifier::BOLD)
-            } else {
-                colored(app, Color::DarkGray)
-            };
-            Cell::from(truncate_end(&text, width)).style(style)
-        })
-        .collect();
-
-    let constraints: Vec<Constraint> = widths
+    let header = header_row(app, &layout, &widths);
+    let constraints: Vec<Constraint> = layout
+        .sections
         .iter()
-        .map(|width| Constraint::Length(*width as u16))
+        .map(|s| Constraint::Length(s.width as u16))
         .collect();
+
     let table = Table::new(rows, constraints)
-        .header(Row::new(headers))
+        .header(Row::new(header))
         .block(Block::default().borders(Borders::TOP))
         .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
         .highlight_symbol("▶ ");
 
     let mut state = TableState::default().with_selected(Some(app.selected));
     frame.render_stateful_widget(table, area, &mut state);
+}
+fn layout_widths(layout: &MainLayout) -> Vec<usize> {
+    layout.sections.iter().map(|s| s.width).collect()
+}
+
+fn row_for_device(
+    app: &App,
+    device: &Device,
+    layout: &MainLayout,
+    _widths: &[usize],
+    uuid_peers: &[&str],
+) -> Row<'static> {
+    let state_style = match device.open {
+        OpenState::Opened => colored(app, Color::Green),
+        OpenState::Offline => colored(app, Color::Red),
+        OpenState::Closed => colored(app, Color::DarkGray),
+    };
+    let warning = device.warning_indicator();
+    let warn_count = warning_count(device, warning);
+    let warn_style = warning_style_for(app, warning);
+    let state_g = state_glyph(device.open);
+    let warn_g = warning_glyph(warning, warn_count);
+
+    let ctab_style = match device.ctab_label() {
+        "YES" => colored(app, Color::Cyan),
+        "TMP" => colored(app, Color::Yellow),
+        _ => colored(app, Color::DarkGray),
+    };
+
+    let size = format_size(
+        device
+            .backing
+            .as_ref()
+            .and_then(|backing| backing.size.as_deref())
+            .filter(|size| !size.is_empty())
+            .unwrap_or("-"),
+    );
+
+    let mut cells: Vec<Cell> = Vec::with_capacity(layout.sections.len());
+    for section in &layout.sections {
+        let w = section.width;
+        let cell = match section.column {
+            MainColumn::Name => {
+                let name = device.display_name().to_string();
+                if let Some(glyph) = volume_glyph(device) {
+                    let glyph_w = UnicodeWidthStr::width(glyph);
+                    let name_w = w.saturating_sub(glyph_w + 1);
+                    let name_trunc = truncate_end(&name, name_w);
+                    let glyph_style = glyph_color(app, glyph);
+                    Cell::from(Line::from(vec![
+                        Span::styled(glyph.to_string(), glyph_style),
+                        Span::raw(" "),
+                        Span::raw(name_trunc),
+                    ]))
+                } else {
+                    Cell::from(truncate_end(&name, w))
+                }
+            }
+            MainColumn::Ctab => Cell::from(truncate_end(device.ctab_label(), w)).style(ctab_style),
+            MainColumn::State => {
+                if layout.merged_state {
+                    let merged = merged_glyph(device.open, warning);
+                    // color by state, but if warning is present we still show state color; glyph carries meaning
+                    // Use state style; warn glyph is part of text but we can color whole cell by state unless error/warn?
+                    // Spec says "●⚠" / "●✖" - keep state color for state glyph meaning; simpler to use state style
+                    // but better: if warn/error present use warn style? No, would lose state color.
+                    // Use state style as base.
+                    // Render as spans: state glyph in state color, warn glyph in warn color
+                    let state_only = state_g.to_string();
+                    let merged_full = merged.clone();
+                    if merged_full == state_only {
+                        Cell::from(truncate_end(&merged_full, w)).style(state_style)
+                    } else {
+                        let warn_part = &merged_full[state_only.len()..];
+                        Cell::from(Line::from(vec![
+                            Span::styled(state_only, state_style),
+                            Span::styled(warn_part.to_string(), warn_style),
+                        ]))
+                    }
+                } else {
+                    let text = format!("{} {}", state_g, device.open.short_label());
+                    Cell::from(truncate_end(&text, w)).style(state_style)
+                }
+            }
+            MainColumn::Warn => Cell::from(truncate_end(&warn_g, w)).style(warn_style),
+            MainColumn::Size => {
+                Cell::from(Line::from(truncate_end(&size, w)).alignment(Alignment::Right))
+            }
+            MainColumn::Device => Cell::from(truncate_middle(
+                device.device_path.as_deref().unwrap_or("-"),
+                w,
+            )),
+            MainColumn::Label => Cell::from(truncate_end(&device.label_text(), w)),
+            MainColumn::Uuid => Cell::from(uuid_display_with_peers(
+                device.uid.as_deref(),
+                w,
+                uuid_peers,
+            ))
+            .style(colored(app, Color::DarkGray)),
+        };
+        cells.push(cell);
+    }
+
+    Row::new(cells)
 }
 
 fn warning_count(device: &Device, indicator: WarningIndicator) -> usize {
@@ -229,6 +205,78 @@ fn glyph_color(app: &App, glyph: &str) -> Style {
     }
 }
 
+fn header_row(app: &App, layout: &MainLayout, _widths: &[usize]) -> Vec<Cell<'static>> {
+    let mut cells = Vec::with_capacity(layout.sections.len());
+    for section in &layout.sections {
+        let (label, sort_col) = match section.column {
+            MainColumn::Name => ("Name", SortColumn::Mapping),
+            MainColumn::Ctab => ("Ctab", SortColumn::Crypttab),
+            MainColumn::State => {
+                if layout.merged_state {
+                    ("St", SortColumn::Status)
+                } else {
+                    ("State", SortColumn::Status)
+                }
+            }
+            MainColumn::Warn => ("Warn", SortColumn::Warn),
+            MainColumn::Size => ("Size", SortColumn::Size),
+            MainColumn::Device => ("Device", SortColumn::Device),
+            MainColumn::Label => ("Label", SortColumn::Label),
+            MainColumn::Uuid => ("UUID", SortColumn::Uid),
+        };
+        let active = app.sort == sort_col;
+        let mut text = label.to_string();
+        if active {
+            text.push(if app.sort_desc { '↓' } else { '↑' });
+        }
+        let style = if active {
+            colored(app, Color::Cyan).add_modifier(Modifier::BOLD)
+        } else {
+            colored(app, Color::DarkGray)
+        };
+        // Size is right-aligned in body; keep header aligned naturally (left) for simplicity
+        // but spec doesn't demand right-aligned header.
+        let mut cell = Cell::from(truncate_end(&text, section.width)).style(style);
+        if section.column == MainColumn::Size {
+            cell = Cell::from(
+                Line::from(truncate_end(&text, section.width)).alignment(Alignment::Right),
+            )
+            .style(style);
+        }
+        cells.push(cell);
+    }
+    cells
+}
+/// Gap between the fixed footer columns.
+const FOOTER_GAP: usize = 2;
+
+/// Comfortable widths for identity, mount and actions. The footer stops
+/// growing once these fit; it never stretches across the full terminal.
+const FOOTER_BASE_WIDTHS: [usize; 3] = [25, 24, 58];
+
+/// The device column stays readable but never dominates: 14 to 25 cells.
+const FOOTER_IDENTITY_MIN: usize = 14;
+
+/// Fixed footer columns `[identity, mount, actions]` for a given width.
+///
+/// Columns keep their base width on wide terminals and shrink proportionally
+/// as the terminal narrows, so content is ellipsized instead of losing its
+/// alignment. The device column is clamped to a readable range while the
+/// remaining room is split between the mount point and the actions hint.
+fn footer_columns(total_width: usize) -> [usize; 3] {
+    let available = total_width.saturating_sub(1 + 2 * FOOTER_GAP);
+    let base_total: usize = FOOTER_BASE_WIDTHS.iter().sum();
+    if available >= base_total {
+        return FOOTER_BASE_WIDTHS;
+    }
+    let identity = (available * FOOTER_BASE_WIDTHS[0] / base_total)
+        .clamp(FOOTER_IDENTITY_MIN, FOOTER_BASE_WIDTHS[0])
+        .min(available);
+    let rest = available - identity;
+    let mount_base = FOOTER_BASE_WIDTHS[1];
+    let mount = (rest * mount_base / (mount_base + FOOTER_BASE_WIDTHS[2])).min(mount_base);
+    [identity, mount, rest - mount]
+}
 fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
     let (identity, mount_text, mount_style, actions_text) = match app.selected_device() {
         Some(device) => {
