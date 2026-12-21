@@ -8,17 +8,6 @@ UUID column and in the header details, and is never used as the name.
 > mapping name (`luks-<uuid>` for auto-opened volumes) and the inspect title
 > prefers the LUKS2 label. CLI display-name aliases are not implemented yet.
 
-## Identity and name
-
-Each row keeps two separate values:
-
-- **key** - the stable identity used for actions and lookups: the mapper name
-  while open, the crypttab name when configured, otherwise the container path
-  plus the header UUID (or offset) for volumes on the same container.
-- **name** - the display name derived from the ladder below. It can change when
-  a label is edited or another volume is attached, but not when a volume is
-  opened or closed.
-
 ## The ladder
 
 First match wins:
@@ -70,8 +59,8 @@ the whole list:
 
 A partition is not a volume identity: LVM, nested LUKS, detached headers and
 file containers can all put several volumes under one partition or file. That
-is why the ladder uses the nearest container, and why the key includes the
-header when the container is shared.
+is why the ladder uses the nearest container, and why the uniqueness pass
+falls back to the header when the container is shared.
 
 ## CLI names
 
