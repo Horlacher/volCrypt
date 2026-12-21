@@ -8,6 +8,10 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ### Changed
 
+- TUI Volumes table uses the Inspect glyph/color vocabulary (type, state and
+  warning glyphs), priority-based responsive columns and a two-line footer with
+  real action chips; empty and filtered lists are explicit (`Esc` clears a
+  committed filter).
 - Backups are consolidated under `/var/backups/volcrypt/` (`headers/`,
   `tokens/`, `crypttab/`) instead of `/var/backups/disk-headers/` and the
   crypttab's own directory. The root is configurable with `backup_dir` in the

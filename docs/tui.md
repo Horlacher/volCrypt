@@ -50,6 +50,8 @@ are parked.
 | `h` / `F1` / `?` | help for this screen        |
 | `q`              | quit                        |
 
+Reading the table: each row shows a type glyph (`⚿` LUKS, `▭` file container, `◎` loop, `⬡` LVM), a state glyph (`● open`, `○ closed`, `✕ offline`) and a warning glyph (`✔` no warnings/only info, `⚠`/`✖` with a count when there are several, `·` not assessed). The active sort header is highlighted; on narrow terminals columns drop by priority (identity and state stay, then Size/Device, then Ctab/Label/UUID) and Warn merges into the `St` column below 80 columns. The footer shows the selected volume and its available actions on line 1, and fixed navigation hints on line 2. While editing a filter (`/`), `Esc` cancels the edit; with a committed filter, `Esc` clears it.
+
 Adding a file container (`a` or `Ctrl+O`): pick an existing regular file. It
 is probed and deduplicated against the list by canonical file path, then you
 choose: two different files whose headers share a cloned LUKS UUID are listed

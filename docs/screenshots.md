@@ -12,11 +12,12 @@ TUI.
 
 ![Main screen](media/main.svg)
 
-The merged crypttab + disk-scan table. Ten volumes cover the interesting states:
-`OPENED`, `CLOSED` and `OFFLINE`; LUKS1, LUKS2, BitLocker and plain; crypttab-managed
-(`YES`) and standalone (`NO`) rows; and `OK`, `INFO`, `WARN`, `ERROR` and `N/A` findings. The
-selected `data` volume is mounted, so the footer shows its format, mount point, the
-`lock` action and the `f format` entry point.
+The merged crypttab + disk-scan table. Ten volumes cover the interesting states
+(open/closed/offline), LUKS1/LUKS2/BitLocker/plain, crypttab-managed (`YES`),
+standalone (`NO`) and session (`TMP`) rows, and clean/warn/error/not-assessed
+findings. Type, state and warning are shown with glyphs; the selected row is
+marked with `▶`. The two-line footer summarizes the selected volume (format,
+keys, mount) and its actions on line 1, with fixed navigation hints on line 2.
 
 ## Inspect
 
