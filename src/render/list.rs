@@ -189,6 +189,7 @@ fn render_table(frame: &mut Frame, app: &App, area: Rect, show_scrollbar: bool) 
     let table = Table::new(rows, constraints)
         .header(Row::new(header))
         .block(Block::default().borders(Borders::TOP))
+        .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
         .highlight_symbol("▶ ");
 
     let mut state =

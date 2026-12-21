@@ -16,8 +16,9 @@ The merged crypttab + disk-scan table. Ten volumes cover the interesting states
 (open/closed/offline), LUKS1/LUKS2/BitLocker/plain, crypttab-managed (`YES`),
 standalone (`NO`) and session (`TMP`) rows, and clean/warn/error/not-assessed
 findings. Type, state and warning are shown with glyphs; the selected row is
-marked with `▶`. The two-line footer summarizes the selected volume (format,
-keys, mount) and its actions on line 1, with fixed navigation hints on line 2.
+marked with `▶` and shown in bold. The two-line footer summarizes the selected
+volume (format, keys, mount) and its actions on line 1, with fixed navigation
+hints on line 2.
 
 ## Inspect
 

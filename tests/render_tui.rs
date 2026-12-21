@@ -4926,6 +4926,7 @@ fn main_table_selection_is_marker_and_bold_not_reversed() {
     let buffer = terminal.backend().buffer();
     let area = buffer.area;
     let mut green_dot = false;
+    let mut dot_bold = false;
     for y in 0..area.height {
         let mut row = String::new();
         for x in 0..area.width {
@@ -4936,11 +4937,13 @@ fn main_table_selection_is_marker_and_bold_not_reversed() {
                 let c = buffer.cell((x, y)).unwrap();
                 if c.symbol() == "●" {
                     green_dot = c.fg == Color::Green;
+                    dot_bold = c.modifier.contains(Modifier::BOLD);
                 }
             }
         }
     }
     assert!(green_dot, "expected green ● on selected row");
+    assert!(dot_bold, "expected the selected row to be bold");
 }
 
 #[test]
