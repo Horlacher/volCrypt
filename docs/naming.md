@@ -15,8 +15,9 @@ Each row keeps two separate values:
 - **key** - the stable identity used for actions and lookups: the mapper name
   while open, the crypttab name when configured, otherwise the container path
   plus the header UUID (or offset) for volumes on the same container.
-- **name** - the display name derived from the ladder below. It is allowed to
-  change when a label is edited or another volume is attached.
+- **name** - the display name derived from the ladder below. It can change when
+  a label is edited or another volume is attached, but not when a volume is
+  opened or closed.
 
 ## The ladder
 
@@ -24,11 +25,16 @@ First match wins:
 
 1. **crypttab mapping name** - the operational name, unique within the file and
    the argument the CLI already accepts.
-2. **LUKS2 header label** - intrinsic to the volume.
-3. **filesystem label** - only known while the volume is open.
-4. **mapper name** - only when it is not UUID-derived; `luks-<uuid>` is skipped.
-5. **nearest container name** - the LV (`vg/lv`), the container file path, the
-   block device path, or the detached header file name.
+2. **LUKS2 header label** - intrinsic to the volume and readable without
+   opening it.
+3. **nearest container name** - the LV (`vg/lv`), the container file path, the
+   block device path; a detached header's file name when the data device is
+   shared.
+
+Only names that survive open/close are used. The filesystem label exists only
+while the volume is open, and the mapper name exists only while it is open (and
+can change when it is reopened), so neither is a display name. Both remain
+accepted as CLI aliases, never as the row name.
 
 Labels are not unique, so the ladder is followed by a **uniqueness pass** over
 the whole list:
@@ -59,7 +65,8 @@ the whole list:
 | file container `/srv/vault.img`, no label | `vault` |
 | second `vault.img` in `/backup` | `vault@srv`, `vault@backup` |
 | closed `/dev/sda1`, no label, no crypttab | `sda1` |
-| open mapper already named `shared` | `shared` |
+| open as `shared`, no label, container `/dev/nvme0n1p6` | `nvme0n1p6` (`shared` stays a CLI alias) |
+| same volume after `close` and reopen under another mapper | unchanged |
 
 A partition is not a volume identity: LVM, nested LUKS, detached headers and
 file containers can all put several volumes under one partition or file. That
