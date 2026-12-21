@@ -11627,3 +11627,187 @@ fn non_interactive_plan_still_uses_animated_runner() {
     let calls = runner.calls_for("cryptsetup");
     assert_eq!(calls.len(), 1);
 }
+
+#[test]
+fn add_key_fido2_authorize_requires_explicit_device_when_enrolling_fido2() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing source")
+        .unwrap()
+        .value = "fido2".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
+    app.sync_key_form(&mut form);
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "existing fido2 device")
+    {
+        f.value = "auto".into();
+    }
+    if let Some(f) = form.fields.iter_mut().find(|f| f.label == "fido2 device") {
+        f.value = "/dev/hidraw1".into();
+    }
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 client pin")
+    {
+        f.value = "no".into();
+    }
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 user presence")
+    {
+        f.value = "yes".into();
+    }
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 user verification")
+    {
+        f.value = "no".into();
+    }
+
+    let screen = app
+        .submit_add_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error");
+    };
+    let err = form.error.unwrap_or_default();
+    assert!(err.contains("explicit /dev/hidrawN path"), "{err}");
+}
+
+#[test]
+fn change_key_fido2_authorize_requires_explicit_device_when_enrolling_fido2() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let Screen::Form(mut form) = app.change_key_form("/dev/sda1".into(), None) else {
+        panic!("expected form");
+    };
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "current source")
+        .unwrap()
+        .value = "fido2".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
+    app.sync_key_form(&mut form);
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "current fido2 device")
+    {
+        f.value = "auto".into();
+    }
+    if let Some(f) = form.fields.iter_mut().find(|f| f.label == "fido2 device") {
+        f.value = "/dev/hidraw1".into();
+    }
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 client pin")
+    {
+        f.value = "no".into();
+    }
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 user presence")
+    {
+        f.value = "yes".into();
+    }
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 user verification")
+    {
+        f.value = "no".into();
+    }
+
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error");
+    };
+    let err = form.error.unwrap_or_default();
+    assert!(err.contains("explicit /dev/hidrawN path"), "{err}");
+}
+
+#[test]
+fn add_key_fido2_authorize_allows_auto_when_enrolling_tpm2() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "existing source")
+        .unwrap()
+        .value = "fido2".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "tpm2".into();
+    app.sync_key_form(&mut form);
+    if let Some(f) = form
+        .fields
+        .iter_mut()
+        .find(|f| f.label == "existing fido2 device")
+    {
+        f.value = "auto".into();
+    }
+    if let Some(f) = form.fields.iter_mut().find(|f| f.label == "tpm2 device") {
+        f.value = "auto".into();
+    }
+    if let Some(f) = form.fields.iter_mut().find(|f| f.label == "tpm2 pcrs") {
+        f.value = "7".into();
+    }
+    if let Some(f) = form.fields.iter_mut().find(|f| f.label == "tpm2 pin") {
+        f.value = "no".into();
+    }
+
+    let screen = app
+        .submit_add_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    // It should NOT fail with the FIDO2-auto error; it may fail later (e.g. missing cryptenroll) which is fine.
+    match screen {
+        Screen::Form(form) => {
+            let err = form.error.unwrap_or_default();
+            assert!(
+                !err.contains("explicit /dev/hidrawN path"),
+                "should not reject fido2 auto when enrolling tpm2: {err}"
+            );
+        }
+        Screen::Confirm { .. } | Screen::Message { .. } => {}
+        other => panic!("unexpected screen: {other:?}"),
+    }
+}

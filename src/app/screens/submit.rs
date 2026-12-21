@@ -229,6 +229,20 @@ impl<'a> App<'a> {
                 Err(msg) => return Ok(Some(form_error(form, msg))),
             };
 
+            if matches!(
+                options.kind(),
+                crate::actions::enroll::HardwareTokenKind::Fido2
+            ) {
+                if let crate::actions::enroll::UnlockSource::Fido2 { device } = &unlock {
+                    if device == "auto" {
+                        return Ok(Some(form_error(
+                            form,
+                            "fido2 device must be an explicit /dev/hidrawN path: systemd does not support automatic discovery when enrolling and unlocking with FIDO2 tokens",
+                        )));
+                    }
+                }
+            }
+
             // Warnings via existing second-Enter flow.
             if new_source.as_str() == SOURCE_TPM2 {
                 if let crate::actions::enroll::HardwareEnrollOptions::Tpm2(ref tpm2) = options {
@@ -941,6 +955,20 @@ impl<'a> App<'a> {
             Ok(v) => v,
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
+
+        if matches!(
+            options.kind(),
+            crate::actions::enroll::HardwareTokenKind::Fido2
+        ) {
+            if let crate::actions::enroll::UnlockSource::Fido2 { device } = &unlock {
+                if device == "auto" {
+                    return Ok(Some(form_error(
+                        form,
+                        "fido2 device must be an explicit /dev/hidrawN path: systemd does not support automatic discovery when enrolling and unlocking with FIDO2 tokens",
+                    )));
+                }
+            }
+        }
 
         let probe_target = header.probe_target(&resolved_device).into_owned();
         let header_probe = crate::backend::cryptsetup::detect_format(
