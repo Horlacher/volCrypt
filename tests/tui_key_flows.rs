@@ -1549,12 +1549,12 @@ fn token_only_removal_reports_kept_slots() {
         "{text}"
     );
 
-    let export = backup_dir.join("tokens/sda1.token-0.json");
+    let export = backup_dir.join("tokens/data.token-0.json");
     assert!(text.contains(&export.display().to_string()), "{text}");
     assert!(
         !text.contains(
             &backup_dir
-                .join("headers/sda1.token-0.json")
+                .join("headers/data.token-0.json")
                 .display()
                 .to_string()
         ),

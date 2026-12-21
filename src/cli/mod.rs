@@ -138,7 +138,7 @@ pub enum Command {
     /// Verify a LUKS header backup against the live device.
     VerifyHeader {
         device: String,
-        /// Backup file to verify (default: /var/backups/volcrypt/headers/<name>.bak).
+        /// Backup file to verify (default: <backup_dir>/headers/<name>.bak).
         #[arg(long)]
         input: Option<PathBuf>,
         /// Fail on stale as well as invalid/unreadable/missing.
@@ -148,7 +148,7 @@ pub enum Command {
     /// Repair LUKS2 metadata (destructive; backs up header first).
     RepairHeader {
         device: String,
-        /// Header backup path (default: /var/backups/volcrypt/headers/<name>.pre-repair.bak, made unique).
+        /// Header backup path (default: <backup_dir>/headers/<name>.pre-repair.bak, made unique).
         #[arg(long)]
         header_backup: Option<PathBuf>,
         /// Required to execute (destructive).
@@ -164,7 +164,7 @@ pub enum Command {
         /// Read the verification passphrase from stdin.
         #[arg(long)]
         passphrase_stdin: bool,
-        /// Header backup path (default: /var/backups/volcrypt/headers/<name>.pre-convert.bak, made unique).
+        /// Header backup path (default: <backup_dir>/headers/<name>.pre-convert.bak, made unique).
         #[arg(long)]
         header_backup: Option<PathBuf>,
         /// Skip the post-conversion key test.
@@ -196,7 +196,7 @@ pub enum Command {
         threads: Option<u32>,
         #[arg(long)]
         iterations: Option<u64>,
-        /// Header backup path (default: /var/backups/volcrypt/headers/<name>.pre-pbkdf.bak, made unique).
+        /// Header backup path (default: <backup_dir>/headers/<name>.pre-pbkdf.bak, made unique).
         #[arg(long)]
         header_backup: Option<PathBuf>,
         /// Allow re-tuning an already-modern slot and converting the last enabled slot.
@@ -225,7 +225,7 @@ pub enum Command {
         /// New sector size in bytes.
         #[arg(long)]
         sector_size: Option<u64>,
-        /// Header backup path (default: /var/backups/volcrypt/headers/<name>.pre-reencrypt.bak, made unique).
+        /// Header backup path (default: <backup_dir>/headers/<name>.pre-reencrypt.bak, made unique).
         #[arg(long)]
         header_backup: Option<PathBuf>,
         /// Execute the resume (requires confirmation).
@@ -409,7 +409,7 @@ pub enum TokenCommand {
         device: String,
         #[arg(long)]
         token_id: u32,
-        /// Header backup path (default: /var/backups/volcrypt/headers/<name>.pre-token.bak, made unique).
+        /// Header backup path (default: <backup_dir>/headers/<name>.pre-token.bak, made unique).
         #[arg(long)]
         header_backup: Option<PathBuf>,
         /// Skip the typed confirmation.
@@ -801,8 +801,8 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             let output = output
                 .clone()
                 .unwrap_or_else(|| crate::paths::header_backup_path(&ctx.backup_dir, &name));
-            if output_was_default {
-                if let Some(hint) = actions::legacy_backup_hint(&ctx.backup_dir, &name) {
+            if output_was_default && cli.dry_run {
+                if let Some(hint) = actions::legacy_backup_hint(ctx.fs, &ctx.backup_dir, &name) {
                     eprintln!("{}", crate::render::table::sanitize_controls(&hint));
                 }
             }
@@ -908,7 +908,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 .clone()
                 .unwrap_or_else(|| crate::paths::header_backup_path(&ctx.backup_dir, &name));
             if input_was_default {
-                if let Some(hint) = actions::legacy_backup_hint(&ctx.backup_dir, &name) {
+                if let Some(hint) = actions::legacy_backup_hint(ctx.fs, &ctx.backup_dir, &name) {
                     eprintln!("{}", crate::render::table::sanitize_controls(&hint));
                 }
             }

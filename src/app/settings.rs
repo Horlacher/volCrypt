@@ -123,12 +123,12 @@ fn trusted_or_normalized_private_dir(value: &str, trusted_source: bool) -> Optio
     }
 }
 
-/// Check a normalized key directory before accepting it.
+/// Check a normalized private directory (key or backup root) before accepting it.
 ///
 /// Returns an error when the path exists but is not a directory. Otherwise
 /// returns warnings for unsafe ownership/permissions/ACLs, a symlink, or a
 /// path root would not trust when reading it back from `settings.json`.
-pub fn keyfile_dir_check(
+pub fn private_dir_check(
     path: &Path,
     fs: &dyn crate::backend::FsProbe,
 ) -> Result<Vec<String>, String> {

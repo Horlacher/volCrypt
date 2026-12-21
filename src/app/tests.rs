@@ -3427,7 +3427,7 @@ fn key_dir_check_warns_about_symlinks() {
     fs.dirs.insert("/srv/link".into(), Vec::new());
 
     let warnings =
-        crate::app::settings::keyfile_dir_check(std::path::Path::new("/srv/link"), &fs).unwrap();
+        crate::app::settings::private_dir_check(std::path::Path::new("/srv/link"), &fs).unwrap();
     assert!(
         warnings
             .iter()
@@ -3444,7 +3444,7 @@ fn key_dir_check_warns_about_symlinks_on_real_fs() {
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&target, &link).unwrap();
 
-    let warnings = crate::app::settings::keyfile_dir_check(&link, &crate::testkit::RealFs).unwrap();
+    let warnings = crate::app::settings::private_dir_check(&link, &crate::testkit::RealFs).unwrap();
     assert!(
         warnings
             .iter()
@@ -3469,7 +3469,7 @@ fn key_dir_check_warns_about_owner_permissions_and_acls_on_fake_fs() {
     fs.dirs.insert("/srv/keys".into(), Vec::new());
 
     let warnings =
-        crate::app::settings::keyfile_dir_check(std::path::Path::new("/srv/keys"), &fs).unwrap();
+        crate::app::settings::private_dir_check(std::path::Path::new("/srv/keys"), &fs).unwrap();
     for needle in ["owned by uid", "permissions are 0755", "POSIX ACLs"] {
         assert!(
             warnings.iter().any(|warning| warning.contains(needle)),
@@ -3490,7 +3490,7 @@ fn key_dir_check_warns_about_owner_permissions_and_acls_on_fake_fs() {
     );
     fs.dirs.insert("/srv/private".into(), Vec::new());
     let warnings =
-        crate::app::settings::keyfile_dir_check(std::path::Path::new("/srv/private"), &fs).unwrap();
+        crate::app::settings::private_dir_check(std::path::Path::new("/srv/private"), &fs).unwrap();
     for needle in [
         "symbolic link",
         "owned by uid",
@@ -3511,7 +3511,7 @@ fn key_dir_check_rejects_root_untrusted_paths() {
     }
     let dir = tempfile::tempdir().unwrap();
     let warnings =
-        crate::app::settings::keyfile_dir_check(dir.path(), &crate::testkit::RealFs).unwrap();
+        crate::app::settings::private_dir_check(dir.path(), &crate::testkit::RealFs).unwrap();
     assert!(
         warnings
             .iter()
@@ -5601,6 +5601,38 @@ fn apply_stale_and_other_device_results_are_dropped() {
         other => panic!("expected inspect, got {other:?}"),
     }
     assert_eq!(app.inspect_cache.get("data").unwrap().generation, 5);
+}
+
+#[test]
+fn invalidating_the_cache_drops_in_flight_results() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    install_probe(&mut app);
+    let generation = app.fresh_generation();
+    app.inspect_probe.as_mut().unwrap().pending = Some(crate::app::InspectRequest {
+        device_key: "data".into(),
+        generation,
+    });
+
+    app.invalidate_inspect_cache(None);
+    assert!(!app.apply_inspect_result("data", generation, Ok(lazy_report("stale"))));
+    assert!(
+        app.inspect_cache.is_empty(),
+        "stale result refilled the cache"
+    );
+
+    let fresh = app.fresh_generation();
+    app.inspect_probe.as_mut().unwrap().pending = Some(crate::app::InspectRequest {
+        device_key: "data".into(),
+        generation: fresh,
+    });
+    assert!(app.apply_inspect_result("data", fresh, Ok(lazy_report("fresh"))));
+    assert_eq!(
+        app.inspect_cache.get("data").unwrap().report.device.name,
+        "fresh"
+    );
 }
 
 #[test]

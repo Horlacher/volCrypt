@@ -813,18 +813,27 @@ fn compare_text_headers(live: &LuksHeader, backup: &LuksHeader) -> Vec<MetadataD
 }
 
 /// A one-line hint when a legacy backup exists but the new default does not.
-pub fn legacy_backup_hint(backup_dir: &Path, name: &str) -> Option<String> {
+pub fn legacy_backup_hint(
+    fs: &dyn crate::backend::FsProbe,
+    backup_dir: &Path,
+    name: &str,
+) -> Option<String> {
     legacy_backup_hint_paths(
+        fs,
         &crate::paths::header_backup_path(backup_dir, name),
         &crate::paths::legacy_header_backup_path(name),
     )
 }
 
-fn legacy_backup_hint_paths(new_path: &Path, legacy: &Path) -> Option<String> {
-    if new_path.exists() {
+fn legacy_backup_hint_paths(
+    fs: &dyn crate::backend::FsProbe,
+    new_path: &Path,
+    legacy: &Path,
+) -> Option<String> {
+    if fs.path_exists(&new_path.to_string_lossy()) {
         return None;
     }
-    if !legacy.exists() {
+    if !fs.path_exists(&legacy.to_string_lossy()) {
         return None;
     }
     Some(format!(
@@ -1529,16 +1538,17 @@ mod tests {
     #[test]
     fn legacy_backup_hint_only_points_when_legacy_exists_and_new_is_missing() {
         let dir = tempfile::tempdir().unwrap();
+        let fs = crate::testkit::RealFs;
         let new_path = dir.path().join("headers/cryptroot.bak");
         let legacy = dir.path().join("legacy/cryptroot.bak");
 
         // legacy missing -> None
-        assert!(legacy_backup_hint_paths(&new_path, &legacy).is_none());
+        assert!(legacy_backup_hint_paths(&fs, &new_path, &legacy).is_none());
 
         // legacy present, new missing -> Some containing both paths
         std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         std::fs::write(&legacy, b"old").unwrap();
-        let hint = legacy_backup_hint_paths(&new_path, &legacy).unwrap();
+        let hint = legacy_backup_hint_paths(&fs, &new_path, &legacy).unwrap();
         assert!(hint.contains(&legacy.display().to_string()), "{hint}");
         assert!(hint.contains(&new_path.display().to_string()), "{hint}");
         assert!(hint.contains("no longer read automatically"), "{hint}");
@@ -1546,7 +1556,7 @@ mod tests {
         // new present -> None (even if legacy exists)
         std::fs::create_dir_all(new_path.parent().unwrap()).unwrap();
         std::fs::write(&new_path, b"new").unwrap();
-        assert!(legacy_backup_hint_paths(&new_path, &legacy).is_none());
+        assert!(legacy_backup_hint_paths(&fs, &new_path, &legacy).is_none());
 
         // Public signature: new exists -> None.
         let backup_dir = dir.path().join("backups");
@@ -1556,7 +1566,7 @@ mod tests {
             b"x",
         )
         .unwrap();
-        assert!(legacy_backup_hint(&backup_dir, "cryptroot").is_none());
+        assert!(legacy_backup_hint(&fs, &backup_dir, "cryptroot").is_none());
     }
 
     #[test]

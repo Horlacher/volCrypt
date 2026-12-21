@@ -1401,7 +1401,7 @@ fn render_keys(
         None => (missing_note, Color::Yellow, true),
     };
     let legacy_hint = if show_legacy_hint {
-        crate::actions::legacy_backup_hint(&app.ctx.backup_dir, name)
+        crate::actions::legacy_backup_hint(app.ctx.fs, &app.ctx.backup_dir, name)
     } else {
         None
     };

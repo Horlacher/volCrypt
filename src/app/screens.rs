@@ -1014,7 +1014,7 @@ impl<'a> App<'a> {
                     match *selected {
                         3 | 4 => match crate::app::settings::normalize_private_dir(&value) {
                             Ok(normalized) => {
-                                match crate::app::settings::keyfile_dir_check(
+                                match crate::app::settings::private_dir_check(
                                     &normalized,
                                     self.ctx.fs,
                                 ) {

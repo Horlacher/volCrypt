@@ -537,9 +537,8 @@ impl<'a> App<'a> {
         }
         let mut exports: Vec<(u32, PathBuf)> = Vec::new();
         for tid in &expected_token_ids {
-            let export = actions::available_header_backup_path(
-                &self.token_export_base(&target_device, *tid),
-            );
+            let export =
+                actions::available_header_backup_path(&self.token_export_base(&device, *tid));
             exports.push((*tid, export));
         }
         let token_list = expected_token_ids
@@ -1428,7 +1427,7 @@ impl<'a> App<'a> {
             };
             let secrets: Vec<_> = secret.into_iter().collect();
             let export =
-                actions::available_header_backup_path(&self.token_export_base(&target, token_id));
+                actions::available_header_backup_path(&self.token_export_base(&device, token_id));
             let token_label = format!("token {token_id}");
             let slot_list = removal
                 .slots_to_remove
@@ -1469,7 +1468,7 @@ impl<'a> App<'a> {
             )));
         }
         let export =
-            actions::available_header_backup_path(&self.token_export_base(&target, token_id));
+            actions::available_header_backup_path(&self.token_export_base(&device, token_id));
         let runner = self.ctx.runner;
         let run_target = target.clone();
         let run_probe = probe.clone();
@@ -1833,7 +1832,7 @@ impl<'a> App<'a> {
             Ok(path) => path,
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
-        let warnings = match crate::app::settings::keyfile_dir_check(&normalized, self.ctx.fs) {
+        let warnings = match crate::app::settings::private_dir_check(&normalized, self.ctx.fs) {
             Ok(warnings) => warnings,
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };

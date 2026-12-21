@@ -790,6 +790,9 @@ pub struct App<'a> {
     pub inspect_probe: Option<InspectProbe<'a>>,
     pub format_probe: Option<FormatProbe<'a>>,
     pub next_generation: u64,
+    /// Results at or below this generation were queued before a cache
+    /// invalidation and must not repopulate it.
+    pub inspect_generation_floor: u64,
     progress: Option<ProgressHook>,
 }
 
@@ -954,6 +957,7 @@ impl<'a> App<'a> {
             inspect_probe: None,
             format_probe: None,
             next_generation: 0,
+            inspect_generation_floor: 0,
             progress: None,
         }
     }
@@ -1022,6 +1026,7 @@ impl<'a> App<'a> {
         self.next_generation = self.next_generation.wrapping_add(1);
         if self.next_generation == 0 {
             self.next_generation = 1;
+            self.inspect_generation_floor = 0;
         }
         self.next_generation
     }
@@ -1062,6 +1067,9 @@ impl<'a> App<'a> {
                 }
             }
         }
+        // In-flight probes were queued against the old state; drop their
+        // results instead of letting them refill the cache.
+        self.inspect_generation_floor = self.next_generation;
     }
 
     /// Queue a background probe; coalesced while the same device is pending.
@@ -1296,6 +1304,9 @@ impl<'a> App<'a> {
         generation: u64,
         result: Result<InspectReport>,
     ) -> bool {
+        if generation <= self.inspect_generation_floor {
+            return false;
+        }
         let pending_match = {
             let Some(probe) = self.inspect_probe.as_mut() else {
                 return false;
