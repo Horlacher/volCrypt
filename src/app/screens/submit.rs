@@ -1823,9 +1823,10 @@ impl<'a> App<'a> {
         Ok(Some(Screen::Back))
     }
 
-    pub(in crate::app) fn submit_settings_key_dir(
+    fn submit_settings_private_dir(
         &mut self,
         mut form: Form,
+        apply: impl FnOnce(&mut Self, PathBuf),
     ) -> Result<Option<Screen>> {
         let raw = form.value(0).trim();
         let normalized = match crate::app::settings::normalize_private_dir(raw) {
@@ -1846,36 +1847,23 @@ impl<'a> App<'a> {
             return Ok(Some(Screen::Form(form)));
         }
 
-        self.settings.keyfile_dir = normalized;
+        apply(self, normalized);
         Ok(Some(Screen::Back))
+    }
+
+    pub(in crate::app) fn submit_settings_key_dir(&mut self, form: Form) -> Result<Option<Screen>> {
+        self.submit_settings_private_dir(form, |app, path| app.settings.keyfile_dir = path)
     }
 
     pub(in crate::app) fn submit_settings_backup_dir(
         &mut self,
-        mut form: Form,
+        form: Form,
     ) -> Result<Option<Screen>> {
-        let raw = form.value(0).trim();
-        let normalized = match crate::app::settings::normalize_private_dir(raw) {
-            Ok(path) => path,
-            Err(msg) => return Ok(Some(form_error(form, msg))),
-        };
-        let warnings = match crate::app::settings::keyfile_dir_check(&normalized, self.ctx.fs) {
-            Ok(warnings) => warnings,
-            Err(msg) => return Ok(Some(form_error(form, msg))),
-        };
-
-        if !form.warning_confirmed && !warnings.is_empty() {
-            form.warning_confirmed = true;
-            form.error = Some(format!(
-                "warning: {}. Press Enter again to accept.",
-                warnings.join("; ")
-            ));
-            return Ok(Some(Screen::Form(form)));
-        }
-
-        self.settings.backup_dir = normalized.clone();
-        self.ctx.backup_dir = normalized;
-        Ok(Some(Screen::Back))
+        self.submit_settings_private_dir(form, |app, path| {
+            app.settings.backup_dir = path.clone();
+            app.ctx.backup_dir = path;
+            app.invalidate_inspect_cache(None);
+        })
     }
 
     pub(in crate::app) fn submit_format_pick_file(

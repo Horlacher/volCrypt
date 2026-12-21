@@ -44,6 +44,7 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
     if options.no_color {
         app.settings.color = false;
     }
+    let settings_baseline = settings::persisted_settings_json(&app);
     let progress_terminal = guard.terminal.clone();
     let progress_color = app.settings.color;
     app.progress = Some(Box::new(move |label: &str, tick: usize| {
@@ -175,7 +176,7 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
         app.format_probe = None;
         loop_result
     });
-    settings::save_persisted_settings(&app);
+    settings::save_persisted_settings(&app, &settings_baseline);
     run_result
 }
 

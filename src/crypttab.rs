@@ -785,7 +785,7 @@ impl CrypttabDocument {
             crate::actions::header::prepare_private_directory(&dir).map_err(|err| {
                 std::io::Error::other(format!(
                     "preparing backup directory {}: {err:#}; set `backup_dir` in \
-                     ~/.config/volcrypt/settings.json (or the Nix settings) to a \
+                     volcrypt's settings.json (or the Nix settings) to a \
                      writable private directory",
                     dir.display()
                 ))
@@ -809,10 +809,13 @@ impl CrypttabDocument {
                             let _ = std::fs::remove_file(&candidate);
                             return Err(err);
                         }
-                        std::fs::set_permissions(
+                        if let Err(err) = std::fs::set_permissions(
                             &candidate,
                             std::fs::Permissions::from_mode(0o600),
-                        )?;
+                        ) {
+                            let _ = std::fs::remove_file(&candidate);
+                            return Err(err);
+                        }
                         preserve_ownership(&candidate, meta);
                         backup_path = Some(candidate);
                         break;

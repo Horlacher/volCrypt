@@ -3241,6 +3241,13 @@ fn settings_backup_dir_submit_updates_settings_and_context() {
     let fs = FakeFs::new();
     let (dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
+    app.inspect_cache.insert(
+        "data".into(),
+        crate::app::InspectCacheEntry {
+            report: lazy_report("data"),
+            generation: 1,
+        },
+    );
     let target = dir.path().join("backups");
 
     let form = Form::new(
@@ -3255,6 +3262,10 @@ fn settings_backup_dir_submit_updates_settings_and_context() {
     assert!(matches!(screen, Some(Screen::Back)), "{screen:?}");
     assert_eq!(app.settings.backup_dir, target);
     assert_eq!(app.ctx.backup_dir, target);
+    assert!(
+        app.inspect_cache.is_empty(),
+        "inspect data still uses the old backup directory"
+    );
 }
 
 #[test]
@@ -3324,6 +3335,13 @@ fn settings_picker_backup_dir_selection_assigns_settings_and_context() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
     let mut app = App::new(&ctx);
+    app.inspect_cache.insert(
+        "data".into(),
+        crate::app::InspectCacheEntry {
+            report: lazy_report("data"),
+            generation: 1,
+        },
+    );
 
     app.screen = Screen::Settings {
         selected: 4,
@@ -3341,6 +3359,10 @@ fn settings_picker_backup_dir_selection_assigns_settings_and_context() {
 
     assert_eq!(app.settings.backup_dir, dir.path().to_path_buf());
     assert_eq!(app.ctx.backup_dir, dir.path().to_path_buf());
+    assert!(
+        app.inspect_cache.is_empty(),
+        "inspect data still uses the old backup directory"
+    );
 }
 
 #[test]

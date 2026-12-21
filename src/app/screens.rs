@@ -1024,6 +1024,7 @@ impl<'a> App<'a> {
                                         } else {
                                             self.settings.backup_dir = normalized.clone();
                                             self.ctx.backup_dir = normalized;
+                                            self.invalidate_inspect_cache(None);
                                         }
                                     }
                                     Ok(warnings) => {
@@ -1041,9 +1042,11 @@ impl<'a> App<'a> {
                                             )
                                             .with_browse(Browse::SelectDir)],
                                         );
+                                        // The picker already surfaced the warning in this
+                                        // form, so the next Enter is the confirmation.
                                         form.warning_confirmed = true;
                                         form.error = Some(format!(
-                                            "warning: {}. Press Enter again to accept.",
+                                            "warning: {}. Press Enter to accept.",
                                             warnings.join("; ")
                                         ));
                                         return Ok(Some(Screen::Form(form)));

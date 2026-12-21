@@ -327,13 +327,59 @@ fn shared_private_dir(key: &str) -> Option<PathBuf> {
     result
 }
 
-pub(super) fn save_persisted_settings(app: &App<'_>) {
+/// The settings values the TUI can persist.
+pub(super) fn persisted_settings_json(app: &App<'_>) -> serde_json::Value {
+    serde_json::json!({
+        "crypttab_path": app.ctx.crypttab_path.to_string_lossy(),
+        "target_unlock_secs": app.settings.target_unlock_secs,
+        "worker_count": app.ctx.workers,
+        "color": app.settings.color,
+        "keyfile_dir": app.settings.keyfile_dir.to_string_lossy(),
+        "backup_dir": app.settings.backup_dir.to_string_lossy(),
+    })
+}
+
+/// Merge current settings into the persisted file, keeping only values that
+/// changed since startup.
+///
+/// Unchanged values are left as they were: package defaults and one-shot CLI
+/// overrides must not become sticky per-user settings that shadow later Nix
+/// configuration changes.
+fn merged_persisted_settings(
+    existing: Option<&serde_json::Value>,
+    baseline: &serde_json::Value,
+    current: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let mut merged = existing.cloned().unwrap_or_else(|| serde_json::json!({}));
+    if !merged.is_object() {
+        merged = serde_json::json!({});
+    }
+    for (key, value) in current.as_object()? {
+        if baseline.get(key) != Some(value) {
+            merged[key] = value.clone();
+        }
+    }
+    if merged.as_object().is_some_and(|object| object.is_empty()) {
+        return None;
+    }
+    if existing == Some(&merged) {
+        return None;
+    }
+    Some(merged)
+}
+
+pub(super) fn save_persisted_settings(app: &App<'_>, baseline: &serde_json::Value) {
     let Some(path) = settings_config_path() else {
         return;
     };
     if current_user_is_root() && !settings_save_location_is_trusted(&path) {
         return;
     }
+    let existing = read_persisted_settings();
+    let current = persisted_settings_json(app);
+    let Some(value) = merged_persisted_settings(existing.as_ref(), baseline, &current) else {
+        return;
+    };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
         if current_user_is_root() {
@@ -343,14 +389,6 @@ pub(super) fn save_persisted_settings(app: &App<'_>) {
     if current_user_is_root() && !settings_save_location_is_trusted(&path) {
         return;
     }
-    let value = serde_json::json!({
-        "crypttab_path": app.ctx.crypttab_path.to_string_lossy(),
-        "target_unlock_secs": app.settings.target_unlock_secs,
-        "worker_count": app.ctx.workers,
-        "color": app.settings.color,
-        "keyfile_dir": app.settings.keyfile_dir.to_string_lossy(),
-        "backup_dir": app.settings.backup_dir.to_string_lossy(),
-    });
     let _ = atomic_write_settings(&path, value.to_string().as_bytes());
 }
 
@@ -759,5 +797,42 @@ mod tests {
             );
             assert_eq!(app.ctx.backup_dir, PathBuf::from("/srv/backups"));
         }
+    }
+
+    #[test]
+    fn only_changed_settings_are_merged_into_the_persisted_file() {
+        let baseline = serde_json::json!({
+            "crypttab_path": "/etc/crypttab",
+            "worker_count": 4,
+            "backup_dir": "/var/backups/volcrypt",
+        });
+
+        // Nothing changed: nothing to write.
+        assert_eq!(merged_persisted_settings(None, &baseline, &baseline), None);
+
+        // A changed value is the only one written.
+        let mut changed = baseline.clone();
+        changed["backup_dir"] = "/srv/backups".into();
+        assert_eq!(
+            merged_persisted_settings(None, &baseline, &changed).unwrap(),
+            serde_json::json!({ "backup_dir": "/srv/backups" })
+        );
+
+        // Existing entries (including unknown keys) survive an unrelated change.
+        let existing = serde_json::json!({
+            "backup_dir": "/var/backups/volcrypt",
+            "unknown_setting": 1,
+        });
+        assert_eq!(
+            merged_persisted_settings(Some(&existing), &baseline, &baseline),
+            None
+        );
+        assert_eq!(
+            merged_persisted_settings(Some(&existing), &baseline, &changed).unwrap(),
+            serde_json::json!({
+                "backup_dir": "/srv/backups",
+                "unknown_setting": 1,
+            })
+        );
     }
 }

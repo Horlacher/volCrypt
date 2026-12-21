@@ -35,8 +35,8 @@ pub fn ensure_no_reencryption(
     Ok(())
 }
 
-/// Return `base` if it does not exist, otherwise `base-1`, `base-2`, ...
-/// with the counter before the extension (`name-1.bak`, not `name.bak-1`).
+/// Return `base` if it does not exist, otherwise a sibling with a counter
+/// appended to the file stem (`name-1.bak`, `name-2.bak`, ...).
 pub fn available_header_backup_path(base: &Path) -> PathBuf {
     if !base.exists() {
         return base.to_path_buf();
