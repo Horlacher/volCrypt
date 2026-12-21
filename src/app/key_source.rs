@@ -1,0 +1,312 @@
+//! Shared key-source model for form dialogs.
+//!
+//! Every dialog that asks for an existing (authorizing) key or a new key
+//! renders its choices through this module so options do not drift.
+
+use crate::app::form::{FormField, SOURCE_KEY_FILE, SOURCE_PASSPHRASE};
+use crate::picker::Browse;
+
+pub const SOURCE_FIDO2: &str = "fido2";
+pub const SOURCE_TPM2: &str = "tpm2";
+pub const SOURCE_PKCS11: &str = "pkcs11";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySourceKind {
+    Passphrase,
+    KeyFile,
+    Fido2,
+    Tpm2,
+    Pkcs11,
+}
+
+impl KeySourceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Passphrase => SOURCE_PASSPHRASE,
+            Self::KeyFile => SOURCE_KEY_FILE,
+            Self::Fido2 => SOURCE_FIDO2,
+            Self::Tpm2 => SOURCE_TPM2,
+            Self::Pkcs11 => SOURCE_PKCS11,
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            SOURCE_PASSPHRASE => Some(Self::Passphrase),
+            SOURCE_KEY_FILE => Some(Self::KeyFile),
+            SOURCE_FIDO2 => Some(Self::Fido2),
+            SOURCE_TPM2 => Some(Self::Tpm2),
+            SOURCE_PKCS11 => Some(Self::Pkcs11),
+            _ => None,
+        }
+    }
+
+    pub fn is_hardware(self) -> bool {
+        matches!(self, Self::Fido2 | Self::Tpm2 | Self::Pkcs11)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySourceRole {
+    /// Proves the user may act on an existing slot.
+    Authorize,
+    /// Becomes a new key (or a new token).
+    NewKey,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct KeySourceCaps {
+    pub luks2: bool,
+    pub detached_header: bool,
+    /// systemd-cryptenroll version, if the tool is present.
+    pub cryptenroll: Option<u32>,
+    /// Token kinds present in the LUKS header (authorize sources).
+    pub header_fido2: bool,
+    pub header_tpm2: bool,
+    /// systemd token handler directory for cryptsetup (volume-key route).
+    pub cryptsetup_token_path: Option<std::path::PathBuf>,
+    /// Set once the luks* --volume-key-keyring route is proven.
+    pub volume_key_route: bool,
+    /// A PKCS#11 token is visible for enrollment.
+    pub pkcs11_token: bool,
+    /// Token types configured for this volume in crypttab (warnings only).
+    pub crypttab_fido2: bool,
+    pub crypttab_tpm2: bool,
+    pub crypttab_pkcs11: bool,
+}
+
+impl KeySourceCaps {
+    /// Permissive caps used by tests that only care about form shape.
+    pub fn all_supported() -> Self {
+        Self {
+            luks2: true,
+            detached_header: false,
+            cryptenroll: Some(256),
+            header_fido2: true,
+            header_tpm2: true,
+            cryptsetup_token_path: None,
+            volume_key_route: true,
+            pkcs11_token: true,
+            crypttab_fido2: false,
+            crypttab_tpm2: false,
+            crypttab_pkcs11: false,
+        }
+    }
+
+    pub fn passphrase_only() -> Self {
+        Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthorizeBackend {
+    /// Authorize through `systemd-cryptenroll --unlock-*` (enrollment dialogs).
+    Cryptenroll,
+    /// Authorize through a cryptsetup volume-key route (not proven yet).
+    VolumeKey,
+    /// No hardware authorize for this dialog.
+    None,
+}
+
+fn disabled_reason(
+    kind: KeySourceKind,
+    role: KeySourceRole,
+    caps: &KeySourceCaps,
+    backend: AuthorizeBackend,
+) -> Option<String> {
+    if matches!(kind, KeySourceKind::Passphrase | KeySourceKind::KeyFile) {
+        return None;
+    }
+    if !caps.luks2 {
+        return Some("Hardware keys need a LUKS2 header.".into());
+    }
+    match role {
+        KeySourceRole::NewKey => {
+            if caps.detached_header {
+                return Some("Hardware enrollment is not available with a detached header.".into());
+            }
+            let Some(ver) = caps.cryptenroll else {
+                return Some("systemd-cryptenroll not found.".into());
+            };
+            if ver < 252 {
+                return Some(format!(
+                    "Hardware enrollment needs systemd 252+ (found {ver})."
+                ));
+            }
+            if kind == KeySourceKind::Pkcs11 && !caps.pkcs11_token {
+                return Some("No PKCS#11 token configured for this volume.".into());
+            }
+            None
+        }
+        KeySourceRole::Authorize => {
+            if caps.detached_header {
+                return Some(
+                    "Hardware authorization is not available with a detached header.".into(),
+                );
+            }
+            if matches!(kind, KeySourceKind::Pkcs11) {
+                return Some("Hardware PKCS#11 authorization is not supported.".into());
+            }
+            match backend {
+                AuthorizeBackend::None => {
+                    return Some(
+                        "Hardware authorization for this action is not available yet.".into(),
+                    );
+                }
+                AuthorizeBackend::VolumeKey if !caps.volume_key_route => {
+                    return Some(
+                        "Hardware authorization for this action is not available yet.".into(),
+                    );
+                }
+                _ => {}
+            }
+            match kind {
+                KeySourceKind::Fido2 => {
+                    if !caps.header_fido2 {
+                        return Some("No FIDO2 token configured for this volume.".into());
+                    }
+                }
+                KeySourceKind::Tpm2 => {
+                    if !caps.header_tpm2 {
+                        return Some("No TPM2 token configured for this volume.".into());
+                    }
+                }
+                _ => return None,
+            }
+            match backend {
+                AuthorizeBackend::Cryptenroll => {
+                    let Some(ver) = caps.cryptenroll else {
+                        return Some("systemd-cryptenroll not found.".into());
+                    };
+                    if ver < 256 {
+                        return Some(format!("Hardware keys need systemd 256+ (found {ver})."));
+                    }
+                    None
+                }
+                AuthorizeBackend::VolumeKey => None,
+                AuthorizeBackend::None => None,
+            }
+        }
+    }
+}
+
+pub fn is_key_file_source(value: &str) -> bool {
+    value == SOURCE_KEY_FILE
+}
+
+pub fn is_hardware_source(value: &str) -> bool {
+    matches!(value, SOURCE_FIDO2 | SOURCE_TPM2 | SOURCE_PKCS11)
+}
+
+pub fn source_choices_for(
+    role: KeySourceRole,
+    caps: &KeySourceCaps,
+    backend: AuthorizeBackend,
+) -> (Vec<String>, Vec<(String, String)>) {
+    let kinds = match role {
+        KeySourceRole::Authorize => {
+            let mut kinds = vec![KeySourceKind::Passphrase, KeySourceKind::KeyFile];
+            if caps.luks2 {
+                kinds.push(KeySourceKind::Fido2);
+                kinds.push(KeySourceKind::Tpm2);
+            }
+            kinds
+        }
+        KeySourceRole::NewKey => {
+            let mut kinds = vec![KeySourceKind::Passphrase, KeySourceKind::KeyFile];
+            if caps.luks2 {
+                kinds.push(KeySourceKind::Fido2);
+                kinds.push(KeySourceKind::Tpm2);
+                kinds.push(KeySourceKind::Pkcs11);
+            }
+            kinds
+        }
+    };
+    let mut choices = Vec::new();
+    let mut disabled = Vec::new();
+    for kind in kinds {
+        let label = kind.label().to_string();
+        if let Some(reason) = disabled_reason(kind, role, caps, backend) {
+            disabled.push((label.clone(), reason));
+        }
+        choices.push(label);
+    }
+    (choices, disabled)
+}
+
+pub fn source_choice(
+    label: impl Into<String>,
+    selected: &str,
+    role: KeySourceRole,
+    caps: &KeySourceCaps,
+    backend: AuthorizeBackend,
+) -> FormField {
+    let (choices, disabled) = source_choices_for(role, caps, backend);
+    let idx = choices
+        .iter()
+        .position(|choice| choice == selected)
+        .unwrap_or(0);
+    FormField::choice(label, choices, idx).with_disabled_choices(disabled)
+}
+
+fn hardware_note() -> &'static str {
+    "Authorize with the hardware token; its PIN/touch prompt runs in the terminal handed over by the TUI, never in volCrypt's argv."
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn push_key_source(
+    fields: &mut Vec<FormField>,
+    source_label: &str,
+    source: &str,
+    pass_label: &str,
+    file_label: &str,
+    file_browse: Browse,
+    browse_start: Option<std::path::PathBuf>,
+    include_repeat: bool,
+    repeat_label: &str,
+    role: KeySourceRole,
+    caps: &KeySourceCaps,
+    backend: AuthorizeBackend,
+    prefix: &str,
+) {
+    fields.push(source_choice(source_label, source, role, caps, backend));
+    match source {
+        SOURCE_KEY_FILE => {
+            let mut field = FormField::text(file_label, "").with_browse(file_browse);
+            if let Some(start) = browse_start {
+                field = field.with_browse_start(start);
+            }
+            fields.push(field);
+        }
+        SOURCE_FIDO2 => {
+            if role == KeySourceRole::Authorize {
+                let dev_label = format!("{prefix}fido2 device");
+                let mut dev = FormField::text(dev_label, "auto");
+                dev = dev.with_placeholder("/dev/hidrawN or auto");
+                fields.push(dev);
+            }
+        }
+        SOURCE_TPM2 => {
+            if role == KeySourceRole::Authorize {
+                let dev_label = format!("{prefix}tpm2 device");
+                let mut dev = FormField::text(dev_label, "auto");
+                dev = dev.with_placeholder("/dev/tpmrmN or auto");
+                fields.push(dev);
+            }
+        }
+        _ => {
+            // passphrase (and PKCS11 authorize which is disabled)
+            fields.push(FormField::secret(pass_label));
+            if include_repeat {
+                fields.push(FormField::secret(repeat_label));
+            }
+        }
+    }
+}
+
+pub fn authorize_note_for(source: &str) -> Option<&'static str> {
+    match source {
+        SOURCE_FIDO2 | SOURCE_TPM2 => Some(hardware_note()),
+        _ => None,
+    }
+}

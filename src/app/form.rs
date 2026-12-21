@@ -43,6 +43,8 @@ pub struct FormField {
     pub secret: bool,
     /// When set, the field cycles through these choices instead of accepting free text.
     pub choices: Option<Vec<String>>,
+    /// Choices that are visible but not selectable (value -> reason).
+    pub disabled_choices: Vec<(String, String)>,
     /// When set, the field value can be picked with the built-in file browser.
     pub browse: Browse,
     /// Starting directory for the picker when the value is empty or `-`.
@@ -65,6 +67,7 @@ impl std::fmt::Debug for FormField {
             .field("value", value)
             .field("secret", &self.secret)
             .field("choices", &self.choices)
+            .field("disabled_choices", &self.disabled_choices)
             .field("browse", &self.browse)
             .field("browse_start", &self.browse_start)
             .field("placeholder", &self.placeholder)
@@ -86,6 +89,7 @@ impl FormField {
             value: value.into(),
             secret: false,
             choices: None,
+            disabled_choices: Vec::new(),
             browse: Browse::None,
             browse_start: None,
             placeholder: None,
@@ -98,6 +102,7 @@ impl FormField {
             value: String::new(),
             secret: true,
             choices: None,
+            disabled_choices: Vec::new(),
             browse: Browse::None,
             browse_start: None,
             placeholder: None,
@@ -111,12 +116,30 @@ impl FormField {
             value,
             secret: false,
             choices: Some(choices),
+            disabled_choices: Vec::new(),
             browse: Browse::None,
             browse_start: None,
             placeholder: None,
             group: None,
         }
     }
+    /// Mark some choices as visible but not selectable.
+    pub fn with_disabled_choices(mut self, disabled: Vec<(String, String)>) -> Self {
+        self.disabled_choices = disabled;
+        self
+    }
+
+    pub fn disabled_reason(&self, value: &str) -> Option<&str> {
+        self.disabled_choices
+            .iter()
+            .find(|(choice, _)| choice == value)
+            .map(|(_, reason)| reason.as_str())
+    }
+
+    pub fn is_disabled_choice(&self, value: &str) -> bool {
+        self.disabled_reason(value).is_some()
+    }
+
     /// Allow the built-in picker to fill this field.
     pub fn with_browse(mut self, browse: Browse) -> Self {
         self.browse = browse;
@@ -148,14 +171,20 @@ impl FormField {
             return;
         }
         let current = choices.iter().position(|c| c == &self.value).unwrap_or(0);
-        let next = if forward {
-            (current + 1) % choices.len()
-        } else if current == 0 {
-            choices.len() - 1
-        } else {
-            current - 1
-        };
-        self.set_value(choices[next].clone());
+        let len = choices.len();
+        for step in 1..=len {
+            let idx = if forward {
+                (current + step) % len
+            } else {
+                (current + len - (step % len)) % len
+            };
+            let candidate = &choices[idx];
+            if !self.is_disabled_choice(candidate) {
+                self.set_value(candidate.clone());
+                return;
+            }
+        }
+        // All choices disabled; keep current.
     }
 
     pub fn set_value(&mut self, value: String) {
@@ -395,6 +424,7 @@ pub const SOURCE_PASSPHRASE: &str = "passphrase";
 pub const SOURCE_KEY_FILE: &str = "key file";
 pub const SOURCE_FIDO2: &str = "fido2";
 pub const SOURCE_TPM2: &str = "tpm2";
+pub const SOURCE_PKCS11: &str = "pkcs11";
 pub const CREATE_KEYFILE_LABEL: &str = "create keyfile";
 pub const CREATE_KEYFILE_NO: &str = "no";
 pub const CREATE_KEYFILE_YES: &str = "yes";
@@ -613,16 +643,26 @@ pub fn keyfile_disabled(value: &str) -> bool {
     crate::model::is_disabled_keyfile(value.trim())
 }
 
+/// Thin wrapper: passphrase/key file only (no hardware). Kept for tests.
 pub fn source_choice(label: impl Into<String>, selected: &str) -> FormField {
-    let choices = vec![SOURCE_PASSPHRASE.to_string(), SOURCE_KEY_FILE.to_string()];
-    let idx = if selected == SOURCE_KEY_FILE { 1 } else { 0 };
-    FormField::choice(label, choices, idx)
+    crate::app::key_source::source_choice(
+        label,
+        selected,
+        crate::app::key_source::KeySourceRole::Authorize,
+        &crate::app::key_source::KeySourceCaps::passphrase_only(),
+        crate::app::key_source::AuthorizeBackend::None,
+    )
 }
 
 pub fn is_key_file_source(value: &str) -> bool {
-    value == SOURCE_KEY_FILE
+    crate::app::key_source::is_key_file_source(value)
 }
 
+pub fn is_hardware_source(value: &str) -> bool {
+    crate::app::key_source::is_hardware_source(value)
+}
+
+/// Thin wrapper: passphrase/key file only (no hardware). Kept for tests.
 #[allow(clippy::too_many_arguments)]
 pub fn push_source_fields(
     fields: &mut Vec<FormField>,
@@ -635,19 +675,21 @@ pub fn push_source_fields(
     include_repeat: bool,
     repeat_label: &str,
 ) {
-    fields.push(source_choice(source_label, source));
-    if is_key_file_source(source) {
-        let mut field = FormField::text(file_label, "").with_browse(file_browse);
-        if let Some(start) = browse_start {
-            field = field.with_browse_start(start);
-        }
-        fields.push(field);
-    } else {
-        fields.push(FormField::secret(pass_label));
-        if include_repeat {
-            fields.push(FormField::secret(repeat_label));
-        }
-    }
+    crate::app::key_source::push_key_source(
+        fields,
+        source_label,
+        source,
+        pass_label,
+        file_label,
+        file_browse,
+        browse_start,
+        include_repeat,
+        repeat_label,
+        crate::app::key_source::KeySourceRole::Authorize,
+        &crate::app::key_source::KeySourceCaps::passphrase_only(),
+        crate::app::key_source::AuthorizeBackend::None,
+        "",
+    );
 }
 
 pub fn preserved_value(old: &[FormField], label: &str) -> Option<String> {
@@ -678,6 +720,21 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
         form,
         keyfile_dir,
         std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        &crate::app::key_source::KeySourceCaps::all_supported(),
+    );
+}
+
+#[cfg(test)]
+pub fn sync_key_form_with_caps(
+    form: &mut Form,
+    keyfile_dir: &std::path::Path,
+    caps: &crate::app::key_source::KeySourceCaps,
+) {
+    sync_key_form_with_backup_dir(
+        form,
+        keyfile_dir,
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        caps,
     );
 }
 
@@ -685,6 +742,7 @@ pub fn sync_key_form_with_backup_dir(
     form: &mut Form,
     keyfile_dir: &std::path::Path,
     backup_dir: &std::path::Path,
+    caps: &crate::app::key_source::KeySourceCaps,
 ) {
     let old = form.fields.clone();
     let mut fields: Vec<FormField> = Vec::new();
@@ -699,7 +757,7 @@ pub fn sync_key_form_with_backup_dir(
                 .find(|field| field.label == "source")
                 .map(|field| field.value.as_str())
                 .unwrap_or(SOURCE_PASSPHRASE);
-            push_source_fields(
+            crate::app::key_source::push_key_source(
                 &mut fields,
                 "source",
                 source,
@@ -708,6 +766,10 @@ pub fn sync_key_form_with_backup_dir(
                 Browse::OpenFile,
                 Some(keyfile_dir.to_path_buf()),
                 false,
+                "",
+                crate::app::key_source::KeySourceRole::Authorize,
+                caps,
+                crate::app::key_source::AuthorizeBackend::None,
                 "",
             );
         }
@@ -722,7 +784,13 @@ pub fn sync_key_form_with_backup_dir(
                 .find(|field| field.label == "new source")
                 .map(|field| field.value.as_str())
                 .unwrap_or(SOURCE_PASSPHRASE);
-            push_source_fields(
+            let new_is_hardware = crate::app::key_source::is_hardware_source(new_source);
+            let existing_backend = if new_is_hardware {
+                crate::app::key_source::AuthorizeBackend::Cryptenroll
+            } else {
+                crate::app::key_source::AuthorizeBackend::VolumeKey
+            };
+            crate::app::key_source::push_key_source(
                 &mut fields,
                 "existing source",
                 existing_source,
@@ -732,19 +800,25 @@ pub fn sync_key_form_with_backup_dir(
                 Some(keyfile_dir.to_path_buf()),
                 false,
                 "",
+                crate::app::key_source::KeySourceRole::Authorize,
+                caps,
+                existing_backend,
+                "existing ",
             );
 
-            let new_choices = vec![
-                SOURCE_PASSPHRASE.to_string(),
-                SOURCE_KEY_FILE.to_string(),
-                SOURCE_FIDO2.to_string(),
-                SOURCE_TPM2.to_string(),
-            ];
+            let (new_choices, new_disabled) = crate::app::key_source::source_choices_for(
+                crate::app::key_source::KeySourceRole::NewKey,
+                caps,
+                crate::app::key_source::AuthorizeBackend::None,
+            );
             let new_idx = new_choices
                 .iter()
                 .position(|choice| choice == new_source)
                 .unwrap_or(0);
-            fields.push(FormField::choice("new source", new_choices, new_idx));
+            fields.push(
+                FormField::choice("new source", new_choices, new_idx)
+                    .with_disabled_choices(new_disabled),
+            );
 
             match new_source {
                 SOURCE_KEY_FILE => {
@@ -804,13 +878,19 @@ pub fn sync_key_form_with_backup_dir(
                         fields.push(FormField::secret("tpm2 pin secret"));
                     }
                 }
+                SOURCE_PKCS11 => {
+                    let uri = preserved_value(&old, "pkcs11 uri").unwrap_or_default();
+                    let mut uri_field = FormField::text("pkcs11 uri", uri);
+                    uri_field = uri_field.with_placeholder("pkcs11:...");
+                    fields.push(uri_field);
+                }
                 _ => {
                     fields.push(FormField::secret("new passphrase"));
                     fields.push(FormField::secret("repeat new passphrase"));
                 }
             }
 
-            let is_hardware = matches!(new_source, SOURCE_FIDO2 | SOURCE_TPM2);
+            let is_hardware = crate::app::key_source::is_hardware_source(new_source);
             if is_hardware {
                 form.note = Some(
                     "systemd-cryptenroll creates the keyslot and token; slot and PBKDF are managed by systemd.".into(),
@@ -842,7 +922,7 @@ pub fn sync_key_form_with_backup_dir(
                 .find(|field| field.label == "source")
                 .map(|field| field.value.as_str())
                 .unwrap_or(SOURCE_PASSPHRASE);
-            push_source_fields(
+            crate::app::key_source::push_key_source(
                 &mut fields,
                 "source",
                 source,
@@ -851,6 +931,10 @@ pub fn sync_key_form_with_backup_dir(
                 Browse::OpenFile,
                 Some(keyfile_dir.to_path_buf()),
                 false,
+                "",
+                crate::app::key_source::KeySourceRole::Authorize,
+                caps,
+                crate::app::key_source::AuthorizeBackend::VolumeKey,
                 "",
             );
             if !token_ids.is_empty() {
@@ -882,7 +966,7 @@ pub fn sync_key_form_with_backup_dir(
                 .find(|field| field.label == "new source")
                 .map(|field| field.value.as_str())
                 .unwrap_or(SOURCE_PASSPHRASE);
-            push_source_fields(
+            crate::app::key_source::push_key_source(
                 &mut fields,
                 "current source",
                 current_source,
@@ -892,7 +976,12 @@ pub fn sync_key_form_with_backup_dir(
                 Some(keyfile_dir.to_path_buf()),
                 false,
                 "",
+                crate::app::key_source::KeySourceRole::Authorize,
+                caps,
+                crate::app::key_source::AuthorizeBackend::VolumeKey,
+                "current ",
             );
+            // New-key hardware (enroll+wipe flow) is not wired yet; keep passphrase/key file only.
             push_source_fields(
                 &mut fields,
                 "new source",
@@ -937,7 +1026,7 @@ pub fn sync_key_form_with_backup_dir(
                 .find(|field| field.label == "source")
                 .map(|field| field.value.as_str())
                 .unwrap_or(SOURCE_PASSPHRASE);
-            push_source_fields(
+            crate::app::key_source::push_key_source(
                 &mut fields,
                 "source",
                 source,
@@ -946,6 +1035,10 @@ pub fn sync_key_form_with_backup_dir(
                 Browse::OpenFile,
                 Some(keyfile_dir.to_path_buf()),
                 false,
+                "",
+                crate::app::key_source::KeySourceRole::Authorize,
+                caps,
+                crate::app::key_source::AuthorizeBackend::VolumeKey,
                 "",
             );
         }
@@ -965,7 +1058,7 @@ pub fn sync_key_form_with_backup_dir(
                 .find(|field| field.label == "source")
                 .map(|field| field.value.as_str())
                 .unwrap_or(SOURCE_PASSPHRASE);
-            push_source_fields(
+            crate::app::key_source::push_key_source(
                 &mut fields,
                 "source",
                 source,
@@ -974,6 +1067,10 @@ pub fn sync_key_form_with_backup_dir(
                 Browse::OpenFile,
                 Some(keyfile_dir.to_path_buf()),
                 false,
+                "",
+                crate::app::key_source::KeySourceRole::Authorize,
+                caps,
+                crate::app::key_source::AuthorizeBackend::VolumeKey,
                 "",
             );
             let benchmark = old
@@ -1019,7 +1116,11 @@ pub fn sync_key_form_with_backup_dir(
         }
         FormPurpose::TokenImport { .. } => {
             let path = preserved_value(&old, "json file").unwrap_or_default();
-            fields.push(FormField::text("json file", path).with_browse(Browse::OpenFile));
+            fields.push(
+                FormField::text("json file", path)
+                    .with_browse(Browse::OpenFile)
+                    .with_browse_start(crate::paths::token_export_dir(backup_dir)),
+            );
         }
         FormPurpose::TokenRemove {
             device,
@@ -1043,7 +1144,7 @@ pub fn sync_key_form_with_backup_dir(
                     .find(|field| field.label == "source")
                     .map(|field| field.value.as_str())
                     .unwrap_or(SOURCE_PASSPHRASE);
-                push_source_fields(
+                crate::app::key_source::push_key_source(
                     &mut fields,
                     "source",
                     source,
@@ -1052,6 +1153,10 @@ pub fn sync_key_form_with_backup_dir(
                     Browse::OpenFile,
                     Some(keyfile_dir.to_path_buf()),
                     false,
+                    "",
+                    crate::app::key_source::KeySourceRole::Authorize,
+                    caps,
+                    crate::app::key_source::AuthorizeBackend::VolumeKey,
                     "",
                 );
             } else {
@@ -1070,7 +1175,7 @@ pub fn sync_key_form_with_backup_dir(
                 .find(|field| field.label == "source")
                 .map(|field| field.value.as_str())
                 .unwrap_or(SOURCE_PASSPHRASE);
-            push_source_fields(
+            crate::app::key_source::push_key_source(
                 &mut fields,
                 "source",
                 source,
@@ -1079,6 +1184,10 @@ pub fn sync_key_form_with_backup_dir(
                 Browse::OpenFile,
                 Some(keyfile_dir.to_path_buf()),
                 false,
+                "",
+                crate::app::key_source::KeySourceRole::Authorize,
+                caps,
+                crate::app::key_source::AuthorizeBackend::VolumeKey,
                 "",
             );
         }
@@ -1107,6 +1216,7 @@ pub fn sync_key_form_with_backup_dir(
             if crypttab_create_keyfile {
                 let existing_source = preserved_value(&old, "existing source")
                     .unwrap_or_else(|| SOURCE_PASSPHRASE.to_string());
+                // Hardware authorize is only possible once the volume-key route is proven.
                 push_source_fields(
                     &mut fields,
                     "existing source",
@@ -1224,8 +1334,21 @@ const FORMAT_PARKED_LABELS: [&str; 9] = [
     "new keyfile",
 ];
 
-/// Rebuild the format options fields after a choice changed.
+/// Convenience wrapper; production callers should pass `ctx.backup_dir`.
 pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
+    sync_format_form_with_backup_dir(
+        form,
+        keyfile_dir,
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+    );
+}
+
+/// Rebuild the format options fields after a choice changed.
+pub fn sync_format_form_with_backup_dir(
+    form: &mut Form,
+    keyfile_dir: &std::path::Path,
+    backup_dir: &std::path::Path,
+) {
     let mut old = form.fields.clone();
     let (seed, mut parked) = match &mut form.purpose {
         FormPurpose::FormatOptions { state, parked } => {
@@ -1309,6 +1432,7 @@ pub fn sync_format_form(form: &mut Form, keyfile_dir: &std::path::Path) {
     fields.push(
         FormField::text("detached header (optional)", "")
             .with_browse(Browse::SaveFile)
+            .with_browse_start(crate::paths::header_backup_dir(backup_dir))
             .with_placeholder("(on-device header)"),
     );
     fields.push(FormField::choice(

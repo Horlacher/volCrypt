@@ -201,8 +201,15 @@ fn render_form_value(
     cursor: usize,
 ) -> (String, bool) {
     if field.is_choice() {
+        let disabled = field.disabled_reason(&field.value).is_some();
         let value = if focused {
-            format!("◀ {} ▶  (space/←→ to change)", field.value)
+            if disabled {
+                format!("◀ {} ▶  (unavailable)", field.value)
+            } else {
+                format!("◀ {} ▶  (space/←→ to change)", field.value)
+            }
+        } else if disabled {
+            format!("  {}  (unavailable)", field.value)
         } else {
             format!("  {}  ", field.value)
         };
@@ -247,6 +254,13 @@ fn rendered_field_hint(
     field_label: &str,
     keyfile_dir: Option<&std::path::Path>,
 ) -> Option<String> {
+    if let Some(field) = form.fields.iter().find(|field| field.label == field_label) {
+        if field.is_choice() {
+            if let Some(reason) = field.disabled_reason(&field.value) {
+                return Some(reason.to_string());
+            }
+        }
+    }
     match (&form.purpose, field_label) {
         (crate::app::FormPurpose::CrypttabEntry { .. }, "key file") => {
             Some("Key file '-' means *no* key file.".into())

@@ -1983,6 +1983,7 @@ fn secret_form_fields_are_masked() {
             value: "hunter2".into(),
             secret: true,
             choices: None,
+            disabled_choices: Vec::new(),
             browse: volcrypt::picker::Browse::None,
             browse_start: None,
             placeholder: None,
@@ -2532,6 +2533,7 @@ fn smaller_dialog_does_not_keep_old_dialog_text() {
                 value: String::new(),
                 secret: false,
                 choices: None,
+                disabled_choices: Vec::new(),
                 browse: volcrypt::picker::Browse::None,
                 browse_start: None,
                 placeholder: None,
@@ -2601,6 +2603,7 @@ fn choice_field_renders_selector_without_text_cursor() {
         &mut form,
         std::path::Path::new("/etc/volume-keys"),
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
     );
     // Focus is on the choice field ("source") by default.
     assert!(form.fields[form.focus].is_choice());
@@ -3902,6 +3905,7 @@ fn add_key_and_convert_key_advanced_options_hint_mentions_slot_and_pbkdf() {
             &mut form,
             &keyfile_dir,
             std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+            &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
         );
         form.fields
             .iter_mut()
@@ -3912,6 +3916,7 @@ fn add_key_and_convert_key_advanced_options_hint_mentions_slot_and_pbkdf() {
             &mut form,
             &keyfile_dir,
             std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+            &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
         );
         form.focus = form
             .fields
@@ -3951,6 +3956,7 @@ fn add_key_advanced_group_renders_one_caption_and_indented_fields() {
         &mut form,
         &keyfile_dir,
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
     );
     form.fields
         .iter_mut()
@@ -3961,6 +3967,7 @@ fn add_key_advanced_group_renders_one_caption_and_indented_fields() {
         &mut form,
         &keyfile_dir,
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
     );
     app.screen = Screen::Form(form);
 
@@ -4025,6 +4032,7 @@ fn convert_key_form_renders_current_and_live_target() {
         &mut form,
         &keyfile_dir,
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
     );
     app.screen = Screen::Form(form);
 
@@ -4054,6 +4062,7 @@ fn convert_key_form_renders_current_and_live_target() {
         form,
         &keyfile_dir,
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
     );
     form.fields
         .iter_mut()
@@ -4064,6 +4073,7 @@ fn convert_key_form_renders_current_and_live_target() {
         form,
         &keyfile_dir,
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
     );
     terminal
         .draw(|frame| volcrypt::render::render(frame, &app))

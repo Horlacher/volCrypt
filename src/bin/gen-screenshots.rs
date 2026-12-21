@@ -1247,6 +1247,7 @@ fn main() {
         &mut form,
         std::path::Path::new("/etc/volume-keys"),
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
     );
     form.focus = 1;
     if let Some(field) = form.fields.iter_mut().find(|f| f.label == "passphrase") {
@@ -1387,6 +1388,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         &mut form,
         std::path::Path::new("/etc/volume-keys"),
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
     );
     if let Some(field) = form.fields.iter_mut().find(|f| f.label == "passphrase") {
         field.value = "correct horse battery staple".into();
@@ -1439,6 +1441,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         &mut form,
         std::path::Path::new("/etc/volume-keys"),
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
     );
     if let Some(field) = form
         .fields
@@ -1454,6 +1457,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         &mut form,
         std::path::Path::new("/etc/volume-keys"),
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
     );
     // Fill example values for readability.
     if let Some(field) = form
@@ -1493,6 +1497,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         &mut hw_form,
         std::path::Path::new("/etc/volume-keys"),
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
     );
     if let Some(field) = hw_form
         .fields
@@ -1508,6 +1513,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         &mut hw_form,
         std::path::Path::new("/etc/volume-keys"),
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
     );
     if let Some(field) = hw_form
         .fields

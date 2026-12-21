@@ -463,8 +463,11 @@ fn next_workers(count: usize) -> usize {
     }
 }
 
-mod form;
+pub mod form;
+pub mod key_source;
 pub use form::*;
+#[cfg(test)]
+pub use form::{sync_key_form, sync_key_form_with_caps};
 
 pub use settings::{
     backup_dir, keyfile_dir, normalize_absolute_path, normalize_private_dir,
@@ -1996,11 +1999,124 @@ fn crypttab_warnings(ctx: &Context<'_>, doc: &CrypttabDocument) -> Vec<String> {
     warnings
 }
 
-fn cycle_form_choice(
+impl<'a> App<'a> {
+    pub fn key_source_caps_for_device(&self, device: &str) -> key_source::KeySourceCaps {
+        let row = self.devices.iter().find(|row| row.key == device);
+        let luks2 = row
+            .map(|row| row.volume_format() == crate::model::VolumeFormat::Luks2)
+            .unwrap_or(true);
+        let detached_header = self
+            .header_source_for(device)
+            .map(|source| source.detached.is_some())
+            .unwrap_or(false);
+        let cryptenroll = crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs)
+            .and_then(|program| {
+                crate::actions::enroll::systemd_cryptenroll_version(self.ctx.runner, &program)
+                    .or(Some(0))
+            });
+        let (header_fido2, header_tpm2) = row
+            .and_then(|row| row.header.header())
+            .map(|header| {
+                let fido2 = header
+                    .tokens
+                    .iter()
+                    .any(|t| t.kind.eq_ignore_ascii_case("systemd-fido2"));
+                let tpm2 = header
+                    .tokens
+                    .iter()
+                    .any(|t| t.kind.eq_ignore_ascii_case("systemd-tpm2"));
+                (fido2, tpm2)
+            })
+            .unwrap_or((false, false));
+        let (crypttab_fido2, crypttab_tpm2, crypttab_pkcs11) = row
+            .and_then(|row| row.crypttab.as_ref())
+            .map(|entry| {
+                let opts = crate::crypttab::parse_token_options(&entry.options);
+                (
+                    opts.fido2.is_some(),
+                    opts.tpm2.is_some(),
+                    opts.pkcs11.is_some(),
+                )
+            })
+            .unwrap_or((false, false, false));
+
+        key_source::KeySourceCaps {
+            luks2,
+            detached_header,
+            cryptenroll,
+            header_fido2,
+            header_tpm2,
+            cryptsetup_token_path: None,
+            volume_key_route: false,
+            pkcs11_token: false,
+            crypttab_fido2,
+            crypttab_tpm2,
+            crypttab_pkcs11,
+        }
+    }
+
+    pub fn sync_key_form(&self, form: &mut Form) {
+        let caps = self.key_source_caps_for_form(form);
+        crate::app::form::sync_key_form_with_backup_dir(
+            form,
+            &self.settings.keyfile_dir,
+            &self.ctx.backup_dir,
+            &caps,
+        );
+    }
+
+    pub fn key_source_caps_for_form(&self, form: &Form) -> key_source::KeySourceCaps {
+        let device = match &form.purpose {
+            FormPurpose::Unlock { target } => Some(target.as_str()),
+            FormPurpose::AddKey { device, .. }
+            | FormPurpose::RemoveKey { device, .. }
+            | FormPurpose::ChangeKey { device }
+            | FormPurpose::ChangePassphrase { device }
+            | FormPurpose::TestKey { device, .. }
+            | FormPurpose::ConvertToLuks2 { device }
+            | FormPurpose::ConvertKeyPbkdf { device, .. }
+            | FormPurpose::TokenRemove { device, .. }
+            | FormPurpose::Wipe { device }
+            | FormPurpose::HeaderBackup { device }
+            | FormPurpose::HeaderRestore { device }
+            | FormPurpose::HeaderRepair { device }
+            | FormPurpose::TokenExport { device, .. }
+            | FormPurpose::TokenImport { device }
+            | FormPurpose::EditLabel { device } => Some(device.as_str()),
+            FormPurpose::CrypttabEntry { .. }
+            | FormPurpose::SettingsCrypttab
+            | FormPurpose::SettingsKeyDir
+            | FormPurpose::SettingsBackupDir
+            | FormPurpose::FormatPickFile { .. }
+            | FormPurpose::FormatOptions { .. }
+            | FormPurpose::FormatPost { .. }
+            | FormPurpose::AddFilePick
+            | FormPurpose::AddFileChoice { .. }
+            | FormPurpose::AddFileCrypttab => None,
+        };
+        if let Some(device) = device {
+            return self.key_source_caps_for_device(device);
+        }
+        if matches!(form.purpose, FormPurpose::CrypttabEntry { .. }) {
+            let dev = form.value_by_label("device");
+            if !dev.trim().is_empty() {
+                if let Some(row) = self.devices.iter().find(|r| {
+                    r.key == dev || r.device_path.as_deref() == Some(dev) || r.name == dev
+                }) {
+                    return self.key_source_caps_for_device(&row.key);
+                }
+            }
+        }
+        key_source::KeySourceCaps::passphrase_only()
+    }
+}
+
+pub(in crate::app) fn cycle_form_choice(
     form: &mut Form,
     forward: bool,
     keyfile_dir: &std::path::Path,
     backup_dir: &std::path::Path,
+    caps: &key_source::KeySourceCaps,
 ) {
     let is_crypttab = matches!(&form.purpose, FormPurpose::CrypttabEntry { .. });
     let focused_create_keyfile = form
@@ -2011,7 +2127,7 @@ fn cycle_form_choice(
     if let Some(field) = form.fields.get_mut(form.focus) {
         field.cycle_choice(forward);
     }
-    sync_key_form_with_backup_dir(form, keyfile_dir, backup_dir);
+    crate::app::form::sync_key_form_with_backup_dir(form, keyfile_dir, backup_dir, caps);
     if is_crypttab
         && focused_create_keyfile
         && was_create_keyfile
