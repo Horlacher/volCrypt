@@ -154,7 +154,11 @@ impl<'a> App<'a> {
         form.note = target
             .as_ref()
             .map(|t| format!("Target: {} ({})", t.display_path(), t.kind_label()));
-        sync_format_form(&mut form, &self.settings.keyfile_dir);
+        sync_format_form_with_backup_dir(
+            &mut form,
+            &self.settings.keyfile_dir,
+            &self.ctx.backup_dir,
+        );
         let target_name = target.as_ref().map(FormatTarget::keyfile_name);
         self.fill_format_keyfile_default(&mut form, target_name.as_deref());
         Screen::Form(form)
@@ -163,7 +167,7 @@ impl<'a> App<'a> {
     /// Rebuild the format options fields after a choice changed, keeping the
     /// generated keyfile proposal in sync with the key source.
     pub(in crate::app) fn sync_format_choices(&self, form: &mut Form) {
-        sync_format_form(form, &self.settings.keyfile_dir);
+        sync_format_form_with_backup_dir(form, &self.settings.keyfile_dir, &self.ctx.backup_dir);
         let target_name = match &form.purpose {
             FormPurpose::FormatOptions { state, .. } => {
                 state.target.as_ref().map(FormatTarget::keyfile_name)

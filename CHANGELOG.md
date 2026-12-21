@@ -25,6 +25,10 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ### Fixed
 
+- TUI file pickers now start in the matching volcrypt directory: the
+  restore-header backup and format detached-header pickers in
+  `<backup_dir>/headers/`, and token import in `<backup_dir>/tokens/`, instead
+  of the home directory.
 - Changing `backup_dir` in the TUI Settings screen invalidates cached inspect
   reports.
 - The format preflight now checks the backup root too, so an unusable
