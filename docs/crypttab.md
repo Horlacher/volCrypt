@@ -66,12 +66,16 @@ available from the CLI only; the TUI shows enrolled tokens but still unlocks via
 passphrase/keyfile. If `systemd-cryptsetup` is missing, `volcrypt open` reports
 an actionable error and you can fall back to `--passphrase-stdin` or a keyfile.
 
-The TUI can enroll FIDO2/TPM2 tokens from Create key (LUKS2, non-detached
-header). It verifies the existing passphrase/key file, runs
-`systemd-cryptenroll`, confirms a new `systemd-fido2`/`systemd-tpm2` token
-appeared, and can add the matching `fido2-*`/`tpm2-*` crypttab options to a
-single matching entry (opened dirty for explicit save). PINs are passed through
-systemd credentials, never argv/logs/JSON.
+The TUI can enroll FIDO2/TPM2/PKCS#11 tokens from Create key and Change key
+(LUKS2, non-detached header). It can also authorize supported LUKS2 actions with
+an existing configured FIDO2/TPM2 token (test, add key, convert verification,
+keyslot/token removal via wipe-slot, and crypttab keyfile creation). Enrollment
+uses `systemd-cryptenroll`; token-authorized add/test/verify uses cryptsetup
+token-only where proven. After enrollment volCrypt confirms the new token
+appeared and can add matching `fido2-*`/`tpm2-*`/`pkcs11-*` crypttab options to
+a single matching entry (opened dirty for explicit save). PINs are passed
+through systemd credentials or prompted by systemd on the terminal, never via
+argv/logs/JSON.
 
 `swap` and `tmp=` entries normally use an ephemeral random key at boot. volCrypt
 reports this and still requires a supplied key.
