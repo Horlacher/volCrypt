@@ -148,7 +148,12 @@ pub fn render_tab_header(frame: &mut Frame, app: &App, area: Rect, active: Tab) 
         spans.push(Span::raw(" "));
     }
     let tabs_line = Line::from(spans.clone());
-    let context = tab_header_context(app, active);
+    let mut context = tab_header_context(app, active);
+    if active == Tab::Volumes {
+        if let Some(extra) = hidden_sort_label(app, area.width) {
+            context.push_str(&extra);
+        }
+    }
     let mut context_spans = spans;
     if !context.is_empty() {
         context_spans.push(Span::styled(
@@ -191,6 +196,33 @@ fn tab_header_context(app: &App, active: Tab) -> String {
         }
         Tab::Crypttab => sanitize_controls(&app.ctx.crypttab_path.display().to_string()),
     }
+}
+
+/// Sort label shown in the tab header when the active sort column is hidden.
+fn hidden_sort_label(app: &App, area_width: u16) -> Option<String> {
+    let w = area_width as usize;
+    let hidden = match app.sort {
+        crate::app::SortColumn::Crypttab => w < 70,
+        crate::app::SortColumn::Warn => w < 80,
+        crate::app::SortColumn::Label => w < 80,
+        crate::app::SortColumn::Uid => w < 90,
+        _ => false,
+    };
+    if !hidden {
+        return None;
+    }
+    let name = match app.sort {
+        crate::app::SortColumn::Mapping => "Name",
+        crate::app::SortColumn::Crypttab => "Ctab",
+        crate::app::SortColumn::Status => "State",
+        crate::app::SortColumn::Warn => "Warn",
+        crate::app::SortColumn::Device => "Device",
+        crate::app::SortColumn::Size => "Size",
+        crate::app::SortColumn::Label => "Label",
+        crate::app::SortColumn::Uid => "UUID",
+    };
+    let arrow = if app.sort_desc { '↓' } else { '↑' };
+    Some(format!(" · sort {name}{arrow}"))
 }
 
 pub fn colored(app: &App, color: Color) -> Style {

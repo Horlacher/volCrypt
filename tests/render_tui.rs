@@ -123,7 +123,7 @@ fn main_table_has_all_columns() {
         previous = position;
     }
     assert!(text.contains("/dev/sda1"));
-    assert!(text.contains("OPENED"));
+    assert!(text.contains("● open"), "missing state glyph:\n{text}");
     assert!(text.contains("1 volume"), "wrong volume count:\n{text}");
 }
 
@@ -190,7 +190,7 @@ fn main_table_shows_size_and_only_warning_severity_in_list() {
         .unwrap();
     let text = render_to_text(&terminal);
     assert!(text.contains("499.8G"), "{text}");
-    assert!(text.contains("WARN"), "{text}");
+    assert!(text.contains("⚠"), "{text}");
     assert!(
         !text.contains("a concrete finding that belongs in inspect"),
         "{text}"
@@ -215,9 +215,9 @@ fn offline_device_shows_na_in_warn_column() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    assert!(text.contains("OFFLINE"), "{text}");
-    assert!(text.contains("N/A"), "{text}");
-    assert!(!text.contains("OK"), "{text}");
+    assert!(text.contains("✕ offli"), "{text}");
+    assert!(text.contains("·"), "{text}");
+    assert!(!text.contains("● open"), "{text}");
 }
 
 #[test]
@@ -747,7 +747,7 @@ fn color_off_disables_colored_cells() {
     terminal
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
-    assert_eq!(find_cell(&terminal, "O").unwrap().fg, Color::Green);
+    assert_eq!(find_cell(&terminal, "●").unwrap().fg, Color::Green);
 
     app.settings.color = false;
     terminal
@@ -965,9 +965,9 @@ fn info_only_device_shows_ok_in_the_warn_column() {
         .lines()
         .find(|line| line.contains("/dev/sda1"))
         .unwrap_or_else(|| panic!("no device row:\n{text}"));
-    assert!(row.contains("OK"), "info-only row not OK:\n{row}");
-    assert!(!row.contains("INFO"), "{row}");
-    assert!(!row.contains("WARN"), "{row}");
+    assert!(row.contains("✔"), "info-only row not OK glyph:\n{row}");
+    assert!(!row.contains("⚠"), "{row}");
+    assert!(!row.contains("✖"), "{row}");
 }
 
 #[test]

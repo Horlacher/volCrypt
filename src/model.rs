@@ -99,6 +99,15 @@ impl OpenState {
             OpenState::Offline => "OFFLINE",
         }
     }
+
+    /// Lowercase label for the TUI table.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            OpenState::Opened => "open",
+            OpenState::Closed => "closed",
+            OpenState::Offline => "offline",
+        }
+    }
 }
 
 /// Finding severity for a device warning.

@@ -1,13 +1,15 @@
 //! Main device table.
 
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Alignment, Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, SortColumn, Tab};
-use crate::model::{OpenState, Severity, WarningIndicator};
+use crate::model::{Device, OpenState, Severity, WarningIndicator};
+use crate::render::glyphs::{severity_style, state_glyph, volume_glyph, warning_glyph};
 use crate::render::table::{
     format_size, pad_right, responsive_layout, truncate_end, truncate_middle,
     uuid_display_with_peers, MAIN_COLUMNS,
@@ -84,16 +86,13 @@ fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
             let state_style = match device.open {
                 OpenState::Opened => colored(app, Color::Green),
                 OpenState::Offline => colored(app, Color::Red),
-                OpenState::Closed => Style::default(),
+                OpenState::Closed => colored(app, Color::DarkGray),
             };
             let warning = device.warning_indicator();
-            let warning_style = match warning {
-                WarningIndicator::NotAssessed => Style::default(),
-                WarningIndicator::Assessed(Severity::Ok)
-                | WarningIndicator::Assessed(Severity::Info) => colored(app, Color::Green),
-                WarningIndicator::Assessed(Severity::Warn) => colored(app, Color::Yellow),
-                WarningIndicator::Assessed(Severity::Error) => colored(app, Color::Red),
-            };
+            let warn_count = warning_count(device, warning);
+            let warn_style = warning_style_for(app, warning);
+            let state_g = state_glyph(device.open);
+            let warn_g = warning_glyph(warning, warn_count);
             let size = format_size(
                 device
                     .backing
@@ -102,20 +101,33 @@ fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
                     .filter(|size| !size.is_empty())
                     .unwrap_or("-"),
             );
-            let ctab_style = if device.is_session() {
-                colored(app, Color::Yellow)
+            let ctab_style = match device.ctab_label() {
+                "YES" => colored(app, Color::Cyan),
+                "TMP" => colored(app, Color::Yellow),
+                _ => colored(app, Color::DarkGray),
+            };
+            let name = device.display_name().to_string();
+            let name_cell = if let Some(glyph) = volume_glyph(device) {
+                let glyph_w = UnicodeWidthStr::width(glyph);
+                let name_w = name_width.saturating_sub(glyph_w + 1);
+                Cell::from(Line::from(vec![
+                    Span::styled(glyph.to_string(), glyph_color(app, glyph)),
+                    Span::raw(" "),
+                    Span::raw(truncate_end(&name, name_w)),
+                ]))
             } else {
-                Style::default()
+                Cell::from(truncate_end(&name, name_width))
             };
             let mut cells = vec![
-                Cell::from(truncate_end(device.display_name(), name_width)),
+                name_cell,
                 Cell::from(device.ctab_label()).style(ctab_style),
-                Cell::from(truncate_end(device.open.label(), state_width)).style(state_style),
-                Cell::from(truncate_end(warning.label(), warn_width)).style(warning_style),
-                Cell::from(
-                    ratatui::text::Line::from(truncate_end(&size, size_width))
-                        .alignment(ratatui::layout::Alignment::Right),
-                ),
+                Cell::from(truncate_end(
+                    &format!("{state_g} {}", device.open.short_label()),
+                    state_width,
+                ))
+                .style(state_style),
+                Cell::from(truncate_end(&warn_g, warn_width)).style(warn_style),
+                Cell::from(Line::from(truncate_end(&size, size_width)).alignment(Alignment::Right)),
                 Cell::from(truncate_middle(
                     device.device_path.as_deref().unwrap_or("-"),
                     device_width,
@@ -125,11 +137,14 @@ fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
                 cells.push(Cell::from(truncate_end(&device.label_text(), label_width)));
             }
             if let Some(uuid_width) = uuid_width {
-                cells.push(Cell::from(uuid_display_with_peers(
-                    device.uid.as_deref(),
-                    uuid_width,
-                    &uuid_peers,
-                )));
+                cells.push(
+                    Cell::from(uuid_display_with_peers(
+                        device.uid.as_deref(),
+                        uuid_width,
+                        &uuid_peers,
+                    ))
+                    .style(colored(app, Color::DarkGray)),
+                );
             }
             Row::new(cells)
         })
@@ -157,10 +172,11 @@ fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
             if active {
                 text.push(if app.sort_desc { '↓' } else { '↑' });
             }
-            let mut style = Style::default().add_modifier(Modifier::BOLD);
-            if active {
-                style = style.add_modifier(Modifier::REVERSED);
-            }
+            let style = if active {
+                colored(app, Color::Cyan).add_modifier(Modifier::BOLD)
+            } else {
+                colored(app, Color::DarkGray)
+            };
             Cell::from(truncate_end(&text, width)).style(style)
         })
         .collect();
@@ -170,13 +186,47 @@ fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
         .map(|width| Constraint::Length(*width as u16))
         .collect();
     let table = Table::new(rows, constraints)
-        .header(Row::new(headers).style(Style::default().add_modifier(Modifier::BOLD)))
+        .header(Row::new(headers))
         .block(Block::default().borders(Borders::TOP))
-        .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
         .highlight_symbol("▶ ");
 
     let mut state = TableState::default().with_selected(Some(app.selected));
     frame.render_stateful_widget(table, area, &mut state);
+}
+
+fn warning_count(device: &Device, indicator: WarningIndicator) -> usize {
+    match indicator {
+        WarningIndicator::Assessed(Severity::Error) => device
+            .warnings
+            .iter()
+            .filter(|w| w.severity == Severity::Error)
+            .count(),
+        WarningIndicator::Assessed(Severity::Warn) => device
+            .warnings
+            .iter()
+            .filter(|w| w.severity >= Severity::Warn)
+            .count(),
+        _ => 0,
+    }
+}
+
+fn warning_style_for(app: &App, warning: WarningIndicator) -> Style {
+    match warning {
+        WarningIndicator::NotAssessed => colored(app, Color::DarkGray),
+        WarningIndicator::Assessed(severity) => severity_style(app, severity),
+    }
+}
+
+fn glyph_color(app: &App, glyph: &str) -> Style {
+    use crate::render::glyphs::{FILE, LOOP, LUKS, LVM};
+    match glyph {
+        LUKS => colored(app, Color::Cyan),
+        FILE => colored(app, Color::Magenta),
+        LOOP => colored(app, Color::Magenta),
+        LVM => colored(app, Color::Cyan),
+        _ => Style::default(),
+    }
 }
 
 fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
