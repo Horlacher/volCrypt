@@ -7,7 +7,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, Borders, Clear, List, ListItem, ListState, Paragraph, Row, Scrollbar,
-    ScrollbarOrientation, ScrollbarState, Table, TableState, Wrap,
+    ScrollbarOrientation, Table, TableState, Wrap,
 };
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -20,7 +20,7 @@ use crate::inspect_view::{
     ROW_INDENT,
 };
 use crate::render::table::{pad_left, pad_right, sanitize_controls, truncate_end, truncate_middle};
-use crate::render::{centered_area, colored, hint_line};
+use crate::render::{centered_area, colored, hint_line, scrollbar_state};
 
 pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
     match screen {
@@ -1307,19 +1307,6 @@ fn render_inspect(
     );
 }
 
-/// Scrollbar thumb position from the list's scroll offset, viewport height and
-/// total item count.
-fn scrollbar_state(offset: usize, viewport: usize, len: usize) -> ScrollbarState {
-    let content_length = if len == 0 {
-        0
-    } else {
-        len - viewport.min(len) + 1
-    };
-    ScrollbarState::new(content_length)
-        .position(offset.min(content_length.saturating_sub(1)))
-        .viewport_content_length(viewport)
-}
-
 /// Backup state shown above the key table.
 #[derive(Clone, Copy)]
 struct KeysBackup<'a> {
@@ -1979,30 +1966,6 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect();
         assert_eq!(joined, value);
-    }
-
-    #[test]
-    fn scrollbar_state_tracks_offset_viewport_and_len() {
-        assert_eq!(
-            scrollbar_state(3, 10, 50),
-            ScrollbarState::new(41)
-                .position(3)
-                .viewport_content_length(10)
-        );
-        // len <= viewport: thumb fills the track.
-        assert_eq!(
-            scrollbar_state(0, 10, 5),
-            ScrollbarState::new(1)
-                .position(0)
-                .viewport_content_length(10)
-        );
-        // len == 0: no scrollbar content.
-        assert_eq!(
-            scrollbar_state(0, 10, 0),
-            ScrollbarState::new(0)
-                .position(0)
-                .viewport_content_length(10)
-        );
     }
 
     #[test]

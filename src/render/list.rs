@@ -4,8 +4,7 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Borders, Cell, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table,
-    TableState,
+    Block, Borders, Cell, Paragraph, Row, Scrollbar, ScrollbarOrientation, Table, TableState,
 };
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
@@ -20,7 +19,9 @@ use crate::render::table::{
     format_size, main_layout, sanitize_controls, take_end_cells, truncate_end, truncate_middle,
     uuid_display_with_peers, MainColumn, MainLayout,
 };
-use crate::render::{append_chips, chips_width, colored, hint_spans, scroll_offset, Chip};
+use crate::render::{
+    append_chips, chips_width, colored, hint_spans, scroll_offset, scrollbar_state, Chip,
+};
 
 pub fn render_main(frame: &mut Frame, app: &App) {
     let area = frame.area();
@@ -218,15 +219,15 @@ fn render_table(frame: &mut Frame, app: &App, area: Rect, show_scrollbar: bool) 
     }
 
     if show_scrollbar {
+        // Track only the scrollable body: the top border and header row are
+        // not part of the viewport the thumb measures.
         let scrollbar_area = Rect {
             x: area.x + area.width.saturating_sub(1),
-            y: area.y + 1,
+            y: area.y + 2,
             width: 1,
-            height: area.height.saturating_sub(1),
+            height: area.height.saturating_sub(2),
         };
-        let mut sb_state = ScrollbarState::new(row_count)
-            .position(offset)
-            .viewport_content_length(body_height.max(1));
+        let mut sb_state = scrollbar_state(offset, body_height.max(1), row_count);
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
             .style(colored(app, Color::DarkGray));
         frame.render_stateful_widget(scrollbar, scrollbar_area, &mut sb_state);

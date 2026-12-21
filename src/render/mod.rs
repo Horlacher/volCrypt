@@ -11,7 +11,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph, Widget};
+use ratatui::widgets::{Clear, Paragraph, ScrollbarState, Widget};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
@@ -413,6 +413,23 @@ pub fn scroll_offset(selected: usize, len: usize, viewport: usize) -> usize {
         .min(len.saturating_sub(viewport))
 }
 
+/// Scrollbar thumb position from a scroll offset, viewport height and total
+/// item count.
+///
+/// The scrollable range is the content that can still scroll past the
+/// viewport (`len - viewport + 1`), not the raw item count, so the thumb size
+/// and position match what is actually on screen.
+pub fn scrollbar_state(offset: usize, viewport: usize, len: usize) -> ScrollbarState {
+    let content_length = if len == 0 {
+        0
+    } else {
+        len - viewport.min(len) + 1
+    };
+    ScrollbarState::new(content_length)
+        .position(offset.min(content_length.saturating_sub(1)))
+        .viewport_content_length(viewport)
+}
+
 pub fn centered_area(
     area: ratatui::layout::Rect,
     percent_x: u16,
@@ -495,7 +512,8 @@ pub fn render_busy_frame(frame: &mut Frame, color: bool, label: &str, tick: usiz
 
 #[cfg(test)]
 mod tests {
-    use super::{scroll_offset, scroll_padding};
+    use super::{scroll_offset, scroll_padding, scrollbar_state};
+    use ratatui::widgets::ScrollbarState;
 
     #[test]
     fn scroll_padding_grows_with_viewport() {
@@ -528,5 +546,29 @@ mod tests {
         assert_eq!(scroll_offset(5, 10, 0), 0);
         assert_eq!(scroll_offset(0, 10, 1), 0);
         assert_eq!(scroll_offset(9, 10, 1), 9);
+    }
+
+    #[test]
+    fn scrollbar_state_tracks_offset_viewport_and_len() {
+        assert_eq!(
+            scrollbar_state(3, 10, 50),
+            ScrollbarState::new(41)
+                .position(3)
+                .viewport_content_length(10)
+        );
+        // len <= viewport: thumb fills the track.
+        assert_eq!(
+            scrollbar_state(0, 10, 5),
+            ScrollbarState::new(1)
+                .position(0)
+                .viewport_content_length(10)
+        );
+        // len == 0: no scrollbar content.
+        assert_eq!(
+            scrollbar_state(0, 10, 0),
+            ScrollbarState::new(0)
+                .position(0)
+                .viewport_content_length(10)
+        );
     }
 }
