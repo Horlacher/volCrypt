@@ -40,6 +40,7 @@ pub fn run(ctx: &Context<'_>, options: AppOptions) -> Result<()> {
 
     let guard = TerminalGuard::enter()?;
     let mut app = App::new(ctx);
+    app.terminal = Some(guard.terminal.clone());
     settings::load_persisted_settings(&mut app, options.explicit_crypttab);
     if options.no_color {
         app.settings.color = false;
@@ -800,6 +801,9 @@ pub struct App<'a> {
     /// invalidation and must not repopulate it.
     pub inspect_generation_floor: u64,
     progress: Option<ProgressHook>,
+    /// Terminal handle for interactive command handoff; `None` in tests.
+    pub(crate) terminal:
+        Option<std::rc::Rc<std::cell::RefCell<Terminal<CrosstermBackend<std::io::Stdout>>>>>,
 }
 
 /// Lifecycle order: absent -> present inactive -> active.
@@ -866,17 +870,23 @@ fn human_size_bytes(value: &str) -> Option<f64> {
 
 fn command_message_text(command: &str, output: &crate::backend::CommandOutput) -> String {
     let body = if output.success {
-        output.stdout.trim()
+        output.stdout.trim().to_string()
     } else {
         let err = output.stderr.trim();
         if err.is_empty() {
-            output.stdout.trim()
+            output.stdout.trim().to_string()
         } else {
-            err
+            err.to_string()
         }
     };
     if body.is_empty() {
-        format!("$ {command}")
+        if !output.success {
+            format!(
+                "$ {command}\n\nThe command ran in the handed-over terminal; check the output shown there."
+            )
+        } else {
+            format!("$ {command}")
+        }
     } else {
         format!("$ {command}\n\n{body}")
     }
@@ -965,6 +975,7 @@ impl<'a> App<'a> {
             next_generation: 0,
             inspect_generation_floor: 0,
             progress: None,
+            terminal: None,
         }
     }
 
@@ -1024,8 +1035,40 @@ impl<'a> App<'a> {
         label: &str,
         plan: &crate::actions::CommandPlan,
     ) -> crate::backend::CommandOutput {
+        if plan.interactive {
+            return self.run_interactive_plan(plan);
+        }
         let runner = self.ctx.runner;
         self.run_animated(label, move || plan.run(runner))
+    }
+
+    fn run_interactive_plan(
+        &mut self,
+        plan: &crate::actions::CommandPlan,
+    ) -> crate::backend::CommandOutput {
+        let Some(term) = self.terminal.clone() else {
+            // Tests and non-TUI callers: no terminal to hand over.
+            return plan.run(self.ctx.runner);
+        };
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let _ = terminal::disable_raw_mode();
+        let _ = execute!(
+            std::io::stdout(),
+            terminal::LeaveAlternateScreen,
+            cursor::Show
+        );
+        let output = plan.run(self.ctx.runner);
+        let _ = terminal::enable_raw_mode();
+        let _ = execute!(
+            std::io::stdout(),
+            terminal::EnterAlternateScreen,
+            cursor::Hide
+        );
+        if let Ok(mut t) = term.try_borrow_mut() {
+            let _ = t.clear();
+        }
+        output
     }
 
     fn fresh_generation(&mut self) -> u64 {

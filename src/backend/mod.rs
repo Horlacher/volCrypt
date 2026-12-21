@@ -107,6 +107,17 @@ pub trait CommandRunner: Send + Sync {
         self.run(program, args)
     }
 
+    /// Run with inherited stdio and extra environment variables.
+    fn run_interactive_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> CommandOutput {
+        let _ = env;
+        self.run_interactive(program, args)
+    }
+
     /// Run while forwarding output lines to `on_line`.
     ///
     /// The default fallback runs buffered and replays stdout then stderr;

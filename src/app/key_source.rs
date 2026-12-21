@@ -273,7 +273,7 @@ pub fn source_choice(
 }
 
 fn hardware_note() -> &'static str {
-    "Authorize with the hardware token; its PIN/touch prompt runs in the terminal handed over by the TUI, never in volCrypt's argv."
+    "Authorize with the hardware token; its PIN/touch prompt runs in the terminal after the TUI temporarily steps aside, never in volCrypt's argv."
 }
 
 #[allow(clippy::too_many_arguments)]

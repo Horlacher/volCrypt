@@ -198,7 +198,12 @@ pub fn systemd_cryptenroll_wipe_slot_plan(
         args.push("--".into());
     }
     args.push(device.to_string());
-    CommandPlan::new(program, args).with_note("wipe a LUKS keyslot using a hardware token")
+    let mut plan =
+        CommandPlan::new(program, args).with_note("wipe a LUKS keyslot using a hardware token");
+    if unlock.is_hardware() {
+        plan.interactive = true;
+    }
+    plan
 }
 
 pub fn systemd_cryptenroll_plan(
@@ -249,6 +254,9 @@ pub fn systemd_cryptenroll_plan(
         .with_note(format!("enroll {} token", options.kind().label()));
     if let Some(dir) = credentials_dir {
         plan = plan.with_env("CREDENTIALS_DIRECTORY", dir.to_string_lossy().into_owned());
+    }
+    if unlock.is_hardware() {
+        plan.interactive = true;
     }
     plan
 }
@@ -708,5 +716,54 @@ mod tests {
             systemd_cryptenroll_version(&runner, "systemd-cryptenroll"),
             None
         );
+    }
+
+    #[test]
+    fn cryptenroll_plan_is_interactive_for_hardware_unlock() {
+        let plan = systemd_cryptenroll_plan(
+            "systemd-cryptenroll",
+            "/dev/sdX",
+            &HardwareEnrollOptions::Fido2(Fido2EnrollOptions {
+                device: "auto".into(),
+                with_client_pin: false,
+                with_user_presence: true,
+                with_user_verification: false,
+            }),
+            &UnlockSource::Fido2 {
+                device: "/dev/hidraw0".into(),
+            },
+            None,
+        );
+        assert!(plan.interactive);
+    }
+
+    #[test]
+    fn cryptenroll_plan_is_not_interactive_for_keyfile_unlock() {
+        let plan = systemd_cryptenroll_plan(
+            "systemd-cryptenroll",
+            "/dev/sdX",
+            &HardwareEnrollOptions::Fido2(Fido2EnrollOptions {
+                device: "auto".into(),
+                with_client_pin: false,
+                with_user_presence: true,
+                with_user_verification: false,
+            }),
+            &UnlockSource::KeyFile(PathBuf::from("/run/key")),
+            None,
+        );
+        assert!(!plan.interactive);
+    }
+
+    #[test]
+    fn wipe_slot_plan_is_interactive_for_hardware_unlock() {
+        let plan = systemd_cryptenroll_wipe_slot_plan(
+            "systemd-cryptenroll",
+            "/dev/sdX",
+            2,
+            &UnlockSource::Fido2 {
+                device: "auto".into(),
+            },
+        );
+        assert!(plan.interactive);
     }
 }

@@ -32,8 +32,18 @@ impl CommandRunner for SystemRunner {
     }
 
     fn run_interactive(&self, program: &str, args: &[&str]) -> CommandOutput {
+        self.run_interactive_with_env(program, args, &[])
+    }
+
+    fn run_interactive_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> CommandOutput {
         let status = Command::new(program)
             .args(args)
+            .envs(env.iter().copied())
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())

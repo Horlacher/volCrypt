@@ -118,6 +118,15 @@ impl CommandRunner for MockRunner {
         self.record_and_run(program, args, env, stdin)
     }
 
+    fn run_interactive_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> CommandOutput {
+        self.record_and_run(program, args, env, &[])
+    }
+
     fn run_streaming(
         &self,
         program: &str,

@@ -11591,3 +11591,39 @@ fn settings_screen_shows_all_rows_in_order_and_browses_path_rows() {
         );
     }
 }
+
+#[test]
+fn interactive_plan_runs_when_no_terminal_is_attached() {
+    let runner = crate::testkit::MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        assert!(args.contains(&"--token-only".to_string()));
+        crate::backend::CommandOutput::ok("ok")
+    });
+    let fs = crate::testkit::FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let mut plan = crate::actions::CommandPlan::new(
+        "cryptsetup",
+        vec!["--token-only".into(), "/dev/sda1".into()],
+    );
+    plan.interactive = true;
+    let output = app.run_plan("Testing...", &plan);
+    assert!(output.success);
+    let calls = runner.calls_for("cryptsetup");
+    assert_eq!(calls.len(), 1);
+}
+
+#[test]
+fn non_interactive_plan_still_uses_animated_runner() {
+    let runner = crate::testkit::MockRunner::new();
+    runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok("ok"));
+    let fs = crate::testkit::FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let plan =
+        crate::actions::CommandPlan::new("cryptsetup", vec!["luksDump".into(), "/dev/sda1".into()]);
+    let output = app.run_plan("Dumping...", &plan);
+    assert!(output.success);
+    let calls = runner.calls_for("cryptsetup");
+    assert_eq!(calls.len(), 1);
+}

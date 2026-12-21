@@ -129,14 +129,14 @@ impl CommandPlan {
 
     pub fn run(&self, runner: &dyn CommandRunner) -> CommandOutput {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        if self.interactive {
-            return runner.run_interactive(&self.program, &args);
-        }
         let env: Vec<(&str, &str)> = self
             .env
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
+        if self.interactive {
+            return runner.run_interactive_with_env(&self.program, &args, &env);
+        }
         match &self.stdin {
             Some(stdin) if env.is_empty() => runner.run_with_stdin(&self.program, &args, stdin),
             Some(stdin) => runner.run_with_env_and_stdin(&self.program, &args, &env, stdin),
