@@ -393,12 +393,11 @@ fn token_remove(
     } else {
         original
     };
-    let backup_base = actions::default_header_backup_path(&name).with_extension("pre-token.bak");
+    let backup_base = crate::paths::header_backup_path_tagged(&ctx.backup_dir, &name, "pre-token");
     let backup = header_backup
         .map(Path::to_path_buf)
         .unwrap_or_else(|| actions::available_header_backup_path(&backup_base));
-    let export_base =
-        actions::default_header_backup_path(&name).with_extension(format!("token-{token_id}.json"));
+    let export_base = crate::paths::token_export_path(&ctx.backup_dir, &name, token_id);
     let export = actions::available_header_backup_path(&export_base);
     let export_plan = actions::token_export_plan_with_header(&resolved, token_id, &header);
     let mut backup_plan = actions::header_backup_plan(&resolved, &backup);

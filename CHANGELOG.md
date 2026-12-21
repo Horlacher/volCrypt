@@ -6,6 +6,13 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- Backups are consolidated under `/var/backups/volcrypt/` (`headers/`,
+  `tokens/`, `crypttab/`) instead of `/var/backups/disk-headers/` and the
+  crypttab's own directory. The root is configurable with `backup_dir` in the
+  Nix settings or `settings.json`; old backup locations are not read.
+
 ## [0.6.1] - 2026-12-20
 
 ### Changed

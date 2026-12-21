@@ -278,14 +278,14 @@ fn crypttab_backup_preserves_mode_and_leaves_no_temp_files() {
 
     let doc = CrypttabDocument::read(&path).unwrap();
     let backup = doc
-        .save_with_backup(&path)
+        .save_with_backup(&path, &dir.path().join("backups"))
         .unwrap()
         .expect("backup created");
     assert_eq!(
         std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    let names: Vec<String> = std::fs::read_dir(dir.path())
+    let names: Vec<String> = std::fs::read_dir(dir.path().join("backups/crypttab"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();

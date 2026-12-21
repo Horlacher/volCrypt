@@ -13,7 +13,7 @@ impl<'a> App<'a> {
             FormPurpose::Unlock { target },
             Vec::new(),
         );
-        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        sync_key_form_with_backup_dir(&mut form, &self.settings.keyfile_dir, &self.ctx.backup_dir);
         form.note = match format {
             crate::model::VolumeFormat::Bitlk => {
                 Some("BitLocker: enter the passphrase or the 48-digit recovery key.".into())
@@ -40,7 +40,7 @@ impl<'a> App<'a> {
             },
             Vec::new(),
         );
-        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        sync_key_form_with_backup_dir(&mut form, &self.settings.keyfile_dir, &self.ctx.backup_dir);
         Screen::Form(form)
     }
 
@@ -69,7 +69,7 @@ impl<'a> App<'a> {
             },
             Vec::new(),
         );
-        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        sync_key_form_with_backup_dir(&mut form, &self.settings.keyfile_dir, &self.ctx.backup_dir);
         let exclusive_names: Vec<String> = removal
             .tokens_to_remove
             .iter()
@@ -134,7 +134,7 @@ impl<'a> App<'a> {
             form.fields
                 .push(FormField::text("slot (empty = auto)", slot.to_string()));
         }
-        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        sync_key_form_with_backup_dir(&mut form, &self.settings.keyfile_dir, &self.ctx.backup_dir);
         // Fresh form: keep focus at the first field (the slot pre-seed above
         // would otherwise make sync_key_form restore focus to the slot field).
         form.focus = 0;
@@ -182,7 +182,7 @@ impl<'a> App<'a> {
             FormPurpose::ChangePassphrase { device },
             Vec::new(),
         );
-        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        sync_key_form_with_backup_dir(&mut form, &self.settings.keyfile_dir, &self.ctx.backup_dir);
         form.note = Some(note);
         Screen::Form(form)
     }
@@ -193,7 +193,7 @@ impl<'a> App<'a> {
             FormPurpose::TestKey { device, slot },
             Vec::new(),
         );
-        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        sync_key_form_with_backup_dir(&mut form, &self.settings.keyfile_dir, &self.ctx.backup_dir);
         form.note = Some(match slot {
             Some(slot) => format!("Tests the selected key slot (slot {slot})."),
             None => "Tests the key against all key slots.".into(),
@@ -210,7 +210,7 @@ impl<'a> App<'a> {
             },
             vec![FormField::text(
                 "output path",
-                actions::default_header_backup_path(name).to_string_lossy(),
+                crate::paths::header_backup_path(&self.ctx.backup_dir, name).to_string_lossy(),
             )
             .with_browse(Browse::SaveFile)],
         ))
@@ -262,7 +262,7 @@ impl<'a> App<'a> {
             },
             Vec::new(),
         );
-        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        sync_key_form_with_backup_dir(&mut form, &self.settings.keyfile_dir, &self.ctx.backup_dir);
         form.note = Some(
             "Argon2id keyslots can break boot loaders that only support PBKDF2 (GRUB). \
              A verified header backup is taken first; the key itself does not change."
@@ -280,7 +280,7 @@ impl<'a> App<'a> {
             },
             Vec::new(),
         );
-        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        sync_key_form_with_backup_dir(&mut form, &self.settings.keyfile_dir, &self.ctx.backup_dir);
         form.note = Some(
             "The token payload may contain sensitive metadata; it is written 0600 and never \
              overwrites an existing file."
@@ -297,7 +297,7 @@ impl<'a> App<'a> {
             },
             Vec::new(),
         );
-        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        sync_key_form_with_backup_dir(&mut form, &self.settings.keyfile_dir, &self.ctx.backup_dir);
         form.note = Some(
             "The JSON file must be a regular file. An imported token may not unlock anything \
              until its keyslot exists."
@@ -323,7 +323,7 @@ impl<'a> App<'a> {
             },
             Vec::new(),
         );
-        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        sync_key_form_with_backup_dir(&mut form, &self.settings.keyfile_dir, &self.ctx.backup_dir);
         let kept_list = if kept_slots.is_empty() {
             String::new()
         } else {
@@ -382,7 +382,7 @@ impl<'a> App<'a> {
             },
             Vec::new(),
         );
-        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        sync_key_form_with_backup_dir(&mut form, &self.settings.keyfile_dir, &self.ctx.backup_dir);
         form.note = Some(
             "Repair rewrites damaged LUKS2 metadata from the remaining header copy. \
              A fresh header backup is taken and verified first; a failed repair may \
@@ -400,7 +400,7 @@ impl<'a> App<'a> {
             },
             Vec::new(),
         );
-        sync_key_form(&mut form, &self.settings.keyfile_dir);
+        sync_key_form_with_backup_dir(&mut form, &self.settings.keyfile_dir, &self.ctx.backup_dir);
         form.note = Some(
             "Close the volume first. Update initramfs and test boot before rebooting. \
              This is irreversible: LUKS2 does not downgrade cleanly, and the pre-convert \
@@ -769,19 +769,24 @@ impl<'a> App<'a> {
                 form.cursor = field_len(form);
             }
             KeyCode::Left if focused_is_choice => {
-                cycle_form_choice(form, false, &self.settings.keyfile_dir);
+                cycle_form_choice(
+                    form,
+                    false,
+                    &self.settings.keyfile_dir,
+                    &self.ctx.backup_dir,
+                );
                 if matches!(form.purpose, FormPurpose::FormatOptions { .. }) {
                     self.sync_format_choices(form);
                 }
             }
             KeyCode::Right if focused_is_choice => {
-                cycle_form_choice(form, true, &self.settings.keyfile_dir);
+                cycle_form_choice(form, true, &self.settings.keyfile_dir, &self.ctx.backup_dir);
                 if matches!(form.purpose, FormPurpose::FormatOptions { .. }) {
                     self.sync_format_choices(form);
                 }
             }
             KeyCode::Char(' ') if focused_is_choice => {
-                cycle_form_choice(form, true, &self.settings.keyfile_dir);
+                cycle_form_choice(form, true, &self.settings.keyfile_dir, &self.ctx.backup_dir);
                 if matches!(form.purpose, FormPurpose::FormatOptions { .. }) {
                     self.sync_format_choices(form);
                 }

@@ -125,7 +125,7 @@ fn run_start(
 
     let name = backup_name(&original, &resolved);
     let backup_base =
-        actions::default_header_backup_path(&name).with_extension("pre-reencrypt.bak");
+        crate::paths::header_backup_path_tagged(&ctx.backup_dir, &name, "pre-reencrypt");
     let backup = header_backup
         .clone()
         .unwrap_or_else(|| actions::available_header_backup_path(&backup_base));

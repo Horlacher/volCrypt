@@ -1437,8 +1437,10 @@ fn render_keys(
         Constraint::Length(2),
     ])
     .split(inner);
-    let backup_path =
-        crate::actions::default_header_backup_path(device.rsplit('/').next().unwrap_or(device));
+    let backup_path = crate::paths::header_backup_path(
+        &app.ctx.backup_dir,
+        device.rsplit('/').next().unwrap_or(device),
+    );
     let missing_note = format!(
         "WARNING: no header backup at {} - press b to back it up",
         backup_path.display()

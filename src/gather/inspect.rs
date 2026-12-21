@@ -613,7 +613,8 @@ fn build_inspect_report(
             .or(report.device.container.as_deref())
             .or(report.device.device_path.as_deref())
         {
-            let backup_path = crate::actions::default_header_backup_path(&report.device.name);
+            let backup_path =
+                crate::paths::header_backup_path(&ctx.backup_dir, &report.device.name);
             if backup_path.exists() {
                 let live_header = report.device.header.header().cloned();
                 // Fetch live JSON once (lazily) if token enrichment didn't need it.

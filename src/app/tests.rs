@@ -1026,7 +1026,12 @@ fn add_crypttab_entry_offers_optional_generated_keyfile_and_key_slot() {
         .iter()
         .position(|field| field.label == CREATE_KEYFILE_LABEL)
         .unwrap();
-    cycle_form_choice(&mut form, true, std::path::Path::new(VOLUME_KEYS_DIR));
+    cycle_form_choice(
+        &mut form,
+        true,
+        std::path::Path::new(VOLUME_KEYS_DIR),
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+    );
 
     assert_eq!(
         form.value_by_label(CREATE_KEYFILE_LABEL),
@@ -1044,7 +1049,12 @@ fn add_crypttab_entry_offers_optional_generated_keyfile_and_key_slot() {
         .iter()
         .any(|field| field.label == "existing passphrase"));
 
-    cycle_form_choice(&mut form, true, std::path::Path::new(VOLUME_KEYS_DIR));
+    cycle_form_choice(
+        &mut form,
+        true,
+        std::path::Path::new(VOLUME_KEYS_DIR),
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+    );
     assert_eq!(form.value_by_label(CREATE_KEYFILE_LABEL), CREATE_KEYFILE_NO);
     assert_eq!(form.value_by_label("key file"), "-");
 }

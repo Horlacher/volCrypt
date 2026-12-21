@@ -722,7 +722,8 @@ fn bug14_saving_through_symlink_updates_target_without_replacing_link() {
         keyfile: "-".into(),
         options: Vec::new(),
     });
-    doc.save_with_backup(&link).unwrap();
+    doc.save_with_backup(&link, &dir.path().join("backups"))
+        .unwrap();
 
     assert!(std::fs::symlink_metadata(&link)
         .unwrap()
@@ -731,8 +732,8 @@ fn bug14_saving_through_symlink_updates_target_without_replacing_link() {
     let saved = std::fs::read_to_string(&target).unwrap();
     assert!(saved.contains("old\t/dev/sda1"), "{saved}");
     assert!(saved.contains("new\t/dev/sdb1"), "{saved}");
-    // Backup was made next to the real target, not by replacing the symlink.
-    let backups_in_target_dir = std::fs::read_dir(dir.path())
+    // The backup is named after the real target, not the symlink.
+    let backups_in_target_dir = std::fs::read_dir(dir.path().join("backups/crypttab"))
         .unwrap()
         .filter_map(Result::ok)
         .filter(|entry| {
@@ -1208,8 +1209,10 @@ fn bug28_concurrent_adds_and_unrelated_updates_are_not_lost() {
     let mut b = CrypttabDocument::read(&path).unwrap();
     a.upsert(entry("a", "/dev/sdb1"));
     b.upsert(entry("b", "/dev/sdc1"));
-    a.save_with_backup(&path).unwrap();
-    b.save_with_backup(&path).unwrap();
+    a.save_with_backup(&path, &dir.path().join("backups"))
+        .unwrap();
+    b.save_with_backup(&path, &dir.path().join("backups"))
+        .unwrap();
     let serialized = std::fs::read_to_string(&path).unwrap();
     assert!(serialized.contains("a\t/dev/sdb1"), "{serialized}");
     assert!(serialized.contains("b\t/dev/sdc1"), "{serialized}");
@@ -1221,8 +1224,10 @@ fn bug28_concurrent_adds_and_unrelated_updates_are_not_lost() {
     changed_data.options = vec!["luks".into(), "discard".into()];
     a.upsert(changed_data);
     b.upsert(entry("unrelated", "/dev/sdf1"));
-    a.save_with_backup(&path).unwrap();
-    b.save_with_backup(&path).unwrap();
+    a.save_with_backup(&path, &dir.path().join("backups"))
+        .unwrap();
+    b.save_with_backup(&path, &dir.path().join("backups"))
+        .unwrap();
     let serialized = std::fs::read_to_string(&path).unwrap();
     assert!(
         serialized.contains("data\t/dev/sde1\t-\tluks,discard"),
@@ -1242,7 +1247,7 @@ fn bug28_update_api_holds_lock_and_reads_current_document() {
     std::fs::write(&path, "data /dev/sda1 - luks\n").unwrap();
 
     fn add(name: &str, device: &str, path: &std::path::Path) {
-        CrypttabDocument::update(path, |doc| {
+        CrypttabDocument::update(path, &path.parent().unwrap().join("backups"), |doc| {
             doc.upsert(CrypttabEntry {
                 name: name.into(),
                 device: device.into(),

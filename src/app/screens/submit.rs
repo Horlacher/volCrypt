@@ -1824,7 +1824,7 @@ impl<'a> App<'a> {
         mut form: Form,
     ) -> Result<Option<Screen>> {
         let raw = form.value(0).trim();
-        let normalized = match crate::app::settings::normalize_keyfile_dir(raw) {
+        let normalized = match crate::app::settings::normalize_private_dir(raw) {
             Ok(path) => path,
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
@@ -2151,7 +2151,7 @@ impl<'a> App<'a> {
             keyfile: keyfile_raw,
             options,
         });
-        if let Err(err) = doc.save_with_backup(&self.ctx.crypttab_path) {
+        if let Err(err) = doc.save_with_backup(&self.ctx.crypttab_path, &self.ctx.backup_dir) {
             return Ok(Some(form_error(
                 form,
                 format!("cannot write {}: {err}", self.ctx.crypttab_path.display()),

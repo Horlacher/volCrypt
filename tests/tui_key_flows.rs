@@ -2647,7 +2647,7 @@ fn keys_screen_refreshes_and_clamps_when_popped() {
             assert_eq!(*selected, 1);
             assert_eq!(
                 *backup_exists,
-                volcrypt::actions::default_header_backup_path("sda1").exists()
+                volcrypt::paths::header_backup_path(&app.ctx.backup_dir, "sda1").exists()
             );
         }
         other => panic!("expected the refreshed keys screen, got {other:?}"),

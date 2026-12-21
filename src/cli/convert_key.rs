@@ -76,7 +76,7 @@ pub(super) fn run_convert_key(
     } else {
         original
     };
-    let backup_base = actions::default_header_backup_path(&name).with_extension("pre-pbkdf.bak");
+    let backup_base = crate::paths::header_backup_path_tagged(&ctx.backup_dir, &name, "pre-pbkdf");
     let backup = header_backup
         .clone()
         .unwrap_or_else(|| actions::available_header_backup_path(&backup_base));

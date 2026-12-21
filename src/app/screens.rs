@@ -505,7 +505,7 @@ impl<'a> App<'a> {
                     .next()
                     .unwrap_or(device.as_str())
                     .to_string();
-                let path = actions::default_header_backup_path(&name);
+                let path = crate::paths::header_backup_path(&self.ctx.backup_dir, &name);
                 let runner = self.ctx.runner;
                 let _check = self.run_animated("Checking header backup...", move || {
                     actions::verify_header_backup(runner, &probe, &path)
@@ -892,7 +892,7 @@ impl<'a> App<'a> {
                 let target = self.resolve_header_device(device);
                 let probe = header_source?.probe_target(&target).into_owned();
                 let name = device.rsplit('/').next().unwrap_or(device);
-                let path = actions::default_header_backup_path(name);
+                let path = crate::paths::header_backup_path(&self.ctx.backup_dir, name);
                 let runner = self.ctx.runner;
                 let check = self.run_animated("Checking header backup...", move || {
                     actions::verify_header_backup(runner, &probe, &path)
@@ -961,7 +961,7 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('s') => {
                 let warnings = crypttab_warnings(&self.ctx, doc);
-                match doc.save_with_backup(&self.ctx.crypttab_path) {
+                match doc.save_with_backup(&self.ctx.crypttab_path, &self.ctx.backup_dir) {
                     Ok(backup) => {
                         *dirty = false;
                         self.invalidate_inspect_cache(None);
@@ -1012,7 +1012,7 @@ impl<'a> App<'a> {
                     *picker = None;
                     let value = path.to_string_lossy().into_owned();
                     match *selected {
-                        3 => match crate::app::settings::normalize_keyfile_dir(&value) {
+                        3 => match crate::app::settings::normalize_private_dir(&value) {
                             Ok(normalized) => {
                                 match crate::app::settings::keyfile_dir_check(
                                     &normalized,
@@ -1530,7 +1530,7 @@ impl<'a> App<'a> {
             Err(err) => return self.message("key probe failed", err.to_string()),
         };
         let name = device.rsplit('/').next().unwrap_or(&device);
-        let backup_exists = actions::default_header_backup_path(name).exists();
+        let backup_exists = crate::paths::header_backup_path(&self.ctx.backup_dir, name).exists();
         Screen::Keys {
             device,
             header,

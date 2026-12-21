@@ -749,18 +749,26 @@ impl CrypttabDocument {
         out
     }
 
-    /// Write with a timestamped backup of any existing file.
+    /// Write with a timestamped backup of any existing file under `backup_dir`.
     ///
     /// The target is replaced atomically (temp file in the same directory,
     /// fsync, rename, fsync directory) so a crash does not leave a truncated
     /// crypttab. Existing mode and ownership are preserved when possible.
-    pub fn save_with_backup(&self, path: &Path) -> std::io::Result<Option<std::path::PathBuf>> {
+    pub fn save_with_backup(
+        &self,
+        path: &Path,
+        backup_dir: &Path,
+    ) -> std::io::Result<Option<std::path::PathBuf>> {
         let path = resolve_crypttab_path(path)?;
         let _lock = CrypttabLock::acquire(&path)?;
-        self.save_with_backup_locked(&path)
+        self.save_with_backup_locked(&path, backup_dir)
     }
 
-    fn save_with_backup_locked(&self, path: &Path) -> std::io::Result<Option<std::path::PathBuf>> {
+    fn save_with_backup_locked(
+        &self,
+        path: &Path,
+        backup_dir: &Path,
+    ) -> std::io::Result<Option<std::path::PathBuf>> {
         use std::io::Write;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
@@ -770,19 +778,15 @@ impl CrypttabDocument {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
-            let file_name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("crypttab");
             let mode = meta.permissions().mode() & 0o777;
             let original = std::fs::read(path)?;
+            let dir = crate::paths::crypttab_backup_dir(backup_dir);
+            crate::actions::header::prepare_private_directory(&dir).map_err(|err| {
+                std::io::Error::other(format!("preparing {}: {err:#}", dir.display()))
+            })?;
             let mut backup_path = None;
             for n in 0u32..1000 {
-                let candidate = if n == 0 {
-                    path.with_file_name(format!("{file_name}.{stamp}.bak"))
-                } else {
-                    path.with_file_name(format!("{file_name}.{stamp}-{n}.bak"))
-                };
+                let candidate = crate::paths::crypttab_backup_path(backup_dir, path, stamp, n);
                 match std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
@@ -870,7 +874,11 @@ impl CrypttabDocument {
     }
 
     /// Locked read-modify-write transaction for one crypttab document.
-    pub fn update<F>(path: &Path, change: F) -> std::io::Result<Option<std::path::PathBuf>>
+    pub fn update<F>(
+        path: &Path,
+        backup_dir: &Path,
+        change: F,
+    ) -> std::io::Result<Option<std::path::PathBuf>>
     where
         F: FnOnce(&mut CrypttabDocument) -> std::io::Result<()>,
     {
@@ -886,7 +894,7 @@ impl CrypttabDocument {
             Err(err) => return Err(err),
         };
         change(&mut doc)?;
-        doc.save_with_backup_locked(&path)
+        doc.save_with_backup_locked(&path, backup_dir)
     }
 
     fn merge_with_current(&self, current_raw: &str) -> CrypttabDocument {
@@ -1160,7 +1168,10 @@ mod tests {
         let path = dir.path().join("crypttab");
         std::fs::write(&path, "old\n").unwrap();
         let doc = CrypttabDocument::parse("new /dev/sda1 - luks\n");
-        let backup = doc.save_with_backup(&path).unwrap().unwrap();
+        let backup = doc
+            .save_with_backup(&path, &dir.path().join("backups"))
+            .unwrap()
+            .unwrap();
         let name = backup.file_name().unwrap().to_str().unwrap();
         assert!(name.starts_with("crypttab."), "{name}");
         assert!(name.ends_with(".bak"), "{name}");
@@ -1178,9 +1189,15 @@ mod tests {
         let path = dir.path().join("crypttab");
         std::fs::write(&path, "v1\n").unwrap();
         let doc1 = CrypttabDocument::parse("v2 /dev/sda1 - luks\n");
-        let b1 = doc1.save_with_backup(&path).unwrap().unwrap();
+        let b1 = doc1
+            .save_with_backup(&path, &dir.path().join("backups"))
+            .unwrap()
+            .unwrap();
         let doc2 = CrypttabDocument::parse("v3 /dev/sda1 - luks\n");
-        let b2 = doc2.save_with_backup(&path).unwrap().unwrap();
+        let b2 = doc2
+            .save_with_backup(&path, &dir.path().join("backups"))
+            .unwrap()
+            .unwrap();
         assert_ne!(b1, b2);
         assert!(b1.exists());
         assert!(b2.exists());
@@ -1202,7 +1219,7 @@ mod tests {
         std::os::unix::fs::symlink("/nonexistent", dir.path().join(".crypttab.lock")).unwrap();
 
         let doc = CrypttabDocument::parse("new /dev/sda1 - luks\n");
-        let result = doc.save_with_backup(&path);
+        let result = doc.save_with_backup(&path, &dir.path().join("backups"));
 
         assert!(result.is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "original\n");
@@ -1222,7 +1239,9 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
 
         let doc = CrypttabDocument::parse("new /dev/sda1 - luks\n");
-        doc.save_with_backup(&path).unwrap().unwrap();
+        doc.save_with_backup(&path, &dir.path().join("backups"))
+            .unwrap()
+            .unwrap();
 
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o640);

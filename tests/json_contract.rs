@@ -271,7 +271,7 @@ fn inspect_report_round_trips_and_has_fstab_field() {
 #[test]
 fn header_backup_check_round_trips_and_is_additive() {
     let check = volcrypt::model::HeaderBackupCheck {
-        path: std::path::PathBuf::from("/var/backups/disk-headers/data.bak"),
+        path: std::path::PathBuf::from("/var/backups/volcrypt/headers/data.bak"),
         exists: true,
         size: 123,
         age_secs: Some(42),

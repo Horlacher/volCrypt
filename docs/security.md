@@ -13,6 +13,10 @@
   explicit confirmation, header backup into non-private directories, insecure
   keyfile modes (group/other bits; reported), missing keyfiles, invalid headers, and
   mounts still in use during lock.
+- **Backups:** the default root `/var/backups/volcrypt` is `0700` and files are
+  `0600`. That protects against other local users, not disk theft; point
+  `backup_dir` at an encrypted mount or encrypt off-machine copies when the
+  physical threat matters.
 - **Does not protect against:** a compromised root environment, malicious system
   binaries, hostile kernel/storage, physical attacks, or secrets already exposed
   in process memory/core dumps/swap before zeroization.

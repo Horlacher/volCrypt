@@ -138,7 +138,7 @@ pub enum Command {
     /// Verify a LUKS header backup against the live device.
     VerifyHeader {
         device: String,
-        /// Backup file to verify (default: /var/backups/disk-headers/<name>.bak).
+        /// Backup file to verify (default: /var/backups/volcrypt/headers/<name>.bak).
         #[arg(long)]
         input: Option<PathBuf>,
         /// Fail on stale as well as invalid/unreadable/missing.
@@ -148,7 +148,7 @@ pub enum Command {
     /// Repair LUKS2 metadata (destructive; backs up header first).
     RepairHeader {
         device: String,
-        /// Header backup path (default: /var/backups/disk-headers/<name>.pre-repair.bak, made unique).
+        /// Header backup path (default: /var/backups/volcrypt/headers/<name>.pre-repair.bak, made unique).
         #[arg(long)]
         header_backup: Option<PathBuf>,
         /// Required to execute (destructive).
@@ -164,7 +164,7 @@ pub enum Command {
         /// Read the verification passphrase from stdin.
         #[arg(long)]
         passphrase_stdin: bool,
-        /// Header backup path (default: /var/backups/disk-headers/<name>.pre-convert.bak, made unique).
+        /// Header backup path (default: /var/backups/volcrypt/headers/<name>.pre-convert.bak, made unique).
         #[arg(long)]
         header_backup: Option<PathBuf>,
         /// Skip the post-conversion key test.
@@ -196,7 +196,7 @@ pub enum Command {
         threads: Option<u32>,
         #[arg(long)]
         iterations: Option<u64>,
-        /// Header backup path (default: /var/backups/disk-headers/<name>.pre-pbkdf.bak, made unique).
+        /// Header backup path (default: /var/backups/volcrypt/headers/<name>.pre-pbkdf.bak, made unique).
         #[arg(long)]
         header_backup: Option<PathBuf>,
         /// Allow re-tuning an already-modern slot and converting the last enabled slot.
@@ -225,7 +225,7 @@ pub enum Command {
         /// New sector size in bytes.
         #[arg(long)]
         sector_size: Option<u64>,
-        /// Header backup path (default: /var/backups/disk-headers/<name>.pre-reencrypt.bak, made unique).
+        /// Header backup path (default: /var/backups/volcrypt/headers/<name>.pre-reencrypt.bak, made unique).
         #[arg(long)]
         header_backup: Option<PathBuf>,
         /// Execute the resume (requires confirmation).
@@ -409,7 +409,7 @@ pub enum TokenCommand {
         device: String,
         #[arg(long)]
         token_id: u32,
-        /// Header backup path (default: /var/backups/disk-headers/<name>.pre-token.bak, made unique).
+        /// Header backup path (default: /var/backups/volcrypt/headers/<name>.pre-token.bak, made unique).
         #[arg(long)]
         header_backup: Option<PathBuf>,
         /// Skip the typed confirmation.
@@ -563,6 +563,7 @@ pub fn run_with_explicit_crypttab(cli: Cli, explicit_crypttab: bool) -> Result<(
     let workers = crate::app::shared_worker_count().unwrap_or(4);
     let ctx = Context::new(&runner, &fs)
         .with_crypttab(crypttab_path)
+        .with_backup_dir(crate::app::backup_dir())
         .with_workers(workers);
 
     match &cli.command {
@@ -798,7 +799,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             };
             let output = output
                 .clone()
-                .unwrap_or_else(|| actions::default_header_backup_path(&name));
+                .unwrap_or_else(|| crate::paths::header_backup_path(&ctx.backup_dir, &name));
             let mut plan = actions::header_backup_plan(&device, &output);
             header.apply(&mut plan);
             if cli.dry_run {
@@ -898,7 +899,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             };
             let input_path = input
                 .clone()
-                .unwrap_or_else(|| actions::default_header_backup_path(&name));
+                .unwrap_or_else(|| crate::paths::header_backup_path(&ctx.backup_dir, &name));
             let header_target = header
                 .detached
                 .as_deref()
@@ -947,7 +948,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
                 original
             };
             let backup_base =
-                actions::default_header_backup_path(&name).with_extension("pre-repair.bak");
+                crate::paths::header_backup_path_tagged(&ctx.backup_dir, &name, "pre-repair");
             let backup = header_backup
                 .clone()
                 .unwrap_or_else(|| actions::available_header_backup_path(&backup_base));

@@ -380,8 +380,8 @@ fn header_backup_dir_is_private() {
         & 0o777;
     assert_eq!(mode, 0o700);
     assert_eq!(
-        actions::default_header_backup_path("root"),
-        Path::new("/var/backups/disk-headers/root.bak")
+        volcrypt::paths::header_backup_path(Path::new("/var/backups/volcrypt"), "root"),
+        Path::new("/var/backups/volcrypt/headers/root.bak")
     );
 
     // An existing directory is never chmodded; a non-private one is refused.

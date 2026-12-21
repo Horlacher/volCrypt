@@ -127,6 +127,7 @@ volcrypt.lib.mkVolcrypt pkgs {
   settings = {
     crypttab_path = "/etc/crypttab";   # string; default /etc/crypttab
     keyfile_dir = "/etc/volume-keys";  # string; must be absolute (relative values are ignored); default /etc/volume-keys
+    backup_dir = "/var/backups/volcrypt"; # string; private absolute directory; default /var/backups/volcrypt
     color = true;                       # bool; default true
     target_unlock_secs = 2.0;          # positive number; default 2
     worker_count = 4;                  # positive integer; default 4
@@ -135,8 +136,9 @@ volcrypt.lib.mkVolcrypt pkgs {
 ```
 
 `volcrypt` here is the flake input. Any subset of `settings` may be given.
-`keyfile_dir` must be absolute (and not `/`): a relative value is silently
-ignored in favour of the default (`/etc/volume-keys`).
+`keyfile_dir` and `backup_dir` must be absolute (and not `/`): a relative value
+is silently ignored in favour of the default (`/etc/volume-keys` and
+`/var/backups/volcrypt`).
 Built-ins are overridden by these Nix values; per-user persisted
 `settings.json` values, explicit `--crypttab` / `--no-color`, and non-root
 `$CRYPTTAB` can still take precedence at runtime. `target_unlock_secs` is the

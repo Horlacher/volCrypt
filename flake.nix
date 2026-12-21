@@ -13,10 +13,11 @@
         pkgs:
         {
           # Package-level defaults. Supported keys: crypttab_path, color,
-          # target_unlock_secs, worker_count, keyfile_dir. Per-user
+          # target_unlock_secs, worker_count, keyfile_dir, backup_dir. Per-user
           # settings can override these unless the caller explicitly selects
-          # another source. keyfile_dir must be absolute (and not /): relative
-          # values are silently ignored in favour of the built-in default.
+          # another source. keyfile_dir and backup_dir must be absolute (and
+          # not /): relative values are silently ignored in favour of the
+          # built-in defaults.
           settings ? { },
         }:
         pkgs.rustPlatform.buildRustPackage {

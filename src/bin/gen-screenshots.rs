@@ -699,7 +699,7 @@ fn full_inspect_report() -> InspectReport {
             size: Some("100G".into()),
         }],
         header_backup: Some(HeaderBackupCheck {
-            path: "/var/backups/disk-headers/data.img".into(),
+            path: "/var/backups/volcrypt/headers/data.img".into(),
             exists: true,
             size: 16_777_216,
             age_secs: Some(3 * 86_400 + 7_200),
@@ -1549,8 +1549,8 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
 
     // 16. Result message over the dimmed main screen.
     let message_text = "$ cryptsetup luksHeaderBackup /dev/sda1 \
-                        --header-backup-file /var/backups/disk-headers/data.img\n\n\
-                        Header backup: /var/backups/disk-headers/data.img (0600, root)";
+                        --header-backup-file /var/backups/volcrypt/headers/data.img\n\n\
+                        Header backup: /var/backups/volcrypt/headers/data.img (0600, root)";
     app.screen = Screen::Message {
         title: "Backup ok".into(),
         text: message_text.into(),

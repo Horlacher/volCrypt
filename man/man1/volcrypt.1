@@ -104,18 +104,22 @@ Source-of-truth crypttab table. Use
 .I PATH
 to select an alternate file.
 .TP
-.I /var/backups/disk-headers
-Default directory for
-.B backup-header
-output, using
-.IR name .bak ;
-the output can be overridden with
-.B \-\-output
-.IR PATH .
-The directory is created with mode
-.BR 0700 ,
-and backups are written with mode
-.BR 0600 .
+.I /var/backups/volcrypt
+Default root for backups: header images in
+.IR headers/ ,
+token exports in
+.IR tokens/ ,
+and crypttab copies in
+.IR crypttab/ .
+The root can be changed with the
+.B backup_dir
+setting in
+.IR settings.json .
+Header backups are written with mode
+.BR 0600
+inside a
+.B 0700
+directory.
 .SH CRYPTTAB COMPATIBILITY
 .I /etc/crypttab
 is a convention, not a standard: no GNU or POSIX specification defines it, and

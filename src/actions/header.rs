@@ -35,10 +35,6 @@ pub fn ensure_no_reencryption(
     Ok(())
 }
 
-pub fn default_header_backup_path(name: &str) -> PathBuf {
-    PathBuf::from("/var/backups/disk-headers").join(format!("{name}.bak"))
-}
-
 /// Return `base` if it does not exist, otherwise `base-1`, `base-2`, ...
 pub fn available_header_backup_path(base: &Path) -> PathBuf {
     if !base.exists() {

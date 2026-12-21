@@ -21,6 +21,8 @@ pub struct Context<'a> {
     pub fs: &'a dyn FsProbe,
     pub crypttab_path: PathBuf,
     pub fstab_path: PathBuf,
+    /// Root for volcrypt-managed backups (headers, tokens, crypttab copies).
+    pub backup_dir: PathBuf,
     /// Bounded probe parallelism (cryptsetup is rate-limited on some hosts).
     pub workers: usize,
 }
@@ -32,8 +34,14 @@ impl<'a> Context<'a> {
             fs,
             crypttab_path: default_crypttab_path(),
             fstab_path: PathBuf::from("/etc/fstab"),
+            backup_dir: PathBuf::from(crate::paths::DEFAULT_BACKUP_DIR),
             workers: 4,
         }
+    }
+
+    pub fn with_backup_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.backup_dir = dir.into();
+        self
     }
 
     pub fn with_crypttab(mut self, path: impl Into<PathBuf>) -> Self {

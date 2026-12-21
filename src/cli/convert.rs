@@ -41,7 +41,8 @@ pub(super) fn run_convert(
     actions::ensure_no_reencryption(ctx, &header.probe_target(&resolved), &original)?;
     let entry = crypttab_entry_for(ctx, &original);
     let name = backup_name(&original, &resolved);
-    let backup_base = actions::default_header_backup_path(&name).with_extension("pre-convert.bak");
+    let backup_base =
+        crate::paths::header_backup_path_tagged(&ctx.backup_dir, &name, "pre-convert");
     let backup = header_backup
         .clone()
         .unwrap_or_else(|| actions::available_header_backup_path(&backup_base));

@@ -671,6 +671,18 @@ pub fn preserve_fields(new_fields: &mut [FormField], old_fields: &[FormField]) {
 }
 
 pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
+    sync_key_form_with_backup_dir(
+        form,
+        keyfile_dir,
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+    );
+}
+
+pub fn sync_key_form_with_backup_dir(
+    form: &mut Form,
+    keyfile_dir: &std::path::Path,
+    backup_dir: &std::path::Path,
+) {
     let old = form.fields.clone();
     let mut fields: Vec<FormField> = Vec::new();
     let crypttab_create_keyfile = old
@@ -842,8 +854,11 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
                 let name = device.rsplit('/').next().unwrap_or(device);
                 let backup = preserved_value(&old, "header backup path").unwrap_or_else(|| {
                     crate::actions::available_header_backup_path(
-                        &crate::actions::default_header_backup_path(name)
-                            .with_extension("pre-token-remove.bak"),
+                        &crate::paths::header_backup_path_tagged(
+                            backup_dir,
+                            name,
+                            "pre-token-remove",
+                        ),
                     )
                     .to_string_lossy()
                     .into_owned()
@@ -907,8 +922,7 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
             let backup = preserved_value(&old, "header backup path").unwrap_or_else(|| {
                 let name = device.rsplit('/').next().unwrap_or(device);
                 crate::actions::available_header_backup_path(
-                    &crate::actions::default_header_backup_path(name)
-                        .with_extension("pre-convert.bak"),
+                    &crate::paths::header_backup_path_tagged(backup_dir, name, "pre-convert"),
                 )
                 .to_string_lossy()
                 .into_owned()
@@ -936,8 +950,7 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
             let backup = preserved_value(&old, "header backup path").unwrap_or_else(|| {
                 let name = device.rsplit('/').next().unwrap_or(device);
                 crate::actions::available_header_backup_path(
-                    &crate::actions::default_header_backup_path(name)
-                        .with_extension("pre-pbkdf.bak"),
+                    &crate::paths::header_backup_path_tagged(backup_dir, name, "pre-pbkdf"),
                 )
                 .to_string_lossy()
                 .into_owned()
@@ -978,8 +991,7 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
             let backup = preserved_value(&old, "header backup path").unwrap_or_else(|| {
                 let name = device.rsplit('/').next().unwrap_or(device);
                 crate::actions::available_header_backup_path(
-                    &crate::actions::default_header_backup_path(name)
-                        .with_extension("pre-repair.bak"),
+                    &crate::paths::header_backup_path_tagged(backup_dir, name, "pre-repair"),
                 )
                 .to_string_lossy()
                 .into_owned()
@@ -995,8 +1007,7 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
         FormPurpose::TokenExport { device, token_id } => {
             let name = device.rsplit('/').next().unwrap_or(device);
             let default = crate::actions::available_header_backup_path(
-                &crate::actions::default_header_backup_path(name)
-                    .with_extension(format!("token-{token_id}.json")),
+                &crate::paths::token_export_path(backup_dir, name, *token_id),
             )
             .to_string_lossy()
             .into_owned();
@@ -1016,8 +1027,7 @@ pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
             let name = device.rsplit('/').next().unwrap_or(device);
             let backup = preserved_value(&old, "header backup path").unwrap_or_else(|| {
                 crate::actions::available_header_backup_path(
-                    &crate::actions::default_header_backup_path(name)
-                        .with_extension("pre-token.bak"),
+                    &crate::paths::header_backup_path_tagged(backup_dir, name, "pre-token"),
                 )
                 .to_string_lossy()
                 .into_owned()

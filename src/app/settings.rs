@@ -47,11 +47,11 @@ pub fn normalize_absolute_path(value: &str) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
-/// Lexically normalize an absolute key directory: drop `.`, resolve `..`
+/// Lexically normalize an absolute private directory: drop `.`, resolve `..`
 /// by popping, reject escapes above `/` and the filesystem root itself
-/// (a keyfile can never land directly in `/` privately).
+/// (key material can never land directly in `/` privately).
 /// Does not resolve symlinks.
-pub fn normalize_keyfile_dir(value: &str) -> Result<PathBuf, String> {
+pub fn normalize_private_dir(value: &str) -> Result<PathBuf, String> {
     let path = normalize_absolute_path(value)?;
     let mut normalized = PathBuf::from("/");
     for component in path.components() {
@@ -114,8 +114,8 @@ pub fn persisted_path_is_trusted(value: &str) -> bool {
     true
 }
 
-fn trusted_or_normalized_keyfile_dir(value: &str, trusted_source: bool) -> Option<PathBuf> {
-    let normalized = normalize_keyfile_dir(value).ok()?;
+fn trusted_or_normalized_private_dir(value: &str, trusted_source: bool) -> Option<PathBuf> {
+    let normalized = normalize_private_dir(value).ok()?;
     if trusted_source || persisted_path_is_trusted(normalized.to_string_lossy().as_ref()) {
         Some(normalized)
     } else {
@@ -199,8 +199,14 @@ fn apply_settings(
         app.settings.color = v;
     }
     if let Some(v) = value.get("keyfile_dir").and_then(|v| v.as_str()) {
-        if let Some(path) = trusted_or_normalized_keyfile_dir(v, trusted_source) {
+        if let Some(path) = trusted_or_normalized_private_dir(v, trusted_source) {
             app.settings.keyfile_dir = path;
+        }
+    }
+    if let Some(v) = value.get("backup_dir").and_then(|v| v.as_str()) {
+        if let Some(path) = trusted_or_normalized_private_dir(v, trusted_source) {
+            app.settings.backup_dir = path.clone();
+            app.ctx.backup_dir = path;
         }
     }
 }
@@ -287,17 +293,33 @@ pub fn keyfile_dir() -> PathBuf {
 
 /// Shared `keyfile_dir`, when configured by Nix or per-user settings.
 pub fn shared_keyfile_dir() -> Option<PathBuf> {
+    shared_private_dir("keyfile_dir")
+}
+
+/// Shared configured backup root, or the built-in default.
+pub fn backup_dir() -> PathBuf {
+    shared_backup_dir().unwrap_or_else(|| PathBuf::from(crate::paths::DEFAULT_BACKUP_DIR))
+}
+
+/// Shared `backup_dir`, when configured by Nix or per-user settings.
+pub fn shared_backup_dir() -> Option<PathBuf> {
+    shared_private_dir("backup_dir")
+}
+
+/// Last configured value for a private-directory setting, package defaults
+/// first and per-user settings second.
+fn shared_private_dir(key: &str) -> Option<PathBuf> {
     let mut result = None;
     if let Some(value) = read_nix_defined_settings() {
-        if let Some(v) = value.get("keyfile_dir").and_then(|v| v.as_str()) {
-            if let Some(path) = trusted_or_normalized_keyfile_dir(v, true) {
+        if let Some(v) = value.get(key).and_then(|v| v.as_str()) {
+            if let Some(path) = trusted_or_normalized_private_dir(v, true) {
                 result = Some(path);
             }
         }
     }
     if let Some(value) = read_persisted_settings() {
-        if let Some(v) = value.get("keyfile_dir").and_then(|v| v.as_str()) {
-            if let Some(path) = trusted_or_normalized_keyfile_dir(v, false) {
+        if let Some(v) = value.get(key).and_then(|v| v.as_str()) {
+            if let Some(path) = trusted_or_normalized_private_dir(v, false) {
                 result = Some(path);
             }
         }
@@ -327,6 +349,7 @@ pub(super) fn save_persisted_settings(app: &App<'_>) {
         "worker_count": app.ctx.workers,
         "color": app.settings.color,
         "keyfile_dir": app.settings.keyfile_dir.to_string_lossy(),
+        "backup_dir": app.settings.backup_dir.to_string_lossy(),
     });
     let _ = atomic_write_settings(&path, value.to_string().as_bytes());
 }
@@ -484,6 +507,7 @@ mod tests {
                 "worker_count": 2,
                 "df_units": "bytes",
                 "color": false,
+                "backup_dir": "/srv/volcrypt-backups",
                 "unknown_setting": "ignored",
             }),
             false,
@@ -497,6 +521,11 @@ mod tests {
         assert_eq!(app.settings.target_unlock_secs, 8.5);
         assert_eq!(app.ctx.workers, 2);
         assert!(!app.settings.color);
+        assert_eq!(
+            app.settings.backup_dir,
+            PathBuf::from("/srv/volcrypt-backups")
+        );
+        assert_eq!(app.ctx.backup_dir, PathBuf::from("/srv/volcrypt-backups"));
 
         apply_settings(&mut app, &serde_json::json!({}), false, true);
         assert_eq!(
@@ -506,6 +535,11 @@ mod tests {
         assert_eq!(app.settings.target_unlock_secs, 8.5);
         assert_eq!(app.ctx.workers, 2);
         assert!(!app.settings.color);
+        assert_eq!(
+            app.settings.backup_dir,
+            PathBuf::from("/srv/volcrypt-backups")
+        );
+        assert_eq!(app.ctx.backup_dir, PathBuf::from("/srv/volcrypt-backups"));
     }
 
     #[test]
@@ -592,26 +626,26 @@ mod tests {
     }
 
     #[test]
-    fn normalize_keyfile_dir_rejects_invalid_values() {
-        assert!(normalize_keyfile_dir("").is_err());
-        assert!(normalize_keyfile_dir("relative/path").is_err());
-        assert!(normalize_keyfile_dir("/ok/\0bad").is_err());
-        assert!(normalize_keyfile_dir("/ok/\n bad").is_err());
+    fn normalize_private_dir_rejects_invalid_values() {
+        assert!(normalize_private_dir("").is_err());
+        assert!(normalize_private_dir("relative/path").is_err());
+        assert!(normalize_private_dir("/ok/\0bad").is_err());
+        assert!(normalize_private_dir("/ok/\n bad").is_err());
     }
 
     #[test]
-    fn normalize_keyfile_dir_rejects_root_and_escapes() {
+    fn normalize_private_dir_rejects_root_and_escapes() {
         for root in ["/", "/a/.."] {
-            let err = normalize_keyfile_dir(root).unwrap_err();
+            let err = normalize_private_dir(root).unwrap_err();
             assert!(err.contains("filesystem root"), "{root}: {err}");
         }
         for escaping in ["/a/../..", "/.."] {
-            let err = normalize_keyfile_dir(escaping).unwrap_err();
+            let err = normalize_private_dir(escaping).unwrap_err();
             assert!(err.contains("path escapes /"), "{escaping}: {err}");
         }
         // Resolving to a non-root parent stays valid.
         assert_eq!(
-            normalize_keyfile_dir("/a/b/..").unwrap(),
+            normalize_private_dir("/a/b/..").unwrap(),
             PathBuf::from("/a")
         );
     }
@@ -628,13 +662,13 @@ mod tests {
     }
 
     #[test]
-    fn normalize_keyfile_dir_normalizes_lexically() {
+    fn normalize_private_dir_normalizes_lexically() {
         assert_eq!(
-            normalize_keyfile_dir("/srv/keys/./sub/../").unwrap(),
+            normalize_private_dir("/srv/keys/./sub/../").unwrap(),
             PathBuf::from("/srv/keys")
         );
         assert_eq!(
-            normalize_keyfile_dir("  /etc/volume-keys  ").unwrap(),
+            normalize_private_dir("  /etc/volume-keys  ").unwrap(),
             PathBuf::from("/etc/volume-keys")
         );
     }
@@ -689,5 +723,41 @@ mod tests {
         assert_eq!(app.settings.keyfile_dir, PathBuf::from("/srv/keys"));
         assert!(!app.settings.color);
         assert_eq!(default, PathBuf::from(VOLUME_KEYS_DIR));
+    }
+
+    #[test]
+    fn apply_settings_reads_backup_dir_and_syncs_context() {
+        let runner = crate::testkit::MockRunner::new();
+        let fs = crate::testkit::FakeFs::default();
+        let ctx = crate::gather::Context::new(&runner, &fs);
+        let mut app = App::new(&ctx);
+        assert_eq!(
+            app.settings.backup_dir,
+            PathBuf::from(crate::paths::DEFAULT_BACKUP_DIR)
+        );
+
+        apply_settings(
+            &mut app,
+            &serde_json::json!({ "backup_dir": "/srv/backups" }),
+            false,
+            true,
+        );
+        assert_eq!(app.settings.backup_dir, PathBuf::from("/srv/backups"));
+        assert_eq!(app.ctx.backup_dir, PathBuf::from("/srv/backups"));
+
+        for invalid in ["relative", "", "/"] {
+            apply_settings(
+                &mut app,
+                &serde_json::json!({ "backup_dir": invalid }),
+                false,
+                true,
+            );
+            assert_eq!(
+                app.settings.backup_dir,
+                PathBuf::from("/srv/backups"),
+                "{invalid}"
+            );
+            assert_eq!(app.ctx.backup_dir, PathBuf::from("/srv/backups"));
+        }
     }
 }

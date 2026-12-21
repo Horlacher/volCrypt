@@ -21,7 +21,7 @@ sudo volcrypt add-key /dev/sda1 --existing-key-file old.key --new-key-file new.k
 sudo volcrypt remove-key /dev/sda1 --key-file old.key --key-slot 1 --yes
 sudo volcrypt convert-key /dev/sda1 --key-slot 0 --key-file old.key --benchmark --yes
 
-# header backup (default /var/backups/disk-headers/<name>.bak, root-only)
+# header backup (default /var/backups/volcrypt/headers/<name>.bak, root-only)
 sudo volcrypt backup-header cryptroot
 
 # verify the backup against the live header (--strict fails on stale)

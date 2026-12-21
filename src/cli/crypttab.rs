@@ -105,7 +105,7 @@ pub(super) fn write_format_crypttab(
         keyfile,
         options: entry_options,
     });
-    let backup = doc.save_with_backup(&ctx.crypttab_path)?;
+    let backup = doc.save_with_backup(&ctx.crypttab_path, &ctx.backup_dir)?;
     let value = serde_json::json!({
         "crypttab_entry": name,
         "crypttab_path": ctx.crypttab_path,
@@ -128,7 +128,7 @@ fn save_crypttab(ctx: &Context<'_>, doc: &CrypttabDocument, cli: &Cli) -> Result
         }
         return Ok(());
     }
-    let backup = doc.save_with_backup(&ctx.crypttab_path)?;
+    let backup = doc.save_with_backup(&ctx.crypttab_path, &ctx.backup_dir)?;
     if cli.json {
         println!(
             "{}",

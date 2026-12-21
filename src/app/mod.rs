@@ -425,6 +425,7 @@ pub struct Settings {
     pub target_unlock_secs: f64,
     pub color: bool,
     pub keyfile_dir: std::path::PathBuf,
+    pub backup_dir: std::path::PathBuf,
 }
 
 impl Default for Settings {
@@ -433,6 +434,7 @@ impl Default for Settings {
             target_unlock_secs: 2.0,
             color: true,
             keyfile_dir: std::path::PathBuf::from(VOLUME_KEYS_DIR),
+            backup_dir: std::path::PathBuf::from(crate::paths::DEFAULT_BACKUP_DIR),
         }
     }
 }
@@ -449,7 +451,7 @@ pub const SETTINGS_BROWSE_HINT: &str = " · F2 browse";
 pub const SETTINGS_PICKER_HELP: (&str, &str) = ("F2 / Ctrl+O", "browse");
 
 /// Built-in default directory for generated and browsed keyfiles.
-pub const VOLUME_KEYS_DIR: &str = "/etc/volume-keys";
+pub use crate::paths::VOLUME_KEYS_DIR;
 
 fn next_workers(count: usize) -> usize {
     match count {
@@ -464,8 +466,9 @@ mod form;
 pub use form::*;
 
 pub use settings::{
-    keyfile_dir, normalize_absolute_path, normalize_keyfile_dir, persisted_path_is_trusted,
-    shared_keyfile_dir, shared_target_unlock_secs, shared_worker_count,
+    backup_dir, keyfile_dir, normalize_absolute_path, normalize_private_dir,
+    persisted_path_is_trusted, shared_backup_dir, shared_keyfile_dir, shared_target_unlock_secs,
+    shared_worker_count,
 };
 
 mod confirm;
@@ -941,6 +944,7 @@ impl<'a> App<'a> {
             crypttab_tab: None,
             settings: Settings {
                 color: std::env::var_os("NO_COLOR").is_none(),
+                backup_dir: ctx.backup_dir.clone(),
                 ..Settings::default()
             },
             status: None,
@@ -1741,7 +1745,7 @@ impl<'a> App<'a> {
             (*selected).min(len - 1)
         };
         let name = device.rsplit('/').next().unwrap_or(device.as_str());
-        *backup_exists = crate::actions::default_header_backup_path(name).exists();
+        *backup_exists = crate::paths::header_backup_path(&self.ctx.backup_dir, name).exists();
         *backup_check = None;
     }
 
@@ -1975,7 +1979,12 @@ fn crypttab_warnings(ctx: &Context<'_>, doc: &CrypttabDocument) -> Vec<String> {
     warnings
 }
 
-fn cycle_form_choice(form: &mut Form, forward: bool, keyfile_dir: &std::path::Path) {
+fn cycle_form_choice(
+    form: &mut Form,
+    forward: bool,
+    keyfile_dir: &std::path::Path,
+    backup_dir: &std::path::Path,
+) {
     let is_crypttab = matches!(&form.purpose, FormPurpose::CrypttabEntry { .. });
     let focused_create_keyfile = form
         .fields
@@ -1985,7 +1994,7 @@ fn cycle_form_choice(form: &mut Form, forward: bool, keyfile_dir: &std::path::Pa
     if let Some(field) = form.fields.get_mut(form.focus) {
         field.cycle_choice(forward);
     }
-    sync_key_form(form, keyfile_dir);
+    sync_key_form_with_backup_dir(form, keyfile_dir, backup_dir);
     if is_crypttab
         && focused_create_keyfile
         && was_create_keyfile
