@@ -39,3 +39,11 @@ strip = true
 inherits = "release"
 lto = true
 codegen-units = 1
+
+# Profiling profile: optimized code with symbols, so measurements reflect real
+# performance and perf/flamegraph can attribute samples to functions and lines.
+# Use `cargo build --profile profiling` and profile target/profiling/volcrypt.
+[profile.profiling]
+inherits = "release"
+debug = 1
+strip = false
