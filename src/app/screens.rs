@@ -1215,6 +1215,11 @@ impl<'a> App<'a> {
             KeyCode::End => {
                 self.selected = self.visible_indices().len().saturating_sub(1);
             }
+            KeyCode::Esc if !self.filter.is_empty() => {
+                self.filter.clear();
+                self.selected = 0;
+                self.clamp_selection();
+            }
             KeyCode::Char('/') => {
                 self.filter_before_input = self.filter.clone();
                 self.filter_input = Some(self.filter.clone());

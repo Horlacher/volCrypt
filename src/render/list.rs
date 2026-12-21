@@ -3,7 +3,9 @@
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
+use ratatui::widgets::{
+    Block, Borders, Cell, Paragraph, Row, Table, TableState,
+};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
@@ -14,26 +16,147 @@ use crate::render::glyphs::{
     merged_glyph, severity_style, state_glyph, volume_glyph, warning_glyph,
 };
 use crate::render::table::{
-    format_size, main_layout, truncate_end, truncate_middle, uuid_display_with_peers, MainColumn,
-    MainLayout,
+    format_size, main_layout, sanitize_controls, truncate_end, truncate_middle,
+    uuid_display_with_peers, MainColumn, MainLayout,
 };
 use crate::render::{append_chips, chips_width, colored, hint_spans, Chip};
+
 pub fn render_main(frame: &mut Frame, app: &App) {
     let area = frame.area();
-    let chunks = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(3),
-    ])
-    .split(area);
+    let filter_editing = app.filter_input.is_some();
+    let chunks = if filter_editing {
+        Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(3),
+        ])
+        .split(area)
+    } else {
+        let c = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(3),
+        ])
+        .split(area);
+        // normalize to 4 slots (header, filter, table, footer)
+        [c[0], Rect::default(), c[1], c[2]].into()
+    };
 
     crate::render::render_tab_header(frame, app, chunks[0], Tab::Volumes);
-    render_table(frame, app, chunks[1]);
-    render_footer(frame, app, chunks[2]);
+    if filter_editing {
+        render_filter_line(frame, app, chunks[1]);
+    }
+    render_table(frame, app, chunks[2]);
+    render_footer(frame, app, chunks[3]);
 }
 
-fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
+fn render_filter_line(frame: &mut Frame, app: &App, area: Rect) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let query_raw = app.filter_input.as_deref().unwrap_or("");
+    let query = sanitize_controls(query_raw);
+    let count = app.visible_indices().len();
+    let total = app.devices.len();
+    let (count_text, hint) = if query_raw.is_empty() {
+        (
+            format!("{total} volume{}", if total == 1 { "" } else { "s" }),
+            "Esc cancel".to_string(),
+        )
+    } else {
+        (
+            format!("{count} match{}", if count == 1 { "" } else { "es" }),
+            "Esc cancel".to_string(),
+        )
+    };
+    let right = format!(" {count_text} · {hint}");
+
+    let width = area.width as usize;
+    let prefix = " / ";
+    let cursor = "█";
+    let prefix_w = UnicodeWidthStr::width(prefix);
+    let cursor_w = UnicodeWidthStr::width(cursor);
+    let right_w = UnicodeWidthStr::width(right.as_str());
+
+    // Drop right hint entirely when it does not fit; truncate query from start.
+    let show_right = width > prefix_w + cursor_w + right_w + 1;
+    let avail_for_query = if show_right {
+        width.saturating_sub(prefix_w + cursor_w + right_w)
+    } else {
+        width.saturating_sub(prefix_w + cursor_w)
+    };
+
+    let query_display = if UnicodeWidthStr::width(query.as_str()) <= avail_for_query {
+        query
+    } else {
+        // keep tail visible
+        let keep = avail_for_query.saturating_sub(1);
+        let tail = take_end_cells(&query, keep);
+        format!("…{tail}")
+    };
+
+    let mut spans = vec![
+        Span::styled(prefix, colored(app, Color::DarkGray)),
+        Span::raw(query_display.clone()),
+        Span::styled(
+            cursor,
+            colored(app, Color::Cyan).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let left_w = prefix_w + UnicodeWidthStr::width(query_display.as_str()) + cursor_w;
+    if show_right {
+        let pad = width.saturating_sub(left_w + right_w);
+        spans.push(Span::raw(" ".repeat(pad)));
+        spans.push(Span::styled(right, colored(app, Color::DarkGray)));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn take_end_cells(text: &str, cells: usize) -> String {
+    if cells == 0 || text.is_empty() {
+        return String::new();
+    }
+    // iterate char indices to find suffix that fits
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut width = 0usize;
+    let mut start = chars.len();
+    for i in (0..chars.len()).rev() {
+        let ch_w = unicode_width::UnicodeWidthChar::width(chars[i].1).unwrap_or(0);
+        if width + ch_w > cells {
+            break;
+        }
+        width += ch_w;
+        start = i;
+    }
+    if start >= chars.len() {
+        String::new()
+    } else {
+        text[chars[start].0..].to_string()
+    }
+}
+
+fn render_table(frame: &mut Frame, app: &App, area: Rect) {
+    if area.height < 2 || area.width < 4 {
+        // too small to render safely
+        if area.height > 0 && area.width > 0 {
+            frame.render_widget(Paragraph::new(""), area);
+        }
+        return;
+    }
+
     let indices = app.visible_indices();
+    let empty_list = app.devices.is_empty();
+    let no_match = !empty_list && !app.filter.is_empty() && indices.is_empty();
+
+    if empty_list || no_match {
+        render_empty_state(frame, app, area, no_match);
+        return;
+    }
+
+    let row_count = indices.len();
+
     let layout = main_layout(area.width as usize);
     let widths = layout_widths(&layout);
 
@@ -64,11 +187,73 @@ fn render_table(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
         .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
         .highlight_symbol("▶ ");
 
-    let mut state = TableState::default().with_selected(Some(app.selected));
+    let mut state =
+        TableState::default().with_selected(Some(app.selected.min(row_count.saturating_sub(1))));
     frame.render_stateful_widget(table, area, &mut state);
 }
+
 fn layout_widths(layout: &MainLayout) -> Vec<usize> {
     layout.sections.iter().map(|s| s.width).collect()
+}
+
+fn render_empty_state(frame: &mut Frame, app: &App, area: Rect, no_match: bool) {
+    // Render top border like a table area would, then centered message.
+    let block = Block::default().borders(Borders::TOP);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let (line1, line2) = if no_match {
+        let query = sanitize_controls(&app.filter);
+        let q = truncate_end(&query, inner.width.saturating_sub(20) as usize);
+        (
+            format!("no volumes match \"{q}\""),
+            "Esc clear filter · / edit filter · a add file".to_string(),
+        )
+    } else {
+        (
+            "no volumes found".to_string(),
+            "a add a file · f format · r rescan · , settings".to_string(),
+        )
+    };
+
+    let width = inner.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    let y_offset = inner
+        .height
+        .saturating_sub(if inner.height >= 3 { 2 } else { 1 })
+        / 2;
+    // vertical padding
+    for _ in 0..y_offset {
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(Span::styled(
+        truncate_end(&line1, width),
+        Style::default(),
+    )));
+    if inner.height >= 3 {
+        lines.push(Line::from(""));
+        lines.push(Line::from(hint_spans(app, &truncate_end(&line2, width))));
+    }
+
+    // center horizontally by padding each line
+    let centered: Vec<Line> = lines
+        .into_iter()
+        .map(|line| {
+            let w = line.width();
+            if w >= width {
+                line
+            } else {
+                let pad = (width - w) / 2;
+                let mut spans = vec![Span::raw(" ".repeat(pad))];
+                spans.extend(line.spans);
+                Line::from(spans)
+            }
+        })
+        .collect();
+
+    frame.render_widget(Paragraph::new(centered), inner);
 }
 
 fn row_for_device(
@@ -248,6 +433,7 @@ fn header_row(app: &App, layout: &MainLayout, _widths: &[usize]) -> Vec<Cell<'st
     }
     cells
 }
+
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     if area.height == 0 || area.width == 0 {
         return;
