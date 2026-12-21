@@ -66,15 +66,18 @@ fn render_filter_line(frame: &mut Frame, app: &App, area: Rect) {
     let (count_text, hint) = if query_raw.is_empty() {
         (
             format!("{total} volume{}", if total == 1 { "" } else { "s" }),
-            "Esc cancel".to_string(),
+            None,
         )
     } else {
         (
             format!("{count} match{}", if count == 1 { "" } else { "es" }),
-            "Esc cancel".to_string(),
+            Some("Esc cancel"),
         )
     };
-    let right = format!(" {count_text} · {hint}");
+    let right = match hint {
+        Some(hint) => format!(" {count_text} · {hint}"),
+        None => format!(" {count_text}"),
+    };
 
     let width = area.width as usize;
     let prefix = " / ";

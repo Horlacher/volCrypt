@@ -5410,6 +5410,10 @@ fn main_filter_editing_line_shows_live_query_cursor_and_match_count() {
     let text = render_to_text(&terminal);
     let line = text.lines().find(|line| line.contains('█')).unwrap();
     assert!(line.contains("3 volumes"), "{line}");
+    assert!(
+        !line.contains("Esc cancel"),
+        "empty query must not advertise Esc cancel: {line}"
+    );
 }
 
 #[test]
