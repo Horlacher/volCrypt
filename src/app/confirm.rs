@@ -91,6 +91,8 @@ pub enum ConfirmAction {
         credential: Option<std::sync::Arc<crate::actions::SecretCredentialDir>>,
         crypttab_entry: Option<String>,
         crypttab_token_additions: Vec<String>,
+        /// Optional old slot to wipe after the new token is verified (ChangeKey flow).
+        wipe_slot_after: Option<u32>,
     },
     Format {
         options: FormatOptions,

@@ -413,6 +413,7 @@ impl<'a> App<'a> {
                     credential,
                     crypttab_entry,
                     crypttab_token_additions,
+                    wipe_slot_after: None,
                 },
             }));
         }
@@ -831,13 +832,186 @@ impl<'a> App<'a> {
         )))
     }
 
+    fn submit_change_key_hardware_enroll(
+        &mut self,
+        mut form: Form,
+        device: String,
+    ) -> Result<Option<Screen>> {
+        let current_source = form.value_by_label("current source").to_string();
+        let new_source = form.value_by_label("new source").to_string();
+        let wipe_slot_after = form
+            .value_by_label("slot to replace (empty = enroll only)")
+            .trim()
+            .parse::<u32>()
+            .ok();
+
+        let (unlock, existing_key_secret) = match current_source.as_str() {
+            "fido2" => {
+                let dev = form
+                    .value_by_label("current fido2 device")
+                    .trim()
+                    .to_string();
+                if dev.is_empty() {
+                    return Ok(Some(form_error(form, "current fido2 device is required")));
+                }
+                if !crate::actions::enroll::is_valid_device_path(&dev) {
+                    return Ok(Some(form_error(
+                        form,
+                        "current fido2 device must be 'auto' or an absolute path with no whitespace/commas",
+                    )));
+                }
+                (
+                    crate::actions::enroll::UnlockSource::Fido2 { device: dev },
+                    None,
+                )
+            }
+            "tpm2" => {
+                let dev = form
+                    .value_by_label("current tpm2 device")
+                    .trim()
+                    .to_string();
+                if dev.is_empty() {
+                    return Ok(Some(form_error(form, "current tpm2 device is required")));
+                }
+                if !crate::actions::enroll::is_valid_device_path(&dev) {
+                    return Ok(Some(form_error(
+                        form,
+                        "current tpm2 device must be 'auto' or an absolute path with no whitespace/commas",
+                    )));
+                }
+                (
+                    crate::actions::enroll::UnlockSource::Tpm2 { device: dev },
+                    None,
+                )
+            }
+            _ => {
+                let (existing, secret) = match key_input(&form, &current_source, "current ")
+                    .and_then(KeyInput::into_key_file)
+                {
+                    Ok(key) => key,
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
+                };
+                (
+                    crate::actions::enroll::UnlockSource::KeyFile(existing),
+                    secret,
+                )
+            }
+        };
+
+        let header = match self.header_source_for(&device) {
+            Ok(header) => header,
+            Err(err) => return Ok(Some(form_error(form, err.to_string()))),
+        };
+        let resolved_device = self.resolve_header_device(&device);
+        if header.detached.is_some() {
+            return Ok(Some(form_error(
+                form,
+                "hardware enrollment does not support detached headers; enroll with systemd-cryptenroll on the data device or reattach the header",
+            )));
+        }
+
+        let (options, pin_value) = match parse_hardware_enroll_options(&form, &new_source) {
+            Ok(v) => v,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
+
+        let probe_target = header.probe_target(&resolved_device).into_owned();
+        let header_probe = crate::backend::cryptsetup::detect_format(
+            self.ctx.runner,
+            self.ctx.fs,
+            &probe_target,
+            None,
+        );
+        match header_probe {
+            crate::model::HeaderProbe::Valid(h) if h.version == 2 => {}
+            _ => {
+                return Ok(Some(form_error(
+                    form,
+                    "hardware keys require a valid LUKS2 header",
+                )))
+            }
+        }
+
+        let Some(program) = crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs) else {
+            return Ok(Some(form_error(
+                form,
+                "systemd-cryptenroll not found; install systemd-cryptenroll",
+            )));
+        };
+
+        let mut credential = None;
+        if options.needs_pin() {
+            let pin = match pin_value {
+                Some(pin) => pin,
+                None => return Ok(Some(form_error(form, "PIN is required"))),
+            };
+            let cred = crate::actions::SecretCredentialDir::create(
+                crate::actions::enroll::credential_name(&options),
+                pin.as_slice(),
+            )
+            .map_err(|err| anyhow::anyhow!(err.to_string()));
+            let cred = match cred {
+                Ok(cred) => cred,
+                Err(err) => return Ok(Some(form_error(form, err.to_string()))),
+            };
+            drop(pin);
+            credential = Some(std::sync::Arc::new(cred));
+        }
+
+        form.zeroize_secrets();
+        let enroll_plan = crate::actions::enroll::systemd_cryptenroll_plan(
+            &program,
+            &probe_target,
+            &options,
+            &unlock,
+            credential.as_ref().map(|cred| cred.dir()),
+        );
+        let mut text = format!(
+            "Device: {resolved_device}\nHeader: {probe_target}\nKind: {}\nOptions: {}\nAuthorize: {}\n\nEnroll:\n  {}\n\nThis enrolls a new token (it does not change an existing slot in place).",
+            options.kind().label(),
+            options.describe(),
+            unlock.describe(),
+            enroll_plan.shell_line(),
+        );
+        if let Some(slot) = wipe_slot_after {
+            text.push_str(&format!(
+                "\nAfter the new token is verified, you will be asked to confirm wiping old slot {slot}."
+            ));
+        } else {
+            text.push_str("\nNo old slot will be wiped (enroll only).");
+        }
+
+        Ok(Some(Screen::Confirm {
+            title: format!("Enroll {} token", options.kind().label()),
+            text,
+            typed: String::new(),
+            action: ConfirmAction::EnrollToken {
+                device: resolved_device,
+                probe_target,
+                options,
+                unlock,
+                existing_key_secret,
+                credential,
+                crypttab_entry: None,
+                crypttab_token_additions: Vec::new(),
+                wipe_slot_after,
+            },
+        }))
+    }
+
     pub(in crate::app) fn submit_change_key(
         &mut self,
         form: Form,
         device: String,
     ) -> Result<Option<Screen>> {
-        let current_source = form.value_by_label("current source");
-        let new_source = form.value_by_label("new source");
+        let current_source = form.value_by_label("current source").to_string();
+        let new_source = form.value_by_label("new source").to_string();
+        let is_new_hardware = crate::app::key_source::is_hardware_source(&new_source);
+
+        if is_new_hardware {
+            return self.submit_change_key_hardware_enroll(form, device);
+        }
+
         let slot = form
             .value_by_label("slot (empty = auto)")
             .trim()
@@ -845,12 +1019,12 @@ impl<'a> App<'a> {
             .ok();
 
         let (current_key, secret) =
-            match key_input(&form, current_source, "current ").and_then(KeyInput::into_key_file) {
+            match key_input(&form, &current_source, "current ").and_then(KeyInput::into_key_file) {
                 Ok(key) => key,
                 Err(msg) => return Ok(Some(form_error(form, msg))),
             };
         let secrets: Vec<_> = secret.into_iter().collect();
-        let new_key = match new_key_input(&form, new_source) {
+        let new_key = match new_key_input(&form, &new_source) {
             Ok(key) => key,
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };

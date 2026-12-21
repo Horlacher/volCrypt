@@ -967,6 +967,12 @@ pub fn sync_key_form_with_backup_dir(
                 .find(|field| field.label == "new source")
                 .map(|field| field.value.as_str())
                 .unwrap_or(SOURCE_PASSPHRASE);
+            let new_is_hardware = crate::app::key_source::is_hardware_source(new_source);
+            let current_backend = if new_is_hardware {
+                crate::app::key_source::AuthorizeBackend::Cryptenroll
+            } else {
+                crate::app::key_source::AuthorizeBackend::VolumeKey
+            };
             crate::app::key_source::push_key_source(
                 &mut fields,
                 "current source",
@@ -979,23 +985,107 @@ pub fn sync_key_form_with_backup_dir(
                 "",
                 crate::app::key_source::KeySourceRole::Authorize,
                 caps,
-                crate::app::key_source::AuthorizeBackend::VolumeKey,
+                current_backend,
                 "current ",
             );
-            // New-key hardware (enroll+wipe flow) is not wired yet; keep passphrase/key file only.
-            push_source_fields(
-                &mut fields,
-                "new source",
-                new_source,
-                "new passphrase",
-                "new key file path",
-                Browse::SaveFile,
-                Some(keyfile_dir.to_path_buf()),
-                true,
-                "repeat new passphrase",
+
+            let (new_choices, new_disabled) = crate::app::key_source::source_choices_for(
+                crate::app::key_source::KeySourceRole::NewKey,
+                caps,
+                crate::app::key_source::AuthorizeBackend::None,
             );
+            let new_idx = new_choices
+                .iter()
+                .position(|choice| choice == new_source)
+                .unwrap_or(0);
+            fields.push(
+                FormField::choice("new source", new_choices, new_idx)
+                    .with_disabled_choices(new_disabled),
+            );
+
+            match new_source {
+                SOURCE_KEY_FILE => {
+                    let mut field =
+                        FormField::text("new key file path", "").with_browse(Browse::SaveFile);
+                    field = field.with_browse_start(keyfile_dir.to_path_buf());
+                    fields.push(field);
+                }
+                SOURCE_FIDO2 => {
+                    let device =
+                        preserved_value(&old, "fido2 device").unwrap_or_else(|| "auto".into());
+                    let client_pin =
+                        preserved_value(&old, "fido2 client pin").unwrap_or_else(|| "no".into());
+                    let presence = preserved_value(&old, "fido2 user presence")
+                        .unwrap_or_else(|| "yes".into());
+                    let verification = preserved_value(&old, "fido2 user verification")
+                        .unwrap_or_else(|| "no".into());
+                    let mut dev = FormField::text("fido2 device", device);
+                    dev = dev.with_placeholder("/dev/hidrawN or auto");
+                    fields.push(dev);
+                    fields.push(FormField::choice(
+                        "fido2 client pin",
+                        vec!["no".into(), "yes".into()],
+                        if client_pin == "yes" { 1 } else { 0 },
+                    ));
+                    if client_pin == "yes" {
+                        fields.push(FormField::secret("fido2 pin"));
+                    }
+                    fields.push(FormField::choice(
+                        "fido2 user presence",
+                        vec!["yes".into(), "no".into()],
+                        if presence == "no" { 1 } else { 0 },
+                    ));
+                    fields.push(FormField::choice(
+                        "fido2 user verification",
+                        vec!["no".into(), "yes".into()],
+                        if verification == "yes" { 1 } else { 0 },
+                    ));
+                }
+                SOURCE_TPM2 => {
+                    let device =
+                        preserved_value(&old, "tpm2 device").unwrap_or_else(|| "auto".into());
+                    let pcrs = preserved_value(&old, "tpm2 pcrs").unwrap_or_else(|| "7".into());
+                    let pin = preserved_value(&old, "tpm2 pin").unwrap_or_else(|| "no".into());
+                    let mut dev = FormField::text("tpm2 device", device);
+                    dev = dev.with_placeholder("/dev/tpmrmN or auto");
+                    fields.push(dev);
+                    let mut pcrs_field = FormField::text("tpm2 pcrs", pcrs);
+                    pcrs_field = pcrs_field.with_placeholder("7");
+                    fields.push(pcrs_field);
+                    fields.push(FormField::choice(
+                        "tpm2 pin",
+                        vec!["no".into(), "yes".into()],
+                        if pin == "yes" { 1 } else { 0 },
+                    ));
+                    if pin == "yes" {
+                        fields.push(FormField::secret("tpm2 pin secret"));
+                    }
+                }
+                SOURCE_PKCS11 => {
+                    let uri = preserved_value(&old, "pkcs11 uri").unwrap_or_default();
+                    let mut uri_field = FormField::text("pkcs11 uri", uri);
+                    uri_field = uri_field.with_placeholder("pkcs11:...");
+                    fields.push(uri_field);
+                }
+                _ => {
+                    fields.push(FormField::secret("new passphrase"));
+                    fields.push(FormField::secret("repeat new passphrase"));
+                }
+            }
+
             let slot = preserved_value(&old, "slot (empty = auto)").unwrap_or_default();
-            fields.push(FormField::text("slot (empty = auto)", slot));
+            if new_is_hardware {
+                form.note = Some(
+                    "Enrolls a new hardware token (creates a keyslot+token). To replace an old slot, set 'slot to replace' and confirm the wipe after the new token is verified.".into(),
+                );
+                fields.push(FormField::text(
+                    "slot to replace (empty = enroll only)",
+                    slot,
+                ));
+            } else {
+                form.note = None;
+                fields.push(FormField::text("slot (empty = auto)", slot));
+            }
         }
         FormPurpose::ChangePassphrase { .. } => {
             let old_pw = preserved_value(&old, "old password").unwrap_or_default();

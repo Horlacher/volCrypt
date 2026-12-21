@@ -89,6 +89,7 @@ impl<'a> App<'a> {
                 credential,
                 crypttab_entry,
                 crypttab_token_additions,
+                wipe_slot_after,
             } => self.confirm_enroll_token(
                 device,
                 probe_target,
@@ -98,6 +99,7 @@ impl<'a> App<'a> {
                 credential,
                 crypttab_entry,
                 crypttab_token_additions,
+                wipe_slot_after,
             ),
             ConfirmAction::RunPlan {
                 title,
@@ -161,6 +163,7 @@ impl<'a> App<'a> {
         credential: Option<std::sync::Arc<crate::actions::SecretCredentialDir>>,
         crypttab_entry: Option<String>,
         crypttab_token_additions: Vec<String>,
+        wipe_slot_after: Option<u32>,
     ) -> Result<Screen> {
         let _existing_key_secret = existing_key_secret;
         let credential_dir = credential.as_ref().map(|cred| cred.dir().to_path_buf());
@@ -292,6 +295,32 @@ impl<'a> App<'a> {
                     return Ok(Screen::Back);
                 }
             }
+        }
+
+        if let Some(slot) = wipe_slot_after {
+            let program = crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs)
+                .unwrap_or_else(|| "systemd-cryptenroll".to_string());
+            let wipe = crate::actions::enroll::systemd_cryptenroll_wipe_slot_plan(
+                &program,
+                &probe_target,
+                slot,
+                &unlock,
+            );
+            return Ok(Screen::Confirm {
+                title: format!("Wipe old key slot {slot}"),
+                text: format!(
+                    "{status}\n\nThe new token was enrolled and verified. Wipe the old key slot now?\n\n{}\n\nType 'remove' to confirm.",
+                    wipe.shell_line()
+                ),
+                typed: String::new(),
+                action: ConfirmAction::RunPlan {
+                    title: "wipe old slot".into(),
+                    plan: wipe,
+                    token: Some("remove".into()),
+                    device: Some(device.clone()),
+                    secrets: Vec::new(),
+                },
+            });
         }
 
         self.set_status(StatusKind::Success, status, None);

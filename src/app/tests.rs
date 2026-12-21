@@ -10300,7 +10300,13 @@ fn add_key_form_shows_hardware_sources_only_for_add_key() {
         .unwrap();
     assert_eq!(
         new_source.choices.as_ref().unwrap(),
-        &vec!["passphrase".to_string(), "key file".to_string()]
+        &vec![
+            "passphrase".to_string(),
+            "key file".to_string(),
+            "fido2".to_string(),
+            "tpm2".to_string(),
+            "pkcs11".to_string(),
+        ]
     );
 }
 
@@ -11188,6 +11194,7 @@ fn confirm_enroll_token_success_and_missing_token() {
         credential: None,
         crypttab_entry: None,
         crypttab_token_additions: vec!["tpm2-device=auto".into(), "tpm2-pcrs=7".into()],
+        wipe_slot_after: None,
     };
     let screen = app.run_confirmed(action, "").unwrap();
     match screen {
@@ -11237,6 +11244,7 @@ fn confirm_enroll_token_success_and_missing_token() {
         credential: None,
         crypttab_entry: None,
         crypttab_token_additions: vec![],
+        wipe_slot_after: None,
     };
     let screen = app.run_confirmed(action, "").unwrap();
     let Screen::Message { title, text } = screen else {
@@ -11290,6 +11298,7 @@ fn confirm_enroll_token_updates_crypttab_dirty() {
         credential: None,
         crypttab_entry: Some("root".into()),
         crypttab_token_additions: vec!["fido2-device=auto".into()],
+        wipe_slot_after: None,
     };
     let screen = app.run_confirmed(action, "").unwrap();
     let Screen::Crypttab { doc, dirty, .. } = screen else {
@@ -11349,6 +11358,7 @@ fn confirm_enroll_token_crypttab_read_failure_reports_success_no_change() {
         credential: None,
         crypttab_entry: Some("root".into()),
         crypttab_token_additions: vec!["tpm2-device=auto".into()],
+        wipe_slot_after: None,
     };
     let screen = app.run_confirmed(action, "").unwrap();
     assert!(matches!(screen, Screen::Back), "{screen:?}");
@@ -11402,6 +11412,7 @@ fn confirm_enroll_token_missing_crypttab_entry_reports_success_no_change() {
         credential: None,
         crypttab_entry: Some("root".into()),
         crypttab_token_additions: vec!["fido2-device=auto".into()],
+        wipe_slot_after: None,
     };
     let screen = app.run_confirmed(action, "").unwrap();
     assert!(matches!(screen, Screen::Back), "{screen:?}");
