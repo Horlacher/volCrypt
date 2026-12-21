@@ -4,7 +4,8 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Borders, Cell, Paragraph, Row, Table, TableState,
+    Block, Borders, Cell, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table,
+    TableState,
 };
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
@@ -155,9 +156,16 @@ fn render_table(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
+    let body_height = area.height.saturating_sub(2) as usize; // top border + header row
     let row_count = indices.len();
+    let show_scrollbar = row_count > body_height && area.width > 3;
+    let table_area_width = if show_scrollbar {
+        area.width.saturating_sub(1)
+    } else {
+        area.width
+    };
 
-    let layout = main_layout(area.width as usize);
+    let layout = main_layout(table_area_width as usize);
     let widths = layout_widths(&layout);
 
     let uuid_peers: Vec<&str> = indices
@@ -189,7 +197,28 @@ fn render_table(frame: &mut Frame, app: &App, area: Rect) {
 
     let mut state =
         TableState::default().with_selected(Some(app.selected.min(row_count.saturating_sub(1))));
-    frame.render_stateful_widget(table, area, &mut state);
+    let table_rect = Rect {
+        x: area.x,
+        y: area.y,
+        width: table_area_width,
+        height: area.height,
+    };
+    frame.render_stateful_widget(table, table_rect, &mut state);
+
+    if show_scrollbar {
+        let scrollbar_area = Rect {
+            x: area.x + area.width.saturating_sub(1),
+            y: area.y + 1,
+            width: 1,
+            height: area.height.saturating_sub(1),
+        };
+        let mut sb_state = ScrollbarState::new(row_count)
+            .position(app.selected.min(row_count.saturating_sub(1)))
+            .viewport_content_length(body_height.max(1));
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .style(colored(app, Color::DarkGray));
+        frame.render_stateful_widget(scrollbar, scrollbar_area, &mut sb_state);
+    }
 }
 
 fn layout_widths(layout: &MainLayout) -> Vec<usize> {
