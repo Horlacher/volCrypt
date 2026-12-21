@@ -818,29 +818,71 @@ pub fn legacy_backup_hint(
     backup_dir: &Path,
     name: &str,
 ) -> Option<String> {
-    legacy_backup_hint_paths(
+    legacy_backup_hint_in(
         fs,
         &crate::paths::header_backup_path(backup_dir, name),
-        &crate::paths::legacy_header_backup_path(name),
+        Path::new(crate::paths::LEGACY_HEADER_BACKUP_DIR),
+        name,
     )
 }
 
-fn legacy_backup_hint_paths(
+fn legacy_backup_hint_in(
     fs: &dyn crate::backend::FsProbe,
     new_path: &Path,
-    legacy: &Path,
+    legacy_dir: &Path,
+    name: &str,
 ) -> Option<String> {
     if fs.path_exists(&new_path.to_string_lossy()) {
         return None;
     }
-    if !fs.path_exists(&legacy.to_string_lossy()) {
-        return None;
-    }
+    let legacy = legacy_backup_candidates(fs, legacy_dir, name);
+    let first = legacy.first()?;
+    let more = match legacy.len() {
+        0 | 1 => String::new(),
+        count => format!(" (and {} more)", count - 1),
+    };
     Some(format!(
-        "note: found a header backup at the legacy location {}; it is no longer read automatically - move it to {} or pass it explicitly",
-        legacy.display(),
+        "note: found a header backup at the legacy location {}{}; it is no longer read automatically - move it to {} or pass it explicitly",
+        first.display(),
+        more,
         new_path.display()
     ))
+}
+
+/// Old backups in `legacy_dir` that belong to `name`: the plain `<name>.bak`
+/// first, then tagged and uniquely numbered variants.
+fn legacy_backup_candidates(
+    fs: &dyn crate::backend::FsProbe,
+    legacy_dir: &Path,
+    name: &str,
+) -> Vec<PathBuf> {
+    let exact = legacy_dir.join(format!("{name}.bak"));
+    let mut found = Vec::new();
+    if fs.path_exists(&exact.to_string_lossy()) {
+        found.push(exact);
+    }
+    let mut scanned: Vec<PathBuf> = fs
+        .read_dir(&legacy_dir.to_string_lossy())
+        .into_iter()
+        .filter(|entry| is_legacy_backup_entry(name, entry))
+        .map(|entry| legacy_dir.join(entry))
+        .filter(|path| !found.contains(path))
+        .collect();
+    scanned.sort();
+    found.append(&mut scanned);
+    found
+}
+
+/// Match the names the pre-consolidation code produced: `<name>.bak`,
+/// `<name>.<tag>.bak`, `<name>-<n>.bak` and `<name>.bak-<n>`.
+fn is_legacy_backup_entry(name: &str, entry: &str) -> bool {
+    let Some(rest) = entry.strip_prefix(name) else {
+        return false;
+    };
+    if !rest.starts_with('.') && !rest.starts_with('-') {
+        return false;
+    }
+    entry.ends_with(".bak") || entry.contains(".bak-")
 }
 
 /// Human-readable one-line summary of verification differences.
@@ -1536,29 +1578,48 @@ mod tests {
     }
 
     #[test]
-    fn legacy_backup_hint_only_points_when_legacy_exists_and_new_is_missing() {
+    fn legacy_backup_hint_finds_tagged_and_numbered_backups() {
         let dir = tempfile::tempdir().unwrap();
         let fs = crate::testkit::RealFs;
         let new_path = dir.path().join("headers/cryptroot.bak");
-        let legacy = dir.path().join("legacy/cryptroot.bak");
+        let legacy_dir = dir.path().join("legacy");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
 
-        // legacy missing -> None
-        assert!(legacy_backup_hint_paths(&fs, &new_path, &legacy).is_none());
+        // Nothing legacy -> None.
+        assert!(legacy_backup_hint_in(&fs, &new_path, &legacy_dir, "cryptroot").is_none());
 
-        // legacy present, new missing -> Some containing both paths
-        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-        std::fs::write(&legacy, b"old").unwrap();
-        let hint = legacy_backup_hint_paths(&fs, &new_path, &legacy).unwrap();
-        assert!(hint.contains(&legacy.display().to_string()), "{hint}");
+        // Token exports are not header backups.
+        std::fs::write(legacy_dir.join("cryptroot.token-0.json"), b"{}").unwrap();
+        assert!(legacy_backup_hint_in(&fs, &new_path, &legacy_dir, "cryptroot").is_none());
+
+        // A tagged backup is found even without the plain one.
+        std::fs::write(legacy_dir.join("cryptroot.pre-token.bak"), b"old").unwrap();
+        let hint = legacy_backup_hint_in(&fs, &new_path, &legacy_dir, "cryptroot").unwrap();
+        assert!(hint.contains("cryptroot.pre-token.bak"), "{hint}");
         assert!(hint.contains(&new_path.display().to_string()), "{hint}");
         assert!(hint.contains("no longer read automatically"), "{hint}");
 
-        // new present -> None (even if legacy exists)
+        // The plain backup wins; the rest are summarized.
+        std::fs::write(legacy_dir.join("cryptroot.bak"), b"old").unwrap();
+        std::fs::write(legacy_dir.join("cryptroot-1.bak"), b"old").unwrap();
+        let hint = legacy_backup_hint_in(&fs, &new_path, &legacy_dir, "cryptroot").unwrap();
+        assert!(
+            hint.contains(&format!(
+                "{} (and 2 more)",
+                legacy_dir.join("cryptroot.bak").display()
+            )),
+            "{hint}"
+        );
+
+        // A device whose name is only a prefix of another is not matched.
+        assert!(legacy_backup_hint_in(&fs, &new_path, &legacy_dir, "crypt").is_none());
+
+        // New path present -> None (even if legacy exists).
         std::fs::create_dir_all(new_path.parent().unwrap()).unwrap();
         std::fs::write(&new_path, b"new").unwrap();
-        assert!(legacy_backup_hint_paths(&fs, &new_path, &legacy).is_none());
+        assert!(legacy_backup_hint_in(&fs, &new_path, &legacy_dir, "cryptroot").is_none());
 
-        // Public signature: new exists -> None.
+        // Public entry point: an existing new backup suppresses the hint.
         let backup_dir = dir.path().join("backups");
         std::fs::create_dir_all(crate::paths::header_backup_dir(&backup_dir)).unwrap();
         std::fs::write(

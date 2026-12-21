@@ -73,6 +73,7 @@ impl<'a> App<'a> {
                 selected,
                 backup_exists,
                 backup_check,
+                ..
             } => {
                 if let Some(new_screen) =
                     self.handle_keys(device, header, selected, backup_exists, backup_check, key)?
@@ -1576,12 +1577,15 @@ impl<'a> App<'a> {
         };
         let name = device.rsplit('/').next().unwrap_or(&device);
         let backup_exists = crate::paths::header_backup_path(&self.ctx.backup_dir, name).exists();
+        let legacy_hint =
+            crate::actions::legacy_backup_hint(self.ctx.fs, &self.ctx.backup_dir, name);
         Screen::Keys {
             device,
             header,
             selected: 0,
             backup_exists,
             backup_check: None,
+            legacy_hint,
         }
     }
 }

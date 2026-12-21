@@ -1201,6 +1201,7 @@ fn main() {
         selected: 0,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     };
     shot(&out_dir, &app, "keys");
 

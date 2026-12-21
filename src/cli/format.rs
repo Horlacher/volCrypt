@@ -66,7 +66,7 @@ pub(super) fn run_format(
         bail!("--benchmark cannot be combined with --iterations; choose one PBKDF selector");
     }
     if execute && write_crypttab.is_some() {
-        crate::crypttab::CrypttabDocument::check_writable(&ctx.crypttab_path)?;
+        crate::crypttab::CrypttabDocument::check_writable(&ctx.crypttab_path, &ctx.backup_dir)?;
     }
     if let Some(name) = write_crypttab {
         super::crypttab::validate_crypttab_field("name", name)?;

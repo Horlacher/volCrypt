@@ -114,6 +114,7 @@ fn keys_screen() -> Screen {
         selected: 0,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     }
 }
 
@@ -150,6 +151,7 @@ fn token_keys_screen(header: LuksHeader, selected: usize) -> Screen {
         selected,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     }
 }
 
@@ -2515,6 +2517,7 @@ fn keys_screen_v_records_the_backup_verdict() {
         selected: 0,
         backup_exists: true,
         backup_check: None,
+        legacy_hint: None,
     };
 
     press(&mut app, KeyCode::Char('v'));
@@ -2681,6 +2684,7 @@ fn keys_screen_refreshes_and_clamps_when_popped() {
         selected: 4,
         backup_exists: true,
         backup_check: None,
+        legacy_hint: None,
     }];
     app.screen = Screen::Message {
         title: "create key".into(),
@@ -2723,6 +2727,7 @@ fn keys_screen_clears_the_table_for_an_invalid_header_when_popped() {
         selected: 1,
         backup_exists: true,
         backup_check: None,
+        legacy_hint: None,
     }];
     app.screen = Screen::Message {
         title: "wipe".into(),
@@ -2845,6 +2850,7 @@ fn keys_screen_token_guards_survive_a_refresh_from_the_device_list() {
             selected: 1,
             backup_exists: false,
             backup_check: None,
+            legacy_hint: None,
         }];
         if let Screen::Keys {
             header: Some(header),
@@ -3099,6 +3105,7 @@ fn keys_screen_edit_prefills_selected_slot() {
         selected: 1,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     };
     press(&mut app, KeyCode::Char('e'));
     match &app.screen {
@@ -3149,6 +3156,7 @@ fn keys_screen_d_on_luks1_shows_a_luks2_error() {
         selected: 0,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     };
 
     press(&mut app, KeyCode::Char('d'));

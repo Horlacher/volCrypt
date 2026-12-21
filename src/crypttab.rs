@@ -849,9 +849,9 @@ impl CrypttabDocument {
         Ok(backup)
     }
 
-    /// Check that a crypttab target can be read and its directory written
-    /// without changing the document.
-    pub fn check_writable(path: &Path) -> std::io::Result<()> {
+    /// Check that a crypttab target and its backup root can be read and
+    /// written without changing the document.
+    pub fn check_writable(path: &Path, backup_dir: &Path) -> std::io::Result<()> {
         let path = resolve_crypttab_path(path)?;
         if path.exists() {
             let _ = CrypttabDocument::read(&path)?;
@@ -862,24 +862,20 @@ impl CrypttabDocument {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let mut existing_dir = parent.to_path_buf();
-        while !existing_dir.exists() {
-            if !existing_dir.pop() {
-                existing_dir = PathBuf::from(".");
-                break;
-            }
+        probe_writable_dir(parent)?;
+
+        // A save also writes a timestamped copy under backup_dir.
+        let backup_leaf = crate::paths::crypttab_backup_dir(backup_dir);
+        if backup_leaf.exists() {
+            crate::actions::header::prepare_private_directory(&backup_leaf)
+                .map_err(std::io::Error::other)?;
         }
-        if existing_dir.as_os_str().is_empty() {
-            existing_dir = PathBuf::from(".");
-        }
-        let probe = existing_dir.join(format!(".volcrypt-write-check-{}", std::process::id()));
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&probe)?;
-        drop(file);
-        let _ = std::fs::remove_file(&probe);
-        Ok(())
+        probe_writable_dir(&backup_leaf).map_err(|err| {
+            std::io::Error::new(
+                err.kind(),
+                format!("backup directory {}: {err}", backup_leaf.display()),
+            )
+        })
     }
 
     /// Locked read-modify-write transaction for one crypttab document.
@@ -949,6 +945,28 @@ fn resolve_crypttab_path(path: &Path) -> std::io::Result<PathBuf> {
     } else {
         Ok(path.to_path_buf())
     }
+}
+
+/// Probe the nearest existing ancestor of `dir` for writability.
+fn probe_writable_dir(dir: &Path) -> std::io::Result<()> {
+    let mut existing_dir = dir.to_path_buf();
+    while !existing_dir.exists() {
+        if !existing_dir.pop() {
+            existing_dir = PathBuf::from(".");
+            break;
+        }
+    }
+    if existing_dir.as_os_str().is_empty() {
+        existing_dir = PathBuf::from(".");
+    }
+    let probe = existing_dir.join(format!(".volcrypt-write-check-{}", std::process::id()));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)?;
+    drop(file);
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
 }
 
 struct CrypttabLock {
@@ -1445,5 +1463,24 @@ mod tests {
             "crypttab lock was not released: {}",
             std::io::Error::last_os_error()
         );
+    }
+
+    #[test]
+    fn check_writable_covers_the_backup_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let crypttab_path = dir.path().join("crypttab");
+        std::fs::write(&crypttab_path, "old /dev/sda1 - luks\n").unwrap();
+
+        let writable = dir.path().join("writable");
+        std::fs::create_dir_all(&writable).unwrap();
+        assert!(CrypttabDocument::check_writable(&crypttab_path, &writable).is_ok());
+
+        // A regular file where the backup directory belongs is rejected
+        // before the user confirms the format.
+        let unusable = dir.path().join("unusable");
+        std::fs::create_dir_all(&unusable).unwrap();
+        std::fs::write(unusable.join("crypttab"), "not a directory").unwrap();
+        let err = CrypttabDocument::check_writable(&crypttab_path, &unusable).unwrap_err();
+        assert!(err.to_string().contains("crypttab"), "{err}");
     }
 }

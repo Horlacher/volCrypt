@@ -525,6 +525,7 @@ fn keys_screen_renders_as_a_dialog() {
         selected: 0,
         backup_exists: true,
         backup_check: None,
+        legacy_hint: None,
     };
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -591,6 +592,7 @@ fn keys_footer_scopes_entry_actions_to_the_selected_slot() {
         selected: 1,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     };
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -656,6 +658,7 @@ fn keys_footer_for_a_token_bound_slot_offers_only_token_info_and_remove() {
         selected: 1,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     };
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -687,6 +690,7 @@ fn keys_footer_marks_destructive_actions_when_color_is_off() {
         selected: 0,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     };
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal

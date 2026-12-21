@@ -37,14 +37,18 @@ pub fn render(frame: &mut Frame, app: &App, screen: &Screen) {
             selected,
             backup_exists,
             backup_check,
+            legacy_hint,
         } => render_keys(
             frame,
             app,
             device,
             header.as_ref(),
             *selected,
-            *backup_exists,
-            backup_check.as_deref(),
+            KeysBackup {
+                exists: *backup_exists,
+                check: backup_check.as_deref(),
+                legacy_hint: legacy_hint.as_deref(),
+            },
         ),
         Screen::Settings { selected, picker } => {
             render_settings(frame, app, *selected);
@@ -1320,14 +1324,21 @@ pub(crate) fn scroll_padding(viewport: usize) -> usize {
     (viewport / 10).clamp(1, 5)
 }
 
+/// Backup state shown above the key table.
+#[derive(Clone, Copy)]
+struct KeysBackup<'a> {
+    exists: bool,
+    check: Option<&'a crate::model::HeaderBackupCheck>,
+    legacy_hint: Option<&'a str>,
+}
+
 fn render_keys(
     frame: &mut Frame,
     app: &App,
     device: &str,
     header: Option<&crate::model::LuksHeader>,
     selected: usize,
-    backup_exists: bool,
-    backup_check: Option<&crate::model::HeaderBackupCheck>,
+    backup: KeysBackup<'_>,
 ) {
     let area = centered_area(frame.area(), 86, 72);
     // The footer needs 75 cells; the percentage width gets too narrow on an
@@ -1362,7 +1373,7 @@ fn render_keys(
         "WARNING: no header backup at {} - press b to back it up",
         backup_path.display()
     );
-    let (backup_note, backup_color, show_legacy_hint) = match backup_check {
+    let (backup_note, backup_color, show_legacy_hint) = match backup.check {
         Some(check) => match check.verdict {
             crate::model::HeaderBackupVerdict::Match => (
                 "header backup: verified - matches the current header".to_string(),
@@ -1393,7 +1404,7 @@ fn render_keys(
             ),
             crate::model::HeaderBackupVerdict::Missing => (missing_note, Color::Yellow, true),
         },
-        None if backup_exists => (
+        None if backup.exists => (
             "header backup: present (press v to verify)".to_string(),
             Color::DarkGray,
             false,
@@ -1401,7 +1412,7 @@ fn render_keys(
         None => (missing_note, Color::Yellow, true),
     };
     let legacy_hint = if show_legacy_hint {
-        crate::actions::legacy_backup_hint(app.ctx.fs, &app.ctx.backup_dir, name)
+        backup.legacy_hint
     } else {
         None
     };
@@ -1557,7 +1568,7 @@ fn render_keys(
     let mut footer_lines = Vec::new();
     if let Some(hint) = legacy_hint {
         footer_lines.push(legacy_hint_line(
-            &hint,
+            hint,
             chunks[2].width,
             colored(app, Color::Yellow),
         ));

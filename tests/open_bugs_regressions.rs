@@ -367,6 +367,7 @@ fn bug16_wipe_form_points_to_real_backup_key_and_confirmation() {
         selected: 0,
         backup_exists: true,
         backup_check: None,
+        legacy_hint: None,
     };
     let _ = app.handle_key(key(KeyCode::Char('w'))).unwrap();
     let Screen::Form(form) = app.screen else {

@@ -622,6 +622,9 @@ pub enum Screen {
         selected: usize,
         backup_exists: bool,
         backup_check: Option<Box<HeaderBackupCheck>>,
+        /// Cached legacy-backup hint, refreshed with the backup state so
+        /// rendering never probes the filesystem.
+        legacy_hint: Option<String>,
     },
     Crypttab {
         doc: CrypttabDocument,
@@ -1733,6 +1736,7 @@ impl<'a> App<'a> {
             selected,
             backup_exists,
             backup_check,
+            legacy_hint,
         } = screen
         else {
             return;
@@ -1759,6 +1763,7 @@ impl<'a> App<'a> {
         let name = device.rsplit('/').next().unwrap_or(device.as_str());
         *backup_exists = crate::paths::header_backup_path(&self.ctx.backup_dir, name).exists();
         *backup_check = None;
+        *legacy_hint = crate::actions::legacy_backup_hint(self.ctx.fs, &self.ctx.backup_dir, name);
     }
 
     /// Drop the form parked below a confirmation after the confirmed action

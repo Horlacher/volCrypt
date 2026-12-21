@@ -16,7 +16,8 @@ All notable changes to volCrypt are documented here. The format is based on
   `tokens/`, `crypttab/`) instead of `/var/backups/disk-headers/` and the
   crypttab's own directory. The root is configurable with `backup_dir` in the
   Nix settings or `settings.json`; old backup locations are not read, but when
-  one exists volcrypt points at it so it can be moved or passed explicitly.
+  one exists (including tagged and numbered backups) volcrypt points at it so
+  it can be moved or passed explicitly.
 - `backup_dir` is editable in the TUI Settings screen.
 - The TUI persists only settings changed during the session, so package
   defaults and one-shot CLI overrides no longer become sticky per-user
@@ -26,7 +27,8 @@ All notable changes to volCrypt are documented here. The format is based on
 
 - Changing `backup_dir` in the TUI Settings screen invalidates cached inspect
   reports.
-
+- The format preflight now checks the backup root too, so an unusable
+  `backup_dir` fails before the format starts.
 - Regenerated subcommand man pages for the consolidated backup paths.
 - Token exports from TUI removal flows now land in `<backup_dir>/tokens/`
   instead of the header backup directory.

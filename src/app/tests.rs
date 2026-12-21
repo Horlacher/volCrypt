@@ -576,6 +576,7 @@ fn navigation_stack_returns_to_the_parent_screen() {
             selected: 0,
             backup_exists: false,
             backup_check: None,
+            legacy_hint: None,
         },
     );
     let form = Screen::Form(Form::new(
@@ -647,6 +648,7 @@ fn dismissing_a_submitted_forms_message_does_not_restore_the_form() {
             selected: 0,
             backup_exists: false,
             backup_check: None,
+            legacy_hint: None,
         },
     );
     let current = app.screen.clone();
@@ -690,6 +692,7 @@ fn dismissing_a_result_message_does_not_restore_the_consumed_confirmation() {
             selected: 0,
             backup_exists: false,
             backup_check: None,
+            legacy_hint: None,
         },
     );
     let current = app.screen.clone();
@@ -4328,6 +4331,7 @@ fn help_opens_per_view_and_returns_to_the_origin() {
         selected: 2,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     };
     for code in help_keys {
         press(&mut app, code);
@@ -6510,6 +6514,7 @@ fn keys_screen_r_opens_the_restore_form_without_a_parsed_header() {
         selected: 0,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     };
 
     press(&mut app, KeyCode::Char('R'));
@@ -6540,6 +6545,7 @@ fn keys_screen_r_refuses_while_reencrypting() {
         selected: 0,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     };
 
     press(&mut app, KeyCode::Char('R'));
@@ -6569,6 +6575,7 @@ fn keys_screen_refresh_replaces_the_header_snapshot_after_restore() {
         selected: 5,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     };
 
     app.refresh_keys_screen(&mut screen);
@@ -6599,6 +6606,7 @@ fn keys_screen_r_with_empty_keyslots_is_noop() {
         selected: 0,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     };
 
     press(&mut app, KeyCode::Char('r'));
@@ -6622,6 +6630,7 @@ fn keys_screen_r_with_no_header_is_noop() {
         selected: 0,
         backup_exists: false,
         backup_check: None,
+        legacy_hint: None,
     };
 
     press(&mut app, KeyCode::Char('r'));
