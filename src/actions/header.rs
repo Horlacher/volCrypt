@@ -1288,7 +1288,7 @@ pub fn verify_luks2_conversion(
     device: &str,
     header: &HeaderSource,
     before: &ConvertPreflight,
-    key_file: Option<&Path>,
+    key_file: &Path,
 ) -> ConvertVerification {
     let header_target = match &header.detached {
         Some(path) => path.to_string_lossy().into_owned(),
@@ -1353,30 +1353,16 @@ pub fn verify_luks2_conversion(
         }
     }
 
-    if let Some(key_file) = key_file {
-        let mut plan = super::verify_key_plan(device, key_file);
-        header.apply(&mut plan);
-        let output = plan.run(runner);
-        verification.key_test = Some(output.success);
-        if !output.success {
-            verification.problems.push(format!(
-                "the supplied key no longer unlocks the volume: {}",
-                first_nonempty_line(&output.stderr)
-                    .unwrap_or_else(|| "cryptsetup open --test-passphrase failed".into())
-            ));
-        }
-    } else {
-        let mut plan = super::verify_key_plan_token_only(device, &super::TokenAuthorize::default());
-        header.apply(&mut plan);
-        let output = plan.run(runner);
-        verification.key_test = Some(output.success);
-        if !output.success {
-            verification.problems.push(format!(
-                "the hardware token no longer unlocks the volume: {}",
-                first_nonempty_line(&output.stderr)
-                    .unwrap_or_else(|| "cryptsetup open --test-passphrase failed".into())
-            ));
-        }
+    let mut plan = super::verify_key_plan(device, key_file);
+    header.apply(&mut plan);
+    let output = plan.run(runner);
+    verification.key_test = Some(output.success);
+    if !output.success {
+        verification.problems.push(format!(
+            "the supplied key no longer unlocks the volume: {}",
+            first_nonempty_line(&output.stderr)
+                .unwrap_or_else(|| "cryptsetup open --test-passphrase failed".into())
+        ));
     }
     verification
 }
@@ -1400,7 +1386,7 @@ pub fn run_luks2_conversion(
     entry: Option<&CrypttabEntry>,
     header: &HeaderSource,
     backup: &Path,
-    key_file: Option<&Path>,
+    key_file: &Path,
 ) -> Result<ConvertOutcome> {
     let preflight = preflight_luks2_conversion(runner, fs, device, entry)?;
     let header_target = match &header.detached {
@@ -1862,7 +1848,7 @@ Keyslots:
             "/dev/sda1",
             &HeaderSource::default(),
             &before,
-            None,
+            Path::new("/tmp/key"),
         );
         assert_eq!(verification.version, Some(2));
         assert_eq!(verification.keyslots_after, vec![0]);
@@ -1899,7 +1885,7 @@ Keyslots:
             "/dev/sda1",
             &HeaderSource::default(),
             &before,
-            Some(Path::new("/tmp/key")),
+            Path::new("/tmp/key"),
         );
         assert_eq!(verification.key_test, Some(false));
         assert!(verification

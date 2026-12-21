@@ -973,7 +973,7 @@ pub fn sync_key_form_with_backup_dir(
             let current_backend = if new_is_hardware {
                 crate::app::key_source::AuthorizeBackend::Cryptenroll
             } else {
-                crate::app::key_source::AuthorizeBackend::VolumeKey
+                crate::app::key_source::AuthorizeBackend::None
             };
             crate::app::key_source::push_key_source(
                 &mut fields,
@@ -1091,7 +1091,8 @@ pub fn sync_key_form_with_backup_dir(
                     if update == "no" { 1 } else { 0 },
                 ));
             } else {
-                form.note = None;
+                form.note =
+                    Some("Uses luksChangeKey; slot and PBKDF are managed by cryptsetup.".into());
             }
             fields.push(FormField::text("slot (empty = auto)", slot));
         }
@@ -1137,7 +1138,7 @@ pub fn sync_key_form_with_backup_dir(
                 "",
                 crate::app::key_source::KeySourceRole::Authorize,
                 caps,
-                crate::app::key_source::AuthorizeBackend::CryptsetupTokenOnly,
+                crate::app::key_source::AuthorizeBackend::None,
                 "",
             );
         }
@@ -1169,7 +1170,7 @@ pub fn sync_key_form_with_backup_dir(
                 "",
                 crate::app::key_source::KeySourceRole::Authorize,
                 caps,
-                crate::app::key_source::AuthorizeBackend::VolumeKey,
+                crate::app::key_source::AuthorizeBackend::None,
                 "",
             );
             let benchmark = old

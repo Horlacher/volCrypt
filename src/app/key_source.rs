@@ -75,8 +75,6 @@ pub struct KeySourceCaps {
     pub header_tpm2: bool,
     /// systemd token handler directory for cryptsetup (volume-key route).
     pub cryptsetup_token_path: Option<std::path::PathBuf>,
-    /// Set once the luks* --volume-key-keyring route is proven.
-    pub volume_key_route: bool,
     /// A PKCS#11 token is visible for enrollment.
     pub pkcs11_token: bool,
     /// Token types configured for this volume in crypttab (warnings only).
@@ -97,7 +95,6 @@ impl KeySourceCaps {
             cryptsetup_token_path: Some(std::path::PathBuf::from(
                 "/run/current-system/sw/lib/cryptsetup",
             )),
-            volume_key_route: true,
             pkcs11_token: true,
             crypttab_fido2: false,
             crypttab_tpm2: false,
@@ -114,8 +111,6 @@ impl KeySourceCaps {
 pub enum AuthorizeBackend {
     /// Authorize through `systemd-cryptenroll --unlock-*` (enrollment dialogs).
     Cryptenroll,
-    /// Authorize through a cryptsetup volume-key route (not proven yet).
-    VolumeKey,
     /// cryptsetup accepts `--token-only` directly (e.g. luksAddKey, open --test-passphrase).
     CryptsetupTokenOnly,
     /// Remove a slot via `systemd-cryptenroll --wipe-slot --unlock-*`.
@@ -169,11 +164,6 @@ fn disabled_reason(
                         "Hardware authorization for this action is not available yet.".into(),
                     );
                 }
-                AuthorizeBackend::VolumeKey if !caps.volume_key_route => {
-                    return Some(
-                        "Hardware authorization for this action is not available yet.".into(),
-                    );
-                }
                 AuthorizeBackend::CryptsetupTokenOnly if caps.cryptsetup_token_path.is_none() => {
                     return Some(
                         "systemd LUKS2 token handler not found (set VOLCRYPT_CRYPTSETUP_TOKEN_PATH)."
@@ -206,7 +196,6 @@ fn disabled_reason(
                     None
                 }
                 AuthorizeBackend::CryptsetupTokenOnly => None,
-                AuthorizeBackend::VolumeKey => None,
                 AuthorizeBackend::None => None,
             }
         }

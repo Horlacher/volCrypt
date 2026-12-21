@@ -2561,7 +2561,7 @@ fn change_passphrase_form_hides_cost_note_for_single_ordinary_slot() {
     let note = form.note.unwrap_or_default();
     assert_eq!(
         note,
-        "Finds every key slot unlocked by the old password and updates them. Other slots are unchanged."
+        "Finds every key slot unlocked by the old password and updates them. Other slots are unchanged. Hardware tokens are not supported here; use the token's own dialog."
     );
     assert!(!note.contains("Tests"), "{note}");
 }

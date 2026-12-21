@@ -1534,21 +1534,15 @@ impl<'a> App<'a> {
             return Ok(Some(form_error(form, "header backup path is required")));
         }
         let source = form.value_by_label("source").to_string();
-        let is_hardware = crate::app::key_source::is_hardware_source(&source);
-        let (key_file, secrets): (Option<PathBuf>, Vec<std::sync::Arc<SecretFile>>) = if is_hardware
-        {
-            (None, Vec::new())
-        } else {
-            let input = match key_input(&form, &source, "") {
-                Ok(input) => input,
-                Err(msg) => return Ok(Some(form_error(form, msg))),
-            };
-            let (key_file, secret) = match input.into_key_file() {
-                Ok(value) => value,
-                Err(msg) => return Ok(Some(form_error(form, msg))),
-            };
-            (Some(key_file), secret.into_iter().collect())
+        let input = match key_input(&form, &source, "") {
+            Ok(input) => input,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
         };
+        let (key_file, secret) = match input.into_key_file() {
+            Ok(value) => value,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
+        let secrets: Vec<std::sync::Arc<SecretFile>> = secret.into_iter().collect();
         let target_device = self.resolve_header_device(&device);
         let header = match self.header_source_for(&device) {
             Ok(header) => header,
@@ -1572,14 +1566,7 @@ impl<'a> App<'a> {
         header.apply(&mut backup_plan);
         let mut convert_plan = actions::convert_to_luks2_plan(&target_device);
         header.apply(&mut convert_plan);
-        let mut verify_plan = if let Some(key_file) = &key_file {
-            actions::verify_key_plan(&target_device, key_file)
-        } else {
-            actions::verify_key_plan_token_only(
-                &target_device,
-                &crate::actions::TokenAuthorize::default(),
-            )
-        };
+        let mut verify_plan = actions::verify_key_plan(&target_device, &key_file);
         header.apply(&mut verify_plan);
         let slots = preflight
             .keyslots

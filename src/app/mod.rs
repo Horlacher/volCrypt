@@ -2114,7 +2114,6 @@ impl<'a> App<'a> {
             cryptsetup_token_path: crate::backend::cryptsetup::systemd_token_handler_dir(
                 self.ctx.fs,
             ),
-            volume_key_route: false,
             pkcs11_token: false,
             crypttab_fido2,
             crypttab_tpm2,

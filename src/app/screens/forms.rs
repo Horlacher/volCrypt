@@ -143,7 +143,7 @@ impl<'a> App<'a> {
     }
 
     pub(in crate::app) fn change_passphrase_form(&self, device: String) -> Screen {
-        let mut note = "Finds every key slot unlocked by the old password and updates them. Other slots are unchanged.".to_string();
+        let mut note = "Finds every key slot unlocked by the old password and updates them. Other slots are unchanged. Hardware tokens are not supported here; use the token's own dialog.".to_string();
         if let Some(header) = self
             .devices
             .iter()
