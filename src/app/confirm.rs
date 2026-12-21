@@ -100,6 +100,14 @@ pub enum ConfirmAction {
         /// Optional old slot to wipe after the new token is verified (ChangeKey flow).
         wipe_slot_after: Option<u32>,
     },
+    WipeSlotAfterEnroll {
+        device: String,
+        probe_target: String,
+        slot: u32,
+        unlock: crate::actions::enroll::UnlockSource,
+        backup: PathBuf,
+        secrets: Vec<std::sync::Arc<crate::actions::SecretFile>>,
+    },
     Format {
         options: FormatOptions,
         passphrase: Option<SecretBytes>,
@@ -137,6 +145,7 @@ impl ConfirmAction {
             ConfirmAction::ConvertToLuks2 { .. } => true,
             ConfirmAction::ConvertKeyPbkdf { .. } => true,
             ConfirmAction::RemoveUnlockPath { .. } => true,
+            ConfirmAction::WipeSlotAfterEnroll { .. } => true,
             // Formatting an existing target destroys it; creating a new
             // container file (no token) overwrites nothing.
             ConfirmAction::Format { expected_token, .. } => expected_token.is_some(),

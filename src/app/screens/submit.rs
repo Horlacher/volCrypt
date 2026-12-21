@@ -880,11 +880,15 @@ impl<'a> App<'a> {
     ) -> Result<Option<Screen>> {
         let current_source = form.value_by_label("current source").to_string();
         let new_source = form.value_by_label("new source").to_string();
-        let wipe_slot_after = form
-            .value_by_label("slot to replace (empty = enroll only)")
-            .trim()
-            .parse::<u32>()
-            .ok();
+        let slot_raw = form.value_by_label("slot (empty = auto)").trim();
+        let wipe_slot_after = if slot_raw.is_empty() {
+            None
+        } else {
+            match slot_raw.parse::<u32>() {
+                Ok(slot) => Some(slot),
+                Err(_) => return Ok(Some(form_error(form, "slot must be a number or empty"))),
+            }
+        };
 
         let (unlock, existing_key_secret) = match current_source.as_str() {
             "fido2" => {
@@ -1028,12 +1032,50 @@ impl<'a> App<'a> {
             unlock.describe(),
             enroll_plan.shell_line(),
         );
+        let matches = self.matching_crypttab_entry_names(&device);
+        let single = if matches.len() == 1 {
+            matches.first().cloned()
+        } else {
+            None
+        };
+        let update_choice = form.value_by_label("update crypttab entry");
+        let update_crypttab = single.is_some() && update_choice != "no";
+        let crypttab_token_additions = crate::actions::enroll::crypttab_token_options(&options);
+        let crypttab_entry = if wipe_slot_after.is_none() && update_crypttab {
+            single.clone()
+        } else {
+            None
+        };
+
         if let Some(slot) = wipe_slot_after {
             text.push_str(&format!(
                 "\nAfter the new token is verified, you will be asked to confirm wiping old slot {slot}."
             ));
+            if !crypttab_token_additions.is_empty() {
+                text.push_str(&format!(
+                    "\nSuggested crypttab options: {}",
+                    crypttab_token_additions.join(", ")
+                ));
+            }
         } else {
             text.push_str("\nNo old slot will be wiped (enroll only).");
+            if let Some(name) = &single {
+                if update_crypttab {
+                    text.push_str(&format!(
+                        "\n\nAfter enrollment: update crypttab entry '{name}' (opens Crypttab tab dirty; nothing is written without explicit save)."
+                    ));
+                } else {
+                    text.push_str(&format!("\n\nCrypttab entry '{name}' will not be updated."));
+                }
+            } else if matches.len() > 1 {
+                text.push_str("\n\nMultiple crypttab entries match; update manually.");
+            }
+            if !crypttab_token_additions.is_empty() {
+                text.push_str(&format!(
+                    "\nSuggested crypttab options: {}",
+                    crypttab_token_additions.join(", ")
+                ));
+            }
         }
 
         Ok(Some(Screen::Confirm {
@@ -1047,8 +1089,8 @@ impl<'a> App<'a> {
                 unlock,
                 existing_key_secret,
                 credential,
-                crypttab_entry: None,
-                crypttab_token_additions: Vec::new(),
+                crypttab_entry,
+                crypttab_token_additions,
                 wipe_slot_after,
             },
         }))

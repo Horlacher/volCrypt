@@ -101,6 +101,22 @@ impl<'a> App<'a> {
                 crypttab_token_additions,
                 wipe_slot_after,
             ),
+            ConfirmAction::WipeSlotAfterEnroll {
+                device,
+                probe_target,
+                slot,
+                unlock,
+                backup,
+                secrets,
+            } => self.confirm_wipe_slot_after_enroll(
+                device,
+                probe_target,
+                slot,
+                unlock,
+                backup,
+                secrets,
+                typed,
+            ),
             ConfirmAction::RunPlan {
                 title,
                 plan,
@@ -165,7 +181,15 @@ impl<'a> App<'a> {
         crypttab_token_additions: Vec<String>,
         wipe_slot_after: Option<u32>,
     ) -> Result<Screen> {
-        let _existing_key_secret = existing_key_secret;
+        debug_assert!(crypttab_entry.is_none() || wipe_slot_after.is_none());
+        if crypttab_entry.is_some() && wipe_slot_after.is_some() {
+            return Ok(self.message(
+                "enroll failed",
+                "internal error: crypttab update and slot wipe cannot run in the same confirmation",
+            ));
+        }
+
+        let existing_key_secret = existing_key_secret;
         let credential_dir = credential.as_ref().map(|cred| cred.dir().to_path_buf());
         let program = crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs)
             .unwrap_or_else(|| "systemd-cryptenroll".to_string());
@@ -226,18 +250,20 @@ impl<'a> App<'a> {
             ));
         };
 
+        let new_token_id = new_token.id;
+        let new_token_kind = new_token.kind.clone();
+        let new_token_slots = new_token.keyslots.clone();
+
         self.refresh();
         self.invalidate_inspect_cache(Some(&device));
         self.invalidate_inspect_cache(Some(&probe_target));
-        self.discard_submitted_form();
 
-        let slot_text = if new_token.keyslots.is_empty() {
+        let slot_text = if new_token_slots.is_empty() {
             "unknown slot".to_string()
         } else {
             format!(
                 "slot {}",
-                new_token
-                    .keyslots
+                new_token_slots
                     .iter()
                     .map(u32::to_string)
                     .collect::<Vec<_>>()
@@ -248,8 +274,96 @@ impl<'a> App<'a> {
         let status = format!(
             "Enrolled {} token {} ({slot_text}) on {device}. Suggested crypttab option: {suggested}. The existing key still unlocks the volume; keep a recovery path.",
             options.kind().label(),
-            new_token.id
+            new_token_id
         );
+
+        if let Some(slot) = wipe_slot_after {
+            if new_token_slots.contains(&slot) {
+                self.discard_submitted_form();
+                return Ok(self.message(
+                    "not wiped",
+                    format!("not wiped: slot {slot} is the new token's slot"),
+                ));
+            }
+
+            let authorize = crate::actions::TokenAuthorize {
+                token_type: Some(new_token_kind.clone()),
+                token_id: Some(new_token_id),
+                handler_dir: crate::backend::cryptsetup::systemd_token_handler_dir(self.ctx.fs),
+            };
+            let verify = crate::actions::verify_key_plan_token_only(&probe_target, &authorize);
+            let verify_out = self.run_plan("Verifying the new token...", &verify);
+            if !verify_out.success {
+                self.discard_submitted_form();
+                return Ok(self.message(
+                    "not wiped",
+                    format!(
+                        "new token did not unlock the volume; the old slot was not wiped\n\n{}",
+                        command_message_text(&verify.shell_line(), &verify_out)
+                    ),
+                ));
+            }
+
+            let live = match crate::backend::cryptsetup::detect_format(
+                self.ctx.runner,
+                self.ctx.fs,
+                &probe_target,
+                None,
+            ) {
+                crate::model::HeaderProbe::Valid(header) => header,
+                _ => {
+                    self.discard_submitted_form();
+                    return Ok(self.message("not wiped", "could not read the LUKS header"));
+                }
+            };
+            let enabled: Vec<u32> = live.enabled_slots().iter().map(|s| s.id).collect();
+            if !enabled.contains(&slot) {
+                self.discard_submitted_form();
+                return Ok(self.message("not wiped", format!("slot {slot} is not active")));
+            }
+            if enabled.len() <= 1 {
+                self.discard_submitted_form();
+                return Ok(self.message(
+                    "not wiped",
+                    "wiping this slot would leave no usable key slot",
+                ));
+            }
+
+            let name = device.rsplit('/').next().unwrap_or(&device);
+            let backup = crate::actions::available_header_backup_path(
+                &crate::paths::header_backup_path_tagged(&self.ctx.backup_dir, name, "pre-wipe"),
+            );
+            let wipe = crate::actions::enroll::systemd_cryptenroll_wipe_slot_plan(
+                &program,
+                &probe_target,
+                slot,
+                &unlock,
+            );
+            let mut secrets = Vec::new();
+            if let Some(secret) = existing_key_secret {
+                secrets.push(secret);
+            }
+            self.discard_submitted_form();
+            return Ok(Screen::Confirm {
+                title: format!("Wipe old key slot {slot}"),
+                text: format!(
+                    "{status}\n\nThe new token was verified. Wiping removes the old key slot; the header backup is your recovery path.\n\nBackup: {}\n\nWipe:\n  {}\n\nType 'remove' to confirm.",
+                    backup.display(),
+                    wipe.shell_line()
+                ),
+                typed: String::new(),
+                action: ConfirmAction::WipeSlotAfterEnroll {
+                    device: device.clone(),
+                    probe_target: probe_target.clone(),
+                    slot,
+                    unlock,
+                    backup,
+                    secrets,
+                },
+            });
+        }
+
+        self.discard_submitted_form();
 
         if let Some(entry_name) = crypttab_entry {
             match self.crypttab_doc_for_edit() {
@@ -297,34 +411,102 @@ impl<'a> App<'a> {
             }
         }
 
-        if let Some(slot) = wipe_slot_after {
-            let program = crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs)
-                .unwrap_or_else(|| "systemd-cryptenroll".to_string());
-            let wipe = crate::actions::enroll::systemd_cryptenroll_wipe_slot_plan(
-                &program,
-                &probe_target,
-                slot,
-                &unlock,
-            );
-            return Ok(Screen::Confirm {
-                title: format!("Wipe old key slot {slot}"),
-                text: format!(
-                    "{status}\n\nThe new token was enrolled and verified. Wipe the old key slot now?\n\n{}\n\nType 'remove' to confirm.",
-                    wipe.shell_line()
-                ),
-                typed: String::new(),
-                action: ConfirmAction::RunPlan {
-                    title: "wipe old slot".into(),
-                    plan: wipe,
-                    token: Some("remove".into()),
-                    device: Some(device.clone()),
-                    secrets: Vec::new(),
-                },
-            });
-        }
-
         self.set_status(StatusKind::Success, status, None);
         Ok(Screen::Back)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app) fn confirm_wipe_slot_after_enroll(
+        &mut self,
+        device: String,
+        probe_target: String,
+        slot: u32,
+        unlock: crate::actions::enroll::UnlockSource,
+        backup: PathBuf,
+        secrets: Vec<std::sync::Arc<crate::actions::SecretFile>>,
+        typed: &str,
+    ) -> Result<Screen> {
+        let _secrets = secrets;
+        if typed.trim() != "remove" {
+            return Ok(self.message("not wiped", "confirmation text did not match"));
+        }
+
+        let live = match crate::backend::cryptsetup::detect_format(
+            self.ctx.runner,
+            self.ctx.fs,
+            &probe_target,
+            None,
+        ) {
+            crate::model::HeaderProbe::Valid(header) => header,
+            _ => return Ok(self.message("not wiped", "could not read the LUKS header")),
+        };
+        let enabled: Vec<u32> = live.enabled_slots().iter().map(|s| s.id).collect();
+        if !enabled.contains(&slot) {
+            return Ok(self.message("not wiped", format!("slot {slot} is not active")));
+        }
+        if enabled.len() <= 1 {
+            return Ok(self.message(
+                "not wiped",
+                "wiping this slot would leave no usable key slot",
+            ));
+        }
+
+        let backup_out = crate::actions::run_header_backup_with_header(
+            self.ctx.runner,
+            &probe_target,
+            &backup,
+            &crate::actions::HeaderSource::default(),
+        )?;
+        if !backup_out.success {
+            return Ok(self.message(
+                "not wiped",
+                format!(
+                    "not wiped: header backup failed\n{}\n{}",
+                    backup_out.stdout.trim(),
+                    backup_out.stderr.trim()
+                ),
+            ));
+        }
+        let backup_check =
+            crate::actions::verify_header_backup(self.ctx.runner, &probe_target, &backup);
+        if !matches!(
+            backup_check.verdict,
+            crate::model::HeaderBackupVerdict::Match
+        ) {
+            return Ok(self.message(
+                "not wiped",
+                format!(
+                    "not wiped: backup verification failed\n{}",
+                    backup_check
+                        .error
+                        .unwrap_or_else(|| format!("verdict: {:?}", backup_check.verdict))
+                ),
+            ));
+        }
+
+        let program = crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs)
+            .unwrap_or_else(|| "systemd-cryptenroll".to_string());
+        let wipe = crate::actions::enroll::systemd_cryptenroll_wipe_slot_plan(
+            &program,
+            &probe_target,
+            slot,
+            &unlock,
+        );
+        let output = self.run_plan("Wiping old key slot...", &wipe);
+        self.refresh();
+        self.invalidate_inspect_cache(Some(&device));
+        self.invalidate_inspect_cache(Some(&probe_target));
+        if output.success {
+            self.discard_submitted_form();
+            return Ok(self.message(
+                "key slot wiped",
+                format!("Wiped slot {slot} after verifying the new token."),
+            ));
+        }
+        Ok(self.message(
+            "wipe failed",
+            command_message_text(&wipe.shell_line(), &output),
+        ))
     }
 
     pub(in crate::app) fn confirm_force_close(

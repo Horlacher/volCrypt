@@ -1073,19 +1073,25 @@ pub fn sync_key_form_with_backup_dir(
                 }
             }
 
-            let slot = preserved_value(&old, "slot (empty = auto)").unwrap_or_default();
+            let slot = preserved_value(&old, "slot (empty = auto)")
+                .or_else(|| preserved_value(&old, "slot to replace (empty = enroll only)"))
+                .unwrap_or_default();
             if new_is_hardware {
                 form.note = Some(
-                    "Enrolls a new hardware token (creates a keyslot+token). To replace an old slot, set 'slot to replace' and confirm the wipe after the new token is verified.".into(),
+                    "Enrolls a new hardware token. A non-empty slot is the old slot that can be wiped after the new token is verified."
+                        .into(),
                 );
-                fields.push(FormField::text(
-                    "slot to replace (empty = enroll only)",
-                    slot,
+                let update =
+                    preserved_value(&old, "update crypttab entry").unwrap_or_else(|| "yes".into());
+                fields.push(FormField::choice(
+                    "update crypttab entry",
+                    vec!["yes".into(), "no".into()],
+                    if update == "no" { 1 } else { 0 },
                 ));
             } else {
                 form.note = None;
-                fields.push(FormField::text("slot (empty = auto)", slot));
             }
+            fields.push(FormField::text("slot (empty = auto)", slot));
         }
         FormPurpose::ChangePassphrase { .. } => {
             let old_pw = preserved_value(&old, "old password").unwrap_or_default();
