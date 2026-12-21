@@ -4,6 +4,12 @@ use crate::actions::{FormatOptions, SecretFile};
 use crate::app::form::SecretBytes;
 
 #[derive(Debug, Clone)]
+pub enum AddKeyAuthorize {
+    KeyFile(PathBuf),
+    Token(crate::actions::TokenAuthorize),
+}
+
+#[derive(Debug, Clone)]
 pub enum ConfirmAction {
     ForceClose {
         mapping: String,
@@ -25,7 +31,7 @@ pub enum ConfirmAction {
         keyfile: PathBuf,
         options: Vec<String>,
         original: Option<String>,
-        existing_key: Option<PathBuf>,
+        authorize: AddKeyAuthorize,
         secrets: Vec<std::sync::Arc<SecretFile>>,
         header: crate::actions::HeaderSource,
     },

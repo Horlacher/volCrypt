@@ -8,7 +8,7 @@ use anyhow::{bail, Result};
 use crate::backend::{cryptsetup, CommandRunner};
 use crate::model::{KeySlot, LuksHeader};
 
-use super::{CommandPlan, PlanStep};
+use super::{CommandPlan, PlanStep, TokenAuthorize};
 
 /// Computed removal set for a token/keyslot compound removal.
 ///
@@ -340,9 +340,10 @@ pub fn add_key_plan_token_only(
     device: &str,
     new_key: &Path,
     options: &KeySlotOptions,
+    authorize: &TokenAuthorize,
 ) -> CommandPlan {
     let new = new_key.to_string_lossy().into_owned();
-    if device.starts_with('-') || new.starts_with('-') {
+    let plan = if device.starts_with('-') || new.starts_with('-') {
         let mut args = vec!["luksAddKey".into(), "--token-only".into()];
         append_key_slot_args(&mut args, options);
         args.push("--".into());
@@ -358,25 +359,28 @@ pub fn add_key_plan_token_only(
         ];
         append_key_slot_args(&mut args, options);
         CommandPlan::new("cryptsetup", args)
-    }
+    };
+    authorize.apply(plan)
 }
 
 pub fn add_key_plan_with_new_secret_token_only(
     device: &str,
     new_key: &[u8],
     options: &KeySlotOptions,
+    authorize: &TokenAuthorize,
 ) -> CommandPlan {
     let mut args = vec!["luksAddKey".into(), "--token-only".into()];
     append_key_slot_args(&mut args, options);
     args.push("--".into());
     args.push(device.to_string());
     args.push("-".into());
-    CommandPlan::new("cryptsetup", args)
+    let plan = CommandPlan::new("cryptsetup", args)
         .with_stdin(new_key.to_vec())
-        .with_note("new key supplied on stdin; existing key unlocked by token")
+        .with_note("new key supplied on stdin; existing key unlocked by token");
+    authorize.apply(plan)
 }
 
-pub fn verify_key_plan_token_only(device: &str) -> CommandPlan {
+pub fn verify_key_plan_token_only(device: &str, authorize: &TokenAuthorize) -> CommandPlan {
     let args = if device.starts_with('-') {
         vec![
             "open".into(),
@@ -393,7 +397,8 @@ pub fn verify_key_plan_token_only(device: &str) -> CommandPlan {
             device.to_string(),
         ]
     };
-    CommandPlan::new("cryptsetup", args).with_note("verify token unlocks the device")
+    let plan = CommandPlan::new("cryptsetup", args).with_note("verify token unlocks the device");
+    authorize.apply(plan)
 }
 
 /// Verify-then-add workflow: verify existing key, add, verify new key.
@@ -1386,7 +1391,7 @@ Keyslots:
 
     #[test]
     fn token_only_verify_plan_uses_token_only_flag() {
-        let plan = verify_key_plan_token_only("/dev/sda1");
+        let plan = verify_key_plan_token_only("/dev/sda1", &TokenAuthorize::default());
         assert_eq!(plan.program, "cryptsetup");
         assert_eq!(
             plan.args,
@@ -1402,6 +1407,7 @@ Keyslots:
             "/dev/sda1",
             Path::new("/tmp/new.key"),
             &KeySlotOptions::default(),
+            &TokenAuthorize::default(),
         );
         assert_eq!(
             plan.args,
@@ -1416,6 +1422,7 @@ Keyslots:
             "/dev/sda1",
             b"secret",
             &KeySlotOptions::default(),
+            &TokenAuthorize::default(),
         );
         assert_eq!(
             plan.args,
@@ -1423,5 +1430,101 @@ Keyslots:
         );
         assert_eq!(plan.stdin.as_deref(), Some(b"secret".as_slice()));
         assert!(!plan.shell_line().contains("secret"));
+    }
+
+    #[test]
+    fn token_only_verify_plan_applies_token_type() {
+        let plan = verify_key_plan_token_only(
+            "/dev/sda1",
+            &TokenAuthorize {
+                token_type: Some("systemd-fido2".into()),
+                token_id: None,
+                handler_dir: Some(PathBuf::from("/run/current-system/sw/lib/cryptsetup")),
+            },
+        );
+        assert!(plan.args.iter().any(|a| a == "--token-type=systemd-fido2"));
+        assert!(plan.args.iter().any(|a| a == "--token-only"));
+        assert!(plan
+            .env
+            .iter()
+            .any(|(k, v)| k == "LD_LIBRARY_PATH" && v == "/run/current-system/sw/lib/cryptsetup"));
+    }
+
+    #[test]
+    fn token_only_verify_plan_applies_token_id() {
+        let plan = verify_key_plan_token_only(
+            "/dev/sda1",
+            &TokenAuthorize {
+                token_type: Some("systemd-tpm2".into()),
+                token_id: Some(7),
+                handler_dir: None,
+            },
+        );
+        assert!(plan.args.iter().any(|a| a == "--token-type=systemd-tpm2"));
+        assert!(plan.args.iter().any(|a| a == "--token-id=7"));
+    }
+
+    #[test]
+    fn token_only_add_key_plan_applies_authorize_options() {
+        let authorize = TokenAuthorize {
+            token_type: Some("systemd-fido2".into()),
+            token_id: Some(3),
+            handler_dir: Some(PathBuf::from("/usr/lib/cryptsetup")),
+        };
+        let plan = add_key_plan_token_only(
+            "/dev/sda1",
+            Path::new("/tmp/new.key"),
+            &KeySlotOptions::default(),
+            &authorize,
+        );
+        assert!(plan.args.iter().any(|a| a == "--token-type=systemd-fido2"));
+        assert!(plan.args.iter().any(|a| a == "--token-id=3"));
+        assert!(plan.env.iter().any(|(k, _)| k == "LD_LIBRARY_PATH"));
+
+        let plan2 = add_key_plan_with_new_secret_token_only(
+            "/dev/sda1",
+            b"secret",
+            &KeySlotOptions::default(),
+            &authorize,
+        );
+        assert!(plan2.args.iter().any(|a| a == "--token-type=systemd-fido2"));
+        assert!(plan2.args.iter().any(|a| a == "--token-id=3"));
+        assert!(plan2.env.iter().any(|(k, _)| k == "LD_LIBRARY_PATH"));
+    }
+
+    #[test]
+    fn token_only_plan_keeps_options_before_terminator() {
+        let plan = verify_key_plan_token_only(
+            "-bad",
+            &TokenAuthorize {
+                token_type: Some("systemd-fido2".into()),
+                token_id: Some(1),
+                handler_dir: Some(PathBuf::from("/usr/lib/cryptsetup")),
+            },
+        );
+        let dashdash = plan.args.iter().position(|a| a == "--").unwrap();
+        let device_pos = plan.args.iter().rposition(|a| a == "-bad").unwrap();
+        assert_eq!(dashdash + 1, device_pos);
+        let type_pos = plan
+            .args
+            .iter()
+            .position(|a| a == "--token-type=systemd-fido2")
+            .unwrap();
+        let id_pos = plan.args.iter().position(|a| a == "--token-id=1").unwrap();
+        assert!(type_pos < dashdash);
+        assert!(id_pos < dashdash);
+    }
+
+    #[test]
+    fn token_only_plan_is_interactive() {
+        let plan = verify_key_plan_token_only(
+            "/dev/sda1",
+            &TokenAuthorize {
+                token_type: Some("systemd-fido2".into()),
+                token_id: None,
+                handler_dir: None,
+            },
+        );
+        assert!(plan.interactive);
     }
 }

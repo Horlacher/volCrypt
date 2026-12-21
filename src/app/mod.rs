@@ -2000,6 +2000,19 @@ fn crypttab_warnings(ctx: &Context<'_>, doc: &CrypttabDocument) -> Vec<String> {
 }
 
 impl<'a> App<'a> {
+    pub(in crate::app) fn token_authorize_for(
+        &self,
+        source: &str,
+    ) -> crate::actions::TokenAuthorize {
+        crate::actions::TokenAuthorize {
+            token_type: crate::app::key_source::KeySourceKind::from_label(source)
+                .and_then(crate::app::key_source::KeySourceKind::token_type)
+                .map(str::to_string),
+            token_id: None,
+            handler_dir: crate::backend::cryptsetup::systemd_token_handler_dir(self.ctx.fs),
+        }
+    }
+
     pub fn key_source_caps_for_device(&self, device: &str) -> key_source::KeySourceCaps {
         let row = self.devices.iter().find(|row| row.key == device);
         let luks2 = row
@@ -2046,7 +2059,9 @@ impl<'a> App<'a> {
             cryptenroll,
             header_fido2,
             header_tpm2,
-            cryptsetup_token_path: None,
+            cryptsetup_token_path: crate::backend::cryptsetup::systemd_token_handler_dir(
+                self.ctx.fs,
+            ),
             volume_key_route: false,
             pkcs11_token: false,
             crypttab_fido2,

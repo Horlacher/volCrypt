@@ -132,59 +132,73 @@ impl<'a> App<'a> {
         let existing_source = form.value_by_label("existing source").to_string();
         let new_source = form.value_by_label("new source").to_string();
         let is_hardware = crate::app::key_source::is_hardware_source(&new_source);
+        let existing_hw = crate::app::key_source::is_hardware_source(&existing_source);
 
-        let (unlock, existing_key_secret) = match existing_source.as_str() {
-            SOURCE_FIDO2 => {
-                let dev = form
-                    .value_by_label("existing fido2 device")
-                    .trim()
-                    .to_string();
-                if dev.is_empty() {
-                    return Ok(Some(form_error(form, "existing fido2 device is required")));
+        let parse_existing_unlock = |form: &Form,
+                                     existing_source: &str|
+         -> std::result::Result<
+            crate::actions::enroll::UnlockSource,
+            String,
+        > {
+            match existing_source {
+                SOURCE_FIDO2 => {
+                    let dev = form
+                        .value_by_label("existing fido2 device")
+                        .trim()
+                        .to_string();
+                    if dev.is_empty() {
+                        return Err("existing fido2 device is required".into());
+                    }
+                    if !crate::actions::enroll::is_valid_device_path(&dev) {
+                        return Err(
+                            "existing fido2 device must be 'auto' or an absolute path with no whitespace/commas"
+                                .into(),
+                        );
+                    }
+                    Ok(crate::actions::enroll::UnlockSource::Fido2 { device: dev })
                 }
-                if !crate::actions::enroll::is_valid_device_path(&dev) {
-                    return Ok(Some(form_error(
-                        form,
-                        "existing fido2 device must be 'auto' or an absolute path with no whitespace/commas",
-                    )));
+                SOURCE_TPM2 => {
+                    let dev = form
+                        .value_by_label("existing tpm2 device")
+                        .trim()
+                        .to_string();
+                    if dev.is_empty() {
+                        return Err("existing tpm2 device is required".into());
+                    }
+                    if !crate::actions::enroll::is_valid_device_path(&dev) {
+                        return Err(
+                            "existing tpm2 device must be 'auto' or an absolute path with no whitespace/commas"
+                                .into(),
+                        );
+                    }
+                    Ok(crate::actions::enroll::UnlockSource::Tpm2 { device: dev })
                 }
-                (
-                    crate::actions::enroll::UnlockSource::Fido2 { device: dev },
-                    None,
-                )
+                _ => Err("unsupported existing hardware source".into()),
             }
-            SOURCE_TPM2 => {
-                let dev = form
-                    .value_by_label("existing tpm2 device")
-                    .trim()
-                    .to_string();
-                if dev.is_empty() {
-                    return Ok(Some(form_error(form, "existing tpm2 device is required")));
-                }
-                if !crate::actions::enroll::is_valid_device_path(&dev) {
-                    return Ok(Some(form_error(
-                        form,
-                        "existing tpm2 device must be 'auto' or an absolute path with no whitespace/commas",
-                    )));
-                }
-                (
-                    crate::actions::enroll::UnlockSource::Tpm2 { device: dev },
-                    None,
-                )
+        };
+
+        let (unlock, existing_key_secret, token_authorize) = if existing_hw {
+            if is_hardware {
+                let unlock = match parse_existing_unlock(&form, &existing_source) {
+                    Ok(unlock) => unlock,
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
+                };
+                (Some(unlock), None, None)
+            } else {
+                (None, None, Some(self.token_authorize_for(&existing_source)))
             }
-            _ => {
-                let (existing, existing_secret) =
-                    match key_input(&form, &existing_source, "existing ")
-                        .and_then(KeyInput::into_key_file)
-                    {
-                        Ok(key) => key,
-                        Err(msg) => return Ok(Some(form_error(form, msg))),
-                    };
-                (
-                    crate::actions::enroll::UnlockSource::KeyFile(existing),
-                    existing_secret,
-                )
-            }
+        } else {
+            let (existing, existing_secret) = match key_input(&form, &existing_source, "existing ")
+                .and_then(KeyInput::into_key_file)
+            {
+                Ok(key) => key,
+                Err(msg) => return Ok(Some(form_error(form, msg))),
+            };
+            (
+                Some(crate::actions::enroll::UnlockSource::KeyFile(existing)),
+                existing_secret,
+                None,
+            )
         };
 
         let header = match self.header_source_for(&device) {
@@ -194,6 +208,7 @@ impl<'a> App<'a> {
         let resolved_device = self.resolve_header_device(&device);
 
         if is_hardware {
+            let unlock = unlock.expect("enrollment path always has an unlock source");
             if let crate::actions::enroll::UnlockSource::KeyFile(ref existing) = unlock {
                 if existing_source.as_str() == SOURCE_KEY_FILE && existing.as_os_str() == "-" {
                     return Ok(Some(form_error(
@@ -420,9 +435,10 @@ impl<'a> App<'a> {
 
         // Passphrase/key-file path (existing behavior) or token-only authorize.
         let existing = match &unlock {
-            crate::actions::enroll::UnlockSource::KeyFile(path) => Some(path.clone()),
-            crate::actions::enroll::UnlockSource::Fido2 { .. }
-            | crate::actions::enroll::UnlockSource::Tpm2 { .. } => None,
+            Some(crate::actions::enroll::UnlockSource::KeyFile(path)) => Some(path.clone()),
+            Some(crate::actions::enroll::UnlockSource::Fido2 { .. })
+            | Some(crate::actions::enroll::UnlockSource::Tpm2 { .. })
+            | None => None,
         };
         let slot_raw = form.value_by_label("slot (empty = next)").trim();
         let slot = if slot_raw.is_empty() {
@@ -466,10 +482,13 @@ impl<'a> App<'a> {
                 let mut steps = if let Some(existing) = &existing {
                     actions::add_key_steps(&resolved_device, existing, new_key_path, &options)
                 } else {
+                    let authorize = token_authorize
+                        .clone()
+                        .expect("token-only path always has an authorize value");
                     vec![
                         actions::PlanStep {
                             label: "verify token".into(),
-                            plan: actions::verify_key_plan_token_only(&resolved_device),
+                            plan: actions::verify_key_plan_token_only(&resolved_device, &authorize),
                         },
                         actions::PlanStep {
                             label: "add new key".into(),
@@ -477,6 +496,7 @@ impl<'a> App<'a> {
                                 &resolved_device,
                                 new_key_path,
                                 &options,
+                                &authorize,
                             ),
                         },
                         actions::PlanStep {
@@ -504,10 +524,13 @@ impl<'a> App<'a> {
                         &options,
                     )
                 } else {
+                    let authorize = token_authorize
+                        .clone()
+                        .expect("token-only path always has an authorize value");
                     vec![
                         actions::PlanStep {
                             label: "verify token".into(),
-                            plan: actions::verify_key_plan_token_only(&resolved_device),
+                            plan: actions::verify_key_plan_token_only(&resolved_device, &authorize),
                         },
                         actions::PlanStep {
                             label: "add new key".into(),
@@ -515,6 +538,7 @@ impl<'a> App<'a> {
                                 &resolved_device,
                                 new_pass.as_bytes(),
                                 &options,
+                                &authorize,
                             ),
                         },
                         actions::PlanStep {
@@ -796,6 +820,9 @@ impl<'a> App<'a> {
         args.push(device.clone());
         let mut plan = crate::actions::CommandPlan::new("cryptsetup", args)
             .with_note("test whether the key unlocks the device");
+        if is_hardware {
+            plan = self.token_authorize_for(&source).apply(plan);
+        }
         let header = match header {
             Ok(header) => header,
             Err(err) => return Ok(Some(form_error(form, err.to_string()))),
@@ -1478,7 +1505,10 @@ impl<'a> App<'a> {
         let mut verify_plan = if let Some(key_file) = &key_file {
             actions::verify_key_plan(&target_device, key_file)
         } else {
-            actions::verify_key_plan_token_only(&target_device)
+            actions::verify_key_plan_token_only(
+                &target_device,
+                &crate::actions::TokenAuthorize::default(),
+            )
         };
         header.apply(&mut verify_plan);
         let slots = preflight
@@ -2108,20 +2138,28 @@ impl<'a> App<'a> {
                 PathBuf::from(&keyfile_raw)
             };
             let existing_source = form.value_by_label("existing source").to_string();
-            let is_hardware = crate::app::key_source::is_hardware_source(&existing_source);
-            let (existing_key, secrets): (Option<PathBuf>, Vec<std::sync::Arc<SecretFile>>) =
-                if is_hardware {
-                    (None, Vec::new())
-                } else {
-                    let (existing_key, secret) =
-                        match key_input(&form, &existing_source, "existing ")
-                            .and_then(KeyInput::into_key_file)
-                        {
-                            Ok(key) => key,
-                            Err(msg) => return Ok(Some(form_error(form, msg))),
-                        };
-                    (Some(existing_key), secret.into_iter().collect())
+            let (authorize, secrets): (
+                crate::app::confirm::AddKeyAuthorize,
+                Vec<std::sync::Arc<SecretFile>>,
+            ) = if crate::app::key_source::is_hardware_source(&existing_source) {
+                (
+                    crate::app::confirm::AddKeyAuthorize::Token(
+                        self.token_authorize_for(&existing_source),
+                    ),
+                    Vec::new(),
+                )
+            } else {
+                let (existing_key, secret) = match key_input(&form, &existing_source, "existing ")
+                    .and_then(KeyInput::into_key_file)
+                {
+                    Ok(key) => key,
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
                 };
+                (
+                    crate::app::confirm::AddKeyAuthorize::KeyFile(existing_key),
+                    secret.into_iter().collect(),
+                )
+            };
 
             // The keyslot lives on the container device; a bare mapping name
             // must be resolved to its backing device first.
@@ -2150,6 +2188,7 @@ impl<'a> App<'a> {
                     )));
                 }
             }
+            let is_hardware = crate::app::key_source::is_hardware_source(&existing_source);
             let source_description = if is_hardware {
                 "hardware token (token-only)"
             } else if is_key_file_source(&existing_source) {
@@ -2181,7 +2220,7 @@ impl<'a> App<'a> {
                     keyfile,
                     options,
                     original,
-                    existing_key,
+                    authorize,
                     secrets,
                     header,
                 },

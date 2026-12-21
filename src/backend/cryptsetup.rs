@@ -1,12 +1,53 @@
 //! `cryptsetup` invocation helpers and output parsers.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::backend::{CommandOutput, CommandRunner, FsProbe};
 use crate::model::{
     BitlkHeader, BitlkKeyslot, HeaderProbe, KeySlot, LuksHeader, LuksToken, OpenMode, TcryptHeader,
     VolumeFormat,
 };
+
+pub const TOKEN_HANDLER_ENV: &str = "VOLCRYPT_CRYPTSETUP_TOKEN_PATH";
+
+const TOKEN_HANDLER_DIRS: &[&str] = &[
+    "/run/current-system/sw/lib/cryptsetup", // NixOS
+    "/usr/lib/cryptsetup",
+    "/usr/lib64/cryptsetup",
+    "/usr/lib/x86_64-linux-gnu/cryptsetup",
+    "/usr/lib/aarch64-linux-gnu/cryptsetup",
+    "/lib/cryptsetup",
+    "/lib64/cryptsetup",
+];
+
+const TOKEN_HANDLER_NAMES: &[&str] = &["systemd-fido2.so", "systemd-tpm2.so", "systemd-pkcs11.so"];
+
+/// Directory that contains at least one systemd LUKS2 token handler.
+///
+/// `VOLCRYPT_CRYPTSETUP_TOKEN_PATH` is tried first; if it does not
+/// contain a handler, the well-known directories are tried in order.
+pub fn systemd_token_handler_dir(fs: &dyn FsProbe) -> Option<PathBuf> {
+    systemd_token_handler_dir_in(fs, TOKEN_HANDLER_DIRS)
+}
+
+/// Testable form of [`systemd_token_handler_dir`] with an explicit candidate list.
+pub fn systemd_token_handler_dir_in(fs: &dyn FsProbe, dirs: &[&str]) -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os(TOKEN_HANDLER_ENV) {
+        let dir = PathBuf::from(dir);
+        if contains_token_handler(fs, &dir) {
+            return Some(dir);
+        }
+    }
+    dirs.iter()
+        .map(PathBuf::from)
+        .find(|dir| contains_token_handler(fs, dir))
+}
+
+fn contains_token_handler(fs: &dyn FsProbe, dir: &Path) -> bool {
+    TOKEN_HANDLER_NAMES
+        .iter()
+        .any(|name| fs.path_exists(&dir.join(name).to_string_lossy()))
+}
 
 /// Run `cryptsetup luksDump <device>`.
 pub fn luks_dump(runner: &dyn CommandRunner, device: &str) -> CommandOutput {
@@ -1120,5 +1161,25 @@ LUKS2 header:
             2,
             "expected label+subsystem config calls: {config_calls:?}"
         );
+    }
+
+    #[test]
+    fn token_handler_dir_finds_first_existing_directory() {
+        let fs = crate::testkit::FakeFs::new().with_exists("/usr/lib/cryptsetup/systemd-fido2.so");
+        let dir = systemd_token_handler_dir_in(
+            &fs,
+            &[
+                "/run/current-system/sw/lib/cryptsetup",
+                "/usr/lib/cryptsetup",
+            ],
+        );
+        assert_eq!(dir, Some(std::path::PathBuf::from("/usr/lib/cryptsetup")));
+    }
+
+    #[test]
+    fn token_handler_dir_returns_none_when_no_handler_exists() {
+        let fs = crate::testkit::FakeFs::new();
+        let dir = systemd_token_handler_dir_in(&fs, &["/usr/lib/cryptsetup", "/lib/cryptsetup"]);
+        assert_eq!(dir, None);
     }
 }

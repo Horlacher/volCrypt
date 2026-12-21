@@ -248,6 +248,42 @@ impl HeaderSource {
     }
 }
 
+/// Token selection and handler environment for `cryptsetup --token-only` plans.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TokenAuthorize {
+    /// LUKS2 token type to restrict to, e.g. "systemd-fido2".
+    pub token_type: Option<String>,
+    /// Exact token id, used when verifying a token that was just enrolled.
+    pub token_id: Option<u32>,
+    /// Directory containing the systemd token handler shared objects.
+    pub handler_dir: Option<PathBuf>,
+}
+
+impl TokenAuthorize {
+    /// Add token selection flags and the handler environment to `plan`.
+    pub fn apply(&self, mut plan: CommandPlan) -> CommandPlan {
+        if let Some(token_type) = &self.token_type {
+            insert_before_terminator(&mut plan.args, format!("--token-type={token_type}"));
+        }
+        if let Some(token_id) = self.token_id {
+            insert_before_terminator(&mut plan.args, format!("--token-id={token_id}"));
+        }
+        if let Some(dir) = &self.handler_dir {
+            plan = plan.with_env("LD_LIBRARY_PATH", dir.to_string_lossy().into_owned());
+        }
+        plan.interactive = true;
+        plan
+    }
+}
+
+fn insert_before_terminator(args: &mut Vec<String>, option: String) {
+    let at = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    args.insert(at, option);
+}
+
 /// A named step in a workflow (e.g. verify -> add -> verify).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanStep {

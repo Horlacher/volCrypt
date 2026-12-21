@@ -115,7 +115,7 @@ impl<'a> App<'a> {
                 keyfile,
                 options,
                 original,
-                existing_key,
+                authorize,
                 secrets,
                 header,
             } => self.confirm_create_crypttab_keyfile(
@@ -125,7 +125,7 @@ impl<'a> App<'a> {
                 keyfile,
                 options,
                 original,
-                existing_key,
+                authorize,
                 secrets,
                 header,
             ),
@@ -1106,7 +1106,7 @@ impl<'a> App<'a> {
         keyfile: PathBuf,
         options: Vec<String>,
         original: Option<String>,
-        existing_key: Option<PathBuf>,
+        authorize: crate::app::confirm::AddKeyAuthorize,
         secrets: Vec<std::sync::Arc<SecretFile>>,
         header: crate::actions::HeaderSource,
     ) -> Result<Screen> {
@@ -1118,18 +1118,17 @@ impl<'a> App<'a> {
             ));
         }
 
-        let mut steps = if let Some(existing_key) = &existing_key {
-            actions::add_key_steps(
+        let mut steps = match &authorize {
+            crate::app::confirm::AddKeyAuthorize::KeyFile(existing_key) => actions::add_key_steps(
                 &keyslot_device,
                 existing_key,
                 &keyfile,
                 &actions::KeySlotOptions::default(),
-            )
-        } else {
-            vec![
+            ),
+            crate::app::confirm::AddKeyAuthorize::Token(authorize) => vec![
                 actions::PlanStep {
                     label: "verify token".into(),
-                    plan: actions::verify_key_plan_token_only(&keyslot_device),
+                    plan: actions::verify_key_plan_token_only(&keyslot_device, authorize),
                 },
                 actions::PlanStep {
                     label: "add new key".into(),
@@ -1137,13 +1136,14 @@ impl<'a> App<'a> {
                         &keyslot_device,
                         &keyfile,
                         &actions::KeySlotOptions::default(),
+                        authorize,
                     ),
                 },
                 actions::PlanStep {
                     label: "verify new key".into(),
                     plan: actions::verify_key_plan(&keyslot_device, &keyfile),
                 },
-            ]
+            ],
         };
         for step in &mut steps {
             header.apply(&mut step.plan);

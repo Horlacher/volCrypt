@@ -41,6 +41,16 @@ impl KeySourceKind {
         }
     }
 
+    /// LUKS2 token type name used by cryptsetup/systemd, if hardware.
+    pub fn token_type(self) -> Option<&'static str> {
+        match self {
+            Self::Fido2 => Some("systemd-fido2"),
+            Self::Tpm2 => Some("systemd-tpm2"),
+            Self::Pkcs11 => Some("systemd-pkcs11"),
+            Self::Passphrase | Self::KeyFile => None,
+        }
+    }
+
     pub fn is_hardware(self) -> bool {
         matches!(self, Self::Fido2 | Self::Tpm2 | Self::Pkcs11)
     }
@@ -84,7 +94,9 @@ impl KeySourceCaps {
             cryptenroll: Some(256),
             header_fido2: true,
             header_tpm2: true,
-            cryptsetup_token_path: None,
+            cryptsetup_token_path: Some(std::path::PathBuf::from(
+                "/run/current-system/sw/lib/cryptsetup",
+            )),
             volume_key_route: true,
             pkcs11_token: true,
             crypttab_fido2: false,
@@ -160,6 +172,12 @@ fn disabled_reason(
                 AuthorizeBackend::VolumeKey if !caps.volume_key_route => {
                     return Some(
                         "Hardware authorization for this action is not available yet.".into(),
+                    );
+                }
+                AuthorizeBackend::CryptsetupTokenOnly if caps.cryptsetup_token_path.is_none() => {
+                    return Some(
+                        "systemd LUKS2 token handler not found (set VOLCRYPT_CRYPTSETUP_TOKEN_PATH)."
+                            .into(),
                     );
                 }
                 _ => {}
@@ -284,7 +302,12 @@ pub fn push_key_source(
             fields.push(field);
         }
         SOURCE_FIDO2 => {
-            if role == KeySourceRole::Authorize {
+            if role == KeySourceRole::Authorize
+                && matches!(
+                    backend,
+                    AuthorizeBackend::Cryptenroll | AuthorizeBackend::WipeSlot
+                )
+            {
                 let dev_label = format!("{prefix}fido2 device");
                 let mut dev = FormField::text(dev_label, "auto");
                 dev = dev.with_placeholder("/dev/hidrawN or auto");
@@ -292,7 +315,12 @@ pub fn push_key_source(
             }
         }
         SOURCE_TPM2 => {
-            if role == KeySourceRole::Authorize {
+            if role == KeySourceRole::Authorize
+                && matches!(
+                    backend,
+                    AuthorizeBackend::Cryptenroll | AuthorizeBackend::WipeSlot
+                )
+            {
                 let dev_label = format!("{prefix}tpm2 device");
                 let mut dev = FormField::text(dev_label, "auto");
                 dev = dev.with_placeholder("/dev/tpmrmN or auto");
@@ -363,5 +391,51 @@ mod tests {
         assert!(choices.contains(&"fido2".to_string()));
         let fido2 = disabled.iter().find(|(v, _)| v == "fido2").unwrap();
         assert!(fido2.1.contains("No FIDO2 token configured"));
+    }
+
+    #[test]
+    fn token_only_authorize_requires_handler() {
+        let caps = KeySourceCaps {
+            cryptsetup_token_path: None,
+            ..KeySourceCaps::all_supported()
+        };
+        let (_choices, disabled) = source_choices_for(
+            KeySourceRole::Authorize,
+            &caps,
+            AuthorizeBackend::CryptsetupTokenOnly,
+        );
+        let fido2 = disabled.iter().find(|(v, _)| v == "fido2").unwrap();
+        assert!(fido2.1.contains("token handler not found"));
+        let tpm2 = disabled.iter().find(|(v, _)| v == "tpm2").unwrap();
+        assert!(tpm2.1.contains("token handler not found"));
+    }
+
+    #[test]
+    fn token_only_authorize_hides_device_field() {
+        let caps = KeySourceCaps {
+            cryptsetup_token_path: Some(std::path::PathBuf::from("/usr/lib/cryptsetup")),
+            ..KeySourceCaps::all_supported()
+        };
+        let mut fields = Vec::new();
+        push_key_source(
+            &mut fields,
+            "source",
+            SOURCE_FIDO2,
+            "passphrase",
+            "key file",
+            Browse::OpenFile,
+            None,
+            false,
+            "repeat",
+            KeySourceRole::Authorize,
+            &caps,
+            AuthorizeBackend::CryptsetupTokenOnly,
+            "existing ",
+        );
+        assert!(
+            !fields.iter().any(|f| f.label == "existing fido2 device"),
+            "token-only authorize must not show a device field: {:?}",
+            fields.iter().map(|f| &f.label).collect::<Vec<_>>()
+        );
     }
 }

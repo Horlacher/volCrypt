@@ -1366,7 +1366,7 @@ pub fn verify_luks2_conversion(
             ));
         }
     } else {
-        let mut plan = super::verify_key_plan_token_only(device);
+        let mut plan = super::verify_key_plan_token_only(device, &super::TokenAuthorize::default());
         header.apply(&mut plan);
         let output = plan.run(runner);
         verification.key_test = Some(output.success);
