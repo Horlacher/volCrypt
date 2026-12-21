@@ -2058,17 +2058,24 @@ impl<'a> App<'a> {
 
     pub fn key_source_caps_for_device(&self, device: &str) -> key_source::KeySourceCaps {
         let row = self.devices.iter().find(|row| row.key == device);
+        let probed_header = if row.is_none() {
+            match crate::backend::cryptsetup::detect_format(
+                self.ctx.runner,
+                self.ctx.fs,
+                device,
+                None,
+            ) {
+                crate::model::HeaderProbe::Valid(header) => Some(header),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let luks2 = match row {
             Some(row) => row.volume_format() == crate::model::VolumeFormat::Luks2,
-            None => matches!(
-                crate::backend::cryptsetup::detect_format(
-                    self.ctx.runner,
-                    self.ctx.fs,
-                    device,
-                    None,
-                ),
-                crate::model::HeaderProbe::Valid(header) if header.version == 2
-            ),
+            None => probed_header
+                .as_ref()
+                .is_some_and(|header| header.version == 2),
         };
         let detached_header = self
             .header_source_for(device)
@@ -2077,22 +2084,25 @@ impl<'a> App<'a> {
         let cryptenroll = crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs)
             .and_then(|program| {
                 crate::actions::enroll::systemd_cryptenroll_version(self.ctx.runner, &program)
-                    .or(Some(0))
             });
-        let (header_fido2, header_tpm2) = row
+        let header = row
             .and_then(|row| row.header.header())
+            .or(probed_header.as_ref());
+        let (header_fido2, header_tpm2, header_pkcs11) = header
             .map(|header| {
-                let fido2 = header
-                    .tokens
-                    .iter()
-                    .any(|t| t.kind.eq_ignore_ascii_case("systemd-fido2"));
-                let tpm2 = header
-                    .tokens
-                    .iter()
-                    .any(|t| t.kind.eq_ignore_ascii_case("systemd-tpm2"));
-                (fido2, tpm2)
+                let has = |kind: &str| {
+                    header
+                        .tokens
+                        .iter()
+                        .any(|token| token.kind.eq_ignore_ascii_case(kind))
+                };
+                (
+                    has("systemd-fido2"),
+                    has("systemd-tpm2"),
+                    has("systemd-pkcs11"),
+                )
             })
-            .unwrap_or((false, false));
+            .unwrap_or((false, false, false));
         let (crypttab_fido2, crypttab_tpm2, crypttab_pkcs11) = row
             .and_then(|row| row.crypttab.as_ref())
             .map(|entry| {
@@ -2111,6 +2121,7 @@ impl<'a> App<'a> {
             cryptenroll,
             header_fido2,
             header_tpm2,
+            header_pkcs11,
             cryptsetup_token_path: crate::backend::cryptsetup::systemd_token_handler_dir(
                 self.ctx.fs,
             ),

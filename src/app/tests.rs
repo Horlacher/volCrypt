@@ -12528,6 +12528,74 @@ fn key_source_caps_unknown_device_luks2_allows_hardware() {
     assert!(choices.contains(&"tpm2".to_string()), "{choices:?}");
 }
 
+#[test]
+fn key_source_caps_unknown_device_luks2_token_allows_authorize() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(format!(
+                "{}\nTokens:\n  0: systemd-fido2\n\tKeyslot:  0\n",
+                luks2_dump()
+            ));
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let caps = app.key_source_caps_for_device("/dev/sda1");
+    assert!(caps.header_fido2);
+    let (_choices, disabled) = crate::app::key_source::source_choices_for(
+        crate::app::key_source::KeySourceRole::Authorize,
+        &caps,
+        crate::app::key_source::AuthorizeBackend::CryptsetupTokenOnly,
+    );
+    assert!(
+        !disabled
+            .iter()
+            .any(|(v, reason)| v == "fido2" && reason.contains("No FIDO2 token configured")),
+        "fido2 should be enabled when probed header has a token: {disabled:?}"
+    );
+}
+
+#[test]
+fn key_source_caps_unreadable_cryptenroll_version_is_unknown() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(luks2_dump());
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            return crate::backend::CommandOutput::fail(1, "nope");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let caps = app.key_source_caps_for_device("/dev/sda1");
+    assert_eq!(caps.cryptenroll, None);
+    let (_choices, disabled) = crate::app::key_source::source_choices_for(
+        crate::app::key_source::KeySourceRole::NewKey,
+        &caps,
+        crate::app::key_source::AuthorizeBackend::Cryptenroll,
+    );
+    let reason = disabled
+        .iter()
+        .find(|(v, _)| v == "fido2")
+        .map(|(_, reason)| reason.as_str())
+        .unwrap_or("");
+    assert!(reason.contains("version could not be read"), "{reason}");
+    assert!(!reason.contains("found 0"), "{reason}");
+}
+
 fn crypttab_warning_device(
     crypttab_options: Vec<&str>,
     header_tokens: Vec<crate::model::LuksToken>,

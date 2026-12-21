@@ -73,6 +73,7 @@ pub struct KeySourceCaps {
     /// Token kinds present in the LUKS header (authorize sources).
     pub header_fido2: bool,
     pub header_tpm2: bool,
+    pub header_pkcs11: bool,
     /// systemd token handler directory for cryptsetup (volume-key route).
     pub cryptsetup_token_path: Option<std::path::PathBuf>,
     /// A PKCS#11 token is visible for enrollment.
@@ -92,6 +93,7 @@ impl KeySourceCaps {
             cryptenroll: Some(256),
             header_fido2: true,
             header_tpm2: true,
+            header_pkcs11: true,
             cryptsetup_token_path: Some(std::path::PathBuf::from(
                 "/run/current-system/sw/lib/cryptsetup",
             )),
@@ -137,7 +139,9 @@ fn disabled_reason(
                 return Some("Hardware enrollment is not available with a detached header.".into());
             }
             let Some(ver) = caps.cryptenroll else {
-                return Some("systemd-cryptenroll not found.".into());
+                return Some(
+                    "systemd-cryptenroll not found or its version could not be read.".into(),
+                );
             };
             if ver < 252 {
                 return Some(format!(
@@ -188,7 +192,10 @@ fn disabled_reason(
             match backend {
                 AuthorizeBackend::Cryptenroll | AuthorizeBackend::WipeSlot => {
                     let Some(ver) = caps.cryptenroll else {
-                        return Some("systemd-cryptenroll not found.".into());
+                        return Some(
+                            "systemd-cryptenroll not found or its version could not be read."
+                                .into(),
+                        );
                     };
                     if ver < 256 {
                         return Some(format!("Hardware keys need systemd 256+ (found {ver})."));
