@@ -1433,6 +1433,34 @@ Keyslots:
     }
 
     #[test]
+    fn interactive_plan_with_stdin_passes_secret_to_runner() {
+        let runner = crate::testkit::MockRunner::new();
+        runner.on("cryptsetup", |_, _| crate::backend::CommandOutput::ok(""));
+        let plan = add_key_plan_with_new_secret_token_only(
+            "/dev/sda1",
+            b"secret",
+            &KeySlotOptions::default(),
+            &TokenAuthorize {
+                token_type: Some("systemd-fido2".into()),
+                token_id: Some(1),
+                handler_dir: Some(PathBuf::from("/run/current-system/sw/lib/cryptsetup")),
+            },
+        );
+        let output = plan.run(&runner);
+        assert!(output.success);
+        let calls = runner.calls_for("cryptsetup");
+        assert_eq!(calls.len(), 1);
+        let call = &calls[0];
+        assert_eq!(call.stdin.as_deref(), Some(b"secret".as_slice()));
+        assert!(call.args.iter().any(|a| a == "--token-type=systemd-fido2"));
+        assert!(call.args.iter().any(|a| a == "--token-id=1"));
+        assert!(call
+            .env
+            .iter()
+            .any(|(k, v)| k == "LD_LIBRARY_PATH" && v == "/run/current-system/sw/lib/cryptsetup"));
+    }
+
+    #[test]
     fn token_only_verify_plan_applies_token_type() {
         let plan = verify_key_plan_token_only(
             "/dev/sda1",

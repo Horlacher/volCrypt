@@ -135,7 +135,12 @@ impl CommandPlan {
             .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
         if self.interactive {
-            return runner.run_interactive_with_env(&self.program, &args, &env);
+            return match &self.stdin {
+                Some(stdin) => {
+                    runner.run_interactive_with_stdin_and_env(&self.program, &args, &env, stdin)
+                }
+                None => runner.run_interactive_with_env(&self.program, &args, &env),
+            };
         }
         match &self.stdin {
             Some(stdin) if env.is_empty() => runner.run_with_stdin(&self.program, &args, stdin),
@@ -518,14 +523,14 @@ fn append_note(plan: &mut CommandPlan, note: &str) {
     });
 }
 
-/// Run a list of steps, stopping at the first failure.
-pub fn run_steps(
-    runner: &dyn CommandRunner,
+/// Run steps with an injected executor, stopping at the first failure.
+pub fn run_steps_with(
     steps: &[PlanStep],
+    mut run: impl FnMut(&CommandPlan) -> CommandOutput,
 ) -> Result<Vec<(String, CommandOutput)>> {
     let mut results = Vec::new();
     for step in steps {
-        let output = step.plan.run(runner);
+        let output = run(&step.plan);
         let ok = output.success;
         let stderr = output.stderr.trim().to_string();
         let code = output.code;
@@ -555,6 +560,13 @@ pub fn run_steps(
         }
     }
     Ok(results)
+}
+
+pub fn run_steps(
+    runner: &dyn CommandRunner,
+    steps: &[PlanStep],
+) -> Result<Vec<(String, CommandOutput)>> {
+    run_steps_with(steps, |plan| plan.run(runner))
 }
 
 #[cfg(test)]

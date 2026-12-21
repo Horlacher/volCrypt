@@ -59,6 +59,40 @@ impl CommandRunner for SystemRunner {
         }
     }
 
+    fn run_interactive_with_stdin_and_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+        stdin: &[u8],
+    ) -> CommandOutput {
+        let mut child = match Command::new(program)
+            .args(args)
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(_) => return CommandOutput::not_found(program),
+        };
+        if let Some(mut pipe) = child.stdin.take() {
+            // Secrets are small, so this cannot block on a full pipe buffer.
+            // A broken pipe means the command exited early; wait() reports it.
+            let _ = pipe.write_all(stdin);
+        }
+        match child.wait() {
+            Ok(status) => CommandOutput {
+                success: status.success(),
+                code: status.code(),
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            Err(_) => CommandOutput::not_found(program),
+        }
+    }
+
     fn run_streaming(
         &self,
         program: &str,

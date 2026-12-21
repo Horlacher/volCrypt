@@ -118,6 +118,22 @@ pub trait CommandRunner: Send + Sync {
         self.run_interactive(program, args)
     }
 
+    /// Run with inherited terminal output and `stdin` piped in.
+    ///
+    /// Used when an interactive plan also carries a secret on stdin, e.g.
+    /// `cryptsetup luksAddKey --token-only ... -`.
+    fn run_interactive_with_stdin_and_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+        stdin: &[u8],
+    ) -> CommandOutput {
+        let _ = env;
+        let _ = stdin;
+        self.run_interactive(program, args)
+    }
+
     /// Run while forwarding output lines to `on_line`.
     ///
     /// The default fallback runs buffered and replays stdout then stderr;

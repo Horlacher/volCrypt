@@ -780,7 +780,7 @@ impl<'a> App<'a> {
                 }
             };
             header.apply(&mut plan);
-            let out = plan.run(self.ctx.runner);
+            let out = self.run_plan("Wiping key slot...", &plan);
             if !out.success {
                 let stderr = out.stderr.trim();
                 let already_gone = stderr.to_ascii_lowercase().contains("not active")
@@ -788,9 +788,15 @@ impl<'a> App<'a> {
                 if already_gone {
                     continue;
                 }
+                let stderr_display = if stderr.is_empty() && plan.interactive {
+                    "the command ran in the handed-over terminal; check the output shown there"
+                        .to_string()
+                } else {
+                    stderr.to_string()
+                };
                 let details = format!(
                     "failed to remove key slot {slot} ({}); tokens were not removed\nbackup: {}\nexports: {}",
-                    stderr,
+                    stderr_display,
                     backup.display(),
                     export_paths
                         .iter()

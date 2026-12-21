@@ -1527,6 +1527,45 @@ impl<'a> App<'a> {
         })
     }
 
+    /// Run steps one by one through `run_plan` so interactive plans get the
+    /// terminal handoff. Stops at the first failure like `actions::run_steps`.
+    pub(super) fn run_steps_with_handoff(
+        &mut self,
+        steps: &[PlanStep],
+    ) -> anyhow::Result<Vec<(String, crate::backend::CommandOutput)>> {
+        let mut completed: Vec<String> = Vec::new();
+        let mut results = Vec::new();
+        for step in steps {
+            let output = self.run_plan(&step.label, &step.plan);
+            let ok = output.success;
+            let code = output.code;
+            let stderr = output.stderr.trim().to_string();
+            results.push((step.label.clone(), output));
+            if !ok {
+                let mut msg = if stderr.is_empty() {
+                    format!(
+                        "step '{}' failed (status {code:?})\nThe command ran in the handed-over terminal; check the output shown there.",
+                        step.label
+                    )
+                } else {
+                    format!("step '{}' failed (status {code:?}): {stderr}", step.label)
+                };
+                if !completed.is_empty() {
+                    msg.push_str(&format!(
+                        "\ncompleted steps before failure: {}",
+                        completed.join(", ")
+                    ));
+                    msg.push_str(
+                        "\nwarning: earlier steps may have changed the device; inspect before retrying",
+                    );
+                }
+                return Err(anyhow::anyhow!(msg));
+            }
+            completed.push(step.label.clone());
+        }
+        Ok(results)
+    }
+
     pub(super) fn run_steps_screen(
         &mut self,
         title: &str,
@@ -1540,9 +1579,14 @@ impl<'a> App<'a> {
             "create key" => "Creating key...".into(),
             _ => format!("{title}..."),
         };
-        let result = self.run_animated(progress_label.as_str(), move || {
-            actions::run_steps(runner, steps)
-        });
+        let interactive = steps.iter().any(|step| step.plan.interactive);
+        let result = if interactive {
+            self.run_steps_with_handoff(steps)
+        } else {
+            self.run_animated(progress_label.as_str(), move || {
+                actions::run_steps(runner, steps)
+            })
+        };
         self.refresh();
         match result {
             Ok(results) => {

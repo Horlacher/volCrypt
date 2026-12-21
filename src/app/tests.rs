@@ -11641,6 +11641,63 @@ fn non_interactive_plan_still_uses_animated_runner() {
 }
 
 #[test]
+fn interactive_step_uses_handoff() {
+    let runner = crate::testkit::MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "fail") {
+            return crate::backend::CommandOutput::fail(1, "boom");
+        }
+        crate::backend::CommandOutput::ok("ok")
+    });
+    let fs = crate::testkit::FakeFs::new();
+    let ctx = Context::new(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let mut interactive = crate::actions::CommandPlan::new(
+        "cryptsetup",
+        vec!["luksAddKey".into(), "--token-only".into()],
+    );
+    interactive.interactive = true;
+    let non_interactive =
+        crate::actions::CommandPlan::new("cryptsetup", vec!["luksDump".into(), "/dev/sda1".into()]);
+    let steps = vec![
+        crate::actions::PlanStep {
+            label: "interactive".into(),
+            plan: interactive,
+        },
+        crate::actions::PlanStep {
+            label: "dump".into(),
+            plan: non_interactive.clone(),
+        },
+    ];
+    let results = app.run_steps_with_handoff(&steps).unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].0, "interactive");
+    assert_eq!(results[1].0, "dump");
+    let calls = runner.calls_for("cryptsetup");
+    assert_eq!(calls.len(), 2);
+
+    // Failure case: second step must not run, message lists the failure.
+    runner.clear_calls();
+    let mut failing = crate::actions::CommandPlan::new("cryptsetup", vec!["fail".into()]);
+    failing.interactive = true;
+    let steps = vec![
+        crate::actions::PlanStep {
+            label: "first".into(),
+            plan: failing,
+        },
+        crate::actions::PlanStep {
+            label: "second".into(),
+            plan: non_interactive,
+        },
+    ];
+    let err = app.run_steps_with_handoff(&steps).unwrap_err().to_string();
+    assert!(err.contains("step 'first' failed"));
+    let calls = runner.calls_for("cryptsetup");
+    assert_eq!(calls.len(), 1, "second step must not run after failure");
+}
+
+#[test]
 fn add_key_fido2_authorize_requires_explicit_device_when_enrolling_fido2() {
     let runner = MockRunner::new();
     runner.on("cryptsetup", |args, _| {
