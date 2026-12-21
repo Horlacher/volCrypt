@@ -17,6 +17,11 @@ All notable changes to volCrypt are documented here. The format is based on
   crypttab's own directory. The root is configurable with `backup_dir` in the
   Nix settings or `settings.json`; old backup locations are not read.
 
+### Fixed
+
+- Unique backup names keep the counter before the extension
+  (`cryptroot-1.bak`, not `cryptroot.bak-1`).
+
 ## [0.6.1] - 2026-12-20
 
 ### Changed

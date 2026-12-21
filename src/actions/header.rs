@@ -36,17 +36,26 @@ pub fn ensure_no_reencryption(
 }
 
 /// Return `base` if it does not exist, otherwise `base-1`, `base-2`, ...
+/// with the counter before the extension (`name-1.bak`, not `name.bak-1`).
 pub fn available_header_backup_path(base: &Path) -> PathBuf {
     if !base.exists() {
         return base.to_path_buf();
     }
-    let stem = base
+    let file_name = base
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("header-backup");
+    let (stem, extension) = match file_name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, Some(extension)),
+        _ => (file_name, None),
+    };
     let parent = base.parent().unwrap_or_else(|| Path::new("."));
     for i in 1.. {
-        let candidate = parent.join(format!("{stem}-{i}"));
+        let name = match extension {
+            Some(extension) => format!("{stem}-{i}.{extension}"),
+            None => format!("{stem}-{i}"),
+        };
+        let candidate = parent.join(name);
         if !candidate.exists() {
             return candidate;
         }
@@ -1522,6 +1531,40 @@ mod tests {
         check.verdict = HeaderBackupVerdict::Match;
         check.differences.clear();
         assert_eq!(summarize_backup_check(&check), "matches the current header");
+    }
+
+    #[test]
+    fn available_header_backup_path_puts_the_counter_before_the_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("cryptroot.bak");
+        assert_eq!(available_header_backup_path(&base), base);
+        std::fs::write(&base, b"x").unwrap();
+        assert_eq!(
+            available_header_backup_path(&base),
+            dir.path().join("cryptroot-1.bak")
+        );
+        std::fs::write(dir.path().join("cryptroot-1.bak"), b"x").unwrap();
+        assert_eq!(
+            available_header_backup_path(&base),
+            dir.path().join("cryptroot-2.bak")
+        );
+    }
+
+    #[test]
+    fn available_header_backup_path_handles_multi_part_and_extensionless_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("cryptroot.token-0.json");
+        std::fs::write(&token, b"x").unwrap();
+        assert_eq!(
+            available_header_backup_path(&token),
+            dir.path().join("cryptroot.token-0-1.json")
+        );
+        let plain = dir.path().join("backup");
+        std::fs::write(&plain, b"x").unwrap();
+        assert_eq!(
+            available_header_backup_path(&plain),
+            dir.path().join("backup-1")
+        );
     }
 
     const LUKS1_DUMP: &str = "\
