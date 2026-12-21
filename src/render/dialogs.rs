@@ -342,7 +342,8 @@ pub(crate) fn render_picker_with_title(
         .collect();
     let list = List::new(items)
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
-        .highlight_symbol("▶");
+        .highlight_symbol("▶")
+        .scroll_padding(super::scroll_padding(chunks[1].height as usize));
     let mut state = ratatui::widgets::ListState::default().with_selected(Some(picker.selected));
     frame.render_stateful_widget(list, chunks[1], &mut state);
 

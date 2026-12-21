@@ -383,6 +383,15 @@ pub fn append_chips(app: &App, lines: &mut [Line<'static>], chips: &[Chip], widt
     false
 }
 
+/// How many extra rows to keep visible around the highlighted item in a
+/// scrolling list: a tenth of the viewport, clamped to 1..=5.
+///
+/// Pass the result to `List::scroll_padding` (or any widget that supports
+/// it) so the selection never sits flush against the viewport edge.
+pub fn scroll_padding(viewport: usize) -> usize {
+    (viewport / 10).clamp(1, 5)
+}
+
 pub fn centered_area(
     area: ratatui::layout::Rect,
     percent_x: u16,
@@ -461,4 +470,19 @@ pub fn render_busy_frame(frame: &mut Frame, color: bool, label: &str, tick: usiz
         .block(block);
     frame.render_widget(text, area);
     sanitize_buffer(frame.buffer_mut());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scroll_padding;
+
+    #[test]
+    fn scroll_padding_grows_with_viewport() {
+        assert_eq!(scroll_padding(5), 1);
+        assert_eq!(scroll_padding(10), 1);
+        assert_eq!(scroll_padding(20), 2);
+        assert_eq!(scroll_padding(30), 3);
+        assert_eq!(scroll_padding(50), 5);
+        assert_eq!(scroll_padding(100), 5);
+    }
 }

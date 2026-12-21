@@ -1290,7 +1290,7 @@ fn render_inspect(
     let list_chunks =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(1)]).split(chunks[0]);
     let item_count = items.len();
-    let padding = scroll_padding(chunks[0].height as usize);
+    let padding = super::scroll_padding(chunks[0].height as usize);
     let list = List::new(items)
         .highlight_style(Style::default().add_modifier(Modifier::BOLD))
         .scroll_padding(padding);
@@ -1318,10 +1318,6 @@ fn scrollbar_state(offset: usize, viewport: usize, len: usize) -> ScrollbarState
     ScrollbarState::new(content_length)
         .position(offset.min(content_length.saturating_sub(1)))
         .viewport_content_length(viewport)
-}
-
-pub(crate) fn scroll_padding(viewport: usize) -> usize {
-    (viewport / 10).clamp(1, 5)
 }
 
 /// Backup state shown above the key table.
@@ -2017,15 +2013,5 @@ mod tests {
         assert!(UnicodeWidthStr::width(text.as_ref()) <= 40, "{text}");
         assert!(text.starts_with(" note: found"), "{text}");
         assert!(text.ends_with('…'), "{text}");
-    }
-
-    #[test]
-    fn scroll_padding_grows_with_viewport() {
-        assert_eq!(scroll_padding(5), 1);
-        assert_eq!(scroll_padding(10), 1);
-        assert_eq!(scroll_padding(20), 2);
-        assert_eq!(scroll_padding(30), 3);
-        assert_eq!(scroll_padding(50), 5);
-        assert_eq!(scroll_padding(100), 5);
     }
 }
