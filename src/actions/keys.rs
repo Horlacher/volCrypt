@@ -1383,4 +1383,45 @@ Keyslots:
         assert!(r.kept_slots.is_empty());
         assert!(!removal_guard_refuses(&h, &r));
     }
+
+    #[test]
+    fn token_only_verify_plan_uses_token_only_flag() {
+        let plan = verify_key_plan_token_only("/dev/sda1");
+        assert_eq!(plan.program, "cryptsetup");
+        assert_eq!(
+            plan.args,
+            vec!["open", "--test-passphrase", "--token-only", "/dev/sda1"]
+        );
+        assert!(plan.shell_line().contains("--token-only"));
+        assert!(!plan.shell_line().contains("--key-file"));
+    }
+
+    #[test]
+    fn token_only_add_key_plan_uses_token_only_flag() {
+        let plan = add_key_plan_token_only(
+            "/dev/sda1",
+            Path::new("/tmp/new.key"),
+            &KeySlotOptions::default(),
+        );
+        assert_eq!(
+            plan.args,
+            vec!["luksAddKey", "--token-only", "/dev/sda1", "/tmp/new.key"]
+        );
+        assert!(!plan.shell_line().contains("--key-file"));
+    }
+
+    #[test]
+    fn token_only_add_key_plan_with_new_secret_uses_stdin() {
+        let plan = add_key_plan_with_new_secret_token_only(
+            "/dev/sda1",
+            b"secret",
+            &KeySlotOptions::default(),
+        );
+        assert_eq!(
+            plan.args,
+            vec!["luksAddKey", "--token-only", "--", "/dev/sda1", "-"]
+        );
+        assert_eq!(plan.stdin.as_deref(), Some(b"secret".as_slice()));
+        assert!(!plan.shell_line().contains("secret"));
+    }
 }
