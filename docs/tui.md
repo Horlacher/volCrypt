@@ -326,19 +326,22 @@ to `yes`. That expands optional PBKDF fields (PBKDF, time cost, memory, parallel
 threads, or PBKDF2 iterations); collapsing the section drops the hidden values,
 so they are never passed to `cryptsetup`.
 
-Key sources can be a passphrase or key file. On LUKS2, hardware tokens are also
-offered where supported: FIDO2/TPM2/PKCS#11 enrollment for new keys
-(`systemd-cryptenroll`), and FIDO2/TPM2 authorization for supported actions
-(test, add key, convert verification, remove/wipe-slot, token removal that
-wipes slots, and crypttab keyfile creation). Hardware choices are shown but
-disabled with a reason when they cannot work (non-LUKS2, detached header,
-missing/old systemd, no configured token, or an unproven route such as
-re-derive/change passphrase). FIDO2/TPM2 PINs are passed through systemd
-credentials or prompted by systemd on the terminal; they are never passed via
-argv, logs, or JSON. After enrollment volCrypt confirms the new token appeared
-and can add matching crypttab options to a single matching entry (opened dirty
-in the Crypttab tab; nothing is written without explicit save). Token unlock
-remains CLI-only (`volcrypt open`).
+Key sources can be a passphrase or key file. On LUKS2 volumes with an attached
+header, hardware tokens are also offered where supported: FIDO2/TPM2 enrollment
+for new keys (`systemd-cryptenroll`), FIDO2/TPM2 authorization for supported
+token-only operations (test key, add key, crypttab keyfile creation), and
+FIDO2/TPM2 unlock authorization for token removal / wipe-slot
+(`systemd-cryptenroll --wipe-slot`). PKCS#11 enrollment is not offered yet
+(systemd-cryptenroll token discovery was not available on the verification
+host). Hardware choices are omitted for non-LUKS2 and shown disabled with a
+reason when they cannot work (detached header, missing/old systemd, missing
+systemd token handler, or no configured token). Convert to LUKS2 is
+passphrase/key-file only. PIN/touch prompts run in the handed-over terminal
+after the TUI temporarily steps aside; PINs and passphrases are never passed
+via argv, logs, or JSON. After enrollment volCrypt confirms the new token
+appeared and can add matching crypttab options to a single matching entry
+(opened dirty in the Crypttab tab; nothing is written without explicit save).
+Token unlock remains CLI-only (`volcrypt open`).
 
 Testing a key (`t`) opens a form for the selected slot and shows the
 `cryptsetup` verdict in a dialog for both pass and fail.
