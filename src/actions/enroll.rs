@@ -9,6 +9,7 @@ use crate::backend::{CommandRunner, FsProbe};
 pub enum HardwareTokenKind {
     Fido2,
     Tpm2,
+    Pkcs11,
 }
 
 impl HardwareTokenKind {
@@ -16,6 +17,7 @@ impl HardwareTokenKind {
         match self {
             Self::Fido2 => "fido2",
             Self::Tpm2 => "tpm2",
+            Self::Pkcs11 => "pkcs11",
         }
     }
 
@@ -23,6 +25,7 @@ impl HardwareTokenKind {
         match self {
             Self::Fido2 => "systemd-fido2",
             Self::Tpm2 => "systemd-tpm2",
+            Self::Pkcs11 => "systemd-pkcs11",
         }
     }
 }
@@ -43,9 +46,15 @@ pub struct Tpm2EnrollOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pkcs11EnrollOptions {
+    pub uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HardwareEnrollOptions {
     Fido2(Fido2EnrollOptions),
     Tpm2(Tpm2EnrollOptions),
+    Pkcs11(Pkcs11EnrollOptions),
 }
 
 impl HardwareEnrollOptions {
@@ -53,6 +62,7 @@ impl HardwareEnrollOptions {
         match self {
             Self::Fido2(_) => HardwareTokenKind::Fido2,
             Self::Tpm2(_) => HardwareTokenKind::Tpm2,
+            Self::Pkcs11(_) => HardwareTokenKind::Pkcs11,
         }
     }
 
@@ -82,6 +92,7 @@ impl HardwareEnrollOptions {
                 parts.push(format!("pin={}", yes_no(options.with_pin)));
                 parts.join(", ")
             }
+            Self::Pkcs11(options) => format!("uri={}", options.uri),
         }
     }
 
@@ -89,6 +100,7 @@ impl HardwareEnrollOptions {
         match self {
             Self::Fido2(options) => options.with_client_pin,
             Self::Tpm2(options) => options.with_pin,
+            Self::Pkcs11(_) => false,
         }
     }
 }
@@ -108,6 +120,7 @@ pub fn credential_name(options: &HardwareEnrollOptions) -> &'static str {
     match options {
         HardwareEnrollOptions::Fido2(_) => FIDO2_CREDENTIAL_NAME,
         HardwareEnrollOptions::Tpm2(_) => TPM2_CREDENTIAL_NAME,
+        HardwareEnrollOptions::Pkcs11(_) => "cryptenroll.pkcs11-pin",
     }
 }
 
@@ -224,6 +237,9 @@ pub fn systemd_cryptenroll_plan(
             args.push(format!("--tpm2-pcrs={}", options.pcrs));
             args.push(format!("--tpm2-with-pin={}", yes_no(options.with_pin)));
         }
+        HardwareEnrollOptions::Pkcs11(options) => {
+            args.push(format!("--pkcs11-token-uri={}", options.uri));
+        }
     }
     if device.starts_with('-') {
         args.push("--".into());
@@ -251,6 +267,9 @@ pub fn crypttab_token_options(options: &HardwareEnrollOptions) -> Vec<String> {
                 out.push("tpm2-pin=yes".into());
             }
             out
+        }
+        HardwareEnrollOptions::Pkcs11(options) => {
+            vec![format!("pkcs11-uri={}", options.uri)]
         }
     }
 }
@@ -575,6 +594,39 @@ mod tests {
                 "tpm2-pin=yes".to_string()
             ]
         );
+
+        let pkcs11 = HardwareEnrollOptions::Pkcs11(Pkcs11EnrollOptions {
+            uri: "pkcs11:token=YubiKey".into(),
+        });
+        assert_eq!(
+            crypttab_token_options(&pkcs11),
+            vec!["pkcs11-uri=pkcs11:token=YubiKey".to_string()]
+        );
+    }
+
+    #[test]
+    fn systemd_cryptenroll_plan_pkcs11() {
+        let options = HardwareEnrollOptions::Pkcs11(Pkcs11EnrollOptions {
+            uri: "pkcs11:token=YubiKey".into(),
+        });
+        let plan = systemd_cryptenroll_plan(
+            "/usr/bin/systemd-cryptenroll",
+            "/dev/sda1",
+            &options,
+            &UnlockSource::KeyFile(PathBuf::from("/tmp/key")),
+            None,
+        );
+        assert_eq!(
+            plan.args,
+            vec![
+                "--unlock-key-file",
+                "/tmp/key",
+                "--pkcs11-token-uri=pkcs11:token=YubiKey",
+                "/dev/sda1",
+            ]
+        );
+        assert!(!plan.shell_line().contains("pkcs11-uri="));
+        assert!(plan.shell_line().contains("--pkcs11-token-uri="));
     }
 
     #[test]

@@ -3702,6 +3702,21 @@ fn parse_hardware_enroll_options(
                 pin,
             ))
         }
+        SOURCE_PKCS11 => {
+            let uri = form.value_by_label("pkcs11 uri").trim().to_string();
+            if uri.is_empty() {
+                return Err("pkcs11 uri is required".into());
+            }
+            if uri.chars().any(|ch| ch.is_whitespace() || ch == '\0') {
+                return Err("pkcs11 uri must not contain whitespace or NUL".into());
+            }
+            Ok((
+                crate::actions::enroll::HardwareEnrollOptions::Pkcs11(
+                    crate::actions::enroll::Pkcs11EnrollOptions { uri },
+                ),
+                None,
+            ))
+        }
         _ => Err("unsupported new key source".into()),
     }
 }
