@@ -145,17 +145,42 @@ pub fn systemd_cryptenroll_version(runner: &dyn CommandRunner, program: &str) ->
     parse_systemd_cryptenroll_version(&out.stdout)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnlockSource {
+    KeyFile(std::path::PathBuf),
+    Fido2 { device: String },
+    Tpm2 { device: String },
+}
+
+impl UnlockSource {
+    pub fn describe(&self) -> String {
+        match self {
+            Self::KeyFile(path) => format!("key file {}", path.display()),
+            Self::Fido2 { device } => format!("fido2 device {device}"),
+            Self::Tpm2 { device } => format!("tpm2 device {device}"),
+        }
+    }
+
+    pub fn is_hardware(&self) -> bool {
+        !matches!(self, Self::KeyFile(_))
+    }
+}
+
 pub fn systemd_cryptenroll_plan(
     program: &str,
     device: &str,
     options: &HardwareEnrollOptions,
-    unlock_key_file: &Path,
+    unlock: &UnlockSource,
     credentials_dir: Option<&Path>,
 ) -> CommandPlan {
-    let mut args: Vec<String> = vec![
-        "--unlock-key-file".into(),
-        unlock_key_file.to_string_lossy().into_owned(),
-    ];
+    let mut args: Vec<String> = match unlock {
+        UnlockSource::KeyFile(path) => vec![
+            "--unlock-key-file".into(),
+            path.to_string_lossy().into_owned(),
+        ],
+        UnlockSource::Fido2 { device } => vec![format!("--unlock-fido2-device={device}")],
+        UnlockSource::Tpm2 { device } => vec![format!("--unlock-tpm2-device={device}")],
+    };
     match options {
         HardwareEnrollOptions::Fido2(options) => {
             args.push(format!("--fido2-device={}", options.device));
@@ -267,6 +292,7 @@ mod tests {
     use super::*;
     use crate::backend::CommandOutput;
     use crate::testkit::MockRunner;
+    use std::path::PathBuf;
 
     #[test]
     fn version_parser_handles_common_forms() {
@@ -311,7 +337,7 @@ mod tests {
                 with_user_presence: false,
                 with_user_verification: true,
             }),
-            Path::new("/run/key"),
+            &UnlockSource::KeyFile(PathBuf::from("/run/key")),
             Some(Path::new("/run/cred")),
         );
         assert_eq!(
@@ -343,7 +369,7 @@ mod tests {
                 pcrs: String::new(),
                 with_pin: false,
             }),
-            Path::new("/run/key"),
+            &UnlockSource::KeyFile(PathBuf::from("/run/key")),
             None,
         );
         assert_eq!(
@@ -372,7 +398,7 @@ mod tests {
                 with_user_presence: true,
                 with_user_verification: false,
             }),
-            Path::new("/run/key"),
+            &UnlockSource::KeyFile(PathBuf::from("/run/key")),
             Some(Path::new("/run/cred")),
         );
         let line = plan.shell_line();
@@ -588,7 +614,7 @@ mod tests {
             "systemd-cryptenroll",
             "/dev/sdX",
             &opts,
-            Path::new("/run/key"),
+            &UnlockSource::KeyFile(PathBuf::from("/run/key")),
             Some(Path::new("/run/cred")),
         );
         let line = plan.shell_line();

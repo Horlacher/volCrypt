@@ -84,7 +84,7 @@ impl<'a> App<'a> {
                 device,
                 probe_target,
                 options,
-                existing_key,
+                unlock,
                 existing_key_secret,
                 credential,
                 crypttab_entry,
@@ -93,7 +93,7 @@ impl<'a> App<'a> {
                 device,
                 probe_target,
                 options,
-                existing_key,
+                unlock,
                 existing_key_secret,
                 credential,
                 crypttab_entry,
@@ -156,7 +156,7 @@ impl<'a> App<'a> {
         device: String,
         probe_target: String,
         options: crate::actions::enroll::HardwareEnrollOptions,
-        existing_key: PathBuf,
+        unlock: crate::actions::enroll::UnlockSource,
         existing_key_secret: Option<std::sync::Arc<crate::actions::SecretFile>>,
         credential: Option<std::sync::Arc<crate::actions::SecretCredentialDir>>,
         crypttab_entry: Option<String>,
@@ -169,24 +169,26 @@ impl<'a> App<'a> {
 
         let before = crate::backend::cryptsetup::luks_tokens(self.ctx.runner, &probe_target);
 
-        let verify = crate::actions::verify_key_plan(&probe_target, &existing_key);
-        let verify_out = self.run_plan("Verifying existing key...", &verify);
-        if !verify_out.success {
-            self.refresh();
-            return Ok(self.message(
-                "enroll failed",
-                format!(
-                    "{}\n\nNote: keyfile offset/size options from crypttab are not applied to this verification/enrollment path.",
-                    command_message_text(&verify.shell_line(), &verify_out)
-                ),
-            ));
+        if let crate::actions::enroll::UnlockSource::KeyFile(existing_key) = &unlock {
+            let verify = crate::actions::verify_key_plan(&probe_target, existing_key);
+            let verify_out = self.run_plan("Verifying existing key...", &verify);
+            if !verify_out.success {
+                self.refresh();
+                return Ok(self.message(
+                    "enroll failed",
+                    format!(
+                        "{}\n\nNote: keyfile offset/size options from crypttab are not applied to this verification/enrollment path.",
+                        command_message_text(&verify.shell_line(), &verify_out)
+                    ),
+                ));
+            }
         }
 
         let enroll = crate::actions::enroll::systemd_cryptenroll_plan(
             &program,
             &probe_target,
             &options,
-            &existing_key,
+            &unlock,
             credential_dir.as_deref(),
         );
         let enroll_out = self.run_plan(

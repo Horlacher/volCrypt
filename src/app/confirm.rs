@@ -86,7 +86,7 @@ pub enum ConfirmAction {
         device: String,
         probe_target: String,
         options: crate::actions::enroll::HardwareEnrollOptions,
-        existing_key: PathBuf,
+        unlock: crate::actions::enroll::UnlockSource,
         existing_key_secret: Option<std::sync::Arc<SecretFile>>,
         credential: Option<std::sync::Arc<crate::actions::SecretCredentialDir>>,
         crypttab_entry: Option<String>,

@@ -8,6 +8,14 @@ impl<'a> App<'a> {
     }
 
     pub(in crate::app) fn submit_form(&mut self, form: Form) -> Result<Option<Screen>> {
+        let disabled_msg = form.fields.iter().find_map(|field| {
+            field
+                .disabled_reason(&field.value)
+                .map(|reason| format!("{}: {}", field.label, reason))
+        });
+        if let Some(msg) = disabled_msg {
+            return Ok(Some(form_error(form, msg)));
+        }
         match form.purpose.clone() {
             FormPurpose::Unlock { target } => self.submit_unlock(form, target),
             FormPurpose::AddKey { device, .. } => self.submit_add_key(form, device),
@@ -123,13 +131,60 @@ impl<'a> App<'a> {
     ) -> Result<Option<Screen>> {
         let existing_source = form.value_by_label("existing source").to_string();
         let new_source = form.value_by_label("new source").to_string();
-        let is_hardware = matches!(new_source.as_str(), SOURCE_FIDO2 | SOURCE_TPM2);
+        let is_hardware = crate::app::key_source::is_hardware_source(&new_source);
 
-        let (existing, existing_secret) = match key_input(&form, &existing_source, "existing ")
-            .and_then(KeyInput::into_key_file)
-        {
-            Ok(key) => key,
-            Err(msg) => return Ok(Some(form_error(form, msg))),
+        let (unlock, existing_key_secret) = match existing_source.as_str() {
+            SOURCE_FIDO2 => {
+                let dev = form
+                    .value_by_label("existing fido2 device")
+                    .trim()
+                    .to_string();
+                if dev.is_empty() {
+                    return Ok(Some(form_error(form, "existing fido2 device is required")));
+                }
+                if !crate::actions::enroll::is_valid_device_path(&dev) {
+                    return Ok(Some(form_error(
+                        form,
+                        "existing fido2 device must be 'auto' or an absolute path with no whitespace/commas",
+                    )));
+                }
+                (
+                    crate::actions::enroll::UnlockSource::Fido2 { device: dev },
+                    None,
+                )
+            }
+            SOURCE_TPM2 => {
+                let dev = form
+                    .value_by_label("existing tpm2 device")
+                    .trim()
+                    .to_string();
+                if dev.is_empty() {
+                    return Ok(Some(form_error(form, "existing tpm2 device is required")));
+                }
+                if !crate::actions::enroll::is_valid_device_path(&dev) {
+                    return Ok(Some(form_error(
+                        form,
+                        "existing tpm2 device must be 'auto' or an absolute path with no whitespace/commas",
+                    )));
+                }
+                (
+                    crate::actions::enroll::UnlockSource::Tpm2 { device: dev },
+                    None,
+                )
+            }
+            _ => {
+                let (existing, existing_secret) =
+                    match key_input(&form, &existing_source, "existing ")
+                        .and_then(KeyInput::into_key_file)
+                    {
+                        Ok(key) => key,
+                        Err(msg) => return Ok(Some(form_error(form, msg))),
+                    };
+                (
+                    crate::actions::enroll::UnlockSource::KeyFile(existing),
+                    existing_secret,
+                )
+            }
         };
 
         let header = match self.header_source_for(&device) {
@@ -139,11 +194,13 @@ impl<'a> App<'a> {
         let resolved_device = self.resolve_header_device(&device);
 
         if is_hardware {
-            if existing_source.as_str() == SOURCE_KEY_FILE && existing.as_os_str() == "-" {
-                return Ok(Some(form_error(
-                    form,
-                    "hardware enrollment needs a real existing key file path, not '-'",
-                )));
+            if let crate::actions::enroll::UnlockSource::KeyFile(ref existing) = unlock {
+                if existing_source.as_str() == SOURCE_KEY_FILE && existing.as_os_str() == "-" {
+                    return Ok(Some(form_error(
+                        form,
+                        "hardware enrollment needs a real existing key file path, not '-'",
+                    )));
+                }
             }
             if header.detached.is_some() {
                 return Ok(Some(form_error(
@@ -285,23 +342,37 @@ impl<'a> App<'a> {
             };
             let crypttab_token_additions = crate::actions::enroll::crypttab_token_options(&options);
 
-            let verify_plan = crate::actions::verify_key_plan(&probe_target, &existing);
+            let verify_line = match &unlock {
+                crate::actions::enroll::UnlockSource::KeyFile(existing) => {
+                    Some(crate::actions::verify_key_plan(&probe_target, existing).shell_line())
+                }
+                _ => None,
+            };
             let enroll_plan = crate::actions::enroll::systemd_cryptenroll_plan(
                 &program,
                 &probe_target,
                 &options,
-                &existing,
+                &unlock,
                 credential.as_ref().map(|cred| cred.dir()),
             );
             let enroll_shell = enroll_plan.shell_line();
 
             let mut text = format!(
-                "Device: {resolved_device}\nHeader: {probe_target}\nKind: {}\nOptions: {}\n\nVerify:\n  {}\nEnroll:\n  {}\n\nThe existing key stays valid. Keep a recovery path (passphrase or recovery key). The enrolled hardware may require touch/confirmation. If the FIDO2 token needs a PIN to be set first, do that with your vendor/system tool before enrolling here (interactive PIN-setup prompts are not supported inside the TUI).",
+                "Device: {resolved_device}\nHeader: {probe_target}\nKind: {}\nOptions: {}\nAuthorize: {}\n",
                 options.kind().label(),
                 options.describe(),
-                verify_plan.shell_line(),
-                enroll_shell,
+                unlock.describe(),
             );
+            if let Some(verify_line) = &verify_line {
+                text.push_str(&format!("\nVerify:\n  {verify_line}\n"));
+            } else {
+                text.push_str(
+                    "\nThe existing hardware token authorizes the enrollment (no separate key verification step).\n",
+                );
+            }
+            text.push_str(&format!(
+                "Enroll:\n  {enroll_shell}\n\nThe existing key stays valid. Keep a recovery path (passphrase or recovery key). The enrolled hardware may require touch/confirmation. If the FIDO2 token needs a PIN to be set first, do that with your vendor/system tool before enrolling here (interactive PIN-setup prompts are not supported inside the TUI)."
+            ));
             if let Some(name) = &single {
                 if update_crypttab {
                     text.push_str(&format!("\n\nAfter enrollment: update crypttab entry '{name}' (opens Crypttab tab dirty; nothing is written without explicit save)."));
@@ -329,11 +400,6 @@ impl<'a> App<'a> {
                 ));
             }
 
-            let mut secrets: Vec<std::sync::Arc<crate::actions::SecretFile>> = Vec::new();
-            if let Some(secret) = existing_secret {
-                secrets.push(secret);
-            }
-
             return Ok(Some(Screen::Confirm {
                 title: format!("Enroll {} token", options.kind().label()),
                 text,
@@ -342,8 +408,8 @@ impl<'a> App<'a> {
                     device: resolved_device,
                     probe_target,
                     options,
-                    existing_key: existing,
-                    existing_key_secret: secrets.pop(),
+                    unlock,
+                    existing_key_secret,
                     credential,
                     crypttab_entry,
                     crypttab_token_additions,
@@ -352,6 +418,15 @@ impl<'a> App<'a> {
         }
 
         // Passphrase/key-file path (existing behavior)
+        let existing = match unlock {
+            crate::actions::enroll::UnlockSource::KeyFile(path) => path,
+            _ => {
+                return Ok(Some(form_error(
+                    form,
+                    "hardware authorization for this action is not available yet",
+                )));
+            }
+        };
         let slot_raw = form.value_by_label("slot (empty = next)").trim();
         let slot = if slot_raw.is_empty() {
             None
@@ -422,7 +497,7 @@ impl<'a> App<'a> {
             }
         };
         drop(new_key);
-        drop(existing_secret);
+        drop(existing_key_secret);
         Ok(Some(screen))
     }
 

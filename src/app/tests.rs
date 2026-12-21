@@ -555,6 +555,14 @@ fn restore_header_form_warns_before_overwriting_the_header() {
     let Screen::Form(form) = app.header_restore_form("/dev/sda1".into()) else {
         panic!("expected restore form");
     };
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|field| field.label == "backup path")
+            .unwrap()
+            .browse_start,
+        Some(crate::paths::header_backup_dir(&app.ctx.backup_dir))
+    );
     let note = form.note.expect("restore warning note");
     assert!(note.contains("overwrites"), "{note}");
     assert!(note.contains("unreadable"), "{note}");
@@ -1034,6 +1042,7 @@ fn add_crypttab_entry_offers_optional_generated_keyfile_and_key_slot() {
         true,
         std::path::Path::new(VOLUME_KEYS_DIR),
         std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        &crate::app::key_source::KeySourceCaps::passphrase_only(),
     );
 
     assert_eq!(
@@ -1057,6 +1066,7 @@ fn add_crypttab_entry_offers_optional_generated_keyfile_and_key_slot() {
         true,
         std::path::Path::new(VOLUME_KEYS_DIR),
         std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        &crate::app::key_source::KeySourceCaps::passphrase_only(),
     );
     assert_eq!(form.value_by_label(CREATE_KEYFILE_LABEL), CREATE_KEYFILE_NO);
     assert_eq!(form.value_by_label("key file"), "-");
@@ -10228,7 +10238,8 @@ fn add_key_form_shows_hardware_sources_only_for_add_key() {
     let (_crypttab_dir, ctx) = test_context(&runner, &fs);
     let app = App::new(&ctx);
 
-    let Screen::Form(form) = app.add_key_form("/dev/sda1".into()) else {
+    // Unknown device context defaults to LUKS2-capable; hardware choices are shown.
+    let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
         panic!("expected form");
     };
     let new_source = form
@@ -10242,14 +10253,12 @@ fn add_key_form_shows_hardware_sources_only_for_add_key() {
             "passphrase".to_string(),
             "key file".to_string(),
             "fido2".to_string(),
-            "tpm2".to_string()
+            "tpm2".to_string(),
+            "pkcs11".to_string(),
         ]
     );
     assert!(!form.fields.iter().any(|f| f.label == "fido2 device"));
 
-    let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
-        panic!("expected form");
-    };
     form.fields
         .iter_mut()
         .find(|f| f.label == "new source")
@@ -11172,7 +11181,9 @@ fn confirm_enroll_token_success_and_missing_token() {
                 with_pin: false,
             },
         ),
-        existing_key: std::path::PathBuf::from("/tmp/existing.key"),
+        unlock: crate::actions::enroll::UnlockSource::KeyFile(std::path::PathBuf::from(
+            "/tmp/existing.key",
+        )),
         existing_key_secret: None,
         credential: None,
         crypttab_entry: None,
@@ -11219,7 +11230,9 @@ fn confirm_enroll_token_success_and_missing_token() {
                 with_pin: false,
             },
         ),
-        existing_key: std::path::PathBuf::from("/tmp/existing.key"),
+        unlock: crate::actions::enroll::UnlockSource::KeyFile(std::path::PathBuf::from(
+            "/tmp/existing.key",
+        )),
         existing_key_secret: None,
         credential: None,
         crypttab_entry: None,
@@ -11270,7 +11283,9 @@ fn confirm_enroll_token_updates_crypttab_dirty() {
                 with_user_verification: false,
             },
         ),
-        existing_key: std::path::PathBuf::from("/tmp/existing.key"),
+        unlock: crate::actions::enroll::UnlockSource::KeyFile(std::path::PathBuf::from(
+            "/tmp/existing.key",
+        )),
         existing_key_secret: None,
         credential: None,
         crypttab_entry: Some("root".into()),
@@ -11327,7 +11342,9 @@ fn confirm_enroll_token_crypttab_read_failure_reports_success_no_change() {
                 with_pin: false,
             },
         ),
-        existing_key: std::path::PathBuf::from("/tmp/existing.key"),
+        unlock: crate::actions::enroll::UnlockSource::KeyFile(std::path::PathBuf::from(
+            "/tmp/existing.key",
+        )),
         existing_key_secret: None,
         credential: None,
         crypttab_entry: Some("root".into()),
@@ -11378,7 +11395,9 @@ fn confirm_enroll_token_missing_crypttab_entry_reports_success_no_change() {
                 with_user_verification: false,
             },
         ),
-        existing_key: std::path::PathBuf::from("/tmp/existing.key"),
+        unlock: crate::actions::enroll::UnlockSource::KeyFile(std::path::PathBuf::from(
+            "/tmp/existing.key",
+        )),
         existing_key_secret: None,
         credential: None,
         crypttab_entry: Some("root".into()),
@@ -11419,6 +11438,31 @@ fn form_defaults_use_configured_backup_dir() {
         backup_dir
             .join("tokens/sda1.token-0.json")
             .to_string_lossy()
+    );
+
+    let Screen::Form(form) = app.token_import_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|field| field.label == "json file")
+            .unwrap()
+            .browse_start,
+        Some(crate::paths::token_export_dir(&backup_dir))
+    );
+
+    let state = format_disk_state();
+    let Screen::Form(form) = app.format_options_form(&state) else {
+        panic!("expected form");
+    };
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|field| field.label == "detached header (optional)")
+            .unwrap()
+            .browse_start,
+        Some(crate::paths::header_backup_dir(&backup_dir))
     );
 
     let header = crate::model::LuksHeader {
@@ -11467,6 +11511,7 @@ fn form_defaults_use_configured_backup_dir() {
         true,
         &app.settings.keyfile_dir,
         &app.ctx.backup_dir,
+        &crate::app::key_source::KeySourceCaps::passphrase_only(),
     );
     let backup = form.value_by_label("header backup path");
     assert!(
