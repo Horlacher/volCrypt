@@ -3215,6 +3215,135 @@ fn settings_picker_selection_warns_for_an_unsafe_directory() {
 }
 
 #[test]
+fn settings_right_on_backup_dir_row_opens_the_form() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let configured = app.settings.backup_dir.clone();
+    app.screen = Screen::Settings {
+        selected: 4,
+        picker: None,
+    };
+
+    press(&mut app, KeyCode::Right);
+
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected backup-directory form, got {:?}", app.screen);
+    };
+    assert!(matches!(form.purpose, FormPurpose::SettingsBackupDir));
+    assert_eq!(form.value(0), configured.to_string_lossy().as_ref());
+}
+
+#[test]
+fn settings_backup_dir_submit_updates_settings_and_context() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let target = dir.path().join("backups");
+
+    let form = Form::new(
+        "backup directory",
+        FormPurpose::SettingsBackupDir,
+        vec![FormField::text("path", target.to_string_lossy())],
+    );
+    let screen = match app.submit_form(form).unwrap() {
+        Some(Screen::Form(form)) => app.submit_form(form).unwrap(),
+        other => other,
+    };
+    assert!(matches!(screen, Some(Screen::Back)), "{screen:?}");
+    assert_eq!(app.settings.backup_dir, target);
+    assert_eq!(app.ctx.backup_dir, target);
+}
+
+#[test]
+fn settings_backup_dir_warns_before_accepting_an_unsafe_directory() {
+    let runner = MockRunner::new();
+    let unsafe_dir = crate::backend::PathMetadata {
+        is_symlink: false,
+        is_dir: true,
+        mode: 0o755,
+        uid: unsafe { libc::geteuid() },
+        has_posix_acl: false,
+    };
+    let mut fs = FakeFs::new().with_metadata("/outside/backups", unsafe_dir);
+    fs.dirs.insert("/outside/backups".into(), Vec::new());
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let default = app.settings.backup_dir.clone();
+
+    let form = Form::new(
+        "backup directory",
+        FormPurpose::SettingsBackupDir,
+        vec![FormField::text("path", "/outside/backups")],
+    );
+    let Screen::Form(form) = app.submit_form(form).unwrap().unwrap() else {
+        panic!("expected warning form");
+    };
+    assert!(form.warning_confirmed);
+    assert!(form.error.as_deref().unwrap().contains("warning:"));
+    assert_eq!(app.settings.backup_dir, default);
+    assert_eq!(app.ctx.backup_dir, default);
+
+    let screen = app.submit_form(form).unwrap().unwrap();
+    assert!(matches!(screen, Screen::Back), "{screen:?}");
+    assert_eq!(app.settings.backup_dir, PathBuf::from("/outside/backups"));
+    assert_eq!(app.ctx.backup_dir, PathBuf::from("/outside/backups"));
+}
+
+#[test]
+fn settings_backup_dir_rejects_a_non_directory() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_regular("/srv/not-a-dir");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let default = app.settings.backup_dir.clone();
+
+    let form = Form::new(
+        "backup directory",
+        FormPurpose::SettingsBackupDir,
+        vec![FormField::text("path", "/srv/not-a-dir")],
+    );
+    let Screen::Form(form) = app.submit_form(form).unwrap().unwrap() else {
+        panic!("expected form error");
+    };
+    assert!(form
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("exists but is not a directory"));
+    assert_eq!(app.settings.backup_dir, default);
+    assert_eq!(app.ctx.backup_dir, default);
+}
+
+#[test]
+fn settings_picker_backup_dir_selection_assigns_settings_and_context() {
+    let runner = MockRunner::new();
+    let fs = crate::testkit::RealFs;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(dir.path().join("crypttab"));
+    let mut app = App::new(&ctx);
+
+    app.screen = Screen::Settings {
+        selected: 4,
+        picker: Some(crate::picker::Picker::open(
+            &dir.path().to_string_lossy(),
+            crate::picker::Browse::SelectDir,
+            None,
+            &fs,
+        )),
+    };
+    press(&mut app, KeyCode::Char('x'));
+    if matches!(app.screen, Screen::Form(_)) {
+        press(&mut app, KeyCode::Enter);
+    }
+
+    assert_eq!(app.settings.backup_dir, dir.path().to_path_buf());
+    assert_eq!(app.ctx.backup_dir, dir.path().to_path_buf());
+}
+
+#[test]
 fn settings_picker_crypttab_selection_clears_parked_tab_and_refreshes() {
     let runner = MockRunner::new();
     runner.on_ok("cryptsetup", "");
@@ -11285,7 +11414,7 @@ fn form_defaults_use_configured_backup_dir() {
 }
 
 #[test]
-fn settings_screen_shows_backup_dir_row_and_browse_hint() {
+fn settings_screen_shows_all_rows_in_order_and_browses_path_rows() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let (_dir, ctx) = test_context(&runner, &fs);
@@ -11297,30 +11426,49 @@ fn settings_screen_shows_backup_dir_row_and_browse_hint() {
 
     let backend = ratatui::backend::TestBackend::new(80, 20);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
-    terminal
-        .draw(|frame| crate::render::render(frame, &app))
-        .unwrap();
-    let text = terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect::<String>();
-
-    let pos = |needle: &str| {
-        text.find(needle)
-            .unwrap_or_else(|| panic!("missing {needle} in:\n{text}"))
+    let mut render_text = |app: &App<'_>| {
+        terminal
+            .draw(|frame| crate::render::render(frame, app))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
     };
-    let key = pos("key directory");
-    let backup = pos("backup directory");
-    let crypt = pos("crypttab path");
-    assert!(
-        key < backup && backup < crypt,
-        "order wrong: {key} {backup} {crypt}"
-    );
-    assert!(
-        text.contains("F2 browse"),
-        "browse hint missing on backup dir row: {text}"
-    );
+
+    let text = render_text(&app);
+    let mut previous = 0;
+    for label in [
+        "unlock target (s)",
+        "probe workers",
+        "color",
+        "key directory",
+        "backup directory",
+        "crypttab path",
+    ] {
+        let position = text
+            .find(label)
+            .unwrap_or_else(|| panic!("missing {label} in:\n{text}"));
+        assert!(
+            position >= previous,
+            "{label} out of order in settings screen:\n{text}"
+        );
+        previous = position;
+    }
+
+    for row in 0..6 {
+        app.screen = Screen::Settings {
+            selected: row,
+            picker: None,
+        };
+        let text = render_text(&app);
+        assert_eq!(
+            text.contains("F2 browse"),
+            (3..=5).contains(&row),
+            "browse hint wrong on settings row {row}:\n{text}"
+        );
+    }
 }

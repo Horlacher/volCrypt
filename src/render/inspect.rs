@@ -1364,12 +1364,6 @@ fn render_keys(
     let block = Block::default().title(title).borders(Borders::ALL);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let chunks = Layout::vertical([
-        Constraint::Length(4),
-        Constraint::Min(3),
-        Constraint::Length(2),
-    ])
-    .split(inner);
     let name = device.rsplit('/').next().unwrap_or(device);
     let backup_path = crate::paths::header_backup_path(&app.ctx.backup_dir, name);
     let missing_note = format!(
@@ -1414,6 +1408,17 @@ fn render_keys(
         ),
         None => (missing_note, Color::Yellow, true),
     };
+    let legacy_hint = if show_legacy_hint {
+        crate::actions::legacy_backup_hint(&app.ctx.backup_dir, name)
+    } else {
+        None
+    };
+    let chunks = Layout::vertical([
+        Constraint::Length(if legacy_hint.is_some() { 4 } else { 3 }),
+        Constraint::Min(3),
+        Constraint::Length(2),
+    ])
+    .split(inner);
     let mut header_lines = vec![
         Line::from(Span::styled(
             format!(" {}", sanitize_controls(device)),
@@ -1424,13 +1429,11 @@ fn render_keys(
             colored(app, backup_color),
         )),
     ];
-    if show_legacy_hint {
-        if let Some(hint) = crate::actions::legacy_backup_hint(&app.ctx.backup_dir, name) {
-            header_lines.push(Line::from(Span::styled(
-                format!(" {}", sanitize_controls(&hint)),
-                colored(app, Color::Yellow),
-            )));
-        }
+    if let Some(hint) = legacy_hint {
+        header_lines.push(Line::from(Span::styled(
+            format!(" {}", sanitize_controls(&hint)),
+            colored(app, Color::Yellow),
+        )));
     }
     frame.render_widget(
         Paragraph::new(header_lines).wrap(Wrap { trim: false }),

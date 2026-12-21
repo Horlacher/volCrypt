@@ -360,12 +360,14 @@ Removing a key slot, end to end:
 | `↑`/`↓`, `j`/`k`     | select                                          |
 | `←`/`→`, `+`/`-`     | change value                                    |
 | `Enter`              | edit / toggle                                   |
-| `F2` / `Ctrl+O`      | browse path (key directory / crypttab path rows only) |
+| `F2` / `Ctrl+O`      | browse path (key directory / backup directory / crypttab path rows only) |
 | `h` / `F1` / `?`     | help for this screen                            |
 
 Rows: unlock target (seconds), probe workers, color, key directory,
-crypttab path. `key directory` is used both for generated random keyfiles and as
-the default starting directory when opening key files.
+backup directory, crypttab path. `key directory` is used both for generated
+random keyfiles and as the default starting directory when opening key files.
+`backup directory` is the root for header backups, token exports and crypttab
+copies.
 
 ## Status line
 
