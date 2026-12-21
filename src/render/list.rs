@@ -1,22 +1,23 @@
 //! Main device table.
 
-use ratatui::layout::{Alignment, Constraint, Layout};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, SortColumn, Tab};
+use crate::app::{action_items_for, ActionItem, App, SortColumn, Tab};
+use crate::inspect_view::volume_row_action;
 use crate::model::{Device, OpenState, Severity, WarningIndicator};
 use crate::render::glyphs::{
     merged_glyph, severity_style, state_glyph, volume_glyph, warning_glyph,
 };
 use crate::render::table::{
-    format_size, main_layout, pad_right, truncate_end, truncate_middle, uuid_display_with_peers,
-    MainColumn, MainLayout,
+    format_size, main_layout, truncate_end, truncate_middle, uuid_display_with_peers, MainColumn,
+    MainLayout,
 };
-use crate::render::{colored, hint_line, hint_spans};
+use crate::render::{append_chips, chips_width, colored, hint_spans, Chip};
 pub fn render_main(frame: &mut Frame, app: &App) {
     let area = frame.area();
     let chunks = Layout::vertical([
@@ -247,117 +248,371 @@ fn header_row(app: &App, layout: &MainLayout, _widths: &[usize]) -> Vec<Cell<'st
     }
     cells
 }
-/// Gap between the fixed footer columns.
-const FOOTER_GAP: usize = 2;
-
-/// Comfortable widths for identity, mount and actions. The footer stops
-/// growing once these fit; it never stretches across the full terminal.
-const FOOTER_BASE_WIDTHS: [usize; 3] = [25, 24, 58];
-
-/// The device column stays readable but never dominates: 14 to 25 cells.
-const FOOTER_IDENTITY_MIN: usize = 14;
-
-/// Fixed footer columns `[identity, mount, actions]` for a given width.
-///
-/// Columns keep their base width on wide terminals and shrink proportionally
-/// as the terminal narrows, so content is ellipsized instead of losing its
-/// alignment. The device column is clamped to a readable range while the
-/// remaining room is split between the mount point and the actions hint.
-fn footer_columns(total_width: usize) -> [usize; 3] {
-    let available = total_width.saturating_sub(1 + 2 * FOOTER_GAP);
-    let base_total: usize = FOOTER_BASE_WIDTHS.iter().sum();
-    if available >= base_total {
-        return FOOTER_BASE_WIDTHS;
+fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
+    if area.height == 0 || area.width == 0 {
+        return;
     }
-    let identity = (available * FOOTER_BASE_WIDTHS[0] / base_total)
-        .clamp(FOOTER_IDENTITY_MIN, FOOTER_BASE_WIDTHS[0])
-        .min(available);
-    let rest = available - identity;
-    let mount_base = FOOTER_BASE_WIDTHS[1];
-    let mount = (rest * mount_base / (mount_base + FOOTER_BASE_WIDTHS[2])).min(mount_base);
-    [identity, mount, rest - mount]
+    let width = area.width as usize;
+    let selected = app.selected_device();
+
+    let mut chips = footer_chips(selected);
+    // destructive chips already last by footer_chips construction; stable-sort destructive last
+    let (non_dest, dest): (Vec<Chip>, Vec<Chip>) = chips.into_iter().partition(|c| !c.destructive);
+    chips = non_dest;
+    chips.extend(dest);
+
+    let line1 = build_footer_line1(app, selected, &chips, width);
+    let line2 = build_footer_line2(app, width);
+
+    let footer = Paragraph::new(vec![line1, line2]).block(Block::default().borders(Borders::TOP));
+    frame.render_widget(footer, area);
 }
-fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
-    let (identity, mount_text, mount_style, actions_text) = match app.selected_device() {
-        Some(device) => {
-            let display = device.display_name();
-            let mut identity = if display == "-" || display.is_empty() {
-                device
-                    .device_path
-                    .as_deref()
-                    .unwrap_or(&device.key)
-                    .to_string()
+
+fn footer_chips(device: Option<&Device>) -> Vec<Chip> {
+    let Some(device) = device else {
+        return vec![
+            Chip {
+                key: crossterm::event::KeyCode::Char('a'),
+                label: "add file",
+                destructive: false,
+            },
+            Chip {
+                key: crossterm::event::KeyCode::Char(','),
+                label: "settings",
+                destructive: false,
+            },
+        ];
+    };
+
+    let mut chips: Vec<Chip> = Vec::new();
+    // 1. Enter inspect
+    chips.push(Chip {
+        key: crossterm::event::KeyCode::Enter,
+        label: "inspect",
+        destructive: false,
+    });
+
+    // 2. the state action
+    let action_items = action_items_for(device);
+    let state_action = match device.open {
+        OpenState::Opened => Some(ActionItem::Lock),
+        _ => {
+            // prefer Unlock (direct) else UnlockDialog
+            if action_items.contains(&ActionItem::Unlock) {
+                Some(ActionItem::Unlock)
+            } else if action_items.contains(&ActionItem::UnlockDialog) {
+                Some(ActionItem::UnlockDialog)
             } else {
-                display.to_string()
-            };
-            if device.is_session() {
-                identity.push_str(" (temporary)");
+                None
             }
-            let (mount_text, mount_style) = match device.mounts.as_slice() {
-                [] => ("○ not mounted".to_string(), colored(app, Color::DarkGray)),
-                [only] => (format!("● {}", only.target), colored(app, Color::Green)),
-                [first, rest @ ..] => (
-                    format!("● {} (+{})", first.target, rest.len()),
-                    colored(app, Color::Green),
-                ),
-            };
-            let state_action = match device.open {
-                OpenState::Opened => "l lock",
-                OpenState::Closed | OpenState::Offline => "u unlock",
-            };
-            (
-                identity,
-                mount_text,
-                mount_style,
-                format!("⏎ inspect · {state_action} · f format · a add file"),
-            )
         }
-        None => (
-            "(no device)".to_string(),
-            String::new(),
-            Style::default(),
-            "f format · a add file".to_string(),
+    };
+
+    let mut used: Vec<ActionItem> = Vec::new();
+    if let Some(item) = state_action {
+        let ra = volume_row_action(item);
+        chips.push(Chip {
+            key: ra.key,
+            label: ra.label,
+            destructive: ra.destructive,
+        });
+        used.push(item);
+        // if we picked Unlock, also mark UnlockDialog as used? no, only the one we picked
+        // but spec says "state action is removed from the remaining list before appending"
+    }
+
+    // 3. f format, a add file
+    chips.push(Chip {
+        key: crossterm::event::KeyCode::Char('f'),
+        label: "format",
+        destructive: false,
+    });
+    chips.push(Chip {
+        key: crossterm::event::KeyCode::Char('a'),
+        label: "add file",
+        destructive: false,
+    });
+
+    // 4. remaining action_items_for(device), mapped through volume_row_action; stable-sort destructive ones last
+    for item in action_items {
+        if used.contains(&item) {
+            continue;
+        }
+        // skip unlock variants if we already added one as state action
+        if matches!(item, ActionItem::Unlock | ActionItem::UnlockDialog) && state_action.is_some() {
+            continue;
+        }
+        // Skip Lock if it was state action
+        if item == ActionItem::Lock && state_action == Some(ActionItem::Lock) {
+            continue;
+        }
+        let ra = volume_row_action(item);
+        // avoid duplicates by label/key
+        if chips.iter().any(|c| c.key == ra.key && c.label == ra.label) {
+            continue;
+        }
+        chips.push(Chip {
+            key: ra.key,
+            label: ra.label,
+            destructive: ra.destructive,
+        });
+    }
+
+    chips
+}
+
+fn build_footer_line1(
+    app: &App,
+    device: Option<&Device>,
+    chips: &[Chip],
+    width: usize,
+) -> Line<'static> {
+    let Some(device) = device else {
+        let spans = vec![
+            Span::raw(" "),
+            Span::styled("(no device)", Style::default().add_modifier(Modifier::BOLD)),
+        ];
+        let mut lines = vec![Line::from(spans)];
+        append_chips(app, &mut lines, chips, width);
+        return lines.remove(0);
+    };
+
+    let display = device.display_name();
+    let mut identity = if display == "-" || display.is_empty() {
+        device
+            .device_path
+            .as_deref()
+            .unwrap_or(&device.key)
+            .to_string()
+    } else {
+        display.to_string()
+    };
+    if device.is_session() {
+        identity.push_str(" (temporary)");
+    }
+
+    let format_badge = {
+        let format = device.volume_format();
+        (format != crate::model::VolumeFormat::Unknown).then(|| format.label().to_string())
+    };
+    let key_count = match &device.header {
+        crate::model::HeaderProbe::Valid(h) => {
+            let n = h.enabled_slots().len();
+            if n > 0 {
+                Some(format!("{n} key{}", if n == 1 { "" } else { "s" }))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+
+    let (mount_text, mount_style) = match device.mounts.as_slice() {
+        [] => (
+            Some("○ not mounted".to_string()),
+            colored(app, Color::DarkGray),
+        ),
+        [only] => (
+            Some(format!("● {}", only.target)),
+            colored(app, Color::Green),
+        ),
+        [first, rest @ ..] => (
+            Some(format!("● {} (+{})", first.target, rest.len())),
+            colored(app, Color::Green),
         ),
     };
-    let [identity_width, mount_width, action_width] = footer_columns(area.width as usize);
-    let badge = app.selected_device().and_then(|device| {
-        let format = device.volume_format();
-        (format != crate::model::VolumeFormat::Unknown).then(|| format.label())
-    });
-    let badge_width = badge.map_or(0, |label| label.chars().count() + FOOTER_GAP);
-    let mut device_line = vec![Span::raw(" ")];
-    if let Some(badge) = badge.filter(|_| identity_width > badge_width) {
-        let name_width = identity_width - badge_width;
-        device_line.push(Span::styled(
-            pad_right(&truncate_end(&identity, name_width), name_width),
-            Style::default().add_modifier(Modifier::BOLD),
-        ));
-        device_line.push(Span::raw(" ".repeat(FOOTER_GAP)));
-        device_line.push(Span::styled(badge, colored(app, Color::Cyan)));
-    } else {
-        device_line.push(Span::styled(
-            pad_right(&truncate_end(&identity, identity_width), identity_width),
-            Style::default().add_modifier(Modifier::BOLD),
-        ));
+
+    // Build with drop order
+    let mut show_key_count = key_count.is_some();
+    let mut show_badge = format_badge.is_some();
+    let mut chips_mode: u8 = 2; // 2=full,1=keys-only,0=none
+    let mut show_mount = mount_text.is_some();
+    let mut mount_trunc: Option<usize> = None; // Some(n) => truncate to n cells
+    let mut identity_limit: usize;
+
+    // We try to fit by dropping in order.
+    // Helper to compute width
+    let compute = |id_lim: usize,
+                   show_kc: bool,
+                   show_b: bool,
+                   cmode: u8,
+                   show_m: bool,
+                   m_trunc: Option<usize>|
+     -> usize {
+        let mut w = 1usize; // leading space
+        let id = truncate_end(&identity, id_lim);
+        w += UnicodeWidthStr::width(id.as_str());
+        if show_b {
+            if let Some(b) = &format_badge {
+                w += 2 + UnicodeWidthStr::width(b.as_str());
+            }
+        }
+        if show_kc {
+            if let Some(kc) = &key_count {
+                w += 2 + UnicodeWidthStr::width(kc.as_str());
+            }
+        }
+        if show_m {
+            if let Some(mt) = &mount_text {
+                let mt2 = if let Some(n) = m_trunc {
+                    truncate_end(mt, n)
+                } else {
+                    mt.clone()
+                };
+                w += 2 + UnicodeWidthStr::width(mt2.as_str());
+            }
+        }
+        if cmode == 2 {
+            let cw = chips_width(chips, false);
+            if cw > 0 {
+                w += 2 + cw;
+            }
+        } else if cmode == 1 {
+            let cw = chips_width(chips, true);
+            if cw > 0 {
+                w += 2 + cw;
+            }
+        }
+        w
+    };
+
+    // initial identity limit is full
+    identity_limit = UnicodeWidthStr::width(identity.as_str());
+
+    // Iteratively drop
+    loop {
+        if compute(
+            identity_limit,
+            show_key_count,
+            show_badge,
+            chips_mode,
+            show_mount,
+            mount_trunc,
+        ) <= width
+        {
+            break;
+        }
+        if show_key_count {
+            show_key_count = false;
+            continue;
+        }
+        if show_badge {
+            show_badge = false;
+            continue;
+        }
+        if chips_mode == 2 {
+            chips_mode = 1;
+            continue;
+        }
+        if chips_mode == 1 {
+            chips_mode = 0;
+            continue;
+        }
+        if show_mount && mount_trunc.is_none() {
+            mount_trunc = Some(8);
+            continue;
+        }
+        if show_mount {
+            show_mount = false;
+            continue;
+        }
+        if identity_limit > 4 {
+            // shrink identity to fit
+            identity_limit = identity_limit.saturating_sub(1);
+            if identity_limit < 4 {
+                identity_limit = 4;
+            }
+            continue;
+        }
+        break;
     }
-    if !mount_text.is_empty() {
-        device_line.push(Span::raw(" ".repeat(FOOTER_GAP)));
-        device_line.push(Span::styled(
-            pad_right(&truncate_end(&mount_text, mount_width), mount_width),
-            mount_style,
-        ));
+    if identity_limit < 4 {
+        identity_limit = 4;
     }
-    device_line.push(Span::raw(" ".repeat(FOOTER_GAP)));
-    device_line.extend(hint_spans(app, &truncate_end(&actions_text, action_width)));
-    let footer = vec![
-        Line::from(device_line),
-        hint_line(
-            app,
-            " ↑↓ move · / filter · S sort · r refresh · h help · q quit",
-        ),
+
+    // Render
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    spans.push(Span::raw(" "));
+    let id_text = truncate_end(&identity, identity_limit);
+    spans.push(Span::styled(
+        id_text,
+        Style::default().add_modifier(Modifier::BOLD),
+    ));
+    if show_badge {
+        if let Some(b) = &format_badge {
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(b.clone(), colored(app, Color::Cyan)));
+        }
+    }
+    if show_key_count {
+        if let Some(kc) = &key_count {
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(kc.clone(), colored(app, Color::DarkGray)));
+        }
+    }
+    if show_mount {
+        if let Some(mt) = &mount_text {
+            let mt2 = if let Some(n) = mount_trunc {
+                truncate_end(mt, n)
+            } else {
+                mt.clone()
+            };
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(mt2, mount_style));
+        }
+    }
+
+    // Chips right-aligned on the line
+    let mut line = Line::from(spans);
+    if chips_mode == 2 {
+        // use append_chips which handles padding; but we already have left content
+        let mut lines = vec![line];
+        let fitted = append_chips(app, &mut lines, chips, width);
+        let _ = fitted;
+        line = lines.remove(0);
+    } else if chips_mode == 1 {
+        let mut lines = vec![line];
+        // force keys-only by trying append_chips: it will do full or keys-only; we want keys-only
+        // append_chips tries full then keys-only, which is fine if full didn't fit (we checked)
+        append_chips(app, &mut lines, chips, width);
+        line = lines.remove(0);
+    }
+
+    // If we computed that chips don't fit (mode 0) we just don't append.
+    // Ensure no overflow: truncate spans by rebuilding if needed (rare)
+    line
+}
+
+fn build_footer_line2(app: &App, width: usize) -> Line<'static> {
+    let segments = [
+        " ↑↓ move",
+        " / filter",
+        " S sort",
+        " R reverse",
+        " r refresh",
+        " h help",
+        " q quit",
     ];
-    frame.render_widget(
-        Paragraph::new(footer).block(Block::default().borders(Borders::TOP)),
-        area,
-    );
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    for seg in segments.iter() {
+        let add = if out.is_empty() {
+            (*seg).to_string()
+        } else {
+            format!(" ·{}", &seg[1..]) // seg starts with space
+        };
+        let add_w = UnicodeWidthStr::width(add.as_str());
+        if used + add_w > width {
+            break;
+        }
+        let spans = hint_spans(app, &add);
+        out.extend(spans);
+        used += add_w;
+    }
+    if out.is_empty() {
+        // fallback minimal
+        let s = truncate_end(" ↑↓ / S r h q", width);
+        return Line::from(s);
+    }
+    Line::from(out)
 }
