@@ -549,12 +549,42 @@ impl<'a> App<'a> {
         token_ids: Vec<u32>,
         kept_token_ids: Vec<(u32, Vec<u32>)>,
     ) -> Result<Option<Screen>> {
-        let source = form.value_by_label("source");
-        let (key, secret) = match key_input(&form, source, "").and_then(KeyInput::into_key_file) {
-            Ok(key) => key,
-            Err(msg) => return Ok(Some(form_error(form, msg))),
+        let source = form.value_by_label("source").to_string();
+        let is_hardware = crate::app::key_source::is_hardware_source(&source);
+        let (key, secrets, hw_unlock): (
+            Option<PathBuf>,
+            Vec<std::sync::Arc<SecretFile>>,
+            Option<crate::actions::enroll::UnlockSource>,
+        ) = if is_hardware {
+            let label = if source == "fido2" {
+                "fido2 device"
+            } else {
+                "tpm2 device"
+            };
+            let dev = form.value_by_label(label).trim().to_string();
+            if dev.is_empty() {
+                return Ok(Some(form_error(form, format!("{label} is required"))));
+            }
+            if !crate::actions::enroll::is_valid_device_path(&dev) {
+                return Ok(Some(form_error(
+                    form,
+                    format!("{label} must be 'auto' or an absolute path with no whitespace/commas"),
+                )));
+            }
+            let unlock = if source == "fido2" {
+                crate::actions::enroll::UnlockSource::Fido2 { device: dev }
+            } else {
+                crate::actions::enroll::UnlockSource::Tpm2 { device: dev }
+            };
+            (None, Vec::new(), Some(unlock))
+        } else {
+            let (key, secret) =
+                match key_input(&form, &source, "").and_then(KeyInput::into_key_file) {
+                    Ok(key) => key,
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
+                };
+            (Some(key), secret.into_iter().collect(), None)
         };
-        let secrets: Vec<_> = secret.into_iter().collect();
         let header = match self.header_source_for(&device) {
             Ok(header) => header,
             Err(err) => return Ok(Some(form_error(form, err.to_string()))),
@@ -626,7 +656,27 @@ impl<'a> App<'a> {
         };
 
         if expected_token_ids.is_empty() {
-            let mut plan = actions::remove_key_plan(&target_device, &key, slot);
+            let mut plan = if let Some(unlock) = &hw_unlock {
+                let Some(program) =
+                    crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs)
+                else {
+                    return Ok(Some(form_error(
+                        form,
+                        "systemd-cryptenroll not found; install systemd-cryptenroll",
+                    )));
+                };
+                actions::enroll::systemd_cryptenroll_wipe_slot_plan(
+                    &program,
+                    &target_device,
+                    slot,
+                    unlock,
+                )
+            } else {
+                let key = key
+                    .as_ref()
+                    .expect("key file required for non-hardware remove");
+                actions::remove_key_plan(&target_device, key, slot)
+            };
             header.apply(&mut plan);
             return Ok(Some(Screen::Confirm {
                 title: format!("Remove key slot {slot}"),
@@ -645,6 +695,17 @@ impl<'a> App<'a> {
                 },
             }));
         }
+
+        if hw_unlock.is_some() {
+            return Ok(Some(form_error(
+                form,
+                "hardware-token removal is not supported yet when bound tokens must also be removed; use a passphrase or key file for this case",
+            )));
+        }
+        let key = key
+            .as_ref()
+            .expect("key file required for non-hardware remove")
+            .clone();
 
         let backup = PathBuf::from(form.value_by_label("header backup path").trim());
         if backup.as_os_str().is_empty() {
@@ -1201,10 +1262,21 @@ impl<'a> App<'a> {
         if backup.as_os_str().is_empty() {
             return Ok(Some(form_error(form, "header backup path is required")));
         }
-        let source = form.value_by_label("source");
-        let input = match key_input(&form, source, "") {
-            Ok(input) => input,
-            Err(msg) => return Ok(Some(form_error(form, msg))),
+        let source = form.value_by_label("source").to_string();
+        let is_hardware = crate::app::key_source::is_hardware_source(&source);
+        let (key_file, secrets): (Option<PathBuf>, Vec<std::sync::Arc<SecretFile>>) = if is_hardware
+        {
+            (None, Vec::new())
+        } else {
+            let input = match key_input(&form, &source, "") {
+                Ok(input) => input,
+                Err(msg) => return Ok(Some(form_error(form, msg))),
+            };
+            let (key_file, secret) = match input.into_key_file() {
+                Ok(value) => value,
+                Err(msg) => return Ok(Some(form_error(form, msg))),
+            };
+            (Some(key_file), secret.into_iter().collect())
         };
         let target_device = self.resolve_header_device(&device);
         let header = match self.header_source_for(&device) {
@@ -1225,16 +1297,15 @@ impl<'a> App<'a> {
             Ok(preflight) => preflight,
             Err(err) => return Ok(Some(form_error(form, err.to_string()))),
         };
-        let (key_file, secret) = match input.into_key_file() {
-            Ok(value) => value,
-            Err(msg) => return Ok(Some(form_error(form, msg))),
-        };
-        let secrets: Vec<std::sync::Arc<SecretFile>> = secret.into_iter().collect();
         let mut backup_plan = actions::header_backup_plan(&target_device, &backup);
         header.apply(&mut backup_plan);
         let mut convert_plan = actions::convert_to_luks2_plan(&target_device);
         header.apply(&mut convert_plan);
-        let mut verify_plan = actions::verify_key_plan(&target_device, &key_file);
+        let mut verify_plan = if let Some(key_file) = &key_file {
+            actions::verify_key_plan(&target_device, key_file)
+        } else {
+            actions::verify_key_plan_token_only(&target_device)
+        };
         header.apply(&mut verify_plan);
         let slots = preflight
             .keyslots

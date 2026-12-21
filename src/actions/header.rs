@@ -1365,6 +1365,18 @@ pub fn verify_luks2_conversion(
                     .unwrap_or_else(|| "cryptsetup open --test-passphrase failed".into())
             ));
         }
+    } else {
+        let mut plan = super::verify_key_plan_token_only(device);
+        header.apply(&mut plan);
+        let output = plan.run(runner);
+        verification.key_test = Some(output.success);
+        if !output.success {
+            verification.problems.push(format!(
+                "the hardware token no longer unlocks the volume: {}",
+                first_nonempty_line(&output.stderr)
+                    .unwrap_or_else(|| "cryptsetup open --test-passphrase failed".into())
+            ));
+        }
     }
     verification
 }

@@ -935,8 +935,7 @@ pub fn sync_key_form_with_backup_dir(
                 "",
                 crate::app::key_source::KeySourceRole::Authorize,
                 caps,
-                // Wipe-slot route is proven, but submit wiring is pending.
-                crate::app::key_source::AuthorizeBackend::VolumeKey,
+                crate::app::key_source::AuthorizeBackend::WipeSlot,
                 "",
             );
             if !token_ids.is_empty() {
@@ -1040,8 +1039,7 @@ pub fn sync_key_form_with_backup_dir(
                 "",
                 crate::app::key_source::KeySourceRole::Authorize,
                 caps,
-                // Token-only verify is proven, but submit wiring is pending.
-                crate::app::key_source::AuthorizeBackend::VolumeKey,
+                crate::app::key_source::AuthorizeBackend::CryptsetupTokenOnly,
                 "",
             );
         }

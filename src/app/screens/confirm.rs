@@ -815,7 +815,7 @@ impl<'a> App<'a> {
         &mut self,
         device: String,
         backup: PathBuf,
-        key_file: PathBuf,
+        key_file: Option<PathBuf>,
         secrets: Vec<std::sync::Arc<SecretFile>>,
         entry: Option<crate::model::CrypttabEntry>,
         header: crate::actions::HeaderSource,
@@ -837,7 +837,7 @@ impl<'a> App<'a> {
                 entry.as_ref(),
                 &header,
                 &run_backup,
-                Some(&key_file),
+                key_file.as_deref(),
             )
         });
         self.refresh();

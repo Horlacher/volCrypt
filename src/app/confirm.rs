@@ -46,7 +46,7 @@ pub enum ConfirmAction {
     ConvertToLuks2 {
         device: String,
         backup: PathBuf,
-        key_file: PathBuf,
+        key_file: Option<PathBuf>,
         secrets: Vec<std::sync::Arc<SecretFile>>,
         entry: Option<crate::model::CrypttabEntry>,
         header: crate::actions::HeaderSource,

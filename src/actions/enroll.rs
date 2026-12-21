@@ -166,6 +166,28 @@ impl UnlockSource {
     }
 }
 
+pub fn systemd_cryptenroll_wipe_slot_plan(
+    program: &str,
+    device: &str,
+    slot: u32,
+    unlock: &UnlockSource,
+) -> CommandPlan {
+    let mut args: Vec<String> = vec![format!("--wipe-slot={slot}")];
+    match unlock {
+        UnlockSource::KeyFile(path) => {
+            args.push("--unlock-key-file".into());
+            args.push(path.to_string_lossy().into_owned());
+        }
+        UnlockSource::Fido2 { device } => args.push(format!("--unlock-fido2-device={device}")),
+        UnlockSource::Tpm2 { device } => args.push(format!("--unlock-tpm2-device={device}")),
+    }
+    if device.starts_with('-') {
+        args.push("--".into());
+    }
+    args.push(device.to_string());
+    CommandPlan::new(program, args).with_note("wipe a LUKS keyslot using a hardware token")
+}
+
 pub fn systemd_cryptenroll_plan(
     program: &str,
     device: &str,
