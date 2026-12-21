@@ -125,7 +125,13 @@ fn draw_screen(frame: &mut Frame, app: &App, screen: &Screen) {
 /// follows the tabs, and a switching hint sits at the right edge when
 /// the width allows. Narrow terminals drop the hint, then the context;
 /// the tabs themselves stay.
-pub fn render_tab_header(frame: &mut Frame, app: &App, area: Rect, active: Tab) {
+pub fn render_tab_header(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    active: Tab,
+    content_width: Option<u16>,
+) {
     use ratatui::layout::{Alignment, Constraint, Layout};
 
     let crypttab_dirty = app.crypttab_dirty();
@@ -148,13 +154,16 @@ pub fn render_tab_header(frame: &mut Frame, app: &App, area: Rect, active: Tab) 
         spans.push(Span::raw(" "));
     }
     let tabs_line = Line::from(spans.clone());
+    let sort_fallback = if active == Tab::Volumes {
+        hidden_sort_label(app, content_width.unwrap_or(area.width))
+    } else {
+        None
+    };
     let mut context = tab_header_context(app, active);
-    if active == Tab::Volumes {
-        if let Some(extra) = hidden_sort_label(app, area.width) {
-            context.push_str(&extra);
-        }
+    if let Some(extra) = &sort_fallback {
+        context.push_str(extra);
     }
-    let mut context_spans = spans;
+    let mut context_spans = spans.clone();
     if !context.is_empty() {
         context_spans.push(Span::styled(
             "  ".to_string(),
@@ -163,6 +172,15 @@ pub fn render_tab_header(frame: &mut Frame, app: &App, area: Rect, active: Tab) 
         context_spans.push(Span::raw(context.clone()));
     }
     let context_line = Line::from(context_spans);
+
+    // If the full context doesn't fit but a sort fallback is present, keep the
+    // fallback and drop the rest of the context.
+    let fallback_line = sort_fallback.as_ref().map(|extra| {
+        let mut s = spans;
+        s.push(Span::raw(extra.clone()));
+        Line::from(s)
+    });
+
     let hint = hint_line(app, "⇥ switch tab ");
     let hint_width = hint.width() as u16;
     if area.width >= context_line.width() as u16 + hint_width {
@@ -172,6 +190,8 @@ pub fn render_tab_header(frame: &mut Frame, app: &App, area: Rect, active: Tab) 
         frame.render_widget(Paragraph::new(hint).alignment(Alignment::Right), chunks[1]);
     } else if area.width >= context_line.width() as u16 {
         frame.render_widget(Paragraph::new(context_line), area);
+    } else if let Some(line) = fallback_line.filter(|line| line.width() as u16 <= area.width) {
+        frame.render_widget(Paragraph::new(line), area);
     } else {
         frame.render_widget(Paragraph::new(tabs_line), area);
     }
@@ -198,29 +218,37 @@ fn tab_header_context(app: &App, active: Tab) -> String {
     }
 }
 
-/// Sort label shown in the tab header when the active sort column is hidden.
-fn hidden_sort_label(app: &App, area_width: u16) -> Option<String> {
-    let w = area_width as usize;
-    let hidden = match app.sort {
-        crate::app::SortColumn::Crypttab => w < 70,
-        crate::app::SortColumn::Warn => w < 80,
-        crate::app::SortColumn::Label => w < 80,
-        crate::app::SortColumn::Uid => w < 90,
-        _ => false,
+/// Sort label shown in the tab header when the active sort column is hidden
+/// or when its header text (label + arrow) would be truncated.
+fn hidden_sort_label(app: &App, table_width: u16) -> Option<String> {
+    use crate::render::table::{main_layout, MainColumn};
+
+    let layout = main_layout(table_width as usize);
+    let (column, name) = match app.sort {
+        crate::app::SortColumn::Mapping => (MainColumn::Name, "Name"),
+        crate::app::SortColumn::Crypttab => (MainColumn::Ctab, "Ctab"),
+        crate::app::SortColumn::Status => (MainColumn::State, "State"),
+        crate::app::SortColumn::Warn => (MainColumn::Warn, "Warn"),
+        crate::app::SortColumn::Device => (MainColumn::Device, "Device"),
+        crate::app::SortColumn::Size => (MainColumn::Size, "Size"),
+        crate::app::SortColumn::Label => (MainColumn::Label, "Label"),
+        crate::app::SortColumn::Uid => (MainColumn::Uuid, "UUID"),
     };
-    if !hidden {
+    // The merged St column owns the State sort below 80 columns.
+    let name = if column == MainColumn::State && layout.merged_state {
+        "St"
+    } else {
+        name
+    };
+    let needed = UnicodeWidthStr::width(name) + 1; // arrow
+    let visible = layout
+        .sections
+        .iter()
+        .find(|section| section.column == column)
+        .is_some_and(|section| section.width >= needed);
+    if visible {
         return None;
     }
-    let name = match app.sort {
-        crate::app::SortColumn::Mapping => "Name",
-        crate::app::SortColumn::Crypttab => "Ctab",
-        crate::app::SortColumn::Status => "State",
-        crate::app::SortColumn::Warn => "Warn",
-        crate::app::SortColumn::Device => "Device",
-        crate::app::SortColumn::Size => "Size",
-        crate::app::SortColumn::Label => "Label",
-        crate::app::SortColumn::Uid => "UUID",
-    };
     let arrow = if app.sort_desc { '↓' } else { '↑' };
     Some(format!(" · sort {name}{arrow}"))
 }

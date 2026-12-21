@@ -525,7 +525,7 @@ fn render_crypttab(
         Constraint::Length(2),
     ])
     .split(area);
-    crate::render::render_tab_header(frame, app, chunks[0], Tab::Crypttab);
+    crate::render::render_tab_header(frame, app, chunks[0], Tab::Crypttab, None);
     let rows: Vec<Row> = doc
         .entries()
         .iter()

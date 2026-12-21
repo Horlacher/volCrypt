@@ -60,6 +60,18 @@ pub const MAIN_COLUMNS: [&str; 8] = [
     "Name", "Ctab", "State", "Warn", "Size", "Device", "Label", "UUID",
 ];
 
+/// Main-list columns in display order, as the typed layout enum.
+pub const MAIN_COLUMN_ORDER: [MainColumn; 8] = [
+    MainColumn::Name,
+    MainColumn::Ctab,
+    MainColumn::State,
+    MainColumn::Warn,
+    MainColumn::Size,
+    MainColumn::Device,
+    MainColumn::Label,
+    MainColumn::Uuid,
+];
+
 /// Width of a canonical UUID (`8-4-4-4-12`).
 pub const UUID_FULL_WIDTH: usize = 36;
 pub const UUID_MIN_WIDTH: usize = 5;
@@ -238,7 +250,7 @@ fn take_start_cells(text: &str, cells: usize) -> String {
     out
 }
 
-fn take_end_cells(text: &str, cells: usize) -> String {
+pub(crate) fn take_end_cells(text: &str, cells: usize) -> String {
     if cells == 0 || text.is_empty() {
         return String::new();
     }
@@ -429,6 +441,21 @@ pub enum MainColumn {
     Uuid,
 }
 
+impl MainColumn {
+    pub const fn label(self) -> &'static str {
+        match self {
+            MainColumn::Name => "Name",
+            MainColumn::Ctab => "Ctab",
+            MainColumn::State => "State",
+            MainColumn::Warn => "Warn",
+            MainColumn::Size => "Size",
+            MainColumn::Device => "Device",
+            MainColumn::Label => "Label",
+            MainColumn::Uuid => "UUID",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainSection {
     pub column: MainColumn,
@@ -471,16 +498,7 @@ pub fn main_layout(area_width: usize) -> MainLayout {
         }
     };
 
-    for column in [
-        MainColumn::Name,
-        MainColumn::Ctab,
-        MainColumn::State,
-        MainColumn::Warn,
-        MainColumn::Size,
-        MainColumn::Device,
-        MainColumn::Label,
-        MainColumn::Uuid,
-    ] {
+    for column in MAIN_COLUMN_ORDER {
         if !include(column) {
             continue;
         }
@@ -578,14 +596,10 @@ pub fn main_layout(area_width: usize) -> MainLayout {
                 let take = room.min(deficit);
                 widths[pos] -= take;
                 deficit -= take;
-                // Special case: drop State words to merged if still over budget and State is words.
-                if col == MainColumn::State && deficit > 0 && !merged_state {
-                    // convert to merged (width 3 min 2)
-                    let extra = widths[pos].saturating_sub(2);
-                    let take2 = extra.min(deficit);
-                    widths[pos] -= take2;
-                    deficit -= take2;
-                }
+                debug_assert!(
+                    !(col == MainColumn::State && deficit > 0 && !merged_state),
+                    "state shrinks below its word width only in the merged (<80) layout"
+                );
             }
         }
         // If still over budget, drop columns.
@@ -640,11 +654,12 @@ pub fn main_layout(area_width: usize) -> MainLayout {
         }
     }
 
-    // Recompute merged_state: if Warn was dropped or State ended up narrow we treat as merged when <80.
-    // merged_state is determined by area_width < 80 per spec.
+    // Merged state is determined by the width gate only (<80 columns).
     let has_warn = specs.iter().any(|s| s.column == MainColumn::Warn);
-    let final_merged = merged_state
-        || (!has_warn && specs.iter().any(|s| s.column == MainColumn::State) && area_width < 80);
+    debug_assert_eq!(
+        has_warn, !merged_state,
+        "Warn is present iff the layout is not merged"
+    );
 
     // Hard floor: single column may need to shrink below nominal min.
     if specs.len() == 1 && !widths.is_empty() {
@@ -662,7 +677,7 @@ pub fn main_layout(area_width: usize) -> MainLayout {
 
     MainLayout {
         sections,
-        merged_state: final_merged,
+        merged_state,
     }
 }
 
@@ -744,6 +759,10 @@ mod tests {
                 vec![Name, Ctab, State, Warn, Size, Device, Label, Uuid],
             ),
             (
+                121,
+                vec![Name, Ctab, State, Warn, Size, Device, Label, Uuid],
+            ),
+            (
                 100,
                 vec![Name, Ctab, State, Warn, Size, Device, Label, Uuid],
             ),
@@ -770,7 +789,7 @@ mod tests {
 
     #[test]
     fn main_layout_never_exceeds_the_width() {
-        for width in [5, 10, 20, 40, 50, 55, 70, 79, 80, 90, 100, 140, 200] {
+        for width in [3, 4, 5, 10, 20, 40, 50, 55, 70, 79, 80, 90, 100, 140, 200] {
             let l = main_layout(width);
             let total: usize = l.sections.iter().map(|s| s.width).sum::<usize>()
                 + l.sections.len().saturating_sub(1);
@@ -798,6 +817,15 @@ mod tests {
         assert!(main_layout(79).merged_state);
         assert!(!main_layout(80).merged_state);
         assert!(!main_layout(100).merged_state);
+    }
+
+    #[test]
+    fn main_column_order_matches_main_columns() {
+        let labels: Vec<&str> = MAIN_COLUMN_ORDER
+            .iter()
+            .map(|column| column.label())
+            .collect();
+        assert_eq!(labels, MAIN_COLUMNS.to_vec());
     }
 
     #[test]

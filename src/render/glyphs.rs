@@ -53,13 +53,23 @@ fn glyph_with_count(glyph: &str, n: usize) -> String {
 }
 
 /// Merged `St` cell: state glyph plus `⚠`/`✖` only for Warn/Error.
-/// The count is omitted in the narrow merged form to keep it within 2-3 cells.
-pub fn merged_glyph(state: OpenState, indicator: WarningIndicator) -> String {
+/// The count is appended when the cell is at least 3 cells wide and the
+/// count is a single digit.
+pub fn merged_glyph(
+    state: OpenState,
+    indicator: WarningIndicator,
+    findings: usize,
+    width: usize,
+) -> String {
     let mut out = state_glyph(state).to_string();
-    match indicator {
-        WarningIndicator::Assessed(Severity::Warn) => out.push_str(WARN),
-        WarningIndicator::Assessed(Severity::Error) => out.push_str(ERROR),
-        _ => {}
+    let glyph = match indicator {
+        WarningIndicator::Assessed(Severity::Warn) => WARN,
+        WarningIndicator::Assessed(Severity::Error) => ERROR,
+        _ => return out,
+    };
+    out.push_str(glyph);
+    if width >= 3 && findings > 1 && findings <= 9 {
+        out.push(char::from_digit(findings as u32, 10).unwrap());
     }
     out
 }
@@ -99,14 +109,17 @@ fn is_non_dev_path(path: &str) -> bool {
     !path.is_empty() && !path.starts_with("/dev")
 }
 
-pub fn severity_style(app: &App, severity: Severity) -> Style {
-    let color = match severity {
+pub fn severity_color(severity: Severity) -> Color {
+    match severity {
         Severity::Ok => Color::Green,
         Severity::Info => Color::DarkGray,
         Severity::Warn => Color::Yellow,
         Severity::Error => Color::Red,
-    };
-    colored(app, color)
+    }
+}
+
+pub fn severity_style(app: &App, severity: Severity) -> Style {
+    colored(app, severity_color(severity))
 }
 
 #[cfg(test)]
@@ -259,42 +272,100 @@ mod tests {
     }
 
     #[test]
+    fn severity_color_maps_every_severity() {
+        assert_eq!(severity_color(Severity::Ok), Color::Green);
+        assert_eq!(severity_color(Severity::Info), Color::DarkGray);
+        assert_eq!(severity_color(Severity::Warn), Color::Yellow);
+        assert_eq!(severity_color(Severity::Error), Color::Red);
+    }
+
+    #[test]
     fn merged_glyph_appends_only_warn_or_error() {
         assert_eq!(
-            merged_glyph(OpenState::Opened, WarningIndicator::Assessed(Severity::Ok)),
+            merged_glyph(
+                OpenState::Opened,
+                WarningIndicator::Assessed(Severity::Ok),
+                0,
+                3
+            ),
             "●"
         );
         assert_eq!(
-            merged_glyph(OpenState::Opened, WarningIndicator::NotAssessed),
+            merged_glyph(OpenState::Opened, WarningIndicator::NotAssessed, 0, 3),
             "●"
         );
         assert_eq!(
             merged_glyph(
                 OpenState::Opened,
-                WarningIndicator::Assessed(Severity::Warn)
+                WarningIndicator::Assessed(Severity::Warn),
+                1,
+                3
             ),
             "●⚠"
         );
         assert_eq!(
             merged_glyph(
                 OpenState::Opened,
-                WarningIndicator::Assessed(Severity::Error)
+                WarningIndicator::Assessed(Severity::Error),
+                1,
+                3
             ),
             "●✖"
         );
         assert_eq!(
             merged_glyph(
                 OpenState::Closed,
-                WarningIndicator::Assessed(Severity::Warn)
+                WarningIndicator::Assessed(Severity::Warn),
+                1,
+                3
             ),
             "○⚠"
         );
         assert_eq!(
             merged_glyph(
                 OpenState::Offline,
-                WarningIndicator::Assessed(Severity::Error)
+                WarningIndicator::Assessed(Severity::Error),
+                1,
+                3
             ),
             "✕✖"
+        );
+        // Count is appended only when width >= 3 and count is a single digit > 1.
+        assert_eq!(
+            merged_glyph(
+                OpenState::Opened,
+                WarningIndicator::Assessed(Severity::Warn),
+                2,
+                2
+            ),
+            "●⚠"
+        );
+        assert_eq!(
+            merged_glyph(
+                OpenState::Opened,
+                WarningIndicator::Assessed(Severity::Warn),
+                2,
+                3
+            ),
+            "●⚠2"
+        );
+        assert_eq!(
+            merged_glyph(
+                OpenState::Opened,
+                WarningIndicator::Assessed(Severity::Error),
+                12,
+                3
+            ),
+            "●✖"
+        );
+        assert_eq!(
+            merged_glyph(
+                OpenState::Opened,
+                WarningIndicator::Assessed(Severity::Warn),
+                1,
+                3
+            ),
+            "●⚠"
         );
     }
 }

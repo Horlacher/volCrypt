@@ -17,7 +17,7 @@ use crate::render::glyphs::{
     merged_glyph, severity_style, state_glyph, volume_glyph, warning_glyph,
 };
 use crate::render::table::{
-    format_size, main_layout, sanitize_controls, truncate_end, truncate_middle,
+    format_size, main_layout, sanitize_controls, take_end_cells, truncate_end, truncate_middle,
     uuid_display_with_peers, MainColumn, MainLayout,
 };
 use crate::render::{append_chips, chips_width, colored, hint_spans, Chip};
@@ -44,11 +44,14 @@ pub fn render_main(frame: &mut Frame, app: &App) {
         [c[0], Rect::default(), c[1], c[2]].into()
     };
 
-    crate::render::render_tab_header(frame, app, chunks[0], Tab::Volumes);
+    let table_area = chunks[2];
+    let show_scrollbar = scrollbar_visible(app, table_area);
+    let table_width = table_area.width.saturating_sub(u16::from(show_scrollbar));
+    crate::render::render_tab_header(frame, app, chunks[0], Tab::Volumes, Some(table_width));
     if filter_editing {
         render_filter_line(frame, app, chunks[1]);
     }
-    render_table(frame, app, chunks[2]);
+    render_table(frame, app, table_area, show_scrollbar);
     render_footer(frame, app, chunks[3]);
 }
 
@@ -80,8 +83,15 @@ fn render_filter_line(frame: &mut Frame, app: &App, area: Rect) {
     let cursor_w = UnicodeWidthStr::width(cursor);
     let right_w = UnicodeWidthStr::width(right.as_str());
 
+    // Too narrow for prefix+cursor: show the truncated query only.
+    if width <= prefix_w + cursor_w {
+        let line = Line::from(truncate_end(&query, width));
+        frame.render_widget(Paragraph::new(line), area);
+        return;
+    }
+
     // Drop right hint entirely when it does not fit; truncate query from start.
-    let show_right = width > prefix_w + cursor_w + right_w + 1;
+    let show_right = width >= prefix_w + cursor_w + right_w;
     let avail_for_query = if show_right {
         width.saturating_sub(prefix_w + cursor_w + right_w)
     } else {
@@ -91,7 +101,6 @@ fn render_filter_line(frame: &mut Frame, app: &App, area: Rect) {
     let query_display = if UnicodeWidthStr::width(query.as_str()) <= avail_for_query {
         query
     } else {
-        // keep tail visible
         let keep = avail_for_query.saturating_sub(1);
         let tail = take_end_cells(&query, keep);
         format!("…{tail}")
@@ -115,30 +124,13 @@ fn render_filter_line(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn take_end_cells(text: &str, cells: usize) -> String {
-    if cells == 0 || text.is_empty() {
-        return String::new();
-    }
-    // iterate char indices to find suffix that fits
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let mut width = 0usize;
-    let mut start = chars.len();
-    for i in (0..chars.len()).rev() {
-        let ch_w = unicode_width::UnicodeWidthChar::width(chars[i].1).unwrap_or(0);
-        if width + ch_w > cells {
-            break;
-        }
-        width += ch_w;
-        start = i;
-    }
-    if start >= chars.len() {
-        String::new()
-    } else {
-        text[chars[start].0..].to_string()
-    }
+/// Whether the table needs the scrollbar column at this height.
+fn scrollbar_visible(app: &App, table_area: Rect) -> bool {
+    let body_height = table_area.height.saturating_sub(2) as usize;
+    app.visible_indices().len() > body_height && table_area.width > 3
 }
 
-fn render_table(frame: &mut Frame, app: &App, area: Rect) {
+fn render_table(frame: &mut Frame, app: &App, area: Rect, show_scrollbar: bool) {
     if area.height < 2 || area.width < 4 {
         // too small to render safely
         if area.height > 0 && area.width > 0 {
@@ -158,7 +150,6 @@ fn render_table(frame: &mut Frame, app: &App, area: Rect) {
 
     let body_height = area.height.saturating_sub(2) as usize; // top border + header row
     let row_count = indices.len();
-    let show_scrollbar = row_count > body_height && area.width > 3;
     let table_area_width = if show_scrollbar {
         area.width.saturating_sub(1)
     } else {
@@ -166,7 +157,6 @@ fn render_table(frame: &mut Frame, app: &App, area: Rect) {
     };
 
     let layout = main_layout(table_area_width as usize);
-    let widths = layout_widths(&layout);
 
     let uuid_peers: Vec<&str> = indices
         .iter()
@@ -178,11 +168,11 @@ fn render_table(frame: &mut Frame, app: &App, area: Rect) {
         .iter()
         .map(|index| {
             let device = &app.devices[*index];
-            row_for_device(app, device, &layout, &widths, &uuid_peers)
+            row_for_device(app, device, &layout, &uuid_peers)
         })
         .collect();
 
-    let header = header_row(app, &layout, &widths);
+    let header = header_row(app, &layout);
     let constraints: Vec<Constraint> = layout
         .sections
         .iter()
@@ -192,7 +182,6 @@ fn render_table(frame: &mut Frame, app: &App, area: Rect) {
     let table = Table::new(rows, constraints)
         .header(Row::new(header))
         .block(Block::default().borders(Borders::TOP))
-        .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
         .highlight_symbol("▶ ");
 
     let mut state =
@@ -204,6 +193,18 @@ fn render_table(frame: &mut Frame, app: &App, area: Rect) {
         height: area.height,
     };
     frame.render_stateful_widget(table, table_rect, &mut state);
+
+    // Bold the selection marker without overriding row/cell colors.
+    let buf = frame.buffer_mut();
+    for y in table_rect.y..table_rect.y + table_rect.height {
+        for x in table_rect.x..table_rect.x + table_rect.width.min(4) {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                if cell.symbol() == "▶" {
+                    cell.modifier.insert(Modifier::BOLD);
+                }
+            }
+        }
+    }
 
     if show_scrollbar {
         let scrollbar_area = Rect {
@@ -219,10 +220,6 @@ fn render_table(frame: &mut Frame, app: &App, area: Rect) {
             .style(colored(app, Color::DarkGray));
         frame.render_stateful_widget(scrollbar, scrollbar_area, &mut sb_state);
     }
-}
-
-fn layout_widths(layout: &MainLayout) -> Vec<usize> {
-    layout.sections.iter().map(|s| s.width).collect()
 }
 
 fn render_empty_state(frame: &mut Frame, app: &App, area: Rect, no_match: bool) {
@@ -249,11 +246,14 @@ fn render_empty_state(frame: &mut Frame, app: &App, area: Rect, no_match: bool) 
 
     let width = inner.width as usize;
     let mut lines: Vec<Line> = Vec::new();
-    let y_offset = inner
-        .height
-        .saturating_sub(if inner.height >= 3 { 2 } else { 1 })
-        / 2;
-    // vertical padding
+    let content_lines = if inner.height >= 3 {
+        3
+    } else if inner.height == 2 {
+        2
+    } else {
+        1
+    };
+    let y_offset = inner.height.saturating_sub(content_lines) / 2;
     for _ in 0..y_offset {
         lines.push(Line::from(""));
     }
@@ -263,6 +263,8 @@ fn render_empty_state(frame: &mut Frame, app: &App, area: Rect, no_match: bool) 
     )));
     if inner.height >= 3 {
         lines.push(Line::from(""));
+        lines.push(Line::from(hint_spans(app, &truncate_end(&line2, width))));
+    } else if inner.height == 2 {
         lines.push(Line::from(hint_spans(app, &truncate_end(&line2, width))));
     }
 
@@ -289,7 +291,6 @@ fn row_for_device(
     app: &App,
     device: &Device,
     layout: &MainLayout,
-    _widths: &[usize],
     uuid_peers: &[&str],
 ) -> Row<'static> {
     let state_style = match device.open {
@@ -341,19 +342,13 @@ fn row_for_device(
             MainColumn::Ctab => Cell::from(truncate_end(device.ctab_label(), w)).style(ctab_style),
             MainColumn::State => {
                 if layout.merged_state {
-                    let merged = merged_glyph(device.open, warning);
-                    // color by state, but if warning is present we still show state color; glyph carries meaning
-                    // Use state style; warn glyph is part of text but we can color whole cell by state unless error/warn?
-                    // Spec says "●⚠" / "●✖" - keep state color for state glyph meaning; simpler to use state style
-                    // but better: if warn/error present use warn style? No, would lose state color.
-                    // Use state style as base.
-                    // Render as spans: state glyph in state color, warn glyph in warn color
+                    let merged = merged_glyph(device.open, warning, warn_count, w);
+                    // Render as spans: state glyph in state color, warn glyph in warn color.
                     let state_only = state_g.to_string();
-                    let merged_full = merged.clone();
-                    if merged_full == state_only {
-                        Cell::from(truncate_end(&merged_full, w)).style(state_style)
+                    if merged == state_only {
+                        Cell::from(truncate_end(&merged, w)).style(state_style)
                     } else {
-                        let warn_part = &merged_full[state_only.len()..];
+                        let warn_part = &merged[state_only.len()..];
                         Cell::from(Line::from(vec![
                             Span::styled(state_only, state_style),
                             Span::styled(warn_part.to_string(), warn_style),
@@ -420,24 +415,23 @@ fn glyph_color(app: &App, glyph: &str) -> Style {
     }
 }
 
-fn header_row(app: &App, layout: &MainLayout, _widths: &[usize]) -> Vec<Cell<'static>> {
+fn header_row(app: &App, layout: &MainLayout) -> Vec<Cell<'static>> {
     let mut cells = Vec::with_capacity(layout.sections.len());
     for section in &layout.sections {
-        let (label, sort_col) = match section.column {
-            MainColumn::Name => ("Name", SortColumn::Mapping),
-            MainColumn::Ctab => ("Ctab", SortColumn::Crypttab),
-            MainColumn::State => {
-                if layout.merged_state {
-                    ("St", SortColumn::Status)
-                } else {
-                    ("State", SortColumn::Status)
-                }
-            }
-            MainColumn::Warn => ("Warn", SortColumn::Warn),
-            MainColumn::Size => ("Size", SortColumn::Size),
-            MainColumn::Device => ("Device", SortColumn::Device),
-            MainColumn::Label => ("Label", SortColumn::Label),
-            MainColumn::Uuid => ("UUID", SortColumn::Uid),
+        let sort_col = match section.column {
+            MainColumn::Name => SortColumn::Mapping,
+            MainColumn::Ctab => SortColumn::Crypttab,
+            MainColumn::State => SortColumn::Status,
+            MainColumn::Warn => SortColumn::Warn,
+            MainColumn::Size => SortColumn::Size,
+            MainColumn::Device => SortColumn::Device,
+            MainColumn::Label => SortColumn::Label,
+            MainColumn::Uuid => SortColumn::Uid,
+        };
+        let label = if section.column == MainColumn::State && layout.merged_state {
+            "St"
+        } else {
+            section.column.label()
         };
         let active = app.sort == sort_col;
         let mut text = label.to_string();
@@ -483,6 +477,16 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(footer, area);
 }
 
+/// Actions the Volumes footer may advertise: every `ActionItem` that
+/// `handle_main_key` can execute from this screen. Inspect-only actions
+/// (wipe, repair, restore, resume, convert, edit crypttab) stay in Inspect.
+const VOLUMES_FOOTER_ACTIONS: [ActionItem; 4] = [
+    ActionItem::Keys,
+    ActionItem::ChangePassphrase,
+    ActionItem::BackupHeader,
+    ActionItem::EditLabel,
+];
+
 fn footer_chips(device: Option<&Device>) -> Vec<Chip> {
     let Some(device) = device else {
         return vec![
@@ -507,12 +511,11 @@ fn footer_chips(device: Option<&Device>) -> Vec<Chip> {
         destructive: false,
     });
 
-    // 2. the state action
+    // 2. State action.
     let action_items = action_items_for(device);
     let state_action = match device.open {
         OpenState::Opened => Some(ActionItem::Lock),
         _ => {
-            // prefer Unlock (direct) else UnlockDialog
             if action_items.contains(&ActionItem::Unlock) {
                 Some(ActionItem::Unlock)
             } else if action_items.contains(&ActionItem::UnlockDialog) {
@@ -522,8 +525,6 @@ fn footer_chips(device: Option<&Device>) -> Vec<Chip> {
             }
         }
     };
-
-    let mut used: Vec<ActionItem> = Vec::new();
     if let Some(item) = state_action {
         let ra = volume_row_action(item);
         chips.push(Chip {
@@ -531,9 +532,6 @@ fn footer_chips(device: Option<&Device>) -> Vec<Chip> {
             label: ra.label,
             destructive: ra.destructive,
         });
-        used.push(item);
-        // if we picked Unlock, also mark UnlockDialog as used? no, only the one we picked
-        // but spec says "state action is removed from the remaining list before appending"
     }
 
     // 3. f format, a add file
@@ -548,21 +546,12 @@ fn footer_chips(device: Option<&Device>) -> Vec<Chip> {
         destructive: false,
     });
 
-    // 4. remaining action_items_for(device), mapped through volume_row_action; stable-sort destructive ones last
+    // 4. Remaining allowlisted actions (Inspect-only actions stay in Inspect).
     for item in action_items {
-        if used.contains(&item) {
-            continue;
-        }
-        // skip unlock variants if we already added one as state action
-        if matches!(item, ActionItem::Unlock | ActionItem::UnlockDialog) && state_action.is_some() {
-            continue;
-        }
-        // Skip Lock if it was state action
-        if item == ActionItem::Lock && state_action == Some(ActionItem::Lock) {
+        if !VOLUMES_FOOTER_ACTIONS.contains(&item) {
             continue;
         }
         let ra = volume_row_action(item);
-        // avoid duplicates by label/key
         if chips.iter().any(|c| c.key == ra.key && c.label == ra.label) {
             continue;
         }
@@ -741,9 +730,7 @@ fn build_footer_line1(
         }
         break;
     }
-    if identity_limit < 4 {
-        identity_limit = 4;
-    }
+    identity_limit = identity_limit.clamp(1, width.saturating_sub(1).max(1));
 
     // Render
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -777,57 +764,40 @@ fn build_footer_line1(
         }
     }
 
-    // Chips right-aligned on the line
+    // Chips right-aligned on the line (append_chips tries full, then keys-only).
     let mut line = Line::from(spans);
-    if chips_mode == 2 {
-        // use append_chips which handles padding; but we already have left content
+    if chips_mode == 2 || chips_mode == 1 {
         let mut lines = vec![line];
-        let fitted = append_chips(app, &mut lines, chips, width);
-        let _ = fitted;
-        line = lines.remove(0);
-    } else if chips_mode == 1 {
-        let mut lines = vec![line];
-        // force keys-only by trying append_chips: it will do full or keys-only; we want keys-only
-        // append_chips tries full then keys-only, which is fine if full didn't fit (we checked)
         append_chips(app, &mut lines, chips, width);
         line = lines.remove(0);
     }
-
-    // If we computed that chips don't fit (mode 0) we just don't append.
-    // Ensure no overflow: truncate spans by rebuilding if needed (rare)
     line
 }
 
 fn build_footer_line2(app: &App, width: usize) -> Line<'static> {
-    let segments = [
-        " ↑↓ move",
-        " / filter",
-        " S sort",
-        " R reverse",
-        " r refresh",
-        " h help",
-        " q quit",
+    const SEGMENTS: [(&str, &str); 7] = [
+        ("↑↓", "move"),
+        ("/", "filter"),
+        ("S", "sort"),
+        ("R", "reverse"),
+        ("r", "refresh"),
+        ("h", "help"),
+        ("q", "quit"),
     ];
-    let mut out: Vec<Span<'static>> = Vec::new();
-    let mut used = 0usize;
-    for seg in segments.iter() {
-        let add = if out.is_empty() {
-            (*seg).to_string()
-        } else {
-            format!(" ·{}", &seg[1..]) // seg starts with space
-        };
-        let add_w = UnicodeWidthStr::width(add.as_str());
-        if used + add_w > width {
+    let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
+    let mut used = 1usize;
+    for (index, (key, description)) in SEGMENTS.iter().enumerate() {
+        let separator = if index == 0 { 0 } else { 3 };
+        let segment = format!("{key} {description}");
+        let segment_width = UnicodeWidthStr::width(segment.as_str());
+        if used + separator + segment_width > width {
             break;
         }
-        let spans = hint_spans(app, &add);
-        out.extend(spans);
-        used += add_w;
+        if index > 0 {
+            spans.push(Span::styled(" · ", colored(app, Color::DarkGray)));
+        }
+        spans.extend(hint_spans(app, &segment));
+        used += separator + segment_width;
     }
-    if out.is_empty() {
-        // fallback minimal
-        let s = truncate_end(" ↑↓ / S r h q", width);
-        return Line::from(s);
-    }
-    Line::from(out)
+    Line::from(spans)
 }

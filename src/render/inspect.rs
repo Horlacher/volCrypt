@@ -19,7 +19,6 @@ use crate::inspect_view::{
     InspectRow, InspectSection, RowKey, SectionId, StackRole, StackSpan, StackTone, MARKER_W,
     ROW_INDENT,
 };
-use crate::model::Severity;
 use crate::render::table::{pad_left, pad_right, sanitize_controls, truncate_end, truncate_middle};
 use crate::render::{centered_area, colored, hint_line};
 
@@ -166,15 +165,6 @@ fn bolden(lines: &mut [Line<'static>]) {
                 .style
                 .patch(Style::default().add_modifier(Modifier::BOLD));
         }
-    }
-}
-
-fn severity_color(severity: Severity) -> Color {
-    match severity {
-        Severity::Ok => Color::Green,
-        Severity::Info => Color::DarkGray,
-        Severity::Warn => Color::Yellow,
-        Severity::Error => Color::Red,
     }
 }
 
@@ -1183,7 +1173,9 @@ fn render_inspect(
         ];
         if let Some(badge) = &section.badge {
             let style = match badge.severity {
-                Some(sev) => colored(app, severity_color(sev)).add_modifier(Modifier::BOLD),
+                Some(sev) => {
+                    crate::render::glyphs::severity_style(app, sev).add_modifier(Modifier::BOLD)
+                }
                 None => colored(app, Color::DarkGray),
             };
             header_spans.push(Span::styled(format!("  ({})", badge.text), style));
@@ -1414,12 +1406,12 @@ fn render_keys(
         None
     };
     let chunks = Layout::vertical([
-        Constraint::Length(if legacy_hint.is_some() { 4 } else { 3 }),
+        Constraint::Length(3),
         Constraint::Min(3),
-        Constraint::Length(2),
+        Constraint::Length(if legacy_hint.is_some() { 3 } else { 2 }),
     ])
     .split(inner);
-    let mut header_lines = vec![
+    let header_lines = vec![
         Line::from(Span::styled(
             format!(" {}", sanitize_controls(device)),
             Style::default().add_modifier(Modifier::BOLD),
@@ -1429,12 +1421,6 @@ fn render_keys(
             colored(app, backup_color),
         )),
     ];
-    if let Some(hint) = legacy_hint {
-        header_lines.push(Line::from(Span::styled(
-            format!(" {}", sanitize_controls(&hint)),
-            colored(app, Color::Yellow),
-        )));
-    }
     frame.render_widget(
         Paragraph::new(header_lines).wrap(Wrap { trim: false }),
         chunks[0],
@@ -1568,10 +1554,26 @@ fn render_keys(
             line2.push(Span::styled(format!(" {label}"), normal));
         }
     }
-    frame.render_widget(
-        Paragraph::new(vec![Line::from(line1), Line::from(line2)]),
-        chunks[2],
-    );
+    let mut footer_lines = Vec::new();
+    if let Some(hint) = legacy_hint {
+        footer_lines.push(legacy_hint_line(
+            &hint,
+            chunks[2].width,
+            colored(app, Color::Yellow),
+        ));
+    }
+    footer_lines.push(Line::from(line1));
+    footer_lines.push(Line::from(line2));
+    frame.render_widget(Paragraph::new(footer_lines), chunks[2]);
+}
+
+/// A one-line legacy-backup hint that never pushes the key help off screen.
+fn legacy_hint_line(hint: &str, width: u16, style: Style) -> Line<'static> {
+    let available = width.saturating_sub(1) as usize;
+    Line::from(Span::styled(
+        format!(" {}", crate::render::table::truncate_end(hint, available)),
+        style,
+    ))
 }
 
 fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
@@ -1994,6 +1996,16 @@ mod tests {
                 .position(0)
                 .viewport_content_length(10)
         );
+    }
+
+    #[test]
+    fn legacy_hint_line_is_truncated_to_the_available_width() {
+        let hint = "note: found a header backup at the legacy location /var/backups/disk-headers/cryptroot.bak; it is no longer read automatically - move it to /var/backups/volcrypt/headers/cryptroot.bak or pass it explicitly";
+        let line = legacy_hint_line(hint, 40, Style::default());
+        let text = &line.spans[0].content;
+        assert!(UnicodeWidthStr::width(text.as_ref()) <= 40, "{text}");
+        assert!(text.starts_with(" note: found"), "{text}");
+        assert!(text.ends_with('…'), "{text}");
     }
 
     #[test]
