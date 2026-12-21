@@ -13,8 +13,8 @@ use volcrypt::gather::Context;
 use volcrypt::model::{
     AvailableMount, BitlkHeader, CrypttabEntry, Device, DeviceSource, DfUsage, FsInfo, FstabRef,
     HeaderBackupCheck, HeaderBackupVerdict, HeaderProbe, InspectReport, KeySlot, KeyfileInfo,
-    KeyfileKind, LsblkInfo, LuksHeader, LvInfo, LvmReport, MountPoint, OpenMode, OpenState,
-    Severity, StackKind, StackNode, ThinPoolInfo, VgInfo, VolumeFormat, Warning,
+    KeyfileKind, LsblkInfo, LuksHeader, LvInfo, LvmInfo, LvmReport, MountPoint, OpenMode,
+    OpenState, Severity, StackKind, StackNode, ThinPoolInfo, VgInfo, VolumeFormat, Warning,
 };
 use volcrypt::picker::{Browse, Picker, PickerEntry};
 use volcrypt::testkit::{FakeFs, MockRunner};
@@ -191,6 +191,11 @@ fn sample_devices() -> Vec<Device> {
                 stack: Vec::new(),
                 stack_nodes: Vec::new(),
             }],
+            lvm: LvmInfo::LvmOnLuks {
+                lv_path: "/dev/vg0/root".into(),
+                vg: Some("vg0".into()),
+                lv: Some("root".into()),
+            },
             ..base_device("cryptroot")
         },
         Device {
@@ -301,10 +306,9 @@ fn sample_devices() -> Vec<Device> {
             ..base_device("olddisk")
         },
         Device {
-            stack: Vec::new(),
             name: "portable".into(),
-            container: Some("/dev/sdd1".into()),
-            device_path: Some("/dev/sdd1".into()),
+            container: Some("/home/me/portable.img".into()),
+            device_path: Some("/home/me/portable.img".into()),
             header: luks2(
                 "9999-8888-7777-6666",
                 Some("portable"),
@@ -314,11 +318,13 @@ fn sample_devices() -> Vec<Device> {
             format: VolumeFormat::Luks2,
             uid: Some("9999-8888-7777-6666".into()),
             backing: size("128.0G"),
+            stack: vec![stack_node("portable.img", StackKind::File, "128G")],
             ..base_device("portable")
         },
         Device {
             stack: Vec::new(),
             name: "scratch".into(),
+            source: DeviceSource::Session,
             device_path: Some("/dev/loop0".into()),
             mapper: Some("scratch".into()),
             open: OpenState::Opened,
