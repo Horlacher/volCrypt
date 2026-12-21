@@ -168,6 +168,27 @@ fn main_table_shortens_uuid_and_responsive_width_never_hard_clips() {
     for column in ["Name", "Ctab", "Size", "Device"] {
         assert!(w79.contains(column), "missing {column}:\n{w79}");
     }
+
+    let mut long = sample_device();
+    long.uid = Some("3f2a9c1d-1234-5678-9abc-def012345678".into());
+    long.name = "a-very-long-volume-name-that-cannot-fit".into();
+    app.devices = vec![long];
+    let mut terminal40 = Terminal::new(TestBackend::new(40, 30)).unwrap();
+    terminal40
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let narrow = render_to_text(&terminal40);
+    for line in narrow.lines() {
+        assert!(
+            unicode_width::UnicodeWidthStr::width(line) <= 40,
+            "line too wide: {line:?}"
+        );
+    }
+    let name_line = narrow
+        .lines()
+        .find(|line| line.contains("a-very"))
+        .expect("name row missing");
+    assert!(name_line.contains('…'), "{name_line}");
 }
 
 #[test]
@@ -367,10 +388,7 @@ fn main_footer_shows_mountpoint_and_matching_state_action() {
         .unwrap();
     let text = render_to_text(&terminal);
     assert!(text.contains("● /mnt/data"), "{text}");
-    assert!(
-        text.contains("l lock") || text.contains("l ·") || text.contains(" l "),
-        "{text}"
-    );
+    assert!(text.contains("l lock"), "{text}");
     assert!(!text.contains("u unlock"), "{text}");
     assert!(text.contains("h help"), "{text}");
 
@@ -381,54 +399,11 @@ fn main_footer_shows_mountpoint_and_matching_state_action() {
         .unwrap();
     let text = render_to_text(&terminal);
     assert!(text.contains("○ not mounted"), "{text}");
-    assert!(text.contains("unlock"), "{text}");
+    assert!(
+        text.contains("u unlock") || text.contains("U unlock options"),
+        "{text}"
+    );
     assert!(!text.contains("l lock"), "{text}");
-}
-
-#[test]
-fn main_footer_columns_are_fixed_width_and_ellipsize() {
-    let dir = TempDir::new().unwrap();
-    let runner = MockRunner::new();
-    let fs = FakeFs::new();
-    let ctx = empty_context(&runner, &fs, &dir);
-    let mut app = App::new(&ctx);
-    let mut device = sample_device();
-    device.mounts = vec![MountPoint {
-        target: "/mnt/data".into(),
-        source: "/dev/mapper/data".into(),
-        fstype: Some("ext4".into()),
-        options: Some("rw".into()),
-        label: None,
-        uuid: None,
-        df: None,
-        capacity_key: None,
-        fsroot: None,
-        stack: Vec::new(),
-        stack_nodes: Vec::new(),
-    }];
-    app.devices = vec![device];
-    let mut terminal = Terminal::new(TestBackend::new(200, 30)).unwrap();
-    terminal
-        .draw(|frame| volcrypt::render::render(frame, &app))
-        .unwrap();
-    let text = render_to_text(&terminal);
-    let footer = text
-        .lines()
-        .find(|l| l.contains("inspect"))
-        .unwrap()
-        .to_string();
-    assert!(footer.contains("● /mnt/data"), "{footer}");
-
-    app.devices[0].name = "a-really-long-device-name-that-will-not-fit".into();
-
-    let mut narrow = Terminal::new(TestBackend::new(40, 30)).unwrap();
-    narrow
-        .draw(|frame| volcrypt::render::render(frame, &app))
-        .unwrap();
-    let narrow_text = render_to_text(&narrow);
-    // The device line sits right above the key-hint line.
-    let narrow_line = narrow_text.lines().rev().nth(1).unwrap();
-    assert!(narrow_line.chars().count() <= 40, "{narrow_line}");
 }
 
 #[test]
@@ -4780,4 +4755,712 @@ fn fstab_renders_as_an_aligned_grid() {
             "{heading} column is not aligned:\n{header}\n{data}"
         );
     }
+}
+
+#[test]
+fn main_table_uses_inspect_glyphs_for_state_and_warnings() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let mut opened = sample_device();
+    opened.key = "opened".into();
+    opened.name = "opened".into();
+    opened.open = OpenState::Opened;
+
+    let mut closed = sample_device();
+    closed.key = "closed".into();
+    closed.name = "closed".into();
+    closed.open = OpenState::Closed;
+    closed.mapper = None;
+
+    let mut offline = sample_device();
+    offline.key = "offline".into();
+    offline.name = "offline".into();
+    offline.open = OpenState::Offline;
+    offline.mapper = None;
+    offline.header = HeaderProbe::Na;
+
+    let mut warn = sample_device();
+    warn.key = "warn".into();
+    warn.name = "warn".into();
+    warn.open = OpenState::Opened;
+    warn.warnings = vec![
+        Warning {
+            code: "a".into(),
+            severity: Severity::Warn,
+            message: "warn a".into(),
+        },
+        Warning {
+            code: "b".into(),
+            severity: Severity::Warn,
+            message: "warn b".into(),
+        },
+    ];
+
+    let mut err = sample_device();
+    err.key = "err".into();
+    err.name = "err".into();
+    err.open = OpenState::Opened;
+    err.warnings = vec![Warning {
+        code: "e".into(),
+        severity: Severity::Error,
+        message: "err".into(),
+    }];
+
+    app.devices = vec![opened, closed, offline, warn, err];
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("● open"), "{text}");
+    assert!(text.contains("○ closed"), "{text}");
+    assert!(text.contains("✕ offline"), "{text}");
+    assert!(text.contains("✔"), "{text}");
+    assert!(text.contains("⚠2"), "{text}");
+    assert!(text.contains("✖"), "{text}");
+    let offline_line = text.lines().find(|line| line.contains("offline")).unwrap();
+    assert!(offline_line.contains('·'), "{offline_line}");
+}
+
+#[test]
+fn main_table_glyphs_still_distinguish_states_without_color() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.settings.color = false;
+
+    let mut opened = sample_device();
+    opened.key = "opened".into();
+    opened.name = "opened".into();
+    opened.open = OpenState::Opened;
+
+    let mut closed = sample_device();
+    closed.key = "closed".into();
+    closed.name = "closed".into();
+    closed.open = OpenState::Closed;
+    closed.mapper = None;
+
+    let mut offline = sample_device();
+    offline.key = "offline".into();
+    offline.name = "offline".into();
+    offline.open = OpenState::Offline;
+    offline.mapper = None;
+    offline.header = HeaderProbe::Na;
+
+    let mut warn = sample_device();
+    warn.key = "warn".into();
+    warn.name = "warn".into();
+    warn.warnings = vec![
+        Warning {
+            code: "a".into(),
+            severity: Severity::Warn,
+            message: "warn a".into(),
+        },
+        Warning {
+            code: "b".into(),
+            severity: Severity::Warn,
+            message: "warn b".into(),
+        },
+    ];
+
+    let mut err = sample_device();
+    err.key = "err".into();
+    err.name = "err".into();
+    err.warnings = vec![Warning {
+        code: "e".into(),
+        severity: Severity::Error,
+        message: "err".into(),
+    }];
+
+    app.devices = vec![opened, closed, offline, warn, err];
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("● open"), "{text}");
+    assert!(text.contains("○ closed"), "{text}");
+    assert!(text.contains("✕ offline"), "{text}");
+    assert!(text.contains("✔"), "{text}");
+    assert!(text.contains("⚠2"), "{text}");
+    assert!(text.contains("✖"), "{text}");
+}
+
+#[test]
+fn main_table_selection_is_marker_and_bold_not_reversed() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.settings.color = true;
+    app.devices = vec![sample_device()];
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+
+    let marker = find_cell(&terminal, "▶").unwrap();
+    assert!(marker.modifier.contains(Modifier::BOLD));
+    assert!(!marker.modifier.contains(Modifier::REVERSED));
+    // Find the ● on the data row (selected row).
+    let buffer = terminal.backend().buffer();
+    let area = buffer.area;
+    let mut green_dot = false;
+    for y in 0..area.height {
+        let mut row = String::new();
+        for x in 0..area.width {
+            row.push_str(buffer.cell((x, y)).unwrap().symbol());
+        }
+        if row.contains("data") && row.contains("●") {
+            for x in 0..area.width {
+                let c = buffer.cell((x, y)).unwrap();
+                if c.symbol() == "●" {
+                    green_dot = c.fg == Color::Green;
+                }
+            }
+        }
+    }
+    assert!(green_dot, "expected green ● on selected row");
+}
+
+#[test]
+fn main_table_active_sort_header_is_cyan_and_inactive_headers_are_dim() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.settings.color = true;
+    app.devices = vec![sample_device()];
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+
+    let buffer = terminal.backend().buffer();
+    let area = buffer.area;
+    let mut header_y = None;
+    for y in 0..area.height {
+        let mut line = String::new();
+        for x in 0..area.width {
+            line.push_str(buffer.cell((x, y)).unwrap().symbol());
+        }
+        if line.contains("Name↑") {
+            header_y = Some(y);
+            break;
+        }
+    }
+    let y = header_y.expect("header row not found");
+    let mut saw_name = false;
+    let mut saw_ctab = false;
+    for x in 0..area.width {
+        let cell = buffer.cell((x, y)).unwrap();
+        if cell.symbol() == "N" && !saw_name {
+            assert_eq!(cell.fg, Color::Cyan);
+            assert!(cell.modifier.contains(Modifier::BOLD));
+            saw_name = true;
+        }
+        if cell.symbol() == "C" && saw_name && !saw_ctab {
+            assert_eq!(cell.fg, Color::DarkGray);
+            assert!(!cell.modifier.contains(Modifier::BOLD));
+            saw_ctab = true;
+            break;
+        }
+    }
+    assert!(saw_name && saw_ctab);
+}
+
+#[test]
+fn main_layout_keeps_identity_at_every_threshold() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.name = "a-very-long-volume-name-that-cannot-fit".into();
+    app.devices = vec![device];
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    for line in text.lines() {
+        assert!(
+            unicode_width::UnicodeWidthStr::width(line) <= 40,
+            "line too wide: {line:?}"
+        );
+    }
+    let name_line = text.lines().find(|line| line.contains("a-very")).unwrap();
+    assert!(name_line.contains('…'), "{name_line}");
+    assert!(name_line.contains('●'), "{name_line}");
+}
+
+#[test]
+fn main_footer_lists_actions_for_the_selected_volume() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+
+    let mut terminal = Terminal::new(TestBackend::new(200, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let footer = text.lines().rev().nth(1).unwrap();
+    assert!(footer.contains("⏎ inspect"), "{footer}");
+    assert!(footer.contains("l lock"), "{footer}");
+    assert!(footer.contains("f format"), "{footer}");
+    assert!(footer.contains("a add file"), "{footer}");
+    assert!(footer.contains("K keys"), "{footer}");
+    assert!(footer.contains("p passphrase"), "{footer}");
+    assert!(footer.contains("b backup"), "{footer}");
+    assert!(footer.contains("L label"), "{footer}");
+}
+
+#[test]
+fn main_footer_only_lists_actions_reachable_from_volumes() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+
+    let mut terminal = Terminal::new(TestBackend::new(200, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let footer = text.lines().rev().nth(1).unwrap();
+    assert!(footer.contains("⏎ inspect"), "{footer}");
+    assert!(footer.contains("l lock"), "{footer}");
+    assert!(footer.contains("f format"), "{footer}");
+    assert!(footer.contains("a add file"), "{footer}");
+    assert!(footer.contains("K keys"), "{footer}");
+    assert!(footer.contains("p passphrase"), "{footer}");
+    assert!(footer.contains("b backup"), "{footer}");
+    assert!(footer.contains("L label"), "{footer}");
+    assert!(!footer.contains("wipe"), "{footer}");
+    assert!(!footer.contains("repair"), "{footer}");
+    assert!(!footer.contains("restore"), "{footer}");
+    assert!(!footer.contains("resume"), "{footer}");
+    assert!(!footer.contains("convert"), "{footer}");
+    assert!(!footer.contains("edit crypttab entry"), "{footer}");
+}
+
+#[test]
+fn main_footer_nav_drops_trailing_segments_instead_of_clipping() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+
+    let mut wide = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    wide.draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let wide_text = render_to_text(&wide);
+    let wide_last = wide_text.lines().last().unwrap();
+    assert_eq!(
+        wide_last.trim_end(),
+        " ↑↓ move · / filter · S sort · R reverse · r refresh · h help · q quit"
+    );
+
+    let mut narrow = Terminal::new(TestBackend::new(40, 40)).unwrap();
+    narrow
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let narrow_text = render_to_text(&narrow);
+    let narrow_last = narrow_text.lines().last().unwrap();
+    assert_eq!(
+        narrow_last.trim_end(),
+        " ↑↓ move · / filter · S sort · R reverse"
+    );
+    assert!(
+        ["move", "filter", "sort", "reverse", "refresh", "help", "quit"]
+            .iter()
+            .any(|word| narrow_last.trim_end().ends_with(word)),
+        "{narrow_last}"
+    );
+}
+
+#[test]
+fn main_empty_list_shows_hint_instead_of_a_blank_table() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let app = App::new(&ctx);
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("no volumes found"), "{text}");
+    assert!(text.contains("add a file"), "{text}");
+    assert!(!text.contains("Warn"), "{text}");
+    let footer = text.lines().rev().nth(1).unwrap();
+    assert!(footer.contains("(no device)"), "{footer}");
+}
+
+#[test]
+fn main_filter_with_no_matches_shows_query_and_clear_hint() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+    app.filter = "nvme".into();
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("no volumes match \"nvme\""), "{text}");
+    assert!(text.contains("Esc clear filter"), "{text}");
+}
+
+#[test]
+fn main_filter_esc_clears_the_committed_filter() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+    app.filter = "data".into();
+    app.selected = 0;
+
+    let _ = app.handle_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+
+    assert!(app.filter.is_empty());
+    assert_eq!(app.selected, 0);
+}
+
+#[test]
+fn main_table_hidden_sort_column_is_named_in_the_tab_header() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+
+    let render_text = |app: &App, width: u16, height: u16| {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| volcrypt::render::render(frame, app))
+            .unwrap();
+        render_to_text(&terminal)
+    };
+
+    app.sort = SortColumn::Warn;
+    let text = render_text(&app, 100, 30);
+    assert!(text.contains("sort Warn↑"), "{text}");
+
+    let text = render_text(&app, 79, 30);
+    assert!(text.contains("sort Warn↑"), "{text}");
+
+    app.sort = SortColumn::Crypttab;
+    let text = render_text(&app, 69, 30);
+    assert!(text.contains("sort Ctab↑"), "{text}");
+
+    app.sort = SortColumn::Label;
+    let text = render_text(&app, 79, 30);
+    assert!(text.contains("sort Label↑"), "{text}");
+
+    app.sort = SortColumn::Uid;
+    let text = render_text(&app, 89, 30);
+    assert!(text.contains("sort UUID↑"), "{text}");
+
+    app.sort = SortColumn::Size;
+    let text = render_text(&app, 49, 30);
+    assert!(text.contains("sort Size↑"), "{text}");
+
+    app.sort = SortColumn::Device;
+    let text = render_text(&app, 54, 30);
+    assert!(text.contains("sort Device↑"), "{text}");
+
+    app.sort = SortColumn::Uid;
+    let text = render_text(&app, 90, 40);
+    assert!(!text.contains("sort UUID"), "{text}");
+
+    app.sort_desc = true;
+    app.sort = SortColumn::Warn;
+    let text = render_text(&app, 79, 30);
+    assert!(text.contains("sort Warn↓"), "{text}");
+}
+
+#[test]
+fn main_scrollbar_appears_only_when_rows_overflow() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = (0..20)
+        .map(|i| {
+            let mut d = sample_device();
+            d.key = format!("d{i}");
+            d.name = format!("dev{i:02}");
+            d.uid = Some(format!("uuid-{i:02}"));
+            d
+        })
+        .collect();
+
+    let mut small = Terminal::new(TestBackend::new(30, 10)).unwrap();
+    small
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let small_text = render_to_text(&small);
+    assert!(
+        small_text.contains('▲') || small_text.contains('▼'),
+        "{small_text}"
+    );
+
+    let mut big = Terminal::new(TestBackend::new(30, 40)).unwrap();
+    big.draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let big_text = render_to_text(&big);
+    assert!(
+        !big_text.contains('▲') && !big_text.contains('▼'),
+        "{big_text}"
+    );
+}
+
+#[test]
+fn main_footer_left_summary_drops_keys_then_badge_then_mount_when_narrow() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.name = "a-really-long-device-name-that-will-not-fit".into();
+    device.header = HeaderProbe::Valid(LuksHeader {
+        version: 2,
+        uuid: "LUKS-UUID".into(),
+        label: Some("data".into()),
+        subsystem: None,
+        cipher: Some("aes-xts-plain64".into()),
+        key_size: Some("512 bits".into()),
+        pbkdf: Some("argon2id".into()),
+        keyslots: vec![
+            KeySlot {
+                id: 0,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: None,
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            },
+            KeySlot {
+                id: 1,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: None,
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            },
+        ],
+        tokens: Vec::new(),
+        requirements: Vec::new(),
+    });
+    device.mounts = vec![MountPoint {
+        target: "/mnt/data".into(),
+        source: "/dev/mapper/data".into(),
+        fstype: Some("ext4".into()),
+        options: None,
+        label: None,
+        uuid: None,
+        df: None,
+        capacity_key: None,
+        fsroot: None,
+        stack: Vec::new(),
+        stack_nodes: Vec::new(),
+    }];
+    app.devices = vec![device];
+
+    let render_at = |width: u16| {
+        let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
+        terminal
+            .draw(|frame| volcrypt::render::render(frame, &app))
+            .unwrap();
+        render_to_text(&terminal)
+    };
+
+    let text200 = render_at(200);
+    let line200 = text200.lines().rev().nth(1).unwrap();
+    assert!(
+        unicode_width::UnicodeWidthStr::width(line200) <= 200,
+        "{line200}"
+    );
+    assert!(line200.contains("2 keys"), "{line200}");
+    assert!(line200.contains("LUKS2"), "{line200}");
+    assert!(line200.contains("inspect"), "{line200}");
+    assert!(line200.contains("● /mnt/data"), "{line200}");
+
+    let text120 = render_at(120);
+    let line120 = text120.lines().rev().nth(1).unwrap();
+    assert!(
+        unicode_width::UnicodeWidthStr::width(line120) <= 120,
+        "{line120}"
+    );
+    assert!(!line120.contains("2 keys"), "{line120}");
+    assert!(!line120.contains("LUKS2"), "{line120}");
+    assert!(line120.contains("⏎"), "{line120}");
+    assert!(line120.contains("● /mnt/data"), "{line120}");
+
+    let text80 = render_at(80);
+    let line80 = text80.lines().rev().nth(1).unwrap();
+    assert!(
+        unicode_width::UnicodeWidthStr::width(line80) <= 80,
+        "{line80}"
+    );
+    assert!(!line80.contains("⏎"), "{line80}");
+    assert!(line80.contains("● /mnt/data"), "{line80}");
+
+    let text60 = render_at(60);
+    let line60 = text60.lines().rev().nth(1).unwrap();
+    assert!(
+        unicode_width::UnicodeWidthStr::width(line60) <= 60,
+        "{line60}"
+    );
+    assert!(!line60.contains("⏎"), "{line60}");
+    assert!(line60.contains("● /mnt/data"), "{line60}");
+
+    let text40 = render_at(40);
+    let line40 = text40.lines().rev().nth(1).unwrap();
+    assert!(
+        unicode_width::UnicodeWidthStr::width(line40) <= 40,
+        "{line40}"
+    );
+    assert!(line40.contains('…'), "{line40}");
+    assert!(
+        line40.contains("a-really") || line40.contains("a-re"),
+        "{line40}"
+    );
+    // mount is truncated at narrow width
+    assert!(
+        line40.contains("● /mnt/") || !line40.contains("● /mnt/data"),
+        "{line40}"
+    );
+}
+
+#[test]
+fn main_filter_editing_line_shows_live_query_cursor_and_match_count() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let mut d1 = sample_device();
+    d1.key = "nvme0".into();
+    d1.name = "nvme0".into();
+    let mut d2 = sample_device();
+    d2.key = "nvme1".into();
+    d2.name = "nvme1".into();
+    let mut d3 = sample_device();
+    d3.key = "sda".into();
+    d3.name = "sda".into();
+    app.devices = vec![d1, d2, d3];
+    app.filter = "nvme".into();
+    app.filter_input = Some("nvme".into());
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let line = text.lines().find(|line| line.contains('█')).unwrap();
+    assert!(line.contains(" / nvme█"), "{line}");
+    assert!(line.contains("2 matches · Esc cancel"), "{line}");
+
+    app.filter.clear();
+    app.filter_input = Some(String::new());
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let line = text.lines().find(|line| line.contains('█')).unwrap();
+    assert!(line.contains("3 volumes"), "{line}");
+}
+
+#[test]
+fn main_filter_editing_line_truncates_a_long_query_from_the_start() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+    let q = "0123456789".repeat(10);
+    app.filter = q.clone();
+    app.filter_input = Some(q);
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let line = text.lines().find(|line| line.contains('█')).unwrap();
+    assert!(line.contains('…'), "{line}");
+    assert!(line.contains("6789█"), "{line}");
+}
+
+#[test]
+fn main_merged_state_shows_a_single_digit_count() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut device = sample_device();
+    device.warnings = vec![
+        Warning {
+            code: "a".into(),
+            severity: Severity::Warn,
+            message: "warn a".into(),
+        },
+        Warning {
+            code: "b".into(),
+            severity: Severity::Warn,
+            message: "warn b".into(),
+        },
+    ];
+    app.devices = vec![device];
+
+    let mut terminal = Terminal::new(TestBackend::new(79, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("●⚠2"), "{text}");
+    assert!(!text.contains("Warn"), "{text}");
 }

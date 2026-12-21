@@ -464,3 +464,49 @@ fn cli_inspect_renders_keyslot_grid_header_and_placeholders() {
         "threads placeholder misaligned: {slot_thr:?}\n{combined}"
     );
 }
+
+#[test]
+fn filter_line_escapes_control_characters() {
+    let mut device = base_device("data");
+    device.name = "data".into();
+    let mut app = app_for(device, Screen::Main);
+    app.filter_input = Some("a\u{1b}b".into());
+    app.filter = "a\u{1b}b".into();
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let mut rendered = String::new();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            rendered.push_str(buffer.cell((x, y)).unwrap().symbol());
+        }
+        rendered.push('\n');
+    }
+    assert!(rendered.contains("a\\x1bb"), "{rendered}");
+    assert!(!rendered.contains('\u{1b}'), "{rendered}");
+}
+
+#[test]
+fn new_glyphs_never_introduce_raw_control_cells() {
+    let mut device = base_device("evil");
+    device.name = "ev\u{1b}il".into();
+    device.header = HeaderProbe::Valid(LuksHeader {
+        version: 2,
+        uuid: "LUKS-UUID".into(),
+        label: Some("la\u{07}bel".into()),
+        subsystem: None,
+        cipher: Some("aes-xts-plain64".into()),
+        key_size: Some("512".into()),
+        pbkdf: Some("argon2id".into()),
+        keyslots: Vec::new(),
+        tokens: Vec::new(),
+        requirements: Vec::new(),
+    });
+    let app = app_for(device, Screen::Main);
+    let rendered = render_app(&app);
+    assert!(rendered.contains("\\x1b"), "{rendered}");
+    assert!(rendered.contains("\\x07"), "{rendered}");
+}

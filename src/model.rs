@@ -1590,6 +1590,13 @@ mod tests {
     }
 
     #[test]
+    fn open_state_short_labels() {
+        assert_eq!(OpenState::Opened.short_label(), "open");
+        assert_eq!(OpenState::Closed.short_label(), "closed");
+        assert_eq!(OpenState::Offline.short_label(), "offline");
+    }
+
+    #[test]
     fn stack_types_serde_compatibility() {
         let mount: MountPoint = serde_json::from_str(
             r#"{
