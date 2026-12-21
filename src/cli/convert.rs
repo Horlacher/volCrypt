@@ -107,8 +107,7 @@ pub(super) fn run_convert(
     };
     let key_path = key_file
         .clone()
-        .or_else(|| secret_file.as_ref().map(|file| file.path().to_path_buf()))
-        .ok_or_else(|| anyhow::anyhow!("a key file or passphrase is required for conversion"))?;
+        .or_else(|| secret_file.as_ref().map(|file| file.path().to_path_buf()));
 
     let outcome = match actions::run_luks2_conversion(
         ctx.runner,
@@ -117,7 +116,7 @@ pub(super) fn run_convert(
         entry.as_ref(),
         &header,
         &backup,
-        &key_path,
+        key_path.as_deref(),
     ) {
         Ok(outcome) => outcome,
         Err(err) => {

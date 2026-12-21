@@ -1288,7 +1288,7 @@ pub fn verify_luks2_conversion(
     device: &str,
     header: &HeaderSource,
     before: &ConvertPreflight,
-    key_file: &Path,
+    key_file: Option<&Path>,
 ) -> ConvertVerification {
     let header_target = match &header.detached {
         Some(path) => path.to_string_lossy().into_owned(),
@@ -1353,16 +1353,18 @@ pub fn verify_luks2_conversion(
         }
     }
 
-    let mut plan = super::verify_key_plan(device, key_file);
-    header.apply(&mut plan);
-    let output = plan.run(runner);
-    verification.key_test = Some(output.success);
-    if !output.success {
-        verification.problems.push(format!(
-            "the supplied key no longer unlocks the volume: {}",
-            first_nonempty_line(&output.stderr)
-                .unwrap_or_else(|| "cryptsetup open --test-passphrase failed".into())
-        ));
+    if let Some(key_file) = key_file {
+        let mut plan = super::verify_key_plan(device, key_file);
+        header.apply(&mut plan);
+        let output = plan.run(runner);
+        verification.key_test = Some(output.success);
+        if !output.success {
+            verification.problems.push(format!(
+                "the supplied key no longer unlocks the volume: {}",
+                first_nonempty_line(&output.stderr)
+                    .unwrap_or_else(|| "cryptsetup open --test-passphrase failed".into())
+            ));
+        }
     }
     verification
 }
@@ -1386,7 +1388,7 @@ pub fn run_luks2_conversion(
     entry: Option<&CrypttabEntry>,
     header: &HeaderSource,
     backup: &Path,
-    key_file: &Path,
+    key_file: Option<&Path>,
 ) -> Result<ConvertOutcome> {
     let preflight = preflight_luks2_conversion(runner, fs, device, entry)?;
     let header_target = match &header.detached {
@@ -1848,7 +1850,7 @@ Keyslots:
             "/dev/sda1",
             &HeaderSource::default(),
             &before,
-            Path::new("/tmp/key"),
+            Some(Path::new("/tmp/key")),
         );
         assert_eq!(verification.version, Some(2));
         assert_eq!(verification.keyslots_after, vec![0]);
@@ -1885,13 +1887,45 @@ Keyslots:
             "/dev/sda1",
             &HeaderSource::default(),
             &before,
-            Path::new("/tmp/key"),
+            Some(Path::new("/tmp/key")),
         );
         assert_eq!(verification.key_test, Some(false));
         assert!(verification
             .problems
             .iter()
             .any(|p| p.contains("no longer unlocks")));
+    }
+
+    #[test]
+    fn verify_conversion_without_key_skips_key_test() {
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", |args, _| {
+            if args.iter().any(|arg| arg == "--dump-json-metadata") {
+                CommandOutput::ok(r#"{"segments":{"0":{"offset":"4096"}}}"#)
+            } else if args.iter().any(|arg| arg == "luksDump") {
+                CommandOutput::ok(LUKS2_DUMP)
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let before = ConvertPreflight {
+            uuid: "uuid-1".into(),
+            keyslots: vec![0],
+            payload_offset: Some(4096),
+            ..Default::default()
+        };
+        let verification = verify_luks2_conversion(
+            &runner,
+            "/dev/sda1",
+            &HeaderSource::default(),
+            &before,
+            None,
+        );
+        assert_eq!(verification.key_test, None);
+        assert!(runner
+            .calls()
+            .iter()
+            .all(|call| !(call.program == "cryptsetup" && call.args.iter().any(|a| a == "open"))));
     }
 
     #[test]

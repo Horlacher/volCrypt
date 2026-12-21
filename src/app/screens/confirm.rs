@@ -1071,7 +1071,7 @@ impl<'a> App<'a> {
                 entry.as_ref(),
                 &header,
                 &run_backup,
-                &key_file,
+                Some(&key_file),
             )
         });
         self.refresh();
