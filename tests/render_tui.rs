@@ -914,6 +914,7 @@ fn info_only_device_shows_ok_in_the_warn_column() {
     let fs = FakeFs::new();
     let ctx = empty_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
+    app.settings.color = true;
     let mut device = sample_device();
     device.warnings = vec![Warning {
         code: "luks1-header".into(),
@@ -933,6 +934,11 @@ fn info_only_device_shows_ok_in_the_warn_column() {
     assert!(row.contains("✔"), "info-only row not OK glyph:\n{row}");
     assert!(!row.contains("⚠"), "{row}");
     assert!(!row.contains("✖"), "{row}");
+    assert_eq!(
+        find_cell(&terminal, "✔").unwrap().fg,
+        Color::DarkGray,
+        "info-only ✔ should be dim"
+    );
 }
 
 #[test]
@@ -5212,6 +5218,30 @@ fn main_table_hidden_sort_column_is_named_in_the_tab_header() {
     app.sort = SortColumn::Warn;
     let text = render_text(&app, 79, 30);
     assert!(text.contains("sort Warn↓"), "{text}");
+
+    // Scrollbar branch: with overflowing rows the scrollbar takes one column,
+    // so the effective table width is one less than the terminal width.
+    app.sort_desc = false;
+    app.devices = (0..20)
+        .map(|i| {
+            let mut d = sample_device();
+            d.key = format!("d{i}");
+            d.name = format!("dev{i:02}");
+            d
+        })
+        .collect();
+
+    app.sort = SortColumn::Uid;
+    let text = render_text(&app, 90, 10);
+    assert!(text.contains("sort UUID↑"), "{text}");
+
+    app.sort = SortColumn::Warn;
+    let text = render_text(&app, 80, 10);
+    assert!(text.contains("sort Warn↑"), "{text}");
+
+    app.sort = SortColumn::Crypttab;
+    let text = render_text(&app, 70, 10);
+    assert!(text.contains("sort Ctab↑"), "{text}");
 }
 
 #[test]
@@ -5499,4 +5529,49 @@ fn main_filter_line_keeps_the_right_hint_inside_the_width() {
         line.contains("2 matches · Esc cancel") || !line.contains("2 matches"),
         "right hint must be fully shown or fully dropped: {line:?}"
     );
+}
+
+#[test]
+fn main_filter_line_at_four_columns_shows_only_the_query() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.devices = vec![sample_device()];
+    app.filter = "abcdefgh".into();
+    app.filter_input = Some("abcdefgh".into());
+
+    let mut terminal = Terminal::new(TestBackend::new(4, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    // Header is line 0, the editing line is line 1.
+    let filter = text.lines().nth(1).unwrap();
+    assert_eq!(
+        unicode_width::UnicodeWidthStr::width(filter),
+        4,
+        "{filter:?}"
+    );
+    assert!(!filter.contains('█'), "no cursor at 4 columns: {filter:?}");
+    assert!(!filter.contains('/'), "no prefix at 4 columns: {filter:?}");
+    assert!(filter.contains('…'), "{filter:?}");
+}
+
+#[test]
+fn main_empty_list_shows_both_lines_at_three_table_rows() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let app = App::new(&ctx);
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 7)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("no volumes found"), "{text}");
+    assert!(text.contains("a add a file"), "{text}");
 }
