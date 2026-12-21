@@ -1009,68 +1009,18 @@ fn row_lines(
 }
 
 fn key_label(code: crossterm::event::KeyCode) -> String {
-    use crossterm::event::KeyCode;
-    match code {
-        KeyCode::Enter => "⏎".to_string(),
-        KeyCode::Tab => "⇥".to_string(),
-        KeyCode::BackTab => "⇧⇥".to_string(),
-        KeyCode::Esc => "Esc".to_string(),
-        KeyCode::Backspace => "⌫".to_string(),
-        KeyCode::Down => "↓".to_string(),
-        KeyCode::Up => "↑".to_string(),
-        KeyCode::Char(c) => c.to_string(),
-        KeyCode::F(n) => format!("F{n}"),
-        _ => "?".to_string(),
-    }
+    crate::render::key_label(code)
 }
 
-fn chip_spans(
-    app: &App,
-    actions: &[crate::inspect_view::RowAction],
-    keys_only: bool,
-) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    for (index, action) in actions.iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::styled(" · ", colored(app, Color::DarkGray)));
-        }
-        let key_color = if action.destructive {
-            Color::Red
-        } else {
-            Color::Cyan
-        };
-        spans.push(Span::styled(
-            key_label(action.key),
-            colored(app, key_color).add_modifier(Modifier::BOLD),
-        ));
-        if !keys_only {
-            let label_color = if action.destructive {
-                Color::Red
-            } else {
-                Color::DarkGray
-            };
-            spans.push(Span::styled(
-                format!(" {}", action.label),
-                colored(app, label_color),
-            ));
-        }
-    }
-    spans
-}
-
-fn chips_width(actions: &[crate::inspect_view::RowAction], keys_only: bool) -> usize {
+fn to_chips(actions: &[crate::inspect_view::RowAction]) -> Vec<crate::render::Chip> {
     actions
         .iter()
-        .map(|action| {
-            let key_w = UnicodeWidthStr::width(key_label(action.key).as_str());
-            if keys_only {
-                key_w
-            } else {
-                key_w + 1 + UnicodeWidthStr::width(action.label)
-            }
+        .map(|action| crate::render::Chip {
+            key: action.key,
+            label: action.label,
+            destructive: action.destructive,
         })
-        .sum::<usize>()
-        + actions.len().saturating_sub(1) * 3
+        .collect()
 }
 
 /// Append action chips to the first line; returns false when full labels did
@@ -1081,24 +1031,7 @@ fn append_chips(
     actions: &[crate::inspect_view::RowAction],
     width: usize,
 ) -> bool {
-    if actions.is_empty() || lines.is_empty() {
-        return true;
-    }
-    let current = lines[0].width();
-    let full_w = chips_width(actions, false);
-    if current + 2 + full_w <= width {
-        let pad = width - current - full_w;
-        lines[0].spans.push(Span::raw(" ".repeat(pad)));
-        lines[0].spans.extend(chip_spans(app, actions, false));
-        return true;
-    }
-    let keys_w = chips_width(actions, true);
-    if current + 2 + keys_w <= width {
-        let pad = width - current - keys_w;
-        lines[0].spans.push(Span::raw(" ".repeat(pad)));
-        lines[0].spans.extend(chip_spans(app, actions, true));
-    }
-    false
+    crate::render::append_chips(app, lines, &to_chips(actions), width)
 }
 
 fn footer_lines(

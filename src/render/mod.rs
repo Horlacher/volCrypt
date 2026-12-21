@@ -1,16 +1,19 @@
 //! ratatui rendering for the TUI screens.
 
 pub mod dialogs;
+pub mod glyphs;
 pub mod inspect;
 pub mod list;
 pub mod table;
 
+use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Widget};
 use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{is_modal, App, Screen, Status, StatusKind, Tab};
 use table::{sanitize_controls, truncate_end};
@@ -228,6 +231,96 @@ pub fn hint_spans(app: &App, hint: &str) -> Vec<Span<'static>> {
 /// A footer hint line built from [`hint_spans`].
 pub fn hint_line(app: &App, hint: &str) -> Line<'static> {
     Line::from(hint_spans(app, hint))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chip {
+    pub key: KeyCode,
+    pub label: &'static str,
+    pub destructive: bool,
+}
+
+pub fn key_label(code: KeyCode) -> String {
+    match code {
+        KeyCode::Enter => "⏎".to_string(),
+        KeyCode::Tab => "⇥".to_string(),
+        KeyCode::BackTab => "⇧⇥".to_string(),
+        KeyCode::Esc => "Esc".to_string(),
+        KeyCode::Backspace => "⌫".to_string(),
+        KeyCode::Down => "↓".to_string(),
+        KeyCode::Up => "↑".to_string(),
+        KeyCode::Char(c) => c.to_string(),
+        KeyCode::F(n) => format!("F{n}"),
+        _ => "?".to_string(),
+    }
+}
+
+pub fn chip_spans(app: &App, chips: &[Chip], keys_only: bool) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for (index, chip) in chips.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(" · ", colored(app, Color::DarkGray)));
+        }
+        let key_color = if chip.destructive {
+            Color::Red
+        } else {
+            Color::Cyan
+        };
+        spans.push(Span::styled(
+            key_label(chip.key),
+            colored(app, key_color).add_modifier(Modifier::BOLD),
+        ));
+        if !keys_only {
+            let label_color = if chip.destructive {
+                Color::Red
+            } else {
+                Color::DarkGray
+            };
+            spans.push(Span::styled(
+                format!(" {}", chip.label),
+                colored(app, label_color),
+            ));
+        }
+    }
+    spans
+}
+
+pub fn chips_width(chips: &[Chip], keys_only: bool) -> usize {
+    chips
+        .iter()
+        .map(|chip| {
+            let key_w = UnicodeWidthStr::width(key_label(chip.key).as_str());
+            if keys_only {
+                key_w
+            } else {
+                key_w + 1 + UnicodeWidthStr::width(chip.label)
+            }
+        })
+        .sum::<usize>()
+        + chips.len().saturating_sub(1) * 3
+}
+
+/// Append action chips to the first line; returns false when full labels did
+/// not fit (keys-only may still be shown inline, labels go to the footer).
+pub fn append_chips(app: &App, lines: &mut [Line<'static>], chips: &[Chip], width: usize) -> bool {
+    if chips.is_empty() || lines.is_empty() {
+        return true;
+    }
+    let current = lines[0].width();
+    let full_w = chips_width(chips, false);
+    if current + 2 + full_w <= width {
+        let pad = width - current - full_w;
+        lines[0].spans.push(Span::raw(" ".repeat(pad)));
+        lines[0].spans.extend(chip_spans(app, chips, false));
+        return true;
+    }
+    let keys_w = chips_width(chips, true);
+    if current + 2 + keys_w <= width {
+        let pad = width - current - keys_w;
+        lines[0].spans.push(Span::raw(" ".repeat(pad)));
+        lines[0].spans.extend(chip_spans(app, chips, true));
+    }
+    false
 }
 
 pub fn centered_area(
