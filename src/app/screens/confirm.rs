@@ -278,6 +278,13 @@ impl<'a> App<'a> {
         );
 
         if let Some(slot) = wipe_slot_after {
+            if crate::backend::cryptsetup::systemd_token_handler_dir(self.ctx.fs).is_none() {
+                self.discard_submitted_form();
+                return Ok(self.message(
+                    "not wiped",
+                    "systemd LUKS2 token handler not found; the new token cannot be verified, so the old slot was not wiped (set VOLCRYPT_CRYPTSETUP_TOKEN_PATH).",
+                ));
+            }
             if new_token_slots.contains(&slot) {
                 self.discard_submitted_form();
                 return Ok(self.message(

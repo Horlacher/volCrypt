@@ -889,6 +889,14 @@ impl<'a> App<'a> {
                 Err(_) => return Ok(Some(form_error(form, "slot must be a number or empty"))),
             }
         };
+        if wipe_slot_after.is_some()
+            && crate::backend::cryptsetup::systemd_token_handler_dir(self.ctx.fs).is_none()
+        {
+            return Ok(Some(form_error(
+                form,
+                "the systemd LUKS2 token handler is required to verify the new token before a wipe (set VOLCRYPT_CRYPTSETUP_TOKEN_PATH); clear the slot to enroll only",
+            )));
+        }
 
         let (unlock, existing_key_secret) = match current_source.as_str() {
             "fido2" => {
@@ -997,6 +1005,30 @@ impl<'a> App<'a> {
                 "systemd-cryptenroll not found; install systemd-cryptenroll",
             )));
         };
+        let version =
+            crate::actions::enroll::systemd_cryptenroll_version(self.ctx.runner, &program);
+        let needs_pin = options.needs_pin();
+        match version {
+            Some(v) if v < 252 => {
+                return Ok(Some(form_error(
+                    form,
+                    format!("hardware enrollment requires systemd 252+ (found {v})"),
+                )))
+            }
+            None if needs_pin => {
+                return Ok(Some(form_error(
+                    form,
+                    "PIN enrollment needs systemd 256+; set pin to no or enroll with systemd-cryptenroll manually",
+                )))
+            }
+            Some(v) if needs_pin && v < 256 => {
+                return Ok(Some(form_error(
+                    form,
+                    format!("PIN enrollment needs systemd 256+ (found {v}); set pin to no or enroll with systemd-cryptenroll manually"),
+                )))
+            }
+            _ => {}
+        }
 
         let mut credential = None;
         if options.needs_pin() {

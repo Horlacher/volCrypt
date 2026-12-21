@@ -12130,7 +12130,8 @@ fn change_key_wipe_requires_new_token_verification() {
     let runner = change_key_wipe_runner(false, &[0, 2]);
     let fs = FakeFs::new()
         .with_block("/dev/sda1")
-        .with_regular("/usr/bin/systemd-cryptenroll");
+        .with_regular("/usr/bin/systemd-cryptenroll")
+        .with_regular("/usr/lib/cryptsetup/systemd-fido2.so");
     let dir = tempfile::tempdir().unwrap();
     let ctx = change_key_wipe_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
@@ -12156,7 +12157,8 @@ fn change_key_wipe_offers_confirm_after_verification() {
     let runner = change_key_wipe_runner(true, &[0, 2]);
     let fs = FakeFs::new()
         .with_block("/dev/sda1")
-        .with_regular("/usr/bin/systemd-cryptenroll");
+        .with_regular("/usr/bin/systemd-cryptenroll")
+        .with_regular("/usr/lib/cryptsetup/systemd-fido2.so");
     let dir = tempfile::tempdir().unwrap();
     let ctx = change_key_wipe_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
@@ -12186,7 +12188,8 @@ fn change_key_wipe_keeps_temporary_key_file_alive() {
     let runner = change_key_wipe_runner(true, &[0, 2]);
     let fs = FakeFs::new()
         .with_block("/dev/sda1")
-        .with_regular("/usr/bin/systemd-cryptenroll");
+        .with_regular("/usr/bin/systemd-cryptenroll")
+        .with_regular("/usr/lib/cryptsetup/systemd-fido2.so");
     let dir = tempfile::tempdir().unwrap();
     let ctx = change_key_wipe_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
@@ -12223,7 +12226,8 @@ fn change_key_wipe_refuses_new_token_slot() {
     let runner = change_key_wipe_runner(true, &[0, 2]);
     let fs = FakeFs::new()
         .with_block("/dev/sda1")
-        .with_regular("/usr/bin/systemd-cryptenroll");
+        .with_regular("/usr/bin/systemd-cryptenroll")
+        .with_regular("/usr/lib/cryptsetup/systemd-fido2.so");
     let dir = tempfile::tempdir().unwrap();
     let ctx = change_key_wipe_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
@@ -12248,7 +12252,8 @@ fn change_key_wipe_refuses_last_enabled_slot() {
     let runner = change_key_wipe_runner(true, &[0]);
     let fs = FakeFs::new()
         .with_block("/dev/sda1")
-        .with_regular("/usr/bin/systemd-cryptenroll");
+        .with_regular("/usr/bin/systemd-cryptenroll")
+        .with_regular("/usr/lib/cryptsetup/systemd-fido2.so");
     let dir = tempfile::tempdir().unwrap();
     let ctx = change_key_wipe_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
@@ -12273,7 +12278,8 @@ fn change_key_enroll_and_crypttab_update_are_mutually_exclusive() {
     let runner = change_key_wipe_runner(true, &[0, 2]);
     let fs = FakeFs::new()
         .with_block("/dev/sda1")
-        .with_regular("/usr/bin/systemd-cryptenroll");
+        .with_regular("/usr/bin/systemd-cryptenroll")
+        .with_regular("/usr/lib/cryptsetup/systemd-fido2.so");
     let dir = tempfile::tempdir().unwrap();
     let ctx = change_key_wipe_context(&runner, &fs, &dir);
     std::fs::write(&ctx.crypttab_path, "root /dev/sda1 none luks\n").unwrap();
@@ -12299,6 +12305,87 @@ fn change_key_enroll_and_crypttab_update_are_mutually_exclusive() {
     assert!(
         crypttab_entry.is_none(),
         "a planned wipe must suppress the crypttab update"
+    );
+}
+
+#[test]
+fn change_key_hardware_pin_requires_systemd_256() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(luks2_dump());
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            return crate::backend::CommandOutput::ok("systemd 252 (252)\n");
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = change_key_wipe_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let mut form = change_key_hardware_wipe_form(&app, "");
+    set_form_field(&mut form, "fido2 client pin", "yes");
+    app.sync_key_form(&mut form);
+    set_form_field(&mut form, "fido2 pin", "1234");
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error, got {screen:?}");
+    };
+    assert!(
+        form.error
+            .as_deref()
+            .is_some_and(|s| s.contains("PIN enrollment needs systemd 256+")),
+        "error: {:?}",
+        form.error
+    );
+}
+
+#[test]
+fn change_key_wipe_requires_token_handler() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(luks2_dump());
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            return crate::backend::CommandOutput::ok("systemd 256 (256)\n");
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = change_key_wipe_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let form = change_key_hardware_wipe_form(&app, "0");
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error, got {screen:?}");
+    };
+    assert!(
+        form.error
+            .as_deref()
+            .is_some_and(|s| s.contains("token handler is required")),
+        "error: {:?}",
+        form.error
     );
 }
 
