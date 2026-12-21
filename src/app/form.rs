@@ -788,7 +788,8 @@ pub fn sync_key_form_with_backup_dir(
             let existing_backend = if new_is_hardware {
                 crate::app::key_source::AuthorizeBackend::Cryptenroll
             } else {
-                crate::app::key_source::AuthorizeBackend::VolumeKey
+                // luksAddKey accepts --token-only directly.
+                crate::app::key_source::AuthorizeBackend::CryptsetupTokenOnly
             };
             crate::app::key_source::push_key_source(
                 &mut fields,
@@ -934,7 +935,7 @@ pub fn sync_key_form_with_backup_dir(
                 "",
                 crate::app::key_source::KeySourceRole::Authorize,
                 caps,
-                crate::app::key_source::AuthorizeBackend::VolumeKey,
+                crate::app::key_source::AuthorizeBackend::WipeSlot,
                 "",
             );
             if !token_ids.is_empty() {
@@ -1038,7 +1039,7 @@ pub fn sync_key_form_with_backup_dir(
                 "",
                 crate::app::key_source::KeySourceRole::Authorize,
                 caps,
-                crate::app::key_source::AuthorizeBackend::VolumeKey,
+                crate::app::key_source::AuthorizeBackend::CryptsetupTokenOnly,
                 "",
             );
         }
@@ -1187,7 +1188,7 @@ pub fn sync_key_form_with_backup_dir(
                 "",
                 crate::app::key_source::KeySourceRole::Authorize,
                 caps,
-                crate::app::key_source::AuthorizeBackend::VolumeKey,
+                crate::app::key_source::AuthorizeBackend::CryptsetupTokenOnly,
                 "",
             );
         }
@@ -1216,8 +1217,7 @@ pub fn sync_key_form_with_backup_dir(
             if crypttab_create_keyfile {
                 let existing_source = preserved_value(&old, "existing source")
                     .unwrap_or_else(|| SOURCE_PASSPHRASE.to_string());
-                // Hardware authorize is only possible once the volume-key route is proven.
-                push_source_fields(
+                crate::app::key_source::push_key_source(
                     &mut fields,
                     "existing source",
                     &existing_source,
@@ -1227,6 +1227,10 @@ pub fn sync_key_form_with_backup_dir(
                     Some(keyfile_dir.to_path_buf()),
                     false,
                     "",
+                    crate::app::key_source::KeySourceRole::Authorize,
+                    caps,
+                    crate::app::key_source::AuthorizeBackend::CryptsetupTokenOnly,
+                    "existing ",
                 );
             }
         }

@@ -104,6 +104,10 @@ pub enum AuthorizeBackend {
     Cryptenroll,
     /// Authorize through a cryptsetup volume-key route (not proven yet).
     VolumeKey,
+    /// cryptsetup accepts `--token-only` directly (e.g. luksAddKey, open --test-passphrase).
+    CryptsetupTokenOnly,
+    /// Remove a slot via `systemd-cryptenroll --wipe-slot --unlock-*`.
+    WipeSlot,
     /// No hardware authorize for this dialog.
     None,
 }
@@ -174,7 +178,7 @@ fn disabled_reason(
                 _ => return None,
             }
             match backend {
-                AuthorizeBackend::Cryptenroll => {
+                AuthorizeBackend::Cryptenroll | AuthorizeBackend::WipeSlot => {
                     let Some(ver) = caps.cryptenroll else {
                         return Some("systemd-cryptenroll not found.".into());
                     };
@@ -183,6 +187,7 @@ fn disabled_reason(
                     }
                     None
                 }
+                AuthorizeBackend::CryptsetupTokenOnly => None,
                 AuthorizeBackend::VolumeKey => None,
                 AuthorizeBackend::None => None,
             }

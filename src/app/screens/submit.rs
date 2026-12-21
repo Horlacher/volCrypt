@@ -658,12 +658,18 @@ impl<'a> App<'a> {
         device: String,
         slot: Option<u32>,
     ) -> Result<Option<Screen>> {
-        let source = form.value_by_label("source");
-        let (key, secret) = match key_input(&form, source, "").and_then(KeyInput::into_key_file) {
-            Ok(key) => key,
-            Err(msg) => return Ok(Some(form_error(form, msg))),
+        let source = form.value_by_label("source").to_string();
+        let is_hardware = crate::app::key_source::is_hardware_source(&source);
+        let (key, secrets): (Option<PathBuf>, Vec<_>) = if is_hardware {
+            (None, Vec::new())
+        } else {
+            let (key, secret) =
+                match key_input(&form, &source, "").and_then(KeyInput::into_key_file) {
+                    Ok(key) => key,
+                    Err(msg) => return Ok(Some(form_error(form, msg))),
+                };
+            (Some(key), secret.into_iter().collect())
         };
-        let secrets: Vec<_> = secret.into_iter().collect();
         // Keyslots live on the LUKS container device, not on the opened mapper.
         let header = self.header_source_for(&device);
         let device = self.resolve_header_device(&device);
@@ -671,9 +677,13 @@ impl<'a> App<'a> {
             "open".to_string(),
             "--test-passphrase".to_string(),
             "--verbose".to_string(),
-            "--key-file".to_string(),
-            key.to_string_lossy().into_owned(),
         ];
+        if let Some(key) = &key {
+            args.push("--key-file".to_string());
+            args.push(key.to_string_lossy().into_owned());
+        } else {
+            args.push("--token-only".to_string());
+        }
         if let Some(slot) = slot {
             args.push("--key-slot".to_string());
             args.push(slot.to_string());
