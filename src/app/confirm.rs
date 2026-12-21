@@ -25,7 +25,7 @@ pub enum ConfirmAction {
         keyfile: PathBuf,
         options: Vec<String>,
         original: Option<String>,
-        existing_key: PathBuf,
+        existing_key: Option<PathBuf>,
         secrets: Vec<std::sync::Arc<SecretFile>>,
         header: crate::actions::HeaderSource,
     },

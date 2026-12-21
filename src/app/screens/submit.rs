@@ -1900,14 +1900,21 @@ impl<'a> App<'a> {
             } else {
                 PathBuf::from(&keyfile_raw)
             };
-            let existing_source = form.value_by_label("existing source");
-            let (existing_key, secret) = match key_input(&form, existing_source, "existing ")
-                .and_then(KeyInput::into_key_file)
-            {
-                Ok(key) => key,
-                Err(msg) => return Ok(Some(form_error(form, msg))),
-            };
-            let secrets: Vec<_> = secret.into_iter().collect();
+            let existing_source = form.value_by_label("existing source").to_string();
+            let is_hardware = crate::app::key_source::is_hardware_source(&existing_source);
+            let (existing_key, secrets): (Option<PathBuf>, Vec<std::sync::Arc<SecretFile>>) =
+                if is_hardware {
+                    (None, Vec::new())
+                } else {
+                    let (existing_key, secret) =
+                        match key_input(&form, &existing_source, "existing ")
+                            .and_then(KeyInput::into_key_file)
+                        {
+                            Ok(key) => key,
+                            Err(msg) => return Ok(Some(form_error(form, msg))),
+                        };
+                    (Some(existing_key), secret.into_iter().collect())
+                };
 
             // The keyslot lives on the container device; a bare mapping name
             // must be resolved to its backing device first.
@@ -1936,7 +1943,9 @@ impl<'a> App<'a> {
                     )));
                 }
             }
-            let source_description = if is_key_file_source(existing_source) {
+            let source_description = if is_hardware {
+                "hardware token (token-only)"
+            } else if is_key_file_source(&existing_source) {
                 "existing key file"
             } else {
                 "existing passphrase"
