@@ -5468,3 +5468,35 @@ fn main_merged_state_shows_a_single_digit_count() {
     assert!(text.contains("●⚠2"), "{text}");
     assert!(!text.contains("Warn"), "{text}");
 }
+
+#[test]
+fn main_filter_line_keeps_the_right_hint_inside_the_width() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut d1 = sample_device();
+    d1.key = "d1".into();
+    let mut d2 = sample_device();
+    d2.key = "d2".into();
+    app.devices = vec![d1, d2];
+    app.filter = "data".into();
+    app.filter_input = Some("data".into());
+
+    // width == prefix(3) + cursor(1) + right(" 2 matches · Esc cancel" = 23)
+    let mut terminal = Terminal::new(TestBackend::new(27, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let line = text.lines().find(|line| line.contains('█')).unwrap();
+    assert!(
+        unicode_width::UnicodeWidthStr::width(line) <= 27,
+        "{line:?}"
+    );
+    assert!(
+        line.contains("2 matches · Esc cancel") || !line.contains("2 matches"),
+        "right hint must be fully shown or fully dropped: {line:?}"
+    );
+}

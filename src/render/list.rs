@@ -93,13 +93,17 @@ fn render_filter_line(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    // Drop right hint entirely when it does not fit; truncate query from start.
-    let show_right = width >= prefix_w + cursor_w + right_w;
-    let avail_for_query = if show_right {
+    // Drop the right hint when it does not fit, or when a truncated query
+    // would need the last cell for its leading ellipsis.
+    let right_fits = width >= prefix_w + cursor_w + right_w;
+    let avail_for_query = if right_fits {
         width.saturating_sub(prefix_w + cursor_w + right_w)
     } else {
         width.saturating_sub(prefix_w + cursor_w)
     };
+    // A non-empty query that does not fit renders a leading ellipsis, which
+    // needs one cell of its own.
+    let show_right = right_fits && (avail_for_query > 0 || query.is_empty());
 
     let query_display = if UnicodeWidthStr::width(query.as_str()) <= avail_for_query {
         query
