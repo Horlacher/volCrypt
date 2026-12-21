@@ -5266,10 +5266,8 @@ fn main_scrollbar_appears_only_when_rows_overflow() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let small_text = render_to_text(&small);
-    assert!(
-        small_text.contains('▲') || small_text.contains('▼'),
-        "{small_text}"
-    );
+    assert!(small_text.contains('▲'), "{small_text}");
+    assert!(small_text.contains('▼'), "{small_text}");
 
     let mut big = Terminal::new(TestBackend::new(30, 40)).unwrap();
     big.draw(|frame| volcrypt::render::render(frame, &app))
@@ -5391,15 +5389,12 @@ fn main_footer_left_summary_drops_keys_then_badge_then_mount_when_narrow() {
         "{line40}"
     );
     assert!(line40.contains('…'), "{line40}");
-    assert!(
-        line40.contains("a-really") || line40.contains("a-re"),
-        "{line40}"
-    );
-    // mount is truncated at narrow width
-    assert!(
-        line40.contains("● /mnt/") || !line40.contains("● /mnt/data"),
-        "{line40}"
-    );
+    assert!(line40.contains("a-really"), "{line40}");
+    assert!(!line40.contains("● /mnt"), "{line40}");
+    // At 55 columns the identity still fits, so the mount survives truncated.
+    let text55 = render_at(55);
+    let line55 = text55.lines().rev().nth(1).unwrap();
+    assert!(line55.contains("● /mnt/…"), "{line55}");
 }
 
 #[test]
