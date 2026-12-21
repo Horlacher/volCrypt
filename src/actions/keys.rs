@@ -336,6 +336,66 @@ pub fn add_key_plan_with_new_secret(
         .with_note("new key supplied on stdin; existing key read from a path")
 }
 
+pub fn add_key_plan_token_only(
+    device: &str,
+    new_key: &Path,
+    options: &KeySlotOptions,
+) -> CommandPlan {
+    let new = new_key.to_string_lossy().into_owned();
+    if device.starts_with('-') || new.starts_with('-') {
+        let mut args = vec!["luksAddKey".into(), "--token-only".into()];
+        append_key_slot_args(&mut args, options);
+        args.push("--".into());
+        args.push(device.to_string());
+        args.push(new);
+        CommandPlan::new("cryptsetup", args)
+    } else {
+        let mut args = vec![
+            "luksAddKey".into(),
+            "--token-only".into(),
+            device.to_string(),
+            new,
+        ];
+        append_key_slot_args(&mut args, options);
+        CommandPlan::new("cryptsetup", args)
+    }
+}
+
+pub fn add_key_plan_with_new_secret_token_only(
+    device: &str,
+    new_key: &[u8],
+    options: &KeySlotOptions,
+) -> CommandPlan {
+    let mut args = vec!["luksAddKey".into(), "--token-only".into()];
+    append_key_slot_args(&mut args, options);
+    args.push("--".into());
+    args.push(device.to_string());
+    args.push("-".into());
+    CommandPlan::new("cryptsetup", args)
+        .with_stdin(new_key.to_vec())
+        .with_note("new key supplied on stdin; existing key unlocked by token")
+}
+
+pub fn verify_key_plan_token_only(device: &str) -> CommandPlan {
+    let args = if device.starts_with('-') {
+        vec![
+            "open".into(),
+            "--test-passphrase".into(),
+            "--token-only".into(),
+            "--".into(),
+            device.to_string(),
+        ]
+    } else {
+        vec![
+            "open".into(),
+            "--test-passphrase".into(),
+            "--token-only".into(),
+            device.to_string(),
+        ]
+    };
+    CommandPlan::new("cryptsetup", args).with_note("verify token unlocks the device")
+}
+
 /// Verify-then-add workflow: verify existing key, add, verify new key.
 pub fn add_key_steps(
     device: &str,

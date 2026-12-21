@@ -935,7 +935,8 @@ pub fn sync_key_form_with_backup_dir(
                 "",
                 crate::app::key_source::KeySourceRole::Authorize,
                 caps,
-                crate::app::key_source::AuthorizeBackend::WipeSlot,
+                // Wipe-slot route is proven, but submit wiring is pending.
+                crate::app::key_source::AuthorizeBackend::VolumeKey,
                 "",
             );
             if !token_ids.is_empty() {
@@ -1039,7 +1040,8 @@ pub fn sync_key_form_with_backup_dir(
                 "",
                 crate::app::key_source::KeySourceRole::Authorize,
                 caps,
-                crate::app::key_source::AuthorizeBackend::CryptsetupTokenOnly,
+                // Token-only verify is proven, but submit wiring is pending.
+                crate::app::key_source::AuthorizeBackend::VolumeKey,
                 "",
             );
         }
@@ -1217,7 +1219,9 @@ pub fn sync_key_form_with_backup_dir(
             if crypttab_create_keyfile {
                 let existing_source = preserved_value(&old, "existing source")
                     .unwrap_or_else(|| SOURCE_PASSPHRASE.to_string());
-                crate::app::key_source::push_key_source(
+                // Token-only luksAddKey is proven, but the crypttab keyfile flow still
+                // needs submit-path wiring; keep passphrase/key file for now.
+                push_source_fields(
                     &mut fields,
                     "existing source",
                     &existing_source,
@@ -1227,10 +1231,6 @@ pub fn sync_key_form_with_backup_dir(
                     Some(keyfile_dir.to_path_buf()),
                     false,
                     "",
-                    crate::app::key_source::KeySourceRole::Authorize,
-                    caps,
-                    crate::app::key_source::AuthorizeBackend::CryptsetupTokenOnly,
-                    "existing ",
                 );
             }
         }

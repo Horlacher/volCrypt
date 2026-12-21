@@ -417,15 +417,11 @@ impl<'a> App<'a> {
             }));
         }
 
-        // Passphrase/key-file path (existing behavior)
-        let existing = match unlock {
-            crate::actions::enroll::UnlockSource::KeyFile(path) => path,
-            _ => {
-                return Ok(Some(form_error(
-                    form,
-                    "hardware authorization for this action is not available yet",
-                )));
-            }
+        // Passphrase/key-file path (existing behavior) or token-only authorize.
+        let existing = match &unlock {
+            crate::actions::enroll::UnlockSource::KeyFile(path) => Some(path.clone()),
+            crate::actions::enroll::UnlockSource::Fido2 { .. }
+            | crate::actions::enroll::UnlockSource::Tpm2 { .. } => None,
         };
         let slot_raw = form.value_by_label("slot (empty = next)").trim();
         let slot = if slot_raw.is_empty() {
@@ -466,8 +462,28 @@ impl<'a> App<'a> {
         let options = actions::KeySlotOptions { slot, pbkdf };
         let screen = match &new_key {
             KeyInput::File(new_key_path) => {
-                let mut steps =
-                    actions::add_key_steps(&resolved_device, &existing, new_key_path, &options);
+                let mut steps = if let Some(existing) = &existing {
+                    actions::add_key_steps(&resolved_device, existing, new_key_path, &options)
+                } else {
+                    vec![
+                        actions::PlanStep {
+                            label: "verify token".into(),
+                            plan: actions::verify_key_plan_token_only(&resolved_device),
+                        },
+                        actions::PlanStep {
+                            label: "add new key".into(),
+                            plan: actions::add_key_plan_token_only(
+                                &resolved_device,
+                                new_key_path,
+                                &options,
+                            ),
+                        },
+                        actions::PlanStep {
+                            label: "verify new key".into(),
+                            plan: actions::verify_key_plan(&resolved_device, new_key_path),
+                        },
+                    ]
+                };
                 for step in &mut steps {
                     header.apply(&mut step.plan);
                 }
@@ -479,12 +495,36 @@ impl<'a> App<'a> {
                 )
             }
             KeyInput::Passphrase(new_pass) => {
-                let mut steps = actions::add_key_steps_with_new_secret(
-                    &resolved_device,
-                    &existing,
-                    new_pass.as_bytes(),
-                    &options,
-                );
+                let mut steps = if let Some(existing) = &existing {
+                    actions::add_key_steps_with_new_secret(
+                        &resolved_device,
+                        existing,
+                        new_pass.as_bytes(),
+                        &options,
+                    )
+                } else {
+                    vec![
+                        actions::PlanStep {
+                            label: "verify token".into(),
+                            plan: actions::verify_key_plan_token_only(&resolved_device),
+                        },
+                        actions::PlanStep {
+                            label: "add new key".into(),
+                            plan: actions::add_key_plan_with_new_secret_token_only(
+                                &resolved_device,
+                                new_pass.as_bytes(),
+                                &options,
+                            ),
+                        },
+                        actions::PlanStep {
+                            label: "verify new key".into(),
+                            plan: actions::verify_key_plan_with_secret(
+                                &resolved_device,
+                                new_pass.as_bytes(),
+                            ),
+                        },
+                    ]
+                };
                 for step in &mut steps {
                     header.apply(&mut step.plan);
                 }
