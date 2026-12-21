@@ -133,6 +133,15 @@ remove a token and its exclusive keyslot together). Without `--force` it refuses
 only when the token is the only thing keeping every enabled slot unlockable; a
 useless token with no enabled keyslot links can be removed.
 
+## Targets and names
+
+Most commands take a volume target. Accepted forms are the crypttab mapping
+name, the open mapper name, a device or container path, `UUID=` (a unique UUID
+prefix works too), `LABEL=`, `PARTUUID=` and `PARTLABEL=`. Exact identity
+matches win; ambiguous UUID prefixes are rejected. See
+[Volume naming](naming.md) for how the list and inspect derive their display
+names and which names are safe in scripts.
+
 ## Man page
 
 `man/man1/volcrypt.1` covers the main command and `volcrypt-*(1)` pages cover

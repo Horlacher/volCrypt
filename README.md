@@ -87,7 +87,8 @@ mapper name.
 ## Design
 
 - **Names instead of paths.** A crypttab entry gives a volume its name, device,
-  keyfile and options, so scripts stop repeating paths.
+  keyfile and options, so scripts stop repeating paths. See
+  [Volume naming](docs/naming.md) for how names are derived and disambiguated.
 - **Crypttab is an entry point, not a requirement.** A volume doesn't need an
   entry to be managed, and crypttab is a convention, not a standard; see
   [crypttab compatibility](docs/crypttab.md).

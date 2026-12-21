@@ -27,7 +27,9 @@ them.
   `veracrypt*`.
 - **Comments** start with `#` as the first non-whitespace character only. A
   trailing `#` is ordinary option data, as it is for systemd and Debian.
-- **Duplicate mapping names**: the first entry wins.
+- **Duplicate mapping names**: the first entry wins. The name is the mapping
+  namespace (`/dev/mapper/<name>`); see [Volume naming](naming.md) for how a
+  name is chosen and disambiguated when a volume has no crypttab entry.
 - **Device specifiers**: `UUID=`, `LABEL=`, `PARTUUID=` and `PARTLABEL=` are
   resolved (the same set systemd handles). Other specifiers are passed through.
 - **File containers**: the device field may be a regular file path, as
