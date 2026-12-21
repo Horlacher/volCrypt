@@ -2054,6 +2054,36 @@ fn form_placeholders_show_only_for_unfocused_empty_fields() {
 }
 
 #[test]
+fn form_renders_warning_line() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut form = Form::new(
+        "Unlock",
+        FormPurpose::Unlock {
+            target: "data".into(),
+        },
+        vec![FormField::secret("passphrase")],
+    );
+    form.warnings.push(
+        "crypttab configures a fido2 token, but the LUKS header has none; the header is authoritative."
+            .into(),
+    );
+    app.screen = Screen::Form(form);
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(
+        text.contains(" ! crypttab configures a fido2 token"),
+        "{text}"
+    );
+}
+
+#[test]
 fn volume_action_items_keep_related_actions_together() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

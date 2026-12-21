@@ -11971,3 +11971,577 @@ fn change_key_wipe_rejects_non_numeric_slot() {
     let err = form.error.unwrap_or_default();
     assert!(err.contains("slot must be a number or empty"), "{err}");
 }
+
+fn luks2_dump_with_slots(slots: &[u32]) -> String {
+    let mut text = String::from(
+        "LUKS header information\nVersion:        2\nUUID:           test-uuid\n\nKeyslots:\n",
+    );
+    for slot in slots {
+        text.push_str(&format!(
+            "  {slot}: luks2\n\tKey:        512 bits\n\tPBKDF:      argon2id\n"
+        ));
+    }
+    text
+}
+
+fn set_form_field(form: &mut Form, label: &str, value: &str) {
+    let index = form
+        .fields
+        .iter()
+        .position(|field| field.label == label)
+        .unwrap_or_else(|| {
+            panic!(
+                "missing field {label}: {:?}",
+                form.fields.iter().map(|f| &f.label).collect::<Vec<_>>()
+            )
+        });
+    form.fields[index].value = value.into();
+}
+
+/// Change key form configured for a hardware (FIDO2) new source, a
+/// passphrase current source, and the given old slot to wipe.
+fn change_key_hardware_wipe_form(app: &App<'_>, slot: &str) -> Form {
+    let Screen::Form(mut form) = app.change_key_form("/dev/sda1".into(), None) else {
+        panic!("expected change key form");
+    };
+    set_form_field(&mut form, "new source", "fido2");
+    app.sync_key_form(&mut form);
+    set_form_field(&mut form, "current passphrase", "old-secret");
+    set_form_field(&mut form, "fido2 device", "/dev/hidraw1");
+    set_form_field(&mut form, "fido2 client pin", "no");
+    set_form_field(&mut form, "fido2 user presence", "yes");
+    set_form_field(&mut form, "fido2 user verification", "no");
+    set_form_field(&mut form, "slot (empty = auto)", slot);
+    form
+}
+
+fn change_key_wipe_runner(verify_succeeds: bool, enabled_slots: &[u32]) -> MockRunner {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let runner = MockRunner::new();
+    let json_calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let json_calls_for_mock = json_calls.clone();
+    let verify_succeeds = std::sync::Arc::new(AtomicBool::new(verify_succeeds));
+    let dump = luks2_dump_with_slots(enabled_slots);
+    runner.on("cryptsetup", move |args, _| {
+        if args.iter().any(|arg| arg == "--dump-json-metadata") {
+            let n = json_calls_for_mock.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                return crate::backend::CommandOutput::ok(
+                    r#"{"tokens":{},"keyslots":{},"segments":{},"config":{},"digests":{}}"#,
+                );
+            }
+            return crate::backend::CommandOutput::ok(
+                r#"{"tokens":{"1":{"type":"systemd-fido2","keyslots":["2"]}},"keyslots":{},"segments":{},"config":{},"digests":{}}"#,
+            );
+        }
+        match args.first().map(String::as_str) {
+            Some("open") => {
+                // Existing-key verification must pass; only the token-only
+                // verification is scripted.
+                if args.iter().any(|arg| arg == "--token-only") {
+                    if verify_succeeds.load(Ordering::SeqCst) {
+                        crate::backend::CommandOutput::ok("")
+                    } else {
+                        crate::backend::CommandOutput::fail(1, "token did not unlock")
+                    }
+                } else {
+                    crate::backend::CommandOutput::ok("")
+                }
+            }
+            Some("luksDump") => crate::backend::CommandOutput::ok(dump.clone()),
+            _ => crate::backend::CommandOutput::fail(1, "unexpected"),
+        }
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |_, _| {
+        crate::backend::CommandOutput::ok("")
+    });
+    runner
+}
+
+fn change_key_wipe_context<'a>(
+    runner: &'a MockRunner,
+    fs: &'a FakeFs,
+    dir: &tempfile::TempDir,
+) -> Context<'a> {
+    Context::new(runner, fs)
+        .with_crypttab(dir.path().join("crypttab"))
+        .with_backup_dir(dir.path().join("backups"))
+}
+
+#[test]
+fn change_key_wipe_requires_new_token_verification() {
+    let runner = change_key_wipe_runner(false, &[0, 2]);
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = change_key_wipe_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let form = change_key_hardware_wipe_form(&app, "0");
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Confirm { action, .. } = screen else {
+        panic!("expected enroll confirm, got {screen:?}");
+    };
+    let screen = app.run_confirmed(action, "").unwrap();
+    let Screen::Message { title, text } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert_eq!(title, "not wiped");
+    assert!(text.contains("did not unlock"), "{text}");
+}
+
+#[test]
+fn change_key_wipe_offers_confirm_after_verification() {
+    let runner = change_key_wipe_runner(true, &[0, 2]);
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = change_key_wipe_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let form = change_key_hardware_wipe_form(&app, "0");
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Confirm { action, .. } = screen else {
+        panic!("expected enroll confirm, got {screen:?}");
+    };
+    let screen = app.run_confirmed(action, "").unwrap();
+    let Screen::Confirm { text, action, .. } = screen else {
+        panic!("expected wipe confirm, got {screen:?}");
+    };
+    assert!(matches!(
+        action,
+        ConfirmAction::WipeSlotAfterEnroll { slot: 0, .. }
+    ));
+    assert!(text.contains("sda1.pre-wipe.bak"), "{text}");
+    assert!(text.contains("The new token was verified"), "{text}");
+}
+
+#[test]
+fn change_key_wipe_keeps_temporary_key_file_alive() {
+    let runner = change_key_wipe_runner(true, &[0, 2]);
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = change_key_wipe_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let form = change_key_hardware_wipe_form(&app, "0");
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Confirm { action, .. } = screen else {
+        panic!("expected enroll confirm, got {screen:?}");
+    };
+    let screen = app.run_confirmed(action, "").unwrap();
+    let Screen::Confirm {
+        action: ConfirmAction::WipeSlotAfterEnroll { secrets, .. },
+        ..
+    } = screen
+    else {
+        panic!("expected wipe confirm, got {screen:?}");
+    };
+    assert!(
+        !secrets.is_empty(),
+        "temporary key file was dropped too early"
+    );
+    assert!(
+        secrets[0].path().exists(),
+        "temporary key file {} is gone",
+        secrets[0].path().display()
+    );
+}
+
+#[test]
+fn change_key_wipe_refuses_new_token_slot() {
+    let runner = change_key_wipe_runner(true, &[0, 2]);
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = change_key_wipe_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let form = change_key_hardware_wipe_form(&app, "2");
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Confirm { action, .. } = screen else {
+        panic!("expected enroll confirm, got {screen:?}");
+    };
+    let screen = app.run_confirmed(action, "").unwrap();
+    let Screen::Message { text, .. } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert!(text.contains("is the new token's slot"), "{text}");
+}
+
+#[test]
+fn change_key_wipe_refuses_last_enabled_slot() {
+    let runner = change_key_wipe_runner(true, &[0]);
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = change_key_wipe_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let form = change_key_hardware_wipe_form(&app, "0");
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Confirm { action, .. } = screen else {
+        panic!("expected enroll confirm, got {screen:?}");
+    };
+    let screen = app.run_confirmed(action, "").unwrap();
+    let Screen::Message { text, .. } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert!(text.contains("would leave no usable key slot"), "{text}");
+}
+
+#[test]
+fn change_key_enroll_and_crypttab_update_are_mutually_exclusive() {
+    let runner = change_key_wipe_runner(true, &[0, 2]);
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = change_key_wipe_context(&runner, &fs, &dir);
+    std::fs::write(&ctx.crypttab_path, "root /dev/sda1 none luks\n").unwrap();
+    let mut app = App::new(&ctx);
+
+    let form = change_key_hardware_wipe_form(&app, "0");
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Confirm { action, .. } = screen else {
+        panic!("expected enroll confirm, got {screen:?}");
+    };
+    let ConfirmAction::EnrollToken {
+        wipe_slot_after,
+        crypttab_entry,
+        ..
+    } = action
+    else {
+        panic!("expected EnrollToken, got {action:?}");
+    };
+    assert_eq!(wipe_slot_after, Some(0));
+    assert!(
+        crypttab_entry.is_none(),
+        "a planned wipe must suppress the crypttab update"
+    );
+}
+
+fn wipe_after_enroll_runner(backup_ok: bool, backup_matches: bool) -> MockRunner {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", move |args, _| {
+        match args.first().map(String::as_str) {
+            Some("luksHeaderBackup") => {
+                if !backup_ok {
+                    return crate::backend::CommandOutput::fail(1, "backup failed");
+                }
+                let pos = args
+                    .iter()
+                    .position(|arg| arg == "--header-backup-file")
+                    .expect("backup file argument");
+                std::fs::write(&args[pos + 1], b"header").unwrap();
+                crate::backend::CommandOutput::ok("")
+            }
+            Some("luksDump") if args.iter().any(|arg| arg == "--dump-json-metadata") => {
+                crate::backend::CommandOutput::ok(
+                    r#"{"tokens":{},"keyslots":{},"segments":{},"config":{},"digests":{}}"#,
+                )
+            }
+            Some("luksDump") => {
+                let is_backup = args.get(1).is_some_and(|arg| arg != "/dev/sda1");
+                let uuid = if is_backup && !backup_matches {
+                    "other-uuid"
+                } else {
+                    "test-uuid"
+                };
+                crate::backend::CommandOutput::ok(format!(
+                    "LUKS header information\nVersion:        2\nUUID:           {uuid}\n\nKeyslots:\n  0: luks2\n  2: luks2\n"
+                ))
+            }
+            _ => crate::backend::CommandOutput::fail(1, "unexpected"),
+        }
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |_, _| {
+        crate::backend::CommandOutput::ok("")
+    });
+    runner
+}
+
+fn wipe_after_enroll_action(backup: std::path::PathBuf) -> ConfirmAction {
+    ConfirmAction::WipeSlotAfterEnroll {
+        device: "/dev/sda1".into(),
+        probe_target: "/dev/sda1".into(),
+        slot: 0,
+        unlock: crate::actions::enroll::UnlockSource::KeyFile(std::path::PathBuf::from(
+            "/tmp/existing.key",
+        )),
+        backup,
+        secrets: Vec::new(),
+    }
+}
+
+fn wipe_after_enroll_app<'a>(
+    runner: &'a MockRunner,
+    fs: &'a FakeFs,
+    dir: &tempfile::TempDir,
+) -> App<'a> {
+    let ctx = wipe_after_enroll_context(runner, fs, dir);
+    App::new(&ctx)
+}
+
+fn wipe_after_enroll_context<'a>(
+    runner: &'a MockRunner,
+    fs: &'a FakeFs,
+    dir: &tempfile::TempDir,
+) -> Context<'a> {
+    Context::new(runner, fs)
+        .with_crypttab(dir.path().join("crypttab"))
+        .with_backup_dir(dir.path().join("backups"))
+}
+
+#[test]
+fn wipe_slot_after_enroll_takes_backup_before_wipe() {
+    let runner = wipe_after_enroll_runner(true, true);
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = wipe_after_enroll_app(&runner, &fs, &dir);
+
+    let backup = dir.path().join("backups/headers/sda1.pre-wipe.bak");
+    let screen = app
+        .run_confirmed(wipe_after_enroll_action(backup.clone()), "remove")
+        .unwrap();
+    let Screen::Message { title, .. } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert_eq!(title, "key slot wiped");
+    assert!(backup.exists(), "header backup was not written");
+
+    let calls = runner.calls();
+    let backup_at = calls
+        .iter()
+        .position(|call| call.args.first().map(String::as_str) == Some("luksHeaderBackup"))
+        .unwrap_or_else(|| panic!("no header backup call: {calls:?}"));
+    let wipe_at = calls
+        .iter()
+        .position(|call| call.program == "/usr/bin/systemd-cryptenroll")
+        .unwrap_or_else(|| panic!("no wipe call: {calls:?}"));
+    assert!(backup_at < wipe_at, "wipe ran before the header backup");
+}
+
+#[test]
+fn wipe_slot_after_enroll_aborts_when_backup_fails() {
+    let runner = wipe_after_enroll_runner(false, true);
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = wipe_after_enroll_app(&runner, &fs, &dir);
+
+    let backup = dir.path().join("backups/headers/sda1.pre-wipe.bak");
+    let screen = app
+        .run_confirmed(wipe_after_enroll_action(backup), "remove")
+        .unwrap();
+    let Screen::Message { text, .. } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert!(text.contains("header backup failed"), "{text}");
+    assert!(
+        runner.calls_for("/usr/bin/systemd-cryptenroll").is_empty(),
+        "wipe ran although the backup failed"
+    );
+}
+
+#[test]
+fn wipe_slot_after_enroll_aborts_when_backup_mismatch() {
+    let runner = wipe_after_enroll_runner(true, false);
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = wipe_after_enroll_app(&runner, &fs, &dir);
+
+    let backup = dir.path().join("backups/headers/sda1.pre-wipe.bak");
+    let screen = app
+        .run_confirmed(wipe_after_enroll_action(backup), "remove")
+        .unwrap();
+    let Screen::Message { text, .. } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert!(text.contains("backup verification failed"), "{text}");
+    assert!(
+        runner.calls_for("/usr/bin/systemd-cryptenroll").is_empty(),
+        "wipe ran although the backup did not match"
+    );
+}
+
+#[test]
+fn wipe_slot_after_enroll_runs_wipe_on_success() {
+    let runner = wipe_after_enroll_runner(true, true);
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = wipe_after_enroll_app(&runner, &fs, &dir);
+
+    let backup = dir.path().join("backups/headers/sda1.pre-wipe.bak");
+    let screen = app
+        .run_confirmed(wipe_after_enroll_action(backup), "remove")
+        .unwrap();
+    let Screen::Message { title, text } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert_eq!(title, "key slot wiped");
+    assert!(text.contains("Wiped slot 0"), "{text}");
+    let wipe = runner.calls_for("/usr/bin/systemd-cryptenroll");
+    assert_eq!(wipe.len(), 1, "{wipe:?}");
+    assert!(wipe[0].args.iter().any(|arg| arg == "--wipe-slot=0"));
+}
+
+#[test]
+fn key_source_caps_probes_format_for_unknown_device() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(
+                "LUKS header information\nVersion:        1\nUUID:           abc\nCipher name:    aes\nCipher mode:    xts-plain64\n",
+            );
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let caps = app.key_source_caps_for_device("/dev/sda1");
+    assert!(!caps.luks2, "an unknown LUKS1 device was assumed LUKS2");
+    let (choices, _disabled) = crate::app::key_source::source_choices_for(
+        crate::app::key_source::KeySourceRole::Authorize,
+        &caps,
+        crate::app::key_source::AuthorizeBackend::CryptsetupTokenOnly,
+    );
+    assert!(
+        !choices
+            .iter()
+            .any(|choice| choice == "fido2" || choice == "tpm2"),
+        "hardware choices offered for LUKS1: {choices:?}"
+    );
+}
+
+#[test]
+fn key_source_caps_unknown_device_luks2_allows_hardware() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(luks2_dump());
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let caps = app.key_source_caps_for_device("/dev/sda1");
+    assert!(caps.luks2);
+    let (choices, _disabled) = crate::app::key_source::source_choices_for(
+        crate::app::key_source::KeySourceRole::Authorize,
+        &caps,
+        crate::app::key_source::AuthorizeBackend::CryptsetupTokenOnly,
+    );
+    assert!(choices.contains(&"fido2".to_string()), "{choices:?}");
+    assert!(choices.contains(&"tpm2".to_string()), "{choices:?}");
+}
+
+fn crypttab_warning_device(
+    crypttab_options: Vec<&str>,
+    header_tokens: Vec<crate::model::LuksToken>,
+) -> Device {
+    let mut device = test_device(Some(crate::model::CrypttabEntry {
+        name: "data".into(),
+        device: "/dev/sda1".into(),
+        keyfile: "none".into(),
+        options: crypttab_options.into_iter().map(str::to_string).collect(),
+    }));
+    device.key = "/dev/sda1".into();
+    device.format = crate::model::VolumeFormat::Luks2;
+    let mut header = luks_header(2, None, None);
+    header.tokens = header_tokens;
+    device.header = HeaderProbe::Valid(header);
+    device
+}
+
+#[test]
+fn crypttab_token_mismatch_adds_form_warning() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.devices = vec![crypttab_warning_device(
+        vec!["luks", "fido2-device=auto"],
+        Vec::new(),
+    )];
+
+    let mut form = Form::new(
+        "add",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+            crypttab_entry: None,
+        },
+        Vec::new(),
+    );
+    app.sync_key_form(&mut form);
+    assert!(
+        form.warnings
+            .iter()
+            .any(|warning| warning.contains("crypttab configures a fido2 token")),
+        "{:?}",
+        form.warnings
+    );
+}
+
+#[test]
+fn crypttab_matches_header_has_no_warning() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.devices = vec![crypttab_warning_device(
+        vec!["luks", "fido2-device=auto"],
+        vec![crate::model::LuksToken {
+            id: 1,
+            kind: "systemd-fido2".into(),
+            keyslots: vec![0],
+            metadata: Default::default(),
+        }],
+    )];
+
+    let mut form = Form::new(
+        "add",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+            crypttab_entry: None,
+        },
+        Vec::new(),
+    );
+    app.sync_key_form(&mut form);
+    assert!(form.warnings.is_empty(), "{:?}", form.warnings);
+}
