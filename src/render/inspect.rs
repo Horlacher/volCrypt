@@ -1365,24 +1365,23 @@ fn render_keys(
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let chunks = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(4),
         Constraint::Min(3),
         Constraint::Length(2),
     ])
     .split(inner);
-    let backup_path = crate::paths::header_backup_path(
-        &app.ctx.backup_dir,
-        device.rsplit('/').next().unwrap_or(device),
-    );
+    let name = device.rsplit('/').next().unwrap_or(device);
+    let backup_path = crate::paths::header_backup_path(&app.ctx.backup_dir, name);
     let missing_note = format!(
         "WARNING: no header backup at {} - press b to back it up",
         backup_path.display()
     );
-    let (backup_note, backup_color) = match backup_check {
+    let (backup_note, backup_color, show_legacy_hint) = match backup_check {
         Some(check) => match check.verdict {
             crate::model::HeaderBackupVerdict::Match => (
                 "header backup: verified - matches the current header".to_string(),
                 Color::Green,
+                false,
             ),
             crate::model::HeaderBackupVerdict::Stale => (
                 format!(
@@ -1390,11 +1389,13 @@ fn render_keys(
                     crate::actions::summarize_backup_check(check)
                 ),
                 Color::Yellow,
+                false,
             ),
             crate::model::HeaderBackupVerdict::Invalid => (
                 "header backup: INVALID - do not rely on it; press b to create a new one"
                     .to_string(),
                 Color::Red,
+                false,
             ),
             crate::model::HeaderBackupVerdict::Unreadable => (
                 format!(
@@ -1402,27 +1403,37 @@ fn render_keys(
                     check.error.as_deref().unwrap_or("live header unreadable")
                 ),
                 Color::Red,
+                false,
             ),
-            crate::model::HeaderBackupVerdict::Missing => (missing_note, Color::Yellow),
+            crate::model::HeaderBackupVerdict::Missing => (missing_note, Color::Yellow, true),
         },
         None if backup_exists => (
             "header backup: present (press v to verify)".to_string(),
             Color::DarkGray,
+            false,
         ),
-        None => (missing_note, Color::Yellow),
+        None => (missing_note, Color::Yellow, true),
     };
+    let mut header_lines = vec![
+        Line::from(Span::styled(
+            format!(" {}", sanitize_controls(device)),
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            format!(" {}", sanitize_controls(&backup_note)),
+            colored(app, backup_color),
+        )),
+    ];
+    if show_legacy_hint {
+        if let Some(hint) = crate::actions::legacy_backup_hint(&app.ctx.backup_dir, name) {
+            header_lines.push(Line::from(Span::styled(
+                format!(" {}", sanitize_controls(&hint)),
+                colored(app, Color::Yellow),
+            )));
+        }
+    }
     frame.render_widget(
-        Paragraph::new(vec![
-            Line::from(Span::styled(
-                format!(" {}", sanitize_controls(device)),
-                Style::default().add_modifier(Modifier::BOLD),
-            )),
-            Line::from(Span::styled(
-                format!(" {}", sanitize_controls(&backup_note)),
-                colored(app, backup_color),
-            )),
-        ])
-        .wrap(Wrap { trim: false }),
+        Paragraph::new(header_lines).wrap(Wrap { trim: false }),
         chunks[0],
     );
     let rows: Vec<Row> = header
@@ -1574,6 +1585,10 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
             sanitize_controls(&settings.keyfile_dir.display().to_string()),
         ),
         (
+            "backup directory",
+            sanitize_controls(&settings.backup_dir.display().to_string()),
+        ),
+        (
             "crypttab path",
             sanitize_controls(&app.ctx.crypttab_path.display().to_string()),
         ),
@@ -1600,7 +1615,7 @@ fn render_settings(frame: &mut Frame, app: &App, selected: usize) {
         ]));
     }
     lines.push(Line::from(""));
-    let hint = if matches!(selected, 3 | 4) {
+    let hint = if matches!(selected, 3..=5) {
         format!(
             "{}{}",
             crate::app::SETTINGS_HINT,

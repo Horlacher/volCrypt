@@ -753,7 +753,9 @@ impl CrypttabDocument {
     ///
     /// The target is replaced atomically (temp file in the same directory,
     /// fsync, rename, fsync directory) so a crash does not leave a truncated
-    /// crypttab. Existing mode and ownership are preserved when possible.
+    /// crypttab. Existing mode and ownership are preserved on the target when
+    /// possible; the backup copy is written `0600` (owner-only) and preserves
+    /// ownership when possible.
     pub fn save_with_backup(
         &self,
         path: &Path,
@@ -778,11 +780,15 @@ impl CrypttabDocument {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
-            let mode = meta.permissions().mode() & 0o777;
             let original = std::fs::read(path)?;
             let dir = crate::paths::crypttab_backup_dir(backup_dir);
             crate::actions::header::prepare_private_directory(&dir).map_err(|err| {
-                std::io::Error::other(format!("preparing {}: {err:#}", dir.display()))
+                std::io::Error::other(format!(
+                    "preparing backup directory {}: {err:#}; set `backup_dir` in \
+                     ~/.config/volcrypt/settings.json (or the Nix settings) to a \
+                     writable private directory",
+                    dir.display()
+                ))
             })?;
             let mut backup_path = None;
             for n in 0u32..1000 {
@@ -790,7 +796,7 @@ impl CrypttabDocument {
                 match std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .mode(mode)
+                    .mode(0o600)
                     .open(&candidate)
                 {
                     Ok(mut file) => {
@@ -805,7 +811,7 @@ impl CrypttabDocument {
                         }
                         std::fs::set_permissions(
                             &candidate,
-                            std::fs::Permissions::from_mode(mode),
+                            std::fs::Permissions::from_mode(0o600),
                         )?;
                         preserve_ownership(&candidate, meta);
                         backup_path = Some(candidate);
@@ -1389,5 +1395,52 @@ mod tests {
         let opts = parse_token_options(&["discard".into(), "luks".into()]);
         assert!(!opts.has_any());
         assert!(opts.requested_types().is_empty());
+    }
+
+    #[test]
+    fn save_with_backup_fails_clearly_when_backup_root_is_unusable() {
+        let dir = tempfile::tempdir().unwrap();
+        let crypttab_path = dir.path().join("crypttab");
+        let original = "old UUID=dead none luks\n";
+        std::fs::write(&crypttab_path, original).unwrap();
+
+        // A regular file at <backup_dir>/crypttab makes prepare_private_directory
+        // fail deterministically, even when tests run as root.
+        let backup_dir = dir.path().join("backups");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+        std::fs::write(backup_dir.join("crypttab"), "not a directory").unwrap();
+
+        let mut doc = CrypttabDocument::parse(original);
+        doc.upsert(CrypttabEntry {
+            name: "old".into(),
+            device: "UUID=beef".into(),
+            keyfile: "none".into(),
+            options: vec!["luks".into()],
+        });
+
+        let err = doc
+            .save_with_backup(&crypttab_path, &backup_dir)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("backup_dir"), "{err}");
+        assert!(err.contains("writable private directory"), "{err}");
+        assert_eq!(std::fs::read_to_string(&crypttab_path).unwrap(), original);
+
+        // The lock must be released even on failure.
+        let lock_path = dir.path().join(".crypttab.lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        use std::os::unix::io::AsRawFd;
+        let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(
+            rc,
+            0,
+            "crypttab lock was not released: {}",
+            std::io::Error::last_os_error()
+        );
     }
 }

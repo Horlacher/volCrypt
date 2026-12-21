@@ -2612,7 +2612,11 @@ fn choice_field_renders_selector_without_text_cursor() {
         picker: None,
         warning_confirmed: false,
     };
-    volcrypt::app::sync_key_form(&mut form, std::path::Path::new("/etc/volume-keys"));
+    volcrypt::app::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+    );
     // Focus is on the choice field ("source") by default.
     assert!(form.fields[form.focus].is_choice());
     app.screen = Screen::Form(form);
@@ -3909,13 +3913,21 @@ fn add_key_and_convert_key_advanced_options_hint_mentions_slot_and_pbkdf() {
         },
     ] {
         let mut form = Form::new("key form", purpose.clone(), Vec::new());
-        volcrypt::app::sync_key_form(&mut form, &keyfile_dir);
+        volcrypt::app::sync_key_form_with_backup_dir(
+            &mut form,
+            &keyfile_dir,
+            std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        );
         form.fields
             .iter_mut()
             .find(|field| field.label == "advanced options")
             .unwrap()
             .value = "yes".into();
-        volcrypt::app::sync_key_form(&mut form, &keyfile_dir);
+        volcrypt::app::sync_key_form_with_backup_dir(
+            &mut form,
+            &keyfile_dir,
+            std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+        );
         form.focus = form
             .fields
             .iter()
@@ -3950,13 +3962,21 @@ fn add_key_advanced_group_renders_one_caption_and_indented_fields() {
         },
         Vec::new(),
     );
-    volcrypt::app::sync_key_form(&mut form, &keyfile_dir);
+    volcrypt::app::sync_key_form_with_backup_dir(
+        &mut form,
+        &keyfile_dir,
+        std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+    );
     form.fields
         .iter_mut()
         .find(|field| field.label == "advanced options")
         .unwrap()
         .value = "yes".into();
-    volcrypt::app::sync_key_form(&mut form, &keyfile_dir);
+    volcrypt::app::sync_key_form_with_backup_dir(
+        &mut form,
+        &keyfile_dir,
+        std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+    );
     app.screen = Screen::Form(form);
 
     let mut terminal = Terminal::new(TestBackend::new(120, 50)).unwrap();
@@ -4016,7 +4036,11 @@ fn convert_key_form_renders_current_and_live_target() {
         },
         Vec::new(),
     );
-    volcrypt::app::sync_key_form(&mut form, &keyfile_dir);
+    volcrypt::app::sync_key_form_with_backup_dir(
+        &mut form,
+        &keyfile_dir,
+        std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+    );
     app.screen = Screen::Form(form);
 
     let mut terminal = Terminal::new(TestBackend::new(120, 50)).unwrap();
@@ -4041,13 +4065,21 @@ fn convert_key_form_renders_current_and_live_target() {
         .find(|field| field.label == "advanced options")
         .unwrap()
         .value = "yes".into();
-    volcrypt::app::sync_key_form(form, &keyfile_dir);
+    volcrypt::app::sync_key_form_with_backup_dir(
+        form,
+        &keyfile_dir,
+        std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+    );
     form.fields
         .iter_mut()
         .find(|field| field.label == "pbkdf")
         .unwrap()
         .value = "pbkdf2".into();
-    volcrypt::app::sync_key_form(form, &keyfile_dir);
+    volcrypt::app::sync_key_form_with_backup_dir(
+        form,
+        &keyfile_dir,
+        std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+    );
     terminal
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();

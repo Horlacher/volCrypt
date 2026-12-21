@@ -1012,19 +1012,29 @@ impl<'a> App<'a> {
                     *picker = None;
                     let value = path.to_string_lossy().into_owned();
                     match *selected {
-                        3 => match crate::app::settings::normalize_private_dir(&value) {
+                        3 | 4 => match crate::app::settings::normalize_private_dir(&value) {
                             Ok(normalized) => {
                                 match crate::app::settings::keyfile_dir_check(
                                     &normalized,
                                     self.ctx.fs,
                                 ) {
                                     Ok(warnings) if warnings.is_empty() => {
-                                        self.settings.keyfile_dir = normalized;
+                                        if *selected == 3 {
+                                            self.settings.keyfile_dir = normalized;
+                                        } else {
+                                            self.settings.backup_dir = normalized.clone();
+                                            self.ctx.backup_dir = normalized;
+                                        }
                                     }
                                     Ok(warnings) => {
+                                        let (title, purpose) = if *selected == 3 {
+                                            ("key directory", FormPurpose::SettingsKeyDir)
+                                        } else {
+                                            ("backup directory", FormPurpose::SettingsBackupDir)
+                                        };
                                         let mut form = Form::new(
-                                            "key directory",
-                                            FormPurpose::SettingsKeyDir,
+                                            title,
+                                            purpose,
                                             vec![FormField::text(
                                                 "path",
                                                 normalized.to_string_lossy(),
@@ -1039,17 +1049,25 @@ impl<'a> App<'a> {
                                         return Ok(Some(Screen::Form(form)));
                                     }
                                     Err(err) => {
-                                        return Ok(Some(
-                                            self.message("invalid key directory", err),
-                                        ));
+                                        let title = if *selected == 3 {
+                                            "invalid key directory"
+                                        } else {
+                                            "invalid backup directory"
+                                        };
+                                        return Ok(Some(self.message(title, err)));
                                     }
                                 }
                             }
                             Err(err) => {
-                                return Ok(Some(self.message("invalid key directory", err)));
+                                let title = if *selected == 3 {
+                                    "invalid key directory"
+                                } else {
+                                    "invalid backup directory"
+                                };
+                                return Ok(Some(self.message(title, err)));
                             }
                         },
-                        4 => match crate::app::settings::normalize_absolute_path(&value) {
+                        5 => match crate::app::settings::normalize_absolute_path(&value) {
                             Ok(normalized) => {
                                 self.ctx.crypttab_path = normalized;
                                 // A parked editor document belongs to the previous path.
@@ -1081,6 +1099,15 @@ impl<'a> App<'a> {
                     return Ok(None);
                 }
                 4 => {
+                    *picker = Some(Picker::open(
+                        &self.settings.backup_dir.to_string_lossy(),
+                        Browse::SelectDir,
+                        None,
+                        self.ctx.fs,
+                    ));
+                    return Ok(None);
+                }
+                5 => {
                     *picker = Some(Picker::open(
                         &self.ctx.crypttab_path.to_string_lossy(),
                         Browse::OpenFile,
@@ -1117,6 +1144,16 @@ impl<'a> App<'a> {
                     )));
                 }
                 4 => {
+                    next = Some(Screen::Form(Form::new(
+                        "backup directory",
+                        FormPurpose::SettingsBackupDir,
+                        vec![
+                            FormField::text("path", self.settings.backup_dir.to_string_lossy())
+                                .with_browse(Browse::SelectDir),
+                        ],
+                    )));
+                }
+                5 => {
                     next = Some(Screen::Form(Form::new(
                         "crypttab path",
                         FormPurpose::SettingsCrypttab,

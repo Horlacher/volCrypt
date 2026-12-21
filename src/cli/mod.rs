@@ -797,9 +797,15 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             } else {
                 original
             };
+            let output_was_default = output.is_none();
             let output = output
                 .clone()
                 .unwrap_or_else(|| crate::paths::header_backup_path(&ctx.backup_dir, &name));
+            if output_was_default {
+                if let Some(hint) = actions::legacy_backup_hint(&ctx.backup_dir, &name) {
+                    eprintln!("{}", crate::render::table::sanitize_controls(&hint));
+                }
+            }
             let mut plan = actions::header_backup_plan(&device, &output);
             header.apply(&mut plan);
             if cli.dry_run {
@@ -897,9 +903,15 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             } else {
                 original
             };
+            let input_was_default = input.is_none();
             let input_path = input
                 .clone()
                 .unwrap_or_else(|| crate::paths::header_backup_path(&ctx.backup_dir, &name));
+            if input_was_default {
+                if let Some(hint) = actions::legacy_backup_hint(&ctx.backup_dir, &name) {
+                    eprintln!("{}", crate::render::table::sanitize_controls(&hint));
+                }
+            }
             let header_target = header
                 .detached
                 .as_deref()

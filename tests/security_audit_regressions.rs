@@ -270,11 +270,11 @@ fn mount_and_findmnt_terminate_option_like_targets() {
 }
 
 #[test]
-fn crypttab_backup_preserves_mode_and_leaves_no_temp_files() {
+fn crypttab_backup_is_0600_and_leaves_no_temp_files() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("crypttab");
     std::fs::write(&path, "data\t/dev/sda1\t-\tluks\n").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
 
     let doc = CrypttabDocument::read(&path).unwrap();
     let backup = doc
@@ -283,7 +283,8 @@ fn crypttab_backup_preserves_mode_and_leaves_no_temp_files() {
         .expect("backup created");
     assert_eq!(
         std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
-        0o600
+        0o600,
+        "backup must be owner-only regardless of source mode"
     );
     let names: Vec<String> = std::fs::read_dir(dir.path().join("backups/crypttab"))
         .unwrap()
@@ -295,7 +296,8 @@ fn crypttab_backup_preserves_mode_and_leaves_no_temp_files() {
     );
     assert_eq!(
         std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o600
+        0o640,
+        "source crypttab mode must be preserved"
     );
 }
 

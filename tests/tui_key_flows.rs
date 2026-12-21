@@ -851,18 +851,20 @@ fn compound_removal_from_a_slot_runs_backup_verify_export_kill_token() {
     let runner = flow_runner(&control);
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = private_tempdir();
-    let ctx = crypttab_context(&runner, &fs, &dir);
+    let backup_dir = dir.path().join("backups");
+    let ctx = crypttab_context(&runner, &fs, &dir).with_backup_dir(backup_dir.clone());
     let mut app = App::new(&ctx);
     app.devices = vec![device()];
     app.screen = token_keys_screen(header, 1);
     press(&mut app, KeyCode::Char('r'));
 
-    let backup = dir.path().join("data.pre-token-remove.bak");
+    let backup = backup_dir.join("headers/data.pre-token-remove.bak");
     set_field(&mut app, "header backup path", &backup.to_string_lossy());
     set_field(&mut app, "passphrase", "old-pass");
     focus_field(&mut app, "passphrase");
     enter(&mut app);
 
+    let expected_export = backup_dir.join("tokens/sda1.token-0.json");
     let Screen::Confirm {
         action:
             ConfirmAction::RemoveUnlockPath {
@@ -878,7 +880,17 @@ fn compound_removal_from_a_slot_runs_backup_verify_export_kill_token() {
     };
     assert_eq!(slots, &vec![1]);
     assert_eq!(token_ids.as_slice(), [0]);
-    assert_eq!(exports, &vec![(0, backup.with_extension("token-0.json"))]);
+    assert_eq!(exports, &vec![(0, expected_export.clone())]);
+    assert!(
+        expected_export.starts_with(backup_dir.join("tokens")),
+        "export should live under tokens/: {}",
+        expected_export.display()
+    );
+    assert!(
+        !expected_export.starts_with(backup_dir.join("headers")),
+        "export must not live under headers/: {}",
+        expected_export.display()
+    );
 
     type_text(&mut app, "remove");
     enter(&mut app);
@@ -890,14 +902,17 @@ fn compound_removal_from_a_slot_runs_backup_verify_export_kill_token() {
     assert!(text.contains("removed slots: 1"), "{text}");
     assert!(text.contains("removed tokens: 0"), "{text}");
     assert!(text.contains(&backup.display().to_string()), "{text}");
-    let export = backup.with_extension("token-0.json");
-    assert!(text.contains(&export.display().to_string()), "{text}");
+    assert!(
+        text.contains(&expected_export.display().to_string()),
+        "{text}"
+    );
 
     assert!(backup.exists(), "header backup missing");
-    let mode =
-        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&export).unwrap().permissions());
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(&expected_export).unwrap().permissions(),
+    );
     assert_eq!(mode & 0o777, 0o600);
-    assert!(std::fs::read_to_string(&export)
+    assert!(std::fs::read_to_string(&expected_export)
         .unwrap()
         .contains("systemd-fido2"));
     assert_mutation_order(&runner);
@@ -949,13 +964,14 @@ fn compound_removal_from_a_token_kills_only_its_exclusive_slots() {
     let runner = flow_runner(&control);
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = private_tempdir();
-    let ctx = crypttab_context(&runner, &fs, &dir);
+    let backup_dir = dir.path().join("backups");
+    let ctx = crypttab_context(&runner, &fs, &dir).with_backup_dir(backup_dir.clone());
     let mut app = App::new(&ctx);
     app.devices = vec![device()];
     app.screen = token_inspect_screen(header, RowKey::Token(0));
     press(&mut app, KeyCode::Char('d'));
 
-    let backup = dir.path().join("data.pre-token.bak");
+    let backup = backup_dir.join("headers/data.pre-token.bak");
     fill_remove_key(&mut app, &backup);
     assert_eq!(confirm_token(&app), "REMOVE TOKEN 0 SLOT 1, 2");
     type_confirm(&mut app);
@@ -977,13 +993,14 @@ fn compound_removal_aborts_before_export_when_the_backup_does_not_match() {
     let runner = flow_runner(&control);
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = private_tempdir();
-    let ctx = crypttab_context(&runner, &fs, &dir);
+    let backup_dir = dir.path().join("backups");
+    let ctx = crypttab_context(&runner, &fs, &dir).with_backup_dir(backup_dir.clone());
     let mut app = App::new(&ctx);
     app.devices = vec![device()];
     app.screen = token_keys_screen(header, 1);
     press(&mut app, KeyCode::Char('r'));
 
-    let backup = dir.path().join("data.pre-token-remove.bak");
+    let backup = backup_dir.join("headers/data.pre-token-remove.bak");
     fill_remove_key(&mut app, &backup);
     type_confirm(&mut app);
 
@@ -993,7 +1010,7 @@ fn compound_removal_aborts_before_export_when_the_backup_does_not_match() {
     assert_eq!(title, "remove failed", "{text}");
     assert!(text.contains("backup verification failed"), "{text}");
     assert!(text.contains(&backup.display().to_string()), "{text}");
-    assert!(!backup.with_extension("token-0.json").exists());
+    assert!(!backup_dir.join("tokens/sda1.token-0.json").exists());
     assert!(kill_slots(&runner).is_empty());
     assert!(!actions_in_order(&runner).contains(&"token remove".to_string()));
 }
@@ -1034,15 +1051,17 @@ fn compound_removal_reports_a_preexisting_export_path_without_killing() {
     let runner = flow_runner(&control);
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = private_tempdir();
-    let ctx = crypttab_context(&runner, &fs, &dir);
+    let backup_dir = dir.path().join("backups");
+    let ctx = crypttab_context(&runner, &fs, &dir).with_backup_dir(backup_dir.clone());
     let mut app = App::new(&ctx);
     app.devices = vec![device()];
     app.screen = token_keys_screen(header, 1);
     press(&mut app, KeyCode::Char('r'));
 
-    let backup = dir.path().join("data.pre-token-remove.bak");
+    let backup = backup_dir.join("headers/data.pre-token-remove.bak");
     fill_remove_key(&mut app, &backup);
-    let export = backup.with_extension("token-0.json");
+    let export = backup_dir.join("tokens/sda1.token-0.json");
+    std::fs::create_dir_all(export.parent().unwrap()).unwrap();
     std::fs::write(&export, "already here").unwrap();
     type_confirm(&mut app);
 
@@ -1129,13 +1148,14 @@ fn compound_removal_token_failure_reports_partial_progress_and_drops_the_form() 
     let runner = flow_runner(&control);
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = private_tempdir();
-    let ctx = crypttab_context(&runner, &fs, &dir);
+    let backup_dir = dir.path().join("backups");
+    let ctx = crypttab_context(&runner, &fs, &dir).with_backup_dir(backup_dir.clone());
     let mut app = App::new(&ctx);
     app.devices = vec![device()];
     app.screen = token_keys_screen(header, 1);
     press(&mut app, KeyCode::Char('r'));
 
-    let backup = dir.path().join("data.pre-token-remove.bak");
+    let backup = backup_dir.join("headers/data.pre-token-remove.bak");
     fill_remove_key(&mut app, &backup);
     type_confirm(&mut app);
 
@@ -1146,7 +1166,14 @@ fn compound_removal_token_failure_reports_partial_progress_and_drops_the_form() 
     assert!(text.contains("removed slots: 1"), "{text}");
     assert!(text.contains("errors: token 0"), "{text}");
     assert!(text.contains(&backup.display().to_string()), "{text}");
-    assert!(text.contains(&backup.with_extension("token-0.json").display().to_string()));
+    let export = backup_dir.join("tokens/sda1.token-0.json");
+    assert!(text.contains(&export.display().to_string()), "{text}");
+    assert!(!text.contains(
+        &backup_dir
+            .join("headers/sda1.token-0.json")
+            .display()
+            .to_string()
+    ));
 
     let row_slots = app
         .devices
@@ -1289,13 +1316,14 @@ fn compound_removal_of_many_tokens_on_one_slot_exports_each_distinctly() {
     let runner = flow_runner(&control);
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = private_tempdir();
-    let ctx = crypttab_context(&runner, &fs, &dir);
+    let backup_dir = dir.path().join("backups");
+    let ctx = crypttab_context(&runner, &fs, &dir).with_backup_dir(backup_dir.clone());
     let mut app = App::new(&ctx);
     app.devices = vec![device()];
     app.screen = token_keys_screen(header, 1);
     press(&mut app, KeyCode::Char('r'));
 
-    let backup = dir.path().join("custom.pre-token-remove.bak");
+    let backup = backup_dir.join("headers/custom.pre-token-remove.bak");
     fill_remove_key(&mut app, &backup);
 
     let Screen::Confirm {
@@ -1308,13 +1336,15 @@ fn compound_removal_of_many_tokens_on_one_slot_exports_each_distinctly() {
         panic!("expected the compound confirmation, got {:?}", app.screen);
     };
     assert_eq!(token_ids.as_slice(), [0, 1]);
-    assert_eq!(
-        exports,
-        &vec![
-            (0, backup.with_extension("token-0.json")),
-            (1, backup.with_extension("token-1.json")),
-        ]
-    );
+    let expected = vec![
+        (0, backup_dir.join("tokens/sda1.token-0.json")),
+        (1, backup_dir.join("tokens/sda1.token-1.json")),
+    ];
+    assert_eq!(exports, &expected);
+    for (_, path) in &expected {
+        assert!(path.starts_with(backup_dir.join("tokens")));
+        assert!(!path.starts_with(backup_dir.join("headers")));
+    }
 
     type_confirm(&mut app);
     let Screen::Message { text, .. } = &app.screen else {
@@ -1333,7 +1363,8 @@ fn removing_a_token_keeps_slots_shared_with_another_token() {
     let runner = flow_runner(&control);
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = private_tempdir();
-    let ctx = crypttab_context(&runner, &fs, &dir);
+    let backup_dir = dir.path().join("backups");
+    let ctx = crypttab_context(&runner, &fs, &dir).with_backup_dir(backup_dir.clone());
     let mut app = App::new(&ctx);
     app.devices = vec![device()];
     app.screen = token_inspect_screen(header, RowKey::Token(0));
@@ -1351,7 +1382,7 @@ fn removing_a_token_keeps_slots_shared_with_another_token() {
         form.note
     );
 
-    let backup = dir.path().join("data.pre-token.bak");
+    let backup = backup_dir.join("headers/data.pre-token.bak");
     fill_remove_key(&mut app, &backup);
     let Screen::Confirm { text, .. } = &app.screen else {
         panic!("expected the compound confirmation, got {:?}", app.screen);
@@ -1499,13 +1530,14 @@ fn token_only_removal_reports_kept_slots() {
     let runner = flow_runner(&control);
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = private_tempdir();
-    let ctx = crypttab_context(&runner, &fs, &dir);
+    let backup_dir = dir.path().join("backups");
+    let ctx = crypttab_context(&runner, &fs, &dir).with_backup_dir(backup_dir.clone());
     let mut app = App::new(&ctx);
     app.devices = vec![device()];
     app.screen = token_inspect_screen(header, RowKey::Token(0));
     press(&mut app, KeyCode::Char('d'));
 
-    let backup = dir.path().join("data.pre-token.bak");
+    let backup = backup_dir.join("headers/data.pre-token.bak");
     fill_token_only(&mut app, &backup, "REMOVE TOKEN 0");
 
     let Screen::Message { title, text } = &app.screen else {
@@ -1515,6 +1547,23 @@ fn token_only_removal_reports_kept_slots() {
     assert!(
         text.contains("its keyslot(s) stay: slot 1, slot 2"),
         "{text}"
+    );
+
+    let export = backup_dir.join("tokens/sda1.token-0.json");
+    assert!(text.contains(&export.display().to_string()), "{text}");
+    assert!(
+        !text.contains(
+            &backup_dir
+                .join("headers/sda1.token-0.json")
+                .display()
+                .to_string()
+        ),
+        "export path must not be derived from the header backup dir: {text}"
+    );
+    assert!(
+        export.exists(),
+        "token export missing: {}",
+        export.display()
     );
 }
 
@@ -1528,13 +1577,14 @@ fn compound_result_lists_kept_tokens() {
     let runner = flow_runner(&control);
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = private_tempdir();
-    let ctx = crypttab_context(&runner, &fs, &dir);
+    let backup_dir = dir.path().join("backups");
+    let ctx = crypttab_context(&runner, &fs, &dir).with_backup_dir(backup_dir.clone());
     let mut app = App::new(&ctx);
     app.devices = vec![device()];
     app.screen = token_keys_screen(header, 1);
     press(&mut app, KeyCode::Char('r'));
 
-    let backup = dir.path().join("data.pre-token-remove.bak");
+    let backup = backup_dir.join("headers/data.pre-token-remove.bak");
     fill_remove_key(&mut app, &backup);
     type_confirm(&mut app);
 
@@ -1554,14 +1604,15 @@ fn removing_a_token_bound_slot_from_the_keys_screen_refreshes_inspect() {
     let runner = flow_runner(&control);
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = private_tempdir();
-    let ctx = crypttab_context(&runner, &fs, &dir);
+    let backup_dir = dir.path().join("backups");
+    let ctx = crypttab_context(&runner, &fs, &dir).with_backup_dir(backup_dir.clone());
     let mut app = App::new(&ctx);
     app.devices = vec![device()];
     app.back_stack = vec![token_inspect_screen(header.clone(), RowKey::KeySlot(1))];
     app.screen = token_keys_screen(header, 1);
 
     press(&mut app, KeyCode::Char('r'));
-    let backup = dir.path().join("data.pre-token-remove.bak");
+    let backup = backup_dir.join("headers/data.pre-token-remove.bak");
     fill_remove_key(&mut app, &backup);
     type_confirm(&mut app);
     assert!(
@@ -1637,13 +1688,14 @@ fn removing_a_token_refreshes_the_inspect_view_and_its_token_column() {
     let runner = flow_runner(&control);
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = private_tempdir();
-    let ctx = crypttab_context(&runner, &fs, &dir);
+    let backup_dir = dir.path().join("backups");
+    let ctx = crypttab_context(&runner, &fs, &dir).with_backup_dir(backup_dir.clone());
     let mut app = App::new(&ctx);
     app.devices = vec![device()];
     app.screen = token_inspect_screen(header, RowKey::Token(0));
     press(&mut app, KeyCode::Char('d'));
 
-    let backup = dir.path().join("data.pre-token.bak");
+    let backup = backup_dir.join("headers/data.pre-token.bak");
     fill_remove_key(&mut app, &backup);
     type_confirm(&mut app);
     assert!(matches!(app.screen, Screen::Message { .. }));
@@ -1721,13 +1773,14 @@ fn removing_a_token_bound_slot_refreshes_the_tokens_section() {
     let runner = flow_runner(&control);
     let fs = FakeFs::new().with_block("/dev/sda1");
     let dir = private_tempdir();
-    let ctx = crypttab_context(&runner, &fs, &dir);
+    let backup_dir = dir.path().join("backups");
+    let ctx = crypttab_context(&runner, &fs, &dir).with_backup_dir(backup_dir.clone());
     let mut app = App::new(&ctx);
     app.devices = vec![device()];
     app.screen = token_inspect_screen(header, RowKey::KeySlot(1));
     press(&mut app, KeyCode::Char('r'));
 
-    let backup = dir.path().join("data.pre-token-remove.bak");
+    let backup = backup_dir.join("headers/data.pre-token-remove.bak");
     fill_remove_key(&mut app, &backup);
     type_confirm(&mut app);
     assert!(matches!(app.screen, Screen::Message { .. }));

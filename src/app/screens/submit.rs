@@ -2,6 +2,11 @@ use super::*;
 use crate::app::form::SecretBytes;
 
 impl<'a> App<'a> {
+    fn token_export_base(&self, device: &str, token_id: u32) -> std::path::PathBuf {
+        let name = device.rsplit('/').next().unwrap_or(device);
+        crate::paths::token_export_path(&self.ctx.backup_dir, name, token_id)
+    }
+
     pub(in crate::app) fn submit_form(&mut self, form: Form) -> Result<Option<Screen>> {
         match form.purpose.clone() {
             FormPurpose::Unlock { target } => self.submit_unlock(form, target),
@@ -37,6 +42,7 @@ impl<'a> App<'a> {
             FormPurpose::CrypttabEntry { original } => self.submit_crypttab_entry(form, original),
             FormPurpose::SettingsCrypttab => self.submit_settings_crypttab(form),
             FormPurpose::SettingsKeyDir => self.submit_settings_key_dir(form),
+            FormPurpose::SettingsBackupDir => self.submit_settings_backup_dir(form),
             FormPurpose::FormatPickFile { state } => self.submit_format_pick_file(form, state),
             FormPurpose::FormatOptions { state, .. } => self.submit_format_options(form, state),
             FormPurpose::FormatPost { options, target } => {
@@ -532,7 +538,7 @@ impl<'a> App<'a> {
         let mut exports: Vec<(u32, PathBuf)> = Vec::new();
         for tid in &expected_token_ids {
             let export = actions::available_header_backup_path(
-                &backup.with_extension(format!("token-{tid}.json")),
+                &self.token_export_base(&target_device, *tid),
             );
             exports.push((*tid, export));
         }
@@ -1421,9 +1427,8 @@ impl<'a> App<'a> {
                 Err(msg) => return Ok(Some(form_error(form, msg))),
             };
             let secrets: Vec<_> = secret.into_iter().collect();
-            let export = actions::available_header_backup_path(
-                &backup.with_extension(format!("token-{token_id}.json")),
-            );
+            let export =
+                actions::available_header_backup_path(&self.token_export_base(&target, token_id));
             let token_label = format!("token {token_id}");
             let slot_list = removal
                 .slots_to_remove
@@ -1463,9 +1468,8 @@ impl<'a> App<'a> {
                 format!("type '{expected}' to confirm"),
             )));
         }
-        let export = actions::available_header_backup_path(
-            &backup.with_extension(format!("token-{token_id}.json")),
-        );
+        let export =
+            actions::available_header_backup_path(&self.token_export_base(&target, token_id));
         let runner = self.ctx.runner;
         let run_target = target.clone();
         let run_probe = probe.clone();
@@ -1843,6 +1847,34 @@ impl<'a> App<'a> {
         }
 
         self.settings.keyfile_dir = normalized;
+        Ok(Some(Screen::Back))
+    }
+
+    pub(in crate::app) fn submit_settings_backup_dir(
+        &mut self,
+        mut form: Form,
+    ) -> Result<Option<Screen>> {
+        let raw = form.value(0).trim();
+        let normalized = match crate::app::settings::normalize_private_dir(raw) {
+            Ok(path) => path,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
+        let warnings = match crate::app::settings::keyfile_dir_check(&normalized, self.ctx.fs) {
+            Ok(warnings) => warnings,
+            Err(msg) => return Ok(Some(form_error(form, msg))),
+        };
+
+        if !form.warning_confirmed && !warnings.is_empty() {
+            form.warning_confirmed = true;
+            form.error = Some(format!(
+                "warning: {}. Press Enter again to accept.",
+                warnings.join("; ")
+            ));
+            return Ok(Some(Screen::Form(form)));
+        }
+
+        self.settings.backup_dir = normalized.clone();
+        self.ctx.backup_dir = normalized;
         Ok(Some(Screen::Back))
     }
 

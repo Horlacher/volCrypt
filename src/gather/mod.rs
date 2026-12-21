@@ -28,6 +28,11 @@ pub struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
+    /// Create a context with built-in defaults.
+    ///
+    /// Entry points that honor user configuration must call
+    /// [`Self::with_crypttab`] and [`Self::with_backup_dir`]; this constructor
+    /// does not read settings and never creates directories.
     pub fn new(runner: &'a dyn CommandRunner, fs: &'a dyn FsProbe) -> Self {
         Self {
             runner,
@@ -169,6 +174,19 @@ mod tests {
             keyfile: keyfile.into(),
             options: vec!["luks".into()],
         }
+    }
+
+    #[test]
+    fn context_new_uses_builtin_defaults() {
+        let runner = crate::testkit::MockRunner::new();
+        let fs = crate::testkit::FakeFs::new();
+        let ctx = super::Context::new(&runner, &fs);
+        assert_eq!(ctx.crypttab_path, std::path::PathBuf::from("/etc/crypttab"));
+        assert_eq!(
+            ctx.backup_dir,
+            std::path::PathBuf::from(crate::paths::DEFAULT_BACKUP_DIR)
+        );
+        assert_eq!(ctx.workers, 4);
     }
 
     #[test]

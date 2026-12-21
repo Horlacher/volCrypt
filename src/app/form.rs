@@ -253,6 +253,7 @@ pub enum FormPurpose {
     },
     SettingsCrypttab,
     SettingsKeyDir,
+    SettingsBackupDir,
     FormatPickFile {
         state: Box<FormatState>,
     },
@@ -670,6 +671,8 @@ pub fn preserve_fields(new_fields: &mut [FormField], old_fields: &[FormField]) {
     }
 }
 
+#[cfg(test)]
+/// Test convenience; production callers must pass `ctx.backup_dir`.
 pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
     sync_key_form_with_backup_dir(
         form,

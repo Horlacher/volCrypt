@@ -15,10 +15,19 @@ All notable changes to volCrypt are documented here. The format is based on
 - Backups are consolidated under `/var/backups/volcrypt/` (`headers/`,
   `tokens/`, `crypttab/`) instead of `/var/backups/disk-headers/` and the
   crypttab's own directory. The root is configurable with `backup_dir` in the
-  Nix settings or `settings.json`; old backup locations are not read.
+  Nix settings or `settings.json`; old backup locations are not read, but when
+  one exists volcrypt points at it so it can be moved or passed explicitly.
+- `backup_dir` is editable in the TUI Settings screen.
 
 ### Fixed
 
+- Regenerated subcommand man pages for the consolidated backup paths.
+- Token exports from TUI removal flows now land in `<backup_dir>/tokens/`
+  instead of the header backup directory.
+- Crypttab backup files are written `0600` regardless of the source crypttab
+  mode.
+- A crypttab save that cannot prepare `backup_dir` now fails with an actionable
+  error naming the setting.
 - Unique backup names keep the counter before the extension
   (`cryptroot-1.bak`, not `cryptroot.bak-1`).
 

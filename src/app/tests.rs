@@ -3233,7 +3233,7 @@ fn settings_picker_crypttab_selection_clears_parked_tab_and_refreshes() {
         dirty: true,
     });
     app.screen = Screen::Settings {
-        selected: 4,
+        selected: 5,
         picker: Some(crate::picker::Picker::open(
             &second.to_string_lossy(),
             crate::picker::Browse::OpenFile,
@@ -3370,13 +3370,13 @@ fn key_dir_check_rejects_root_untrusted_paths() {
 }
 
 #[test]
-fn ctrl_o_opens_the_picker_on_both_settings_path_rows() {
+fn ctrl_o_opens_the_picker_on_all_settings_path_rows() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();
     let (_dir, ctx) = test_context(&runner, &fs);
     let mut app = App::new(&ctx);
 
-    for row in [3usize, 4] {
+    for row in [3usize, 4, 5] {
         app.screen = Screen::Settings {
             selected: row,
             picker: None,
@@ -3388,10 +3388,10 @@ fn ctrl_o_opens_the_picker_on_both_settings_path_rows() {
                 picker: Some(picker),
                 ..
             } => {
-                let expected = if row == 3 {
-                    crate::picker::Browse::SelectDir
-                } else {
-                    crate::picker::Browse::OpenFile
+                let expected = match row {
+                    3 | 4 => crate::picker::Browse::SelectDir,
+                    5 => crate::picker::Browse::OpenFile,
+                    _ => unreachable!(),
                 };
                 assert_eq!(picker.mode, expected, "row {row}");
             }
@@ -11198,4 +11198,129 @@ fn confirm_enroll_token_missing_crypttab_entry_reports_success_no_change() {
     assert_eq!(status.kind, StatusKind::Success);
     assert!(status.title.contains("was not found"));
     assert!(status.title.contains("no crypttab change was made"));
+}
+
+#[test]
+fn form_defaults_use_configured_backup_dir() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = tempfile::tempdir().unwrap();
+    let backup_dir = dir.path().join("backups");
+    let ctx = Context::new(&runner, &fs)
+        .with_crypttab(dir.path().join("crypttab"))
+        .with_backup_dir(backup_dir.clone());
+    let app = App::new(&ctx);
+
+    let Screen::Form(form) = app.header_backup_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    assert_eq!(
+        form.value_by_label("output path"),
+        backup_dir.join("headers/sda1.bak").to_string_lossy()
+    );
+
+    let Screen::Form(form) = app.token_export_form("/dev/sda1".into(), 0) else {
+        panic!("expected form");
+    };
+    assert_eq!(
+        form.value_by_label("output path"),
+        backup_dir
+            .join("tokens/sda1.token-0.json")
+            .to_string_lossy()
+    );
+
+    let header = crate::model::LuksHeader {
+        version: 2,
+        uuid: "uuid".into(),
+        label: None,
+        subsystem: None,
+        cipher: None,
+        key_size: None,
+        pbkdf: None,
+        keyslots: vec![
+            crate::model::KeySlot {
+                id: 0,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: None,
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            },
+            crate::model::KeySlot {
+                id: 1,
+                kind: "luks2".into(),
+                enabled: true,
+                pbkdf: None,
+                iterations: None,
+                memory_kib: None,
+                threads: None,
+            },
+        ],
+        tokens: vec![crate::model::LuksToken {
+            id: 7,
+            kind: "systemd-tpm2".into(),
+            keyslots: vec![1],
+            metadata: Default::default(),
+        }],
+        requirements: vec![],
+    };
+    let removal = crate::actions::removal_from_slot(&header, 1);
+    let Screen::Form(mut form) = app.remove_key_form("/dev/sda1".into(), 1, &removal, &header)
+    else {
+        panic!("expected form");
+    };
+    crate::app::cycle_form_choice(
+        &mut form,
+        true,
+        &app.settings.keyfile_dir,
+        &app.ctx.backup_dir,
+    );
+    let backup = form.value_by_label("header backup path");
+    assert!(
+        backup.starts_with(backup_dir.join("headers").to_string_lossy().as_ref()),
+        "backup path did not use configured backup_dir: {backup}"
+    );
+    assert!(backup.contains("pre-token-remove"), "{backup}");
+}
+
+#[test]
+fn settings_screen_shows_backup_dir_row_and_browse_hint() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    app.screen = Screen::Settings {
+        selected: 4,
+        picker: None,
+    };
+
+    let backend = ratatui::backend::TestBackend::new(80, 20);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| crate::render::render(frame, &app))
+        .unwrap();
+    let text = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+
+    let pos = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("missing {needle} in:\n{text}"))
+    };
+    let key = pos("key directory");
+    let backup = pos("backup directory");
+    let crypt = pos("crypttab path");
+    assert!(
+        key < backup && backup < crypt,
+        "order wrong: {key} {backup} {crypt}"
+    );
+    assert!(
+        text.contains("F2 browse"),
+        "browse hint missing on backup dir row: {text}"
+    );
 }

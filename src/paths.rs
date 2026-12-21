@@ -8,6 +8,15 @@ pub const VOLUME_KEYS_DIR: &str = "/etc/volume-keys";
 /// Built-in default root for volcrypt-managed backups.
 pub const DEFAULT_BACKUP_DIR: &str = "/var/backups/volcrypt";
 
+/// Pre-consolidation header backup location. Never written; only used to
+/// point users at existing files.
+pub const LEGACY_HEADER_BACKUP_DIR: &str = "/var/backups/disk-headers";
+
+/// Default header backup file for `name` in the pre-consolidation location.
+pub fn legacy_header_backup_path(name: &str) -> PathBuf {
+    PathBuf::from(LEGACY_HEADER_BACKUP_DIR).join(format!("{name}.bak"))
+}
+
 /// Directory holding LUKS header images.
 pub fn header_backup_dir(backup_dir: &Path) -> PathBuf {
     backup_dir.join("headers")

@@ -439,7 +439,7 @@ impl Default for Settings {
     }
 }
 
-pub const SETTINGS_ROWS: usize = 5;
+pub const SETTINGS_ROWS: usize = 6;
 
 /// Hint line for the settings screen: only the promoted keys.
 pub const SETTINGS_HINT: &str = " ↑↓ select · ←/→ change · ⏎ edit";

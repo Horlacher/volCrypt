@@ -1236,7 +1236,11 @@ fn main() {
         },
         Vec::new(),
     );
-    volcrypt::app::sync_key_form(&mut form, std::path::Path::new("/etc/volume-keys"));
+    volcrypt::app::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+    );
     form.focus = 1;
     if let Some(field) = form.fields.iter_mut().find(|f| f.label == "passphrase") {
         field.value = "correct horse battery staple".into();
@@ -1372,7 +1376,11 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         picker: None,
         warning_confirmed: false,
     };
-    volcrypt::app::sync_key_form(&mut form, std::path::Path::new("/etc/volume-keys"));
+    volcrypt::app::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+    );
     if let Some(field) = form.fields.iter_mut().find(|f| f.label == "passphrase") {
         field.value = "correct horse battery staple".into();
     }
@@ -1420,7 +1428,11 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         picker: None,
         warning_confirmed: false,
     };
-    volcrypt::app::sync_key_form(&mut form, std::path::Path::new("/etc/volume-keys"));
+    volcrypt::app::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+    );
     if let Some(field) = form
         .fields
         .iter_mut()
@@ -1431,7 +1443,11 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
     if let Some(field) = form.fields.iter_mut().find(|f| f.label == "new source") {
         field.value = "key file".into();
     }
-    volcrypt::app::sync_key_form(&mut form, std::path::Path::new("/etc/volume-keys"));
+    volcrypt::app::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+    );
     // Fill example values for readability.
     if let Some(field) = form
         .fields
@@ -1466,7 +1482,11 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         picker: None,
         warning_confirmed: false,
     };
-    volcrypt::app::sync_key_form(&mut hw_form, std::path::Path::new("/etc/volume-keys"));
+    volcrypt::app::sync_key_form_with_backup_dir(
+        &mut hw_form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+    );
     if let Some(field) = hw_form
         .fields
         .iter_mut()
@@ -1477,7 +1497,11 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
     if let Some(field) = hw_form.fields.iter_mut().find(|f| f.label == "new source") {
         field.value = "tpm2".into();
     }
-    volcrypt::app::sync_key_form(&mut hw_form, std::path::Path::new("/etc/volume-keys"));
+    volcrypt::app::sync_key_form_with_backup_dir(
+        &mut hw_form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
+    );
     if let Some(field) = hw_form
         .fields
         .iter_mut()

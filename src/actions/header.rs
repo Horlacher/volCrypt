@@ -812,6 +812,28 @@ fn compare_text_headers(live: &LuksHeader, backup: &LuksHeader) -> Vec<MetadataD
     diffs
 }
 
+/// A one-line hint when a legacy backup exists but the new default does not.
+pub fn legacy_backup_hint(backup_dir: &Path, name: &str) -> Option<String> {
+    legacy_backup_hint_paths(
+        &crate::paths::header_backup_path(backup_dir, name),
+        &crate::paths::legacy_header_backup_path(name),
+    )
+}
+
+fn legacy_backup_hint_paths(new_path: &Path, legacy: &Path) -> Option<String> {
+    if new_path.exists() {
+        return None;
+    }
+    if !legacy.exists() {
+        return None;
+    }
+    Some(format!(
+        "note: found a header backup at the legacy location {}; it is no longer read automatically - move it to {} or pass it explicitly",
+        legacy.display(),
+        new_path.display()
+    ))
+}
+
 /// Human-readable one-line summary of verification differences.
 pub fn summarize_backup_check(check: &HeaderBackupCheck) -> String {
     match check.verdict {
@@ -1502,6 +1524,39 @@ mod tests {
             id: Some("0".into()),
             kind: "changed".into()
         }));
+    }
+
+    #[test]
+    fn legacy_backup_hint_only_points_when_legacy_exists_and_new_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let new_path = dir.path().join("headers/cryptroot.bak");
+        let legacy = dir.path().join("legacy/cryptroot.bak");
+
+        // legacy missing -> None
+        assert!(legacy_backup_hint_paths(&new_path, &legacy).is_none());
+
+        // legacy present, new missing -> Some containing both paths
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, b"old").unwrap();
+        let hint = legacy_backup_hint_paths(&new_path, &legacy).unwrap();
+        assert!(hint.contains(&legacy.display().to_string()), "{hint}");
+        assert!(hint.contains(&new_path.display().to_string()), "{hint}");
+        assert!(hint.contains("no longer read automatically"), "{hint}");
+
+        // new present -> None (even if legacy exists)
+        std::fs::create_dir_all(new_path.parent().unwrap()).unwrap();
+        std::fs::write(&new_path, b"new").unwrap();
+        assert!(legacy_backup_hint_paths(&new_path, &legacy).is_none());
+
+        // Public signature: new exists -> None.
+        let backup_dir = dir.path().join("backups");
+        std::fs::create_dir_all(crate::paths::header_backup_dir(&backup_dir)).unwrap();
+        std::fs::write(
+            crate::paths::header_backup_path(&backup_dir, "cryptroot"),
+            b"x",
+        )
+        .unwrap();
+        assert!(legacy_backup_hint(&backup_dir, "cryptroot").is_none());
     }
 
     #[test]

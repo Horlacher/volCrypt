@@ -158,10 +158,13 @@ or TUI.
 - Ordinary locking closes the volume right away and refreshes the table
   afterward. Locking refuses while mounts are active; use `--lazy-unmount` or
   `--force` on the CLI (the TUI asks you to choose `lazy` or `force`).
-- Backups live under `/var/backups/volcrypt/` by default (directory `0700`,
-  files `0600`): header images in `headers/`, token exports in `tokens/`, and
-  crypttab copies in `crypttab/`. Set `backup_dir` in `settings.json` to move
-  the root.
+- Backups live under `/var/backups/volcrypt/` by default (backup directories
+  `0700`, backup files `0600`): header images in `headers/`, token exports in
+  `tokens/`, and crypttab copies in `crypttab/`. An existing `backup_dir` root
+  is not chmodded. Set `backup_dir` in `settings.json` to move the root.
+  Crypttab edits write a timestamped copy under `backup_dir`; a non-root user
+  editing a custom crypttab should point `backup_dir` at a writable private
+  directory.
 - Resizing and SMART disk health are deliberately out of scope. An interrupted
   LUKS2 reencryption blocks header-changing actions until
   `reencrypt --resume`; starting a reencryption is still dry-run only.

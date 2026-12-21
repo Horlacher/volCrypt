@@ -4408,7 +4408,7 @@ mod tests {
     fn volume_header_shows_the_backup_check_with_a_verify_action() {
         let mut report = report();
         report.header_backup = Some(HeaderBackupCheck {
-            path: "/var/backups/disk-headers/cryptroot.bak".into(),
+            path: "/var/backups/volcrypt/headers/cryptroot.bak".into(),
             exists: true,
             size: 1,
             age_secs: Some(2 * 86_400),

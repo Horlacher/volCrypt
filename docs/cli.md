@@ -36,7 +36,8 @@ sudo volcrypt repair-header /dev/sda2 --yes
 sudo volcrypt convert cryptroot --key-file /etc/volume-keys/cryptroot.key --yes
 sudo volcrypt --dry-run convert cryptroot --no-verify
 
-# crypttab editing (backup written next to the file)
+# crypttab editing (timestamped backup written under backup_dir)
+# a non-root user with a custom crypttab should set backup_dir to a writable private directory
 sudo volcrypt crypttab add data UUID=abcd none luks,discard
 sudo volcrypt crypttab remove data
 
