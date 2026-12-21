@@ -57,12 +57,12 @@ impl<'a> App<'a> {
                 token_ids,
                 backup,
                 exports,
-                key_file,
+                unlock,
                 secrets,
                 header,
                 token,
             } => self.confirm_remove_unlock_path(
-                device, slots, token_ids, backup, exports, key_file, secrets, header, token, typed,
+                device, slots, token_ids, backup, exports, unlock, secrets, header, token, typed,
             ),
             ConfirmAction::ChangePassphrase {
                 device,
@@ -351,7 +351,7 @@ impl<'a> App<'a> {
         token_ids: Vec<u32>,
         backup: PathBuf,
         exports: Vec<(u32, PathBuf)>,
-        key_file: PathBuf,
+        unlock: crate::actions::enroll::UnlockSource,
         _secrets: Vec<std::sync::Arc<crate::actions::SecretFile>>,
         header: crate::actions::HeaderSource,
         token: String,
@@ -550,7 +550,24 @@ impl<'a> App<'a> {
 
         let mut removed_slots: Vec<u32> = Vec::new();
         for slot in &slots_to_actually_remove {
-            let mut plan = crate::actions::remove_key_plan(&device, &key_file, *slot);
+            let mut plan = match &unlock {
+                crate::actions::enroll::UnlockSource::KeyFile(key_file) => {
+                    crate::actions::remove_key_plan(&device, key_file, *slot)
+                }
+                _ => {
+                    let Some(program) =
+                        crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs)
+                    else {
+                        return Ok(self.message(
+                            "remove failed",
+                            "systemd-cryptenroll not found; cannot wipe slot with hardware token",
+                        ));
+                    };
+                    crate::actions::enroll::systemd_cryptenroll_wipe_slot_plan(
+                        &program, &device, *slot, &unlock,
+                    )
+                }
+            };
             header.apply(&mut plan);
             let out = plan.run(self.ctx.runner);
             if !out.success {

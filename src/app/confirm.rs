@@ -76,7 +76,7 @@ pub enum ConfirmAction {
         token_ids: Vec<u32>,
         backup: PathBuf,
         exports: Vec<(u32, PathBuf)>,
-        key_file: PathBuf,
+        unlock: crate::actions::enroll::UnlockSource,
         secrets: Vec<std::sync::Arc<SecretFile>>,
         header: crate::actions::HeaderSource,
         /// Typed confirmation token shown/required on the confirm screen.
@@ -165,7 +165,7 @@ mod tests {
             token_ids: vec![0],
             backup: PathBuf::from("/tmp/bak"),
             exports: vec![(0, PathBuf::from("/tmp/tok.json"))],
-            key_file: PathBuf::from("/tmp/key"),
+            unlock: crate::actions::enroll::UnlockSource::KeyFile(PathBuf::from("/tmp/key")),
             secrets: Vec::new(),
             header: crate::actions::HeaderSource::default(),
             token: "remove".into(),

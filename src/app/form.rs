@@ -1157,7 +1157,7 @@ pub fn sync_key_form_with_backup_dir(
                     "",
                     crate::app::key_source::KeySourceRole::Authorize,
                     caps,
-                    crate::app::key_source::AuthorizeBackend::VolumeKey,
+                    crate::app::key_source::AuthorizeBackend::WipeSlot,
                     "",
                 );
             } else {

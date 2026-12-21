@@ -5901,7 +5901,7 @@ LUKS2 header:
             vec![0],
             backup,
             vec![(0, dir.path().join("data.token-0.json"))],
-            dir.path().join("key"),
+            crate::actions::enroll::UnlockSource::KeyFile(dir.path().join("key")),
             Vec::new(),
             crate::actions::HeaderSource::default(),
             "remove".into(),

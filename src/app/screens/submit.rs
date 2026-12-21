@@ -745,7 +745,7 @@ impl<'a> App<'a> {
                 token_ids: expected_token_ids,
                 backup,
                 exports,
-                key_file: key,
+                unlock: crate::actions::enroll::UnlockSource::KeyFile(key),
                 secrets,
                 header,
                 token: "remove".into(),
@@ -1615,13 +1615,46 @@ impl<'a> App<'a> {
                     "this would leave no usable key slot",
                 )));
             }
-            let source = form.value_by_label("source");
-            let (key, secret) = match key_input(&form, source, "").and_then(KeyInput::into_key_file)
-            {
-                Ok(key) => key,
-                Err(msg) => return Ok(Some(form_error(form, msg))),
+            let source = form.value_by_label("source").to_string();
+            let is_hardware = crate::app::key_source::is_hardware_source(&source);
+            let (unlock, secrets): (
+                crate::actions::enroll::UnlockSource,
+                Vec<std::sync::Arc<SecretFile>>,
+            ) = if is_hardware {
+                let label = if source == "fido2" {
+                    "fido2 device"
+                } else {
+                    "tpm2 device"
+                };
+                let dev = form.value_by_label(label).trim().to_string();
+                if dev.is_empty() {
+                    return Ok(Some(form_error(form, format!("{label} is required"))));
+                }
+                if !crate::actions::enroll::is_valid_device_path(&dev) {
+                    return Ok(Some(form_error(
+                        form,
+                        format!(
+                            "{label} must be 'auto' or an absolute path with no whitespace/commas"
+                        ),
+                    )));
+                }
+                let unlock = if source == "fido2" {
+                    crate::actions::enroll::UnlockSource::Fido2 { device: dev }
+                } else {
+                    crate::actions::enroll::UnlockSource::Tpm2 { device: dev }
+                };
+                (unlock, Vec::new())
+            } else {
+                let (key, secret) =
+                    match key_input(&form, &source, "").and_then(KeyInput::into_key_file) {
+                        Ok(key) => key,
+                        Err(msg) => return Ok(Some(form_error(form, msg))),
+                    };
+                (
+                    crate::actions::enroll::UnlockSource::KeyFile(key),
+                    secret.into_iter().collect(),
+                )
             };
-            let secrets: Vec<_> = secret.into_iter().collect();
             let export =
                 actions::available_header_backup_path(&self.token_export_base(&device, token_id));
             let token_label = format!("token {token_id}");
@@ -1647,7 +1680,7 @@ impl<'a> App<'a> {
                     token_ids: vec![token_id],
                     backup,
                     exports: vec![(token_id, export)],
-                    key_file: key,
+                    unlock,
                     secrets,
                     header,
                     token: confirm_token,
