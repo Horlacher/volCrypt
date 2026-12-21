@@ -315,3 +315,53 @@ pub fn authorize_note_for(source: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn luks2_caps_offer_hardware_authorize_choices() {
+        let caps = KeySourceCaps::all_supported();
+        let (choices, disabled) = source_choices_for(
+            KeySourceRole::Authorize,
+            &caps,
+            AuthorizeBackend::CryptsetupTokenOnly,
+        );
+        assert!(choices.contains(&"passphrase".to_string()));
+        assert!(choices.contains(&"key file".to_string()));
+        assert!(choices.contains(&"fido2".to_string()));
+        assert!(choices.contains(&"tpm2".to_string()));
+        // pkcs11 is not an authorize source
+        assert!(!choices.contains(&"pkcs11".to_string()));
+        assert!(!disabled.iter().any(|(v, _)| v == "fido2"));
+        assert!(!disabled.iter().any(|(v, _)| v == "tpm2"));
+    }
+
+    #[test]
+    fn non_luks2_omits_hardware_choices() {
+        let caps = KeySourceCaps {
+            luks2: false,
+            ..KeySourceCaps::all_supported()
+        };
+        let (choices, _disabled) =
+            source_choices_for(KeySourceRole::Authorize, &caps, AuthorizeBackend::WipeSlot);
+        assert_eq!(choices, vec!["passphrase", "key file"]);
+    }
+
+    #[test]
+    fn luks2_without_header_token_disables_authorize_source() {
+        let caps = KeySourceCaps {
+            header_fido2: false,
+            ..KeySourceCaps::all_supported()
+        };
+        let (choices, disabled) = source_choices_for(
+            KeySourceRole::Authorize,
+            &caps,
+            AuthorizeBackend::CryptsetupTokenOnly,
+        );
+        assert!(choices.contains(&"fido2".to_string()));
+        let fido2 = disabled.iter().find(|(v, _)| v == "fido2").unwrap();
+        assert!(fido2.1.contains("No FIDO2 token configured"));
+    }
+}
