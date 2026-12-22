@@ -2472,6 +2472,43 @@ fn convert_key_status_line_tracks_benchmark_and_advanced_choices() {
     assert_eq!(target, "target : fix the advanced PBKDF values");
 }
 
+#[test]
+fn convert_key_form_only_warns_about_grub_when_the_slot_is_not_argon2id() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+    let slot = |pbkdf: &str| crate::model::KeySlot {
+        id: 0,
+        kind: "luks2".into(),
+        enabled: true,
+        pbkdf: Some(pbkdf.into()),
+        iterations: Some(100_000),
+        memory_kib: None,
+        threads: None,
+    };
+
+    let Screen::Form(form) = app.convert_key_form("/dev/sda1".into(), 0, Some(slot("pbkdf2")))
+    else {
+        panic!("expected convert form");
+    };
+    assert!(
+        form.note.as_deref().unwrap_or_default().contains("GRUB"),
+        "{:?}",
+        form.note
+    );
+
+    let Screen::Form(form) = app.convert_key_form("/dev/sda1".into(), 0, Some(slot("argon2id")))
+    else {
+        panic!("expected convert form");
+    };
+    assert!(
+        !form.note.as_deref().unwrap_or_default().contains("GRUB"),
+        "{:?}",
+        form.note
+    );
+}
+
 fn luks_with_slots(memory_kib: &[Option<u64>]) -> LuksHeader {
     let mut header = luks_header(2, None, None);
     header.keyslots = memory_kib

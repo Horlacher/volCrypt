@@ -253,6 +253,11 @@ impl<'a> App<'a> {
         slot: u32,
         current: Option<crate::model::KeySlot>,
     ) -> Screen {
+        let already_argon2id = current.as_ref().is_some_and(|slot| {
+            slot.pbkdf
+                .as_deref()
+                .is_some_and(|pbkdf| pbkdf.eq_ignore_ascii_case("argon2id"))
+        });
         let mut form = Form::new(
             format!("Re-derive PBKDF of slot {slot}"),
             FormPurpose::ConvertKeyPbkdf {
@@ -263,11 +268,15 @@ impl<'a> App<'a> {
             Vec::new(),
         );
         self.sync_key_form(&mut form);
-        form.note = Some(
+        form.note = Some(if already_argon2id {
+            "This keyslot already uses Argon2id; re-derive only to tune stronger parameters. \
+             A verified header backup is taken first; the key itself does not change."
+                .into()
+        } else {
             "Argon2id keyslots can break boot loaders that only support PBKDF2 (GRUB). \
              A verified header backup is taken first; the key itself does not change."
-                .into(),
-        );
+                .into()
+        });
         Screen::Form(form)
     }
 
