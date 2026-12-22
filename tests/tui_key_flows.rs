@@ -11,7 +11,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tempfile::TempDir;
 
 use volcrypt::actions::{CommandPlan, SecretFile};
-use volcrypt::app::{App, ConfirmAction, Screen};
+use volcrypt::app::{App, ConfirmAction, Form, FormField, FormPurpose, Screen};
 use volcrypt::backend::CommandOutput;
 use volcrypt::gather::Context;
 use volcrypt::inspect_view::{RowKey, SectionId};
@@ -727,6 +727,13 @@ LUKS2 header:
   Tokens:
 "
     .to_string()
+}
+
+fn two_slot_luks_dump_with_token() -> String {
+    two_slot_luks_dump().replace(
+        "  Tokens:\n",
+        "  Tokens:\n    0: systemd-fido2\n\tKeyslot:    0\n",
+    )
 }
 
 fn refreshed_header(app: &App<'_>) -> Option<LuksHeader> {
@@ -3298,5 +3305,311 @@ fn add_key_hardware_tpm2_flow_enrolls_and_reports_the_new_token() {
         matches!(app.screen, Screen::Keys { .. }),
         "{:?}",
         app.screen
+    );
+}
+
+fn set_form_value(mut form: Form, label: &str, value: &str) -> Form {
+    let labels: Vec<String> = form
+        .fields
+        .iter()
+        .map(|field| field.label.clone())
+        .collect();
+    let index = labels
+        .iter()
+        .position(|candidate| candidate == label)
+        .unwrap_or_else(|| panic!("missing field {label}: {labels:?}"));
+    form.fields[index].value = value.into();
+    form
+}
+
+fn token_handler_fs() -> FakeFs {
+    FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll")
+        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_metadata(
+            "/usr/lib/cryptsetup",
+            volcrypt::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+}
+
+#[test]
+fn add_key_with_hardware_authorize_adds_a_passphrase() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        match args.first().map(String::as_str) {
+            Some("luksDump") => CommandOutput::ok(two_slot_luks_dump_with_token()),
+            Some("open") | Some("luksAddKey") => CommandOutput::ok(""),
+            _ => CommandOutput::fail(1, "unexpected"),
+        }
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            CommandOutput::ok("systemd 256 (256)\n")
+        } else {
+            CommandOutput::fail(1, "unexpected")
+        }
+    });
+    let fs = token_handler_fs();
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let mut form = Form::new(
+        "Create key on /dev/sda1",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+            crypttab_entry: None,
+        },
+        Vec::new(),
+    );
+    app.sync_key_form(&mut form);
+    form = set_form_value(form, "existing source", "fido2");
+    app.sync_key_form(&mut form);
+    form = set_form_value(form, "new source", "passphrase");
+    app.sync_key_form(&mut form);
+    form = set_form_value(form, "new passphrase", "new-pass");
+    form = set_form_value(form, "repeat new passphrase", "new-pass");
+    app.screen = Screen::Form(form);
+    enter(&mut app);
+
+    let calls = runner.calls_for("cryptsetup");
+    let position = |needle: &str| -> usize {
+        calls
+            .iter()
+            .position(|call| match needle {
+                "verify token" => {
+                    call.args.first().map(String::as_str) == Some("open")
+                        && call.args.iter().any(|arg| arg == "--token-only")
+                }
+                "add" => call.args.first().map(String::as_str) == Some("luksAddKey"),
+                "verify new" => {
+                    call.args.first().map(String::as_str) == Some("open")
+                        && call.args.iter().any(|arg| arg == "--key-file=-")
+                }
+                _ => unreachable!(),
+            })
+            .unwrap_or_else(|| panic!("missing {needle}: {calls:?}"))
+    };
+    let verify_token = position("verify token");
+    let add = position("add");
+    let verify_new = position("verify new");
+    assert!(verify_token < add && add < verify_new, "{calls:?}");
+
+    let add_call = &calls[add];
+    assert!(
+        add_call.args.iter().any(|arg| arg == "--token-only"),
+        "{:?}",
+        add_call.args
+    );
+    assert!(
+        add_call
+            .args
+            .iter()
+            .any(|arg| arg == "--token-type=systemd-fido2"),
+        "{:?}",
+        add_call.args
+    );
+    assert_eq!(add_call.stdin.as_deref(), Some(b"new-pass".as_slice()));
+    assert!(
+        !add_call.args.iter().any(|arg| arg.contains("new-pass")),
+        "the passphrase leaked into the arguments: {:?}",
+        add_call.args
+    );
+    assert_eq!(
+        calls[verify_new].stdin.as_deref(),
+        Some(b"new-pass".as_slice())
+    );
+}
+
+#[test]
+fn crypttab_keyfile_with_hardware_authorize_creates_the_slot() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let runner = MockRunner::new();
+    let add_fails = Arc::new(AtomicBool::new(false));
+    let add_fails_for_mock = add_fails.clone();
+    runner.on("cryptsetup", move |args, _| {
+        match args.first().map(String::as_str) {
+            Some("luksDump") => CommandOutput::ok(two_slot_luks_dump_with_token()),
+            Some("open") => CommandOutput::ok(""),
+            Some("luksAddKey") if add_fails_for_mock.load(Ordering::SeqCst) => {
+                CommandOutput::fail(1, "add failed")
+            }
+            Some("luksAddKey") => CommandOutput::ok(""),
+            _ => CommandOutput::fail(1, "unexpected"),
+        }
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            CommandOutput::ok("systemd 256 (256)\n")
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+    let fs = token_handler_fs();
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.settings.keyfile_dir = dir.path().join("keys");
+
+    let crypttab_keyfile_form = |app: &App<'_>, name: &str| -> Form {
+        let mut form = Form::new(
+            "Create crypttab entry",
+            FormPurpose::CrypttabEntry { original: None },
+            vec![
+                FormField::text("name", name),
+                FormField::text("device", "/dev/sda1"),
+                volcrypt::app::form::crypttab_create_keyfile_field(),
+                FormField::text("key file", "-"),
+                FormField::text("options", "luks"),
+            ],
+        );
+        app.sync_key_form(&mut form);
+        form = set_form_value(form, "create keyfile", "yes");
+        app.sync_key_form(&mut form);
+        form = set_form_value(form, "existing source", "fido2");
+        app.sync_key_form(&mut form);
+        form
+    };
+
+    app.screen = Screen::Form(crypttab_keyfile_form(&app, "cryptroot"));
+    enter(&mut app);
+    let Screen::Confirm {
+        action: ConfirmAction::CreateCrypttabKeyfile { keyfile, .. },
+        ..
+    } = &app.screen
+    else {
+        panic!("expected keyfile confirmation, got {:?}", app.screen);
+    };
+    let keyfile = keyfile.clone();
+    type_text(&mut app, "create keyfile");
+    enter(&mut app);
+
+    let Screen::Crypttab { .. } = &app.screen else {
+        panic!("expected the crypttab editor, got {:?}", app.screen);
+    };
+    let add = runner
+        .calls_for("cryptsetup")
+        .into_iter()
+        .find(|call| call.args.first().map(String::as_str) == Some("luksAddKey"))
+        .unwrap_or_else(|| panic!("no luksAddKey call: {:?}", runner.calls()));
+    assert!(
+        add.args.iter().any(|arg| arg == "--token-only"),
+        "{:?}",
+        add.args
+    );
+    assert!(keyfile.exists(), "{} was not created", keyfile.display());
+
+    add_fails.store(true, Ordering::SeqCst);
+    runner.clear_calls();
+    app.screen = Screen::Form(crypttab_keyfile_form(&app, "cryptroot2"));
+    enter(&mut app);
+    let Screen::Confirm {
+        action: ConfirmAction::CreateCrypttabKeyfile { keyfile, .. },
+        ..
+    } = &app.screen
+    else {
+        panic!("expected keyfile confirmation, got {:?}", app.screen);
+    };
+    let keyfile = keyfile.clone();
+    type_text(&mut app, "create keyfile");
+    enter(&mut app);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected a failure message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "create keyfile failed");
+    assert!(
+        text.contains("was removed"),
+        "the generated keyfile was not reported as removed: {text}"
+    );
+    assert!(
+        !keyfile.exists(),
+        "{} survived the failed add",
+        keyfile.display()
+    );
+}
+
+#[test]
+fn remove_slot_with_hardware_authorize_uses_wipe_slot() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        match args.first().map(String::as_str) {
+            Some("luksDump") => CommandOutput::ok(two_slot_luks_dump_with_token()),
+            _ => CommandOutput::fail(1, "unexpected"),
+        }
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            CommandOutput::ok("systemd 256 (256)\n")
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+    let fs = token_handler_fs();
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let mut form = Form::new(
+        "Remove slot 1 from /dev/sda1",
+        FormPurpose::RemoveKey {
+            device: "/dev/sda1".into(),
+            slot: 1,
+            token_ids: Vec::new(),
+            kept_token_ids: Vec::new(),
+        },
+        Vec::new(),
+    );
+    app.sync_key_form(&mut form);
+    form = set_form_value(form, "source", "fido2");
+    app.sync_key_form(&mut form);
+    form = set_form_value(form, "fido2 device", "/dev/hidraw1");
+    app.screen = Screen::Form(form);
+    enter(&mut app);
+
+    let (_, plan, token, _) = run_plan(&app);
+    assert_eq!(token.as_deref(), Some("remove"));
+    assert!(
+        plan.args.iter().any(|arg| arg == "--wipe-slot=1"),
+        "{:?}",
+        plan.args
+    );
+    assert!(
+        plan.args
+            .iter()
+            .any(|arg| arg == "--unlock-fido2-device=/dev/hidraw1"),
+        "{:?}",
+        plan.args
+    );
+
+    runner.clear_calls();
+    type_text(&mut app, "remove");
+    enter(&mut app);
+    let wipe = runner
+        .calls_for("/usr/bin/systemd-cryptenroll")
+        .into_iter()
+        .find(|call| call.args.iter().any(|arg| arg == "--wipe-slot=1"))
+        .unwrap_or_else(|| panic!("no wipe call: {:?}", runner.calls()));
+    assert!(
+        wipe.args
+            .iter()
+            .any(|arg| arg == "--unlock-fido2-device=/dev/hidraw1"),
+        "{:?}",
+        wipe.args
+    );
+    assert!(
+        runner
+            .calls_for("cryptsetup")
+            .iter()
+            .all(|call| call.args.first().map(String::as_str) != Some("luksKillSlot")),
+        "the hardware remove fell back to luksKillSlot"
     );
 }

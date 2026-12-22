@@ -12467,12 +12467,29 @@ fn change_key_hardware_wipe_form(app: &App<'_>, slot: &str) -> Form {
 }
 
 fn change_key_wipe_runner(verify_succeeds: bool, enabled_slots: &[u32]) -> MockRunner {
+    change_key_wipe_runner_with_tokens(verify_succeeds, enabled_slots, &[])
+}
+
+fn change_key_wipe_runner_with_tokens(
+    verify_succeeds: bool,
+    enabled_slots: &[u32],
+    tokens: &[(u32, &str, &[u32])],
+) -> MockRunner {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let runner = MockRunner::new();
     let json_calls = std::sync::Arc::new(AtomicUsize::new(0));
     let json_calls_for_mock = json_calls.clone();
     let verify_succeeds = std::sync::Arc::new(AtomicBool::new(verify_succeeds));
-    let dump = luks2_dump_with_slots(enabled_slots);
+    let mut dump = luks2_dump_with_slots(enabled_slots);
+    if !tokens.is_empty() {
+        dump.push_str("Tokens:\n");
+        for (id, kind, slots) in tokens {
+            dump.push_str(&format!("  {id}: {kind}\n"));
+            for slot in *slots {
+                dump.push_str(&format!("\tKeyslot:  {slot}\n"));
+            }
+        }
+    }
     runner.on("cryptsetup", move |args, _| {
         if args.iter().any(|arg| arg == "--dump-json-metadata") {
             let n = json_calls_for_mock.fetch_add(1, Ordering::SeqCst);
@@ -12843,12 +12860,43 @@ fn change_key_wipe_requires_token_handler() {
     );
 }
 
+#[derive(Clone, Copy)]
+struct WipeAfterEnrollBehavior {
+    backup_ok: bool,
+    backup_matches: bool,
+    wipe_ok: bool,
+    export_ok: bool,
+    token_remove_ok: bool,
+    token_in_header: bool,
+}
+
+impl Default for WipeAfterEnrollBehavior {
+    fn default() -> Self {
+        Self {
+            backup_ok: true,
+            backup_matches: true,
+            wipe_ok: true,
+            export_ok: true,
+            token_remove_ok: true,
+            token_in_header: false,
+        }
+    }
+}
+
 fn wipe_after_enroll_runner(backup_ok: bool, backup_matches: bool) -> MockRunner {
+    wipe_after_enroll_runner_with(WipeAfterEnrollBehavior {
+        backup_ok,
+        backup_matches,
+        ..WipeAfterEnrollBehavior::default()
+    })
+}
+
+fn wipe_after_enroll_runner_with(behavior: WipeAfterEnrollBehavior) -> MockRunner {
     let runner = MockRunner::new();
     runner.on("cryptsetup", move |args, _| {
         match args.first().map(String::as_str) {
             Some("luksHeaderBackup") => {
-                if !backup_ok {
+                if !behavior.backup_ok {
                     return crate::backend::CommandOutput::fail(1, "backup failed");
                 }
                 let pos = args
@@ -12865,20 +12913,40 @@ fn wipe_after_enroll_runner(backup_ok: bool, backup_matches: bool) -> MockRunner
             }
             Some("luksDump") => {
                 let is_backup = args.get(1).is_some_and(|arg| arg != "/dev/sda1");
-                let uuid = if is_backup && !backup_matches {
+                let uuid = if is_backup && !behavior.backup_matches {
                     "other-uuid"
                 } else {
                     "test-uuid"
                 };
+                let tokens = if behavior.token_in_header {
+                    "Tokens:\n  0: systemd-fido2\n\tKeyslot:  0\n"
+                } else {
+                    ""
+                };
                 crate::backend::CommandOutput::ok(format!(
-                    "LUKS header information\nVersion:        2\nUUID:           {uuid}\n\nKeyslots:\n  0: luks2\n  2: luks2\n"
+                    "LUKS header information\nVersion:        2\nUUID:           {uuid}\n\nKeyslots:\n  0: luks2\n  2: luks2\n{tokens}"
                 ))
             }
+            Some("token") => match args.get(1).map(String::as_str) {
+                Some("export") if behavior.export_ok => {
+                    crate::backend::CommandOutput::ok(r#"{"type":"systemd-fido2"}"#)
+                }
+                Some("export") => crate::backend::CommandOutput::fail(1, "export failed"),
+                Some("remove") if behavior.token_remove_ok => {
+                    crate::backend::CommandOutput::ok("")
+                }
+                Some("remove") => crate::backend::CommandOutput::fail(1, "remove failed"),
+                _ => crate::backend::CommandOutput::fail(1, "unexpected token command"),
+            },
             _ => crate::backend::CommandOutput::fail(1, "unexpected"),
         }
     });
-    runner.on("/usr/bin/systemd-cryptenroll", |_, _| {
-        crate::backend::CommandOutput::ok("")
+    runner.on("/usr/bin/systemd-cryptenroll", move |args, _| {
+        if args.iter().any(|arg| arg.starts_with("--wipe-slot")) && !behavior.wipe_ok {
+            crate::backend::CommandOutput::fail(1, "wipe failed")
+        } else {
+            crate::backend::CommandOutput::ok("")
+        }
     });
     runner
 }
@@ -12898,6 +12966,21 @@ fn wipe_after_enroll_action(backup: std::path::PathBuf) -> ConfirmAction {
         crypttab_entry_hint: None,
         crypttab_token_additions: Vec::new(),
     }
+}
+
+fn wipe_after_enroll_action_with_token(
+    backup: std::path::PathBuf,
+    export: std::path::PathBuf,
+) -> ConfirmAction {
+    let mut action = wipe_after_enroll_action(backup);
+    if let ConfirmAction::WipeSlotAfterEnroll {
+        token_ids, exports, ..
+    } = &mut action
+    {
+        *token_ids = vec![0];
+        *exports = vec![(0, export)];
+    }
+    action
 }
 
 fn wipe_after_enroll_app<'a>(
@@ -13017,6 +13100,210 @@ fn wipe_slot_after_enroll_runs_wipe_on_success() {
     let wipe = runner.calls_for("/usr/bin/systemd-cryptenroll");
     assert_eq!(wipe.len(), 1, "{wipe:?}");
     assert!(wipe[0].args.iter().any(|arg| arg == "--wipe-slot=0"));
+}
+
+#[test]
+fn wipe_after_enroll_exports_then_wipes_then_removes_the_old_token() {
+    let runner = wipe_after_enroll_runner_with(WipeAfterEnrollBehavior {
+        token_in_header: true,
+        ..WipeAfterEnrollBehavior::default()
+    });
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = wipe_after_enroll_app(&runner, &fs, &dir);
+
+    let backup = dir.path().join("backups/headers/sda1.pre-wipe.bak");
+    let export = dir.path().join("exports/token-0.json");
+    let screen = app
+        .run_confirmed(
+            wipe_after_enroll_action_with_token(backup, export.clone()),
+            "remove",
+        )
+        .unwrap();
+    let Screen::Message { title, .. } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert_eq!(title, "key slot wiped");
+    assert_eq!(
+        std::fs::read_to_string(&export).unwrap(),
+        r#"{"type":"systemd-fido2"}"#
+    );
+
+    let calls = runner.calls();
+    let find = |needle: &str| -> usize {
+        calls
+            .iter()
+            .position(|call| {
+                let head = call.args.first().map(String::as_str).unwrap_or("");
+                match needle {
+                    "backup" => head == "luksHeaderBackup",
+                    "export" => {
+                        head == "token" && call.args.get(1).map(String::as_str) == Some("export")
+                    }
+                    "wipe" => call.program == "/usr/bin/systemd-cryptenroll",
+                    "remove" => {
+                        head == "token" && call.args.get(1).map(String::as_str) == Some("remove")
+                    }
+                    _ => unreachable!(),
+                }
+            })
+            .unwrap_or_else(|| panic!("missing {needle}: {calls:?}"))
+    };
+    let backup_at = find("backup");
+    let export_at = find("export");
+    let wipe_at = find("wipe");
+    let remove_at = find("remove");
+    assert!(
+        backup_at < export_at && export_at < wipe_at && wipe_at < remove_at,
+        "wrong order: {calls:?}"
+    );
+}
+
+#[test]
+fn wipe_after_enroll_aborts_when_token_export_fails() {
+    let runner = wipe_after_enroll_runner_with(WipeAfterEnrollBehavior {
+        token_in_header: true,
+        export_ok: false,
+        ..WipeAfterEnrollBehavior::default()
+    });
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = wipe_after_enroll_app(&runner, &fs, &dir);
+
+    let backup = dir.path().join("backups/headers/sda1.pre-wipe.bak");
+    let export = dir.path().join("exports/token-0.json");
+    let screen = app
+        .run_confirmed(
+            wipe_after_enroll_action_with_token(backup, export),
+            "remove",
+        )
+        .unwrap();
+    let Screen::Message { text, .. } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert!(text.contains("token 0 export failed"), "{text}");
+    assert!(
+        !runner
+            .calls()
+            .iter()
+            .any(|call| call.args.iter().any(|arg| arg.starts_with("--wipe-slot"))),
+        "the wipe ran although the token export failed"
+    );
+}
+
+#[test]
+fn wipe_after_enroll_keeps_the_token_when_the_wipe_fails() {
+    let runner = wipe_after_enroll_runner_with(WipeAfterEnrollBehavior {
+        token_in_header: true,
+        wipe_ok: false,
+        ..WipeAfterEnrollBehavior::default()
+    });
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = wipe_after_enroll_app(&runner, &fs, &dir);
+
+    let backup = dir.path().join("backups/headers/sda1.pre-wipe.bak");
+    let export = dir.path().join("exports/token-0.json");
+    let screen = app
+        .run_confirmed(
+            wipe_after_enroll_action_with_token(backup, export),
+            "remove",
+        )
+        .unwrap();
+    let Screen::Message { title, .. } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert_eq!(title, "wipe failed");
+    assert!(
+        !runner.calls().iter().any(|call| {
+            call.args.first().map(String::as_str) == Some("token")
+                && call.args.get(1).map(String::as_str) == Some("remove")
+        }),
+        "the token was removed although the wipe failed"
+    );
+}
+
+#[test]
+fn wipe_after_enroll_lists_kept_tokens() {
+    let runner =
+        change_key_wipe_runner_with_tokens(true, &[0, 2], &[(0, "systemd-fido2", &[0, 2])]);
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll")
+        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_metadata(
+            "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = change_key_wipe_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let form = change_key_hardware_wipe_form(&app, "0");
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Confirm { action, .. } = screen else {
+        panic!("expected enroll confirm, got {screen:?}");
+    };
+    let screen = app.run_confirmed(action, "").unwrap();
+    let Screen::Confirm { text, action, .. } = screen else {
+        panic!("expected wipe confirm, got {screen:?}");
+    };
+    assert!(text.contains("Kept shared tokens:"), "{text}");
+    assert!(text.contains("token 0 (also unlocks slots 2)"), "{text}");
+    assert!(text.contains("Old token objects to remove: none"), "{text}");
+    let ConfirmAction::WipeSlotAfterEnroll { token_ids, .. } = action else {
+        panic!("expected wipe action, got {action:?}");
+    };
+    assert!(
+        token_ids.is_empty(),
+        "a shared token was queued for removal"
+    );
+}
+
+#[test]
+fn wipe_after_enroll_mentions_crypttab_update_after_success() {
+    let runner = wipe_after_enroll_runner(true, true);
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = wipe_after_enroll_app(&runner, &fs, &dir);
+
+    let backup = dir.path().join("backups/headers/sda1.pre-wipe.bak");
+    let mut action = wipe_after_enroll_action(backup);
+    if let ConfirmAction::WipeSlotAfterEnroll {
+        crypttab_entry_hint,
+        crypttab_token_additions,
+        ..
+    } = &mut action
+    {
+        *crypttab_entry_hint = Some("root".into());
+        *crypttab_token_additions = vec!["systemd-fido2=device-0".into()];
+    }
+    let screen = app.run_confirmed(action, "remove").unwrap();
+    let Screen::Message { title, text } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert_eq!(title, "key slot wiped");
+    assert!(
+        text.contains("Crypttab entry 'root': update manually to include: systemd-fido2=device-0"),
+        "{text}"
+    );
 }
 
 #[test]
