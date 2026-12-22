@@ -363,7 +363,9 @@ fn assert_mutation_order(runner: &MockRunner) {
 fn crypttab_context<'a>(runner: &'a MockRunner, fs: &'a FakeFs, dir: &TempDir) -> Context<'a> {
     let path = dir.path().join("crypttab");
     std::fs::write(&path, "data /dev/sda1 - luks\n").unwrap();
-    Context::new(runner, fs).with_crypttab(path)
+    Context::new(runner, fs)
+        .with_crypttab(path)
+        .with_backup_dir(dir.path().join("backups"))
 }
 
 fn run_plan(app: &App<'_>) -> (String, CommandPlan, Option<String>, Vec<Arc<SecretFile>>) {
