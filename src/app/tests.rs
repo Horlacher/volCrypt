@@ -12522,7 +12522,22 @@ fn change_key_wipe_runner_with_tokens(
                     crate::backend::CommandOutput::ok("")
                 }
             }
+            Some("luksHeaderBackup") => {
+                let pos = args
+                    .iter()
+                    .position(|arg| arg == "--header-backup-file")
+                    .expect("backup file argument");
+                std::fs::write(&args[pos + 1], b"header").unwrap();
+                crate::backend::CommandOutput::ok("")
+            }
             Some("luksDump") => crate::backend::CommandOutput::ok(dump.clone()),
+            Some("token") => match args.get(1).map(String::as_str) {
+                Some("export") => {
+                    crate::backend::CommandOutput::ok(r#"{"type":"systemd-fido2"}"#)
+                }
+                Some("remove") => crate::backend::CommandOutput::ok(""),
+                _ => crate::backend::CommandOutput::fail(1, "unexpected token command"),
+            },
             _ => crate::backend::CommandOutput::fail(1, "unexpected"),
         }
     });
@@ -13499,6 +13514,90 @@ fn wipe_after_enroll_lists_kept_tokens() {
 }
 
 #[test]
+fn wipe_after_enroll_exports_exclusive_token_through_confirm() {
+    let runner = change_key_wipe_runner_with_tokens(true, &[0, 2], &[(0, "systemd-fido2", &[0])]);
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll")
+        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_link("/usr/lib/cryptsetup", "/usr/lib/cryptsetup")
+        .with_metadata(
+            "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr/lib",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = change_key_wipe_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let form = change_key_hardware_wipe_form(&app, "0");
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Confirm { action, .. } = screen else {
+        panic!("expected enroll confirm, got {screen:?}");
+    };
+    let screen = app.run_confirmed(action, "").unwrap();
+    let Screen::Confirm { text, action, .. } = screen else {
+        panic!("expected wipe confirm, got {screen:?}");
+    };
+    let ConfirmAction::WipeSlotAfterEnroll {
+        token_ids, exports, ..
+    } = &action
+    else {
+        panic!("expected wipe action, got {action:?}");
+    };
+    assert_eq!(token_ids.as_slice(), &[0]);
+    assert_eq!(exports.len(), 1);
+    let export = exports[0].1.clone();
+    assert!(text.contains("token 0 ->"), "{text}");
+    assert!(text.contains(&export.display().to_string()), "{text}");
+
+    let screen = app.run_confirmed(action, "remove").unwrap();
+    let Screen::Message { title, text } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert_eq!(title, "key slot wiped", "{text}");
+    assert!(export.exists(), "{} was not written", export.display());
+}
+
+#[test]
 fn wipe_after_enroll_mentions_crypttab_update_after_success() {
     let runner = wipe_after_enroll_runner(true, true);
     let fs = FakeFs::new()
@@ -14077,7 +14176,8 @@ fn standalone_token_volume_has_no_crypttab_warning() {
     );
     let caps = crate::app::key_source::KeySourceCaps {
         luks2: true,
-        header_fido2: true,
+        crypttab_fido2: true,
+        header_fido2: false,
         has_crypttab_entry: false,
         ..crate::app::key_source::KeySourceCaps::default()
     };
@@ -14088,4 +14188,35 @@ fn standalone_token_volume_has_no_crypttab_warning() {
         &caps,
     );
     assert!(form.warnings.is_empty(), "{:?}", form.warnings);
+}
+
+#[test]
+fn crypttab_token_mismatch_warns_when_entry_exists() {
+    let mut form = Form::new(
+        "Unlock".to_string(),
+        FormPurpose::Unlock {
+            target: "/dev/sda1".into(),
+        },
+        Vec::new(),
+    );
+    let caps = crate::app::key_source::KeySourceCaps {
+        luks2: true,
+        crypttab_fido2: true,
+        header_fido2: false,
+        has_crypttab_entry: true,
+        ..crate::app::key_source::KeySourceCaps::default()
+    };
+    crate::app::form::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        &caps,
+    );
+    assert!(
+        form.warnings
+            .iter()
+            .any(|warning| warning.contains("fido2")),
+        "{:?}",
+        form.warnings
+    );
 }

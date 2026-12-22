@@ -3457,6 +3457,13 @@ fn add_key_with_hardware_authorize_adds_a_passphrase() {
         calls[verify_new].stdin.as_deref(),
         Some(b"new-pass".as_slice())
     );
+    for call in &calls {
+        assert!(
+            !call.args.iter().any(|arg| arg.contains("new-pass")),
+            "the passphrase leaked into a cryptsetup argv: {:?}",
+            call.args
+        );
+    }
 }
 
 #[test]
