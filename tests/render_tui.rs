@@ -2149,6 +2149,37 @@ fn disabled_current_choice_renders_once() {
 }
 
 #[test]
+fn disabled_alternative_reason_hidden_for_unfocused_field() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut form = Form::new(
+        "Test",
+        FormPurpose::Unlock {
+            target: "data".into(),
+        },
+        vec![
+            FormField::choice("source", vec!["passphrase".into(), "fido2".into()], 0)
+                .with_disabled_choices(vec![(
+                    "fido2".into(),
+                    "No FIDO2 token configured for this volume.".into(),
+                )]),
+            FormField::secret("passphrase"),
+        ],
+    );
+    form.focus = 1;
+    app.screen = Screen::Form(form);
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(!text.contains("No FIDO2 token configured"), "{text}");
+}
+
+#[test]
 fn volume_action_items_keep_related_actions_together() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

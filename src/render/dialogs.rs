@@ -193,7 +193,7 @@ fn render_form_field(
         ),
         value_span,
     ])];
-    let mut hint = render_form_hint(app, form, &field.label);
+    let mut hint = render_form_hint(app, form, &field.label, focused);
     if field.group.is_some() {
         for line in &mut hint {
             line.spans.insert(0, Span::raw("  ".to_string()));
@@ -243,10 +243,18 @@ fn render_form_value(
     (chars.into_iter().collect(), false)
 }
 
-fn render_form_hint(app: &App, form: &crate::app::Form, field_label: &str) -> Vec<Line<'static>> {
-    let Some(hint) =
-        rendered_field_hint(form, field_label, Some(app.settings.keyfile_dir.as_path()))
-    else {
+fn render_form_hint(
+    app: &App,
+    form: &crate::app::Form,
+    field_label: &str,
+    focused: bool,
+) -> Vec<Line<'static>> {
+    let Some(hint) = rendered_field_hint(
+        form,
+        field_label,
+        Some(app.settings.keyfile_dir.as_path()),
+        focused,
+    ) else {
         return Vec::new();
     };
     sanitize_text_block(&hint)
@@ -273,6 +281,7 @@ fn rendered_field_hint(
     form: &crate::app::Form,
     field_label: &str,
     keyfile_dir: Option<&std::path::Path>,
+    focused: bool,
 ) -> Option<String> {
     let base = match (&form.purpose, field_label) {
         (crate::app::FormPurpose::CrypttabEntry { .. }, "key file") => {
@@ -320,7 +329,9 @@ fn rendered_field_hint(
             if let Some(reason) = field.disabled_reason(&field.value) {
                 lines.push(format!("{}: {reason}", field.value));
             }
-            lines.extend(disabled_choice_lines(field));
+            if focused {
+                lines.extend(disabled_choice_lines(field));
+            }
         }
     }
     if lines.is_empty() {
