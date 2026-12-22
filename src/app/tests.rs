@@ -13361,3 +13361,82 @@ fn remove_key_hardware_cannot_reach_the_bound_token_guard() {
         "Hardware authorization is not available when removing a slot that also removes its token(s); use a passphrase or key file."
     );
 }
+
+#[test]
+fn test_key_with_fido2_authorize_runs_token_only_plan() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(luks2_dump());
+        }
+        if args.first().map(String::as_str) == Some("open") {
+            return crate::backend::CommandOutput::ok("");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_metadata(
+            "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
+    let (_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let mut form = Form::new(
+        "Test key for /dev/sda1".to_string(),
+        FormPurpose::TestKey {
+            device: "/dev/sda1".into(),
+            slot: Some(0),
+        },
+        Vec::new(),
+    );
+    let caps = crate::app::key_source::KeySourceCaps {
+        luks2: true,
+        header_fido2: true,
+        cryptsetup_token_path: Some(std::path::PathBuf::from("/usr/lib/cryptsetup")),
+        cryptsetup_fido2: true,
+        cryptsetup_tpm2: true,
+        ..crate::app::key_source::KeySourceCaps::default()
+    };
+    crate::app::form::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        &caps,
+    );
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "source")
+        .unwrap()
+        .value = "fido2".into();
+    crate::app::form::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        &caps,
+    );
+    let _screen = app.submit_form(form).unwrap().unwrap();
+    let calls = runner.calls_for("cryptsetup");
+    let open = calls
+        .iter()
+        .find(|c| c.args.iter().any(|a| a == "--test-passphrase"))
+        .unwrap();
+    assert!(open.args.iter().any(|a| a == "--token-only"));
+    assert!(open.args.iter().any(|a| a == "--token-type=systemd-fido2"));
+    assert!(!open.args.iter().any(|a| a == "--key-file"));
+    let env = open
+        .env
+        .iter()
+        .find(|(k, _)| k == "LD_LIBRARY_PATH")
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    assert!(env.contains("/usr/lib/cryptsetup"));
+}
