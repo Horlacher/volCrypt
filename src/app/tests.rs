@@ -3791,7 +3791,9 @@ fn crypttab_saved_changes_do_not_trigger_discard_prompt() {
 
     let runner = MockRunner::new();
     let fs = FakeFs::new();
-    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab_path.clone());
+    let ctx = Context::new(&runner, &fs)
+        .with_crypttab(crypttab_path.clone())
+        .with_backup_dir(dir.path().join("backups"));
     let mut app = App::new(&ctx);
     app.screen = Screen::Crypttab {
         doc: CrypttabDocument::read(&crypttab_path).unwrap(),
@@ -3990,7 +3992,9 @@ fn test_context<'a>(
     fs: &'a dyn crate::backend::FsProbe,
 ) -> (tempfile::TempDir, Context<'a>) {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = Context::new(runner, fs).with_crypttab(dir.path().join("crypttab"));
+    let ctx = Context::new(runner, fs)
+        .with_crypttab(dir.path().join("crypttab"))
+        .with_backup_dir(dir.path().join("backups"));
     (dir, ctx)
 }
 
@@ -4006,7 +4010,9 @@ fn tab_test_context<'a>(
     )
     .unwrap();
     runner.on_ok("lsblk", "");
-    Context::new(runner, fs).with_crypttab(crypttab_path)
+    Context::new(runner, fs)
+        .with_crypttab(crypttab_path)
+        .with_backup_dir(dir.path().join("backups"))
 }
 
 #[test]
