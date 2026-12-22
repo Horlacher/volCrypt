@@ -323,6 +323,9 @@ pub struct Form {
     pub picker: Option<Picker>,
     /// Set after a warning was shown; a second submit accepts it.
     pub warning_confirmed: bool,
+    /// Key-source fields hidden by a source toggle, restored by label.
+    /// `FormField`'s `Drop` zeroizes secret values.
+    pub parked_fields: Vec<FormField>,
 }
 
 impl Form {
@@ -342,6 +345,7 @@ impl Form {
             cursor,
             picker: None,
             warning_confirmed: false,
+            parked_fields: Vec::new(),
         }
     }
 
@@ -367,6 +371,9 @@ impl Form {
 
     pub fn zeroize_secrets(&mut self) {
         for field in &mut self.fields {
+            field.zeroize_value();
+        }
+        for field in &mut self.parked_fields {
             field.zeroize_value();
         }
     }
@@ -715,6 +722,31 @@ pub fn preserve_fields(new_fields: &mut [FormField], old_fields: &[FormField]) {
     }
 }
 
+fn is_key_source_dependent_label(label: &str) -> bool {
+    const BASE: &[&str] = &[
+        "passphrase",
+        "key file path",
+        "fido2 device",
+        "fido2 client pin",
+        "fido2 pin",
+        "fido2 user presence",
+        "fido2 user verification",
+        "tpm2 device",
+        "tpm2 pcrs",
+        "tpm2 pin",
+        "tpm2 pin secret",
+        "pkcs11 uri",
+        "new passphrase",
+        "repeat new passphrase",
+        "new key file path",
+    ];
+    ["", "existing ", "current "].iter().any(|prefix| {
+        label
+            .strip_prefix(*prefix)
+            .is_some_and(|rest| BASE.contains(&rest))
+    })
+}
+
 /// Test convenience; production callers must pass `ctx.backup_dir`.
 #[cfg(test)]
 pub fn sync_key_form(form: &mut Form, keyfile_dir: &std::path::Path) {
@@ -746,7 +778,8 @@ pub fn sync_key_form_with_backup_dir(
     backup_dir: &std::path::Path,
     caps: &crate::app::key_source::KeySourceCaps,
 ) {
-    let old = form.fields.clone();
+    let mut old = form.fields.clone();
+    old.append(&mut form.parked_fields);
     let mut fields: Vec<FormField> = Vec::new();
     let crypttab_create_keyfile = old
         .iter()
@@ -1336,6 +1369,15 @@ pub fn sync_key_form_with_backup_dir(
         _ => return,
     }
     preserve_fields(&mut fields, &old);
+    let new_labels: Vec<String> = fields.iter().map(|f| f.label.clone()).collect();
+    for field in old.iter().cloned() {
+        if !new_labels.contains(&field.label) && is_key_source_dependent_label(&field.label) {
+            // Keep only the newest value for a label.
+            form.parked_fields
+                .retain(|parked| parked.label != field.label);
+            form.parked_fields.push(field);
+        }
+    }
     // Keep focus on a field with the same label if possible; otherwise clamp.
     let focused_label = old.get(form.focus).map(|field| field.label.clone());
     form.fields = fields;

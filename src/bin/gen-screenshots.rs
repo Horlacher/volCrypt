@@ -1384,6 +1384,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         cursor: 0,
         picker: None,
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     };
     volcrypt::app::sync_key_form_with_backup_dir(
         &mut form,
@@ -1438,6 +1439,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         cursor: 0,
         picker: None,
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     };
     volcrypt::app::sync_key_form_with_backup_dir(
         &mut form,
@@ -1495,12 +1497,13 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         cursor: 0,
         picker: None,
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     };
     volcrypt::app::sync_key_form_with_backup_dir(
         &mut hw_form,
         std::path::Path::new("/etc/volume-keys"),
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
-        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
+        &volcrypt::app::key_source::KeySourceCaps::all_supported(),
     );
     if let Some(field) = hw_form
         .fields
@@ -1516,7 +1519,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         &mut hw_form,
         std::path::Path::new("/etc/volume-keys"),
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
-        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
+        &volcrypt::app::key_source::KeySourceCaps::all_supported(),
     );
     if let Some(field) = hw_form
         .fields
@@ -1570,6 +1573,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         cursor: 0,
         picker: Some(picker),
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     });
     shot(&out_dir, &app, "picker");
 

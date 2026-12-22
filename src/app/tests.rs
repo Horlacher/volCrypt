@@ -11951,6 +11951,395 @@ fn change_key_toggling_new_source_preserves_slot() {
 }
 
 #[test]
+fn toggling_source_preserves_fido2_device_and_pin() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 device")
+        .unwrap()
+        .value = "/dev/hidraw1".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 client pin")
+        .unwrap()
+        .value = "yes".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 pin")
+        .unwrap()
+        .value = "123456".into();
+
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "passphrase".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
+    app.sync_key_form(&mut form);
+
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|f| f.label == "fido2 device")
+            .unwrap()
+            .value,
+        "/dev/hidraw1"
+    );
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|f| f.label == "fido2 client pin")
+            .unwrap()
+            .value,
+        "yes"
+    );
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|f| f.label == "fido2 pin")
+            .unwrap()
+            .value,
+        "123456"
+    );
+}
+
+#[test]
+fn toggling_source_preserves_key_file_path() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "key file".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new key file path")
+        .unwrap()
+        .value = "/tmp/new.key".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "passphrase".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "key file".into();
+    app.sync_key_form(&mut form);
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|f| f.label == "new key file path")
+            .unwrap()
+            .value,
+        "/tmp/new.key"
+    );
+}
+
+#[test]
+fn toggling_current_source_preserves_change_key_fields() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let Screen::Form(mut form) = app.change_key_form("/dev/sda1".into(), None) else {
+        panic!("expected form");
+    };
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "current source")
+        .unwrap()
+        .value = "key file".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "current key file path")
+        .unwrap()
+        .value = "/tmp/old.key".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "current source")
+        .unwrap()
+        .value = "passphrase".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "current source")
+        .unwrap()
+        .value = "key file".into();
+    app.sync_key_form(&mut form);
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|f| f.label == "current key file path")
+            .unwrap()
+            .value,
+        "/tmp/old.key"
+    );
+}
+
+#[test]
+fn restored_parked_field_is_removed_from_parking() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "key file".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new key file path")
+        .unwrap()
+        .value = "/tmp/new.key".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "passphrase".into();
+    app.sync_key_form(&mut form);
+    assert!(form
+        .parked_fields
+        .iter()
+        .any(|f| f.label == "new key file path"));
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "key file".into();
+    app.sync_key_form(&mut form);
+    assert!(!form
+        .parked_fields
+        .iter()
+        .any(|f| f.label == "new key file path"));
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|f| f.label == "new key file path")
+            .unwrap()
+            .value,
+        "/tmp/new.key"
+    );
+}
+
+#[test]
+fn zeroize_secrets_clears_parked_secret_values() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 client pin")
+        .unwrap()
+        .value = "yes".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "fido2 pin")
+        .unwrap()
+        .value = "123456".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "passphrase".into();
+    app.sync_key_form(&mut form);
+    assert!(form
+        .parked_fields
+        .iter()
+        .any(|f| f.label == "fido2 pin" && f.value == "123456"));
+    form.zeroize_secrets();
+    assert!(form
+        .parked_fields
+        .iter()
+        .all(|f| f.label != "fido2 pin" || f.value.is_empty()));
+}
+
+#[test]
+fn parking_the_same_label_twice_keeps_the_newest_value() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "key file".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new key file path")
+        .unwrap()
+        .value = "/tmp/old.key".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "passphrase".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "key file".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new key file path")
+        .unwrap()
+        .value = "/tmp/new.key".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "passphrase".into();
+    app.sync_key_form(&mut form);
+    let matches: Vec<_> = form
+        .parked_fields
+        .iter()
+        .filter(|f| f.label == "new key file path")
+        .collect();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].value, "/tmp/new.key");
+}
+
+#[test]
+fn hardware_form_with_all_supported_caps_has_no_source_desync() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+
+    let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    crate::app::form::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        &crate::app::key_source::KeySourceCaps::all_supported(),
+    );
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "fido2".into();
+    crate::app::form::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        &crate::app::key_source::KeySourceCaps::all_supported(),
+    );
+    assert_eq!(
+        form.fields
+            .iter()
+            .find(|f| f.label == "new source")
+            .unwrap()
+            .value,
+        "fido2"
+    );
+    assert!(form.fields.iter().any(|f| f.label == "fido2 device"));
+}
+
+#[test]
 fn change_key_wipe_rejects_non_numeric_slot() {
     let runner = MockRunner::new();
     runner.on("cryptsetup", |args, _| {

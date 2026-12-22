@@ -1999,6 +1999,7 @@ fn secret_form_fields_are_masked() {
         cursor: 0,
         picker: None,
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -2037,6 +2038,7 @@ fn form_placeholders_show_only_for_unfocused_empty_fields() {
         cursor: 0,
         picker: None,
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -2582,6 +2584,7 @@ fn smaller_dialog_does_not_keep_old_dialog_text() {
         cursor: 0,
         picker: None,
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -2632,6 +2635,7 @@ fn choice_field_renders_selector_without_text_cursor() {
         cursor: 0,
         picker: None,
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     };
     volcrypt::app::sync_key_form_with_backup_dir(
         &mut form,
@@ -2688,6 +2692,7 @@ fn path_picker_renders_entries_and_save_mode() {
         cursor: 0,
         picker: Some(picker),
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -2734,6 +2739,7 @@ fn path_picker_shows_the_typed_name_while_creating_a_directory() {
         cursor: 0,
         picker: Some(picker),
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -2764,6 +2770,7 @@ fn browsable_field_shows_the_picker_hint() {
         cursor: 0,
         picker: None,
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -2796,6 +2803,7 @@ fn form_hint_omits_browse_segment_on_non_browsable_field() {
         cursor: 0,
         picker: None,
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     });
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -2841,6 +2849,7 @@ fn crypttab_keyfile_and_create_keyfile_have_yellow_per_field_hints() {
         cursor: 0,
         picker: None,
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     });
 
     let backend = TestBackend::new(140, 50);
@@ -2936,6 +2945,7 @@ fn existing_source_explains_key_slot_authorization() {
         cursor: 0,
         picker: None,
         warning_confirmed: false,
+        parked_fields: Vec::new(),
     });
 
     let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
