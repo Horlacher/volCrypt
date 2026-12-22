@@ -65,14 +65,14 @@ pub(super) fn run_format(
     if *run_benchmark && iterations.is_some() {
         bail!("--benchmark cannot be combined with --iterations; choose one PBKDF selector");
     }
-    if execute && write_crypttab.is_some() {
-        crate::crypttab::CrypttabDocument::check_writable(&ctx.crypttab_path, &ctx.backup_dir)?;
-    }
     if let Some(name) = write_crypttab {
         super::crypttab::validate_crypttab_field("name", name)?;
     }
     if write_crypttab.is_some() {
         super::crypttab::validate_crypttab_field("device", device)?;
+    }
+    if execute && write_crypttab.is_some() {
+        crate::crypttab::CrypttabDocument::check_writable(&ctx.crypttab_path, &ctx.backup_dir)?;
     }
     if let Some(header_path) = header {
         let header_str = header_path.to_string_lossy();
