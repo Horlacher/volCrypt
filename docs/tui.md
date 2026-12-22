@@ -337,10 +337,11 @@ slot removal also removes token objects. PKCS#11 enrollment is not offered yet
 host). Hardware choices are shown disabled with a reason when they cannot work
 (non-LUKS2 volumes show `Hardware keys need a LUKS2 header.`, detached header,
 missing/old systemd, missing systemd token handler, or no configured token).
-The handler plugins are named `libcryptsetup-token-systemd-*.so`;
-`VOLCRYPT_CRYPTSETUP_TOKEN_PATH` must point at a root-owned directory that is
-not group- or world-writable and contains them. Convert to LUKS2 is
-passphrase/key-file only. PIN/touch prompts run in the handed-over terminal
+The handler plugins are named `libcryptsetup-token-systemd-*.so`.
+`VOLCRYPT_CRYPTSETUP_TOKEN_PATH` is resolved first, and the resolved directory
+and its ancestors must be root-owned without group/world write (sticky
+directories excepted) and without POSIX ACL grants before it is used. Convert
+to LUKS2 is passphrase/key-file only. PIN/touch prompts run in the handed-over terminal
 after the TUI temporarily steps aside; PINs and passphrases are never passed
 via argv, logs, or JSON. After enrollment volCrypt confirms the new token
 appeared and can add matching crypttab options to a single matching entry

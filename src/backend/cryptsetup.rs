@@ -43,22 +43,33 @@ pub fn systemd_token_handler_dir_for(fs: &dyn FsProbe, token_type: &str) -> Opti
     )
 }
 
-fn is_trusted_handler_dir(fs: &dyn FsProbe, dir: &Path) -> bool {
-    let mut path = dir.to_string_lossy().into_owned();
+fn trusted_handler_dir(fs: &dyn FsProbe, dir: &Path) -> Option<PathBuf> {
+    let mut path = fs.resolve_link(&dir.to_string_lossy())?;
     for _ in 0..8 {
-        let Some(meta) = fs.path_metadata(&path) else {
-            return false;
-        };
+        let meta = fs.path_metadata(&path)?;
         if meta.is_symlink {
-            let Some(target) = fs.resolve_link(&path) else {
-                return false;
-            };
-            path = target;
+            path = fs.resolve_link(&path)?;
             continue;
         }
-        return meta.is_dir && meta.uid == 0 && meta.mode & 0o022 == 0;
+        if !(meta.is_dir && meta.uid == 0 && meta.mode & 0o022 == 0 && !meta.has_posix_acl) {
+            return None;
+        }
+        let path = PathBuf::from(path);
+        return trusted_ancestors(fs, &path).then_some(path);
     }
-    false
+    None
+}
+
+fn trusted_ancestors(fs: &dyn FsProbe, path: &Path) -> bool {
+    path.ancestors().skip(1).all(|ancestor| {
+        let Some(meta) = fs.path_metadata(&ancestor.to_string_lossy()) else {
+            return false;
+        };
+        !meta.is_symlink
+            && meta.is_dir
+            && meta.uid == 0
+            && (meta.mode & 0o022 == 0 || meta.mode & 0o1000 != 0)
+    })
 }
 
 fn systemd_token_handler_dir_in(
@@ -74,18 +85,21 @@ fn systemd_token_handler_dir_in(
             .map(|kind| token_handler_soname(kind))
             .collect(),
     };
-    let contains = |dir: &Path| {
-        is_trusted_handler_dir(fs, dir)
-            && wanted
-                .iter()
-                .any(|name| fs.path_exists(&dir.join(name).to_string_lossy()))
+    let contains = |dir: &Path| -> Option<PathBuf> {
+        let dir = trusted_handler_dir(fs, dir)?;
+        wanted
+            .iter()
+            .any(|name| fs.path_exists(&dir.join(name).to_string_lossy()))
+            .then_some(dir)
     };
     if let Some(dir) = env_override {
-        if contains(dir) {
-            return Some(dir.to_path_buf());
+        if let Some(dir) = contains(dir) {
+            return Some(dir);
         }
     }
-    dirs.iter().map(PathBuf::from).find(|dir| contains(dir))
+    dirs.iter()
+        .map(PathBuf::from)
+        .find_map(|dir| contains(&dir))
 }
 
 /// Run `cryptsetup luksDump <device>`.
@@ -1212,11 +1226,21 @@ LUKS2 header:
         }
     }
 
+    fn trusted_chain(mut fs: crate::testkit::FakeFs, path: &str) -> crate::testkit::FakeFs {
+        fs = fs.with_link(path, path);
+        for ancestor in std::path::Path::new(path).ancestors() {
+            fs = fs.with_metadata(ancestor.to_string_lossy(), trusted_dir_meta());
+        }
+        fs
+    }
+
     #[test]
     fn token_handler_dir_finds_first_existing_directory() {
-        let fs = crate::testkit::FakeFs::new()
-            .with_exists("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
-            .with_metadata("/usr/lib/cryptsetup", trusted_dir_meta());
+        let fs = trusted_chain(
+            crate::testkit::FakeFs::new()
+                .with_exists("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so"),
+            "/usr/lib/cryptsetup",
+        );
         let dir = systemd_token_handler_dir_in(
             &fs,
             &[
@@ -1231,9 +1255,10 @@ LUKS2 header:
 
     #[test]
     fn token_handler_dir_returns_none_when_no_handler_exists() {
-        let fs = crate::testkit::FakeFs::new()
-            .with_metadata("/usr/lib/cryptsetup", trusted_dir_meta())
-            .with_metadata("/lib/cryptsetup", trusted_dir_meta());
+        let fs = trusted_chain(
+            trusted_chain(crate::testkit::FakeFs::new(), "/usr/lib/cryptsetup"),
+            "/lib/cryptsetup",
+        );
         let dir = systemd_token_handler_dir_in(
             &fs,
             &["/usr/lib/cryptsetup", "/lib/cryptsetup"],
@@ -1245,29 +1270,36 @@ LUKS2 header:
 
     #[test]
     fn token_handler_dir_finds_real_soname() {
-        let fs = crate::testkit::FakeFs::new()
-            .with_exists("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
-            .with_metadata("/usr/lib/cryptsetup", trusted_dir_meta());
+        let fs = trusted_chain(
+            crate::testkit::FakeFs::new()
+                .with_exists("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so"),
+            "/usr/lib/cryptsetup",
+        );
         let dir = systemd_token_handler_dir_in(&fs, &["/usr/lib/cryptsetup"], None, None);
         assert_eq!(dir, Some(std::path::PathBuf::from("/usr/lib/cryptsetup")));
     }
 
     #[test]
     fn token_handler_dir_rejects_short_name() {
-        let fs = crate::testkit::FakeFs::new()
-            .with_exists("/usr/lib/cryptsetup/systemd-fido2.so")
-            .with_metadata("/usr/lib/cryptsetup", trusted_dir_meta());
+        let fs = trusted_chain(
+            crate::testkit::FakeFs::new().with_exists("/usr/lib/cryptsetup/systemd-fido2.so"),
+            "/usr/lib/cryptsetup",
+        );
         let dir = systemd_token_handler_dir_in(&fs, &["/usr/lib/cryptsetup"], None, None);
         assert_eq!(dir, None);
     }
 
     #[test]
     fn env_override_must_contain_a_real_handler() {
-        let fs = crate::testkit::FakeFs::new()
-            .with_exists("/opt/override/systemd-fido2.so")
-            .with_exists("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
-            .with_metadata("/opt/override", trusted_dir_meta())
-            .with_metadata("/usr/lib/cryptsetup", trusted_dir_meta());
+        let fs = trusted_chain(
+            trusted_chain(
+                crate::testkit::FakeFs::new()
+                    .with_exists("/opt/override/systemd-fido2.so")
+                    .with_exists("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so"),
+                "/opt/override",
+            ),
+            "/usr/lib/cryptsetup",
+        );
         let dir = systemd_token_handler_dir_in(
             &fs,
             &["/usr/lib/cryptsetup"],
@@ -1279,17 +1311,16 @@ LUKS2 header:
 
     #[test]
     fn handler_dir_accepts_root_owned_directory() {
-        let fs =
-            crate::testkit::FakeFs::new().with_metadata("/usr/lib/cryptsetup", trusted_dir_meta());
-        assert!(is_trusted_handler_dir(
-            &fs,
-            std::path::Path::new("/usr/lib/cryptsetup")
-        ));
+        let fs = trusted_chain(crate::testkit::FakeFs::new(), "/usr/lib/cryptsetup");
+        assert_eq!(
+            trusted_handler_dir(&fs, std::path::Path::new("/usr/lib/cryptsetup")),
+            Some(std::path::PathBuf::from("/usr/lib/cryptsetup"))
+        );
     }
 
     #[test]
     fn handler_dir_rejects_user_owned_directory() {
-        let fs = crate::testkit::FakeFs::new().with_metadata(
+        let fs = trusted_chain(crate::testkit::FakeFs::new(), "/usr/lib/cryptsetup").with_metadata(
             "/usr/lib/cryptsetup",
             crate::backend::PathMetadata {
                 is_symlink: false,
@@ -1299,15 +1330,15 @@ LUKS2 header:
                 has_posix_acl: false,
             },
         );
-        assert!(!is_trusted_handler_dir(
-            &fs,
-            std::path::Path::new("/usr/lib/cryptsetup")
-        ));
+        assert_eq!(
+            trusted_handler_dir(&fs, std::path::Path::new("/usr/lib/cryptsetup")),
+            None
+        );
     }
 
     #[test]
     fn handler_dir_rejects_world_writable_directory() {
-        let fs = crate::testkit::FakeFs::new().with_metadata(
+        let fs = trusted_chain(crate::testkit::FakeFs::new(), "/usr/lib/cryptsetup").with_metadata(
             "/usr/lib/cryptsetup",
             crate::backend::PathMetadata {
                 is_symlink: false,
@@ -1317,15 +1348,15 @@ LUKS2 header:
                 has_posix_acl: false,
             },
         );
-        assert!(!is_trusted_handler_dir(
-            &fs,
-            std::path::Path::new("/usr/lib/cryptsetup")
-        ));
+        assert_eq!(
+            trusted_handler_dir(&fs, std::path::Path::new("/usr/lib/cryptsetup")),
+            None
+        );
     }
 
     #[test]
-    fn handler_dir_accepts_symlink_to_trusted_directory() {
-        let fs = crate::testkit::FakeFs::new()
+    fn handler_dir_returns_the_resolved_symlink_target() {
+        let fs = trusted_chain(crate::testkit::FakeFs::new(), "/usr/lib/cryptsetup")
             .with_metadata(
                 "/opt/link",
                 crate::backend::PathMetadata {
@@ -1336,27 +1367,16 @@ LUKS2 header:
                     has_posix_acl: false,
                 },
             )
-            .with_metadata("/usr/lib/cryptsetup", trusted_dir_meta())
             .with_link("/opt/link", "/usr/lib/cryptsetup");
-        assert!(is_trusted_handler_dir(
-            &fs,
-            std::path::Path::new("/opt/link")
-        ));
+        assert_eq!(
+            trusted_handler_dir(&fs, std::path::Path::new("/opt/link")),
+            Some(std::path::PathBuf::from("/usr/lib/cryptsetup"))
+        );
     }
 
     #[test]
     fn handler_dir_rejects_symlink_to_untrusted_directory() {
-        let fs = crate::testkit::FakeFs::new()
-            .with_metadata(
-                "/opt/link",
-                crate::backend::PathMetadata {
-                    is_symlink: true,
-                    is_dir: false,
-                    mode: 0o777,
-                    uid: 0,
-                    has_posix_acl: false,
-                },
-            )
+        let fs = trusted_chain(crate::testkit::FakeFs::new(), "/tmp/bad")
             .with_metadata(
                 "/tmp/bad",
                 crate::backend::PathMetadata {
@@ -1367,10 +1387,79 @@ LUKS2 header:
                     has_posix_acl: false,
                 },
             )
+            .with_metadata(
+                "/opt/link",
+                crate::backend::PathMetadata {
+                    is_symlink: true,
+                    is_dir: false,
+                    mode: 0o777,
+                    uid: 0,
+                    has_posix_acl: false,
+                },
+            )
             .with_link("/opt/link", "/tmp/bad");
-        assert!(!is_trusted_handler_dir(
-            &fs,
-            std::path::Path::new("/opt/link")
-        ));
+        assert_eq!(
+            trusted_handler_dir(&fs, std::path::Path::new("/opt/link")),
+            None
+        );
+    }
+
+    #[test]
+    fn handler_dir_rejects_trusted_dir_under_user_owned_parent() {
+        let fs = trusted_chain(crate::testkit::FakeFs::new(), "/home/user/cryptsetup")
+            .with_metadata(
+                "/home/user",
+                crate::backend::PathMetadata {
+                    is_symlink: false,
+                    is_dir: true,
+                    mode: 0o755,
+                    uid: 1000,
+                    has_posix_acl: false,
+                },
+            );
+        assert_eq!(
+            trusted_handler_dir(&fs, std::path::Path::new("/home/user/cryptsetup")),
+            None
+        );
+    }
+
+    #[test]
+    fn handler_dir_accepts_sticky_writable_ancestor() {
+        let fs = trusted_chain(
+            crate::testkit::FakeFs::new(),
+            "/nix/store/abc/lib/cryptsetup",
+        )
+        .with_metadata(
+            "/nix/store",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o1775,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
+        assert_eq!(
+            trusted_handler_dir(&fs, std::path::Path::new("/nix/store/abc/lib/cryptsetup")),
+            Some(std::path::PathBuf::from("/nix/store/abc/lib/cryptsetup"))
+        );
+    }
+
+    #[test]
+    fn handler_dir_rejects_acl_directory() {
+        let fs = trusted_chain(crate::testkit::FakeFs::new(), "/usr/lib/cryptsetup").with_metadata(
+            "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: true,
+            },
+        );
+        assert_eq!(
+            trusted_handler_dir(&fs, std::path::Path::new("/usr/lib/cryptsetup")),
+            None
+        );
     }
 }

@@ -3327,8 +3327,39 @@ fn token_handler_fs() -> FakeFs {
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
         .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_link("/usr/lib/cryptsetup", "/usr/lib/cryptsetup")
         .with_metadata(
             "/usr/lib/cryptsetup",
+            volcrypt::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr/lib",
+            volcrypt::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr",
+            volcrypt::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/",
             volcrypt::backend::PathMetadata {
                 is_symlink: false,
                 is_dir: true,

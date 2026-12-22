@@ -12549,8 +12549,39 @@ fn change_key_wipe_requires_new_token_verification() {
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
         .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_link("/usr/lib/cryptsetup", "/usr/lib/cryptsetup")
         .with_metadata(
             "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr/lib",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/",
             crate::backend::PathMetadata {
                 is_symlink: false,
                 is_dir: true,
@@ -12586,8 +12617,39 @@ fn change_key_wipe_offers_confirm_after_verification() {
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
         .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_link("/usr/lib/cryptsetup", "/usr/lib/cryptsetup")
         .with_metadata(
             "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr/lib",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/",
             crate::backend::PathMetadata {
                 is_symlink: false,
                 is_dir: true,
@@ -12627,8 +12689,39 @@ fn change_key_wipe_keeps_temporary_key_file_alive() {
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
         .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_link("/usr/lib/cryptsetup", "/usr/lib/cryptsetup")
         .with_metadata(
             "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr/lib",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/",
             crate::backend::PathMetadata {
                 is_symlink: false,
                 is_dir: true,
@@ -12675,8 +12768,39 @@ fn change_key_wipe_refuses_new_token_slot() {
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
         .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_link("/usr/lib/cryptsetup", "/usr/lib/cryptsetup")
         .with_metadata(
             "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr/lib",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/",
             crate::backend::PathMetadata {
                 is_symlink: false,
                 is_dir: true,
@@ -12711,8 +12835,39 @@ fn change_key_wipe_refuses_last_enabled_slot() {
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
         .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_link("/usr/lib/cryptsetup", "/usr/lib/cryptsetup")
         .with_metadata(
             "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr/lib",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/",
             crate::backend::PathMetadata {
                 is_symlink: false,
                 is_dir: true,
@@ -12747,8 +12902,39 @@ fn change_key_enroll_and_crypttab_update_are_mutually_exclusive() {
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
         .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_link("/usr/lib/cryptsetup", "/usr/lib/cryptsetup")
         .with_metadata(
             "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr/lib",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/",
             crate::backend::PathMetadata {
                 is_symlink: false,
                 is_dir: true,
@@ -13243,8 +13429,39 @@ fn wipe_after_enroll_lists_kept_tokens() {
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
         .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_link("/usr/lib/cryptsetup", "/usr/lib/cryptsetup")
         .with_metadata(
             "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr/lib",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/",
             crate::backend::PathMetadata {
                 is_symlink: false,
                 is_dir: true,
@@ -13670,8 +13887,39 @@ fn test_key_with_fido2_authorize_runs_token_only_plan() {
     let fs = FakeFs::new()
         .with_block("/dev/sda1")
         .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_link("/usr/lib/cryptsetup", "/usr/lib/cryptsetup")
         .with_metadata(
             "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr/lib",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/",
             crate::backend::PathMetadata {
                 is_symlink: false,
                 is_dir: true,

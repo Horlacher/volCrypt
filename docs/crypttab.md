@@ -72,9 +72,10 @@ existing configured FIDO2/TPM2 token for token-only test/add/crypttab keyfile
 creation (`cryptsetup --token-only` with the selected token type and systemd
 token handler dir), and for token/keyslot removal via
 `systemd-cryptenroll --wipe-slot`. The handler plugins are named
-`libcryptsetup-token-systemd-*.so`; `VOLCRYPT_CRYPTSETUP_TOKEN_PATH` must point
-at a root-owned directory that is not group- or world-writable and contains
-them. Hardware choices are shown disabled with a
+`libcryptsetup-token-systemd-*.so`. `VOLCRYPT_CRYPTSETUP_TOKEN_PATH` is resolved
+first, and the resolved directory and its ancestors must be root-owned without
+group/world write (sticky directories excepted) and without POSIX ACL grants
+before it is used. Hardware choices are shown disabled with a
 reason when they cannot work (non-LUKS2 volumes show `Hardware keys need a
 LUKS2 header.`). PKCS#11 enrollment is not offered yet
 (systemd-cryptenroll token discovery was not available on the verification
