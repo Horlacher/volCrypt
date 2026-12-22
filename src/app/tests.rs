@@ -12525,7 +12525,17 @@ fn change_key_wipe_requires_new_token_verification() {
     let fs = FakeFs::new()
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
-        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so");
+        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_metadata(
+            "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
     let dir = tempfile::tempdir().unwrap();
     let ctx = change_key_wipe_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
@@ -12552,7 +12562,17 @@ fn change_key_wipe_offers_confirm_after_verification() {
     let fs = FakeFs::new()
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
-        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so");
+        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_metadata(
+            "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
     let dir = tempfile::tempdir().unwrap();
     let ctx = change_key_wipe_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
@@ -12583,7 +12603,17 @@ fn change_key_wipe_keeps_temporary_key_file_alive() {
     let fs = FakeFs::new()
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
-        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so");
+        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_metadata(
+            "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
     let dir = tempfile::tempdir().unwrap();
     let ctx = change_key_wipe_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
@@ -12621,7 +12651,17 @@ fn change_key_wipe_refuses_new_token_slot() {
     let fs = FakeFs::new()
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
-        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so");
+        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_metadata(
+            "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
     let dir = tempfile::tempdir().unwrap();
     let ctx = change_key_wipe_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
@@ -12647,7 +12687,17 @@ fn change_key_wipe_refuses_last_enabled_slot() {
     let fs = FakeFs::new()
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
-        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so");
+        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_metadata(
+            "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
     let dir = tempfile::tempdir().unwrap();
     let ctx = change_key_wipe_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
@@ -12673,7 +12723,17 @@ fn change_key_enroll_and_crypttab_update_are_mutually_exclusive() {
     let fs = FakeFs::new()
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
-        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so");
+        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
+        .with_metadata(
+            "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
     let dir = tempfile::tempdir().unwrap();
     let ctx = change_key_wipe_context(&runner, &fs, &dir);
     std::fs::write(&ctx.crypttab_path, "root /dev/sda1 none luks\n").unwrap();
