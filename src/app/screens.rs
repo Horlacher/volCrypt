@@ -1446,7 +1446,7 @@ impl<'a> App<'a> {
             ActionItem::Keys => Some(self.keys_screen(device.key.clone())),
             ActionItem::ChangePassphrase => Some(self.change_passphrase_form(device.key.clone())),
             ActionItem::BackupHeader => Some(self.header_backup_form(device.key.clone())),
-            ActionItem::ConvertToLuks2 => Some(self.header_convert_form(device.key.clone())),
+            ActionItem::ConvertToLuks2 => Some(self.header_convert_form(device)),
             ActionItem::EditLabel => Some(self.edit_label_form(device.key.clone())),
             ActionItem::RestoreHeader => Some(self.header_restore_form(device.key.clone())),
             ActionItem::RepairHeader => Some(self.header_repair_form(device.key.clone())),

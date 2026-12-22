@@ -1870,6 +1870,32 @@ fn convert_action_is_offered_only_for_a_valid_luks1_header() {
 }
 
 #[test]
+fn convert_form_only_asks_to_close_an_open_volume() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let app = App::new(&ctx);
+    let mut device = test_device(None);
+    device.key = "/tmp/verify1.img".into();
+
+    let note = |device: &Device| match app.header_convert_form(device) {
+        Screen::Form(form) => form.note.unwrap_or_default(),
+        other => panic!("expected convertible form, got {other:?}"),
+    };
+
+    assert!(
+        !note(&device).contains("Close the volume first"),
+        "a closed volume must not be told to close"
+    );
+
+    device.open = OpenState::Opened;
+    assert!(
+        note(&device).contains("Close the volume first"),
+        "an open volume must be told to close first"
+    );
+}
+
+#[test]
 fn repair_action_is_offered_for_an_unreadable_luks_header() {
     let entry = crate::model::CrypttabEntry {
         name: "data".into(),
