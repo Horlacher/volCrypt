@@ -286,37 +286,30 @@ pub fn format_plan_with_passphrase(options: &FormatOptions, passphrase: &[u8]) -
     plan
 }
 
-/// Reasons a device must not be modified in place (mounted/active/root).
-pub fn device_in_use_reasons(
-    runner: &dyn crate::backend::CommandRunner,
-    fs: &dyn crate::backend::FsProbe,
-    device: &str,
-) -> Vec<String> {
-    format_device_guard_reasons(runner, fs, device)
-}
-
+/// Reasons a format target must not be written (mounted/active/root, or a
+/// file container that already holds a LUKS header).
 pub fn format_device_guard_reasons(
     runner: &dyn crate::backend::CommandRunner,
     fs: &dyn crate::backend::FsProbe,
     device: &str,
 ) -> Vec<String> {
     let inv = crate::backend::findmnt_df::MountInventory::scan(runner, fs);
-    format_device_guard_reasons_scanned(runner, fs, device, &inv, true)
+    guard_reasons_scanned(runner, fs, device, &inv, true)
 }
 
 /// In-use reasons for an in-place operation on an existing volume (e.g.
-/// reencryption): like the format guard, but an existing LUKS header is
-/// expected rather than a reason to refuse.
-pub fn volume_in_use_reasons(
+/// reencryption, header conversion or repair): like the format guard, but an
+/// existing LUKS header is expected rather than a reason to refuse.
+pub fn in_place_guard_reasons(
     runner: &dyn crate::backend::CommandRunner,
     fs: &dyn crate::backend::FsProbe,
     device: &str,
 ) -> Vec<String> {
     let inv = crate::backend::findmnt_df::MountInventory::scan(runner, fs);
-    format_device_guard_reasons_scanned(runner, fs, device, &inv, false)
+    guard_reasons_scanned(runner, fs, device, &inv, false)
 }
 
-fn format_device_guard_reasons_scanned(
+fn guard_reasons_scanned(
     runner: &dyn crate::backend::CommandRunner,
     fs: &dyn crate::backend::FsProbe,
     device: &str,
@@ -494,9 +487,9 @@ pub fn format_disk_guard_reasons(
     child_paths: &[String],
 ) -> Vec<String> {
     let inv = crate::backend::findmnt_df::MountInventory::scan(runner, fs);
-    let mut reasons = format_device_guard_reasons_scanned(runner, fs, device, &inv, true);
+    let mut reasons = guard_reasons_scanned(runner, fs, device, &inv, true);
     for child in child_paths {
-        for reason in format_device_guard_reasons_scanned(runner, fs, child, &inv, true) {
+        for reason in guard_reasons_scanned(runner, fs, child, &inv, true) {
             reasons.push(format!("{child}: {reason}"));
         }
     }

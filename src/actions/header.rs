@@ -984,7 +984,7 @@ pub fn preflight_header_repair(
             pre.dump_failed = true;
         }
     }
-    pre.in_use_by = super::volume_in_use_reasons(runner, fs, device);
+    pre.in_use_by = super::in_place_guard_reasons(runner, fs, device);
     if !pre.in_use_by.is_empty() {
         bail!(
             "device is in use ({}); close/unmount it before repairing the header",
@@ -1229,7 +1229,7 @@ pub fn preflight_luks2_conversion(
         version => bail!("unsupported LUKS header version {version}"),
     }
 
-    let in_use = super::volume_in_use_reasons(runner, fs, device);
+    let in_use = super::in_place_guard_reasons(runner, fs, device);
     if !in_use.is_empty() {
         bail!(
             "device is in use ({}); close/unmount it before converting",

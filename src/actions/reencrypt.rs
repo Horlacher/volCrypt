@@ -160,7 +160,7 @@ pub fn preflight_reencryption(
         );
     }
 
-    let in_use = super::volume_in_use_reasons(ctx.runner, ctx.fs, device);
+    let in_use = super::in_place_guard_reasons(ctx.runner, ctx.fs, device);
     if !in_use.is_empty() {
         bail!(
             "device is in use ({}); close/unmount it before reencrypting",
