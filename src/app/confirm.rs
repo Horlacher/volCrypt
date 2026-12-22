@@ -96,6 +96,7 @@ pub enum ConfirmAction {
         existing_key_secret: Option<std::sync::Arc<SecretFile>>,
         credential: Option<std::sync::Arc<crate::actions::SecretCredentialDir>>,
         crypttab_entry: Option<String>,
+        crypttab_entry_hint: Option<String>,
         crypttab_token_additions: Vec<String>,
         /// Optional old slot to wipe after the new token is verified (ChangeKey flow).
         wipe_slot_after: Option<u32>,
@@ -107,6 +108,10 @@ pub enum ConfirmAction {
         unlock: crate::actions::enroll::UnlockSource,
         backup: PathBuf,
         secrets: Vec<std::sync::Arc<crate::actions::SecretFile>>,
+        token_ids: Vec<u32>,
+        exports: Vec<(u32, PathBuf)>,
+        crypttab_entry_hint: Option<String>,
+        crypttab_token_additions: Vec<String>,
     },
     Format {
         options: FormatOptions,

@@ -11199,6 +11199,7 @@ fn confirm_enroll_token_success_and_missing_token() {
         existing_key_secret: None,
         credential: None,
         crypttab_entry: None,
+        crypttab_entry_hint: None,
         crypttab_token_additions: vec!["tpm2-device=auto".into(), "tpm2-pcrs=7".into()],
         wipe_slot_after: None,
     };
@@ -11249,6 +11250,7 @@ fn confirm_enroll_token_success_and_missing_token() {
         existing_key_secret: None,
         credential: None,
         crypttab_entry: None,
+        crypttab_entry_hint: None,
         crypttab_token_additions: vec![],
         wipe_slot_after: None,
     };
@@ -11303,6 +11305,7 @@ fn confirm_enroll_token_updates_crypttab_dirty() {
         existing_key_secret: None,
         credential: None,
         crypttab_entry: Some("root".into()),
+        crypttab_entry_hint: None,
         crypttab_token_additions: vec!["fido2-device=auto".into()],
         wipe_slot_after: None,
     };
@@ -11363,6 +11366,7 @@ fn confirm_enroll_token_crypttab_read_failure_reports_success_no_change() {
         existing_key_secret: None,
         credential: None,
         crypttab_entry: Some("root".into()),
+        crypttab_entry_hint: None,
         crypttab_token_additions: vec!["tpm2-device=auto".into()],
         wipe_slot_after: None,
     };
@@ -11417,6 +11421,7 @@ fn confirm_enroll_token_missing_crypttab_entry_reports_success_no_change() {
         existing_key_secret: None,
         credential: None,
         crypttab_entry: Some("root".into()),
+        crypttab_entry_hint: None,
         crypttab_token_additions: vec!["fido2-device=auto".into()],
         wipe_slot_after: None,
     };
@@ -12828,6 +12833,10 @@ fn wipe_after_enroll_action(backup: std::path::PathBuf) -> ConfirmAction {
         )),
         backup,
         secrets: Vec::new(),
+        token_ids: Vec::new(),
+        exports: Vec::new(),
+        crypttab_entry_hint: None,
+        crypttab_token_additions: Vec::new(),
     }
 }
 

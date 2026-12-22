@@ -2,7 +2,11 @@ use super::*;
 use crate::app::form::SecretBytes;
 
 impl<'a> App<'a> {
-    fn token_export_base(&self, device: &str, token_id: u32) -> std::path::PathBuf {
+    pub(in crate::app) fn token_export_base(
+        &self,
+        device: &str,
+        token_id: u32,
+    ) -> std::path::PathBuf {
         let name = device.rsplit('/').next().unwrap_or(device);
         crate::paths::token_export_path(&self.ctx.backup_dir, name, token_id)
     }
@@ -441,6 +445,7 @@ impl<'a> App<'a> {
                     existing_key_secret,
                     credential,
                     crypttab_entry,
+                    crypttab_entry_hint: single.clone(),
                     crypttab_token_additions,
                     wipe_slot_after: None,
                 },
@@ -1122,6 +1127,7 @@ impl<'a> App<'a> {
                 existing_key_secret,
                 credential,
                 crypttab_entry,
+                crypttab_entry_hint: single.clone(),
                 crypttab_token_additions,
                 wipe_slot_after,
             },

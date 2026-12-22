@@ -88,6 +88,7 @@ impl<'a> App<'a> {
                 existing_key_secret,
                 credential,
                 crypttab_entry,
+                crypttab_entry_hint,
                 crypttab_token_additions,
                 wipe_slot_after,
             } => self.confirm_enroll_token(
@@ -98,6 +99,7 @@ impl<'a> App<'a> {
                 existing_key_secret,
                 credential,
                 crypttab_entry,
+                crypttab_entry_hint,
                 crypttab_token_additions,
                 wipe_slot_after,
             ),
@@ -108,6 +110,10 @@ impl<'a> App<'a> {
                 unlock,
                 backup,
                 secrets,
+                token_ids,
+                exports,
+                crypttab_entry_hint,
+                crypttab_token_additions,
             } => self.confirm_wipe_slot_after_enroll(
                 device,
                 probe_target,
@@ -115,6 +121,10 @@ impl<'a> App<'a> {
                 unlock,
                 backup,
                 secrets,
+                token_ids,
+                exports,
+                crypttab_entry_hint,
+                crypttab_token_additions,
                 typed,
             ),
             ConfirmAction::RunPlan {
@@ -178,6 +188,7 @@ impl<'a> App<'a> {
         existing_key_secret: Option<std::sync::Arc<crate::actions::SecretFile>>,
         credential: Option<std::sync::Arc<crate::actions::SecretCredentialDir>>,
         crypttab_entry: Option<String>,
+        crypttab_entry_hint: Option<String>,
         crypttab_token_additions: Vec<String>,
         wipe_slot_after: Option<u32>,
     ) -> Result<Screen> {
@@ -336,6 +347,21 @@ impl<'a> App<'a> {
                 ));
             }
 
+            let removal = crate::actions::removal_from_slot(&live, slot);
+            let token_ids = removal.tokens_to_remove.clone();
+            let kept_tokens = removal.kept_tokens.clone();
+            let exports: Vec<(u32, PathBuf)> = token_ids
+                .iter()
+                .map(|id| {
+                    (
+                        *id,
+                        crate::actions::available_header_backup_path(
+                            &self.token_export_base(&device, *id),
+                        ),
+                    )
+                })
+                .collect();
+
             let name = device.rsplit('/').next().unwrap_or(&device);
             let backup = crate::actions::available_header_backup_path(
                 &crate::paths::header_backup_path_tagged(&self.ctx.backup_dir, name, "pre-wipe"),
@@ -350,14 +376,51 @@ impl<'a> App<'a> {
             if let Some(secret) = existing_key_secret {
                 secrets.push(secret);
             }
+            let mut text = format!(
+                "{status}\n\nThe new token was verified. Wiping removes the old key slot; the header backup is your recovery path.\n\nNew token: {new_token_id} ({slot_text})\nOld slot to wipe: {slot}\nBackup: {}\n",
+                backup.display()
+            );
+            if token_ids.is_empty() {
+                text.push_str("Old token objects to remove: none\n");
+            } else {
+                text.push_str("Old token objects to remove (exported before wipe):\n");
+                for (id, export) in &exports {
+                    text.push_str(&format!("  - token {id} -> {}\n", export.display()));
+                }
+            }
+            if kept_tokens.is_empty() {
+                text.push_str("Kept shared tokens: none\n");
+            } else {
+                text.push_str("Kept shared tokens:\n");
+                for (id, other_slots) in &kept_tokens {
+                    let others = other_slots
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    text.push_str(&format!("  - token {id} (also unlocks slots {others})\n"));
+                }
+            }
+            if let Some(entry) = &crypttab_entry_hint {
+                if crypttab_token_additions.is_empty() {
+                    text.push_str(&format!("Crypttab entry '{entry}': update manually.\n"));
+                } else {
+                    text.push_str(&format!(
+                        "Crypttab entry '{entry}': update manually to include: {}\n",
+                        crypttab_token_additions.join(", ")
+                    ));
+                }
+            } else {
+                text.push_str("Crypttab: update manually.\n");
+            }
+            text.push_str(&format!(
+                "\nWipe:\n  {}\n\nType 'remove' to confirm.",
+                wipe.shell_line()
+            ));
             self.discard_submitted_form();
             return Ok(Screen::Confirm {
                 title: format!("Wipe old key slot {slot}"),
-                text: format!(
-                    "{status}\n\nThe new token was verified. Wiping removes the old key slot; the header backup is your recovery path.\n\nBackup: {}\n\nWipe:\n  {}\n\nType 'remove' to confirm.",
-                    backup.display(),
-                    wipe.shell_line()
-                ),
+                text,
                 typed: String::new(),
                 action: ConfirmAction::WipeSlotAfterEnroll {
                     device: device.clone(),
@@ -366,6 +429,10 @@ impl<'a> App<'a> {
                     unlock,
                     backup,
                     secrets,
+                    token_ids,
+                    exports,
+                    crypttab_entry_hint,
+                    crypttab_token_additions,
                 },
             });
         }
@@ -431,6 +498,10 @@ impl<'a> App<'a> {
         unlock: crate::actions::enroll::UnlockSource,
         backup: PathBuf,
         secrets: Vec<std::sync::Arc<crate::actions::SecretFile>>,
+        token_ids: Vec<u32>,
+        exports: Vec<(u32, PathBuf)>,
+        crypttab_entry_hint: Option<String>,
+        crypttab_token_additions: Vec<String>,
         typed: &str,
     ) -> Result<Screen> {
         let _secrets = secrets;
@@ -491,6 +562,37 @@ impl<'a> App<'a> {
             ));
         }
 
+        for (token_id, export) in &exports {
+            if !live.tokens.iter().any(|token| token.id == *token_id) {
+                continue;
+            }
+            let out = crate::actions::token_export_plan_with_header(
+                &probe_target,
+                *token_id,
+                &crate::actions::HeaderSource::default(),
+            )
+            .run(self.ctx.runner);
+            if !out.success {
+                return Ok(self.message(
+                    "not wiped",
+                    format!(
+                        "token {token_id} export failed; the slot was not wiped\nbackup: {}\n{}",
+                        backup.display(),
+                        out.stderr.trim()
+                    ),
+                ));
+            }
+            if let Err(err) = crate::actions::write_token_export(export, out.stdout.trim()) {
+                return Ok(self.message(
+                    "not wiped",
+                    format!(
+                        "token {token_id} export could not be written ({err}); the slot was not wiped\nbackup: {}",
+                        backup.display()
+                    ),
+                ));
+            }
+        }
+
         let program = crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs)
             .unwrap_or_else(|| "systemd-cryptenroll".to_string());
         let wipe = crate::actions::enroll::systemd_cryptenroll_wipe_slot_plan(
@@ -503,17 +605,54 @@ impl<'a> App<'a> {
         self.refresh();
         self.invalidate_inspect_cache(Some(&device));
         self.invalidate_inspect_cache(Some(&probe_target));
-        if output.success {
-            self.discard_submitted_form();
+        if !output.success {
             return Ok(self.message(
-                "key slot wiped",
-                format!("Wiped slot {slot} after verifying the new token."),
+                "wipe failed",
+                command_message_text(&wipe.shell_line(), &output),
             ));
         }
-        Ok(self.message(
-            "wipe failed",
-            command_message_text(&wipe.shell_line(), &output),
-        ))
+
+        for token_id in &token_ids {
+            let out = crate::actions::token_remove_plan_with_header(
+                &probe_target,
+                *token_id,
+                &crate::actions::HeaderSource::default(),
+            )
+            .run(self.ctx.runner);
+            if !out.success {
+                return Ok(self.message(
+                    "wipe done, token not removed",
+                    format!(
+                        "slot {slot} was wiped, but token {token_id} could not be removed: {}\nremove it manually; export: {}",
+                        out.stderr.trim(),
+                        exports
+                            .iter()
+                            .find(|(id, _)| id == token_id)
+                            .map(|(_, path)| path.display().to_string())
+                            .unwrap_or_else(|| "-".into())
+                    ),
+                ));
+            }
+        }
+
+        let mut text = format!("Wiped slot {slot} after verifying the new token.");
+        if let Some(entry) = crypttab_entry_hint {
+            if crypttab_token_additions.is_empty() {
+                text.push_str(&format!("\nCrypttab entry '{entry}': update manually."));
+            } else {
+                text.push_str(&format!(
+                    "\nCrypttab entry '{entry}': update manually to include: {}",
+                    crypttab_token_additions.join(", ")
+                ));
+            }
+        } else if !crypttab_token_additions.is_empty() {
+            text.push_str(&format!(
+                "\nUpdate crypttab manually to include: {}",
+                crypttab_token_additions.join(", ")
+            ));
+        }
+        self.discard_submitted_form();
+        Ok(self.message("key slot wiped", text))
     }
 
     pub(in crate::app) fn confirm_force_close(
