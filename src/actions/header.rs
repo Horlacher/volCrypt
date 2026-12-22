@@ -984,7 +984,7 @@ pub fn preflight_header_repair(
             pre.dump_failed = true;
         }
     }
-    pre.in_use_by = super::device_in_use_reasons(runner, fs, device);
+    pre.in_use_by = super::volume_in_use_reasons(runner, fs, device);
     if !pre.in_use_by.is_empty() {
         bail!(
             "device is in use ({}); close/unmount it before repairing the header",
@@ -1229,7 +1229,7 @@ pub fn preflight_luks2_conversion(
         version => bail!("unsupported LUKS header version {version}"),
     }
 
-    let in_use = super::device_in_use_reasons(runner, fs, device);
+    let in_use = super::volume_in_use_reasons(runner, fs, device);
     if !in_use.is_empty() {
         bail!(
             "device is in use ({}); close/unmount it before converting",
@@ -1761,6 +1761,28 @@ Keyslots:
         assert_eq!(preflight.keyslots, vec![0]);
         assert_eq!(preflight.payload_offset, Some(4096));
         assert!(preflight.in_use.is_empty());
+    }
+
+    #[test]
+    fn preflight_accepts_a_closed_luks1_file_container() {
+        let runner = MockRunner::new();
+        quiet_host(&runner);
+        runner.on("losetup", |_, _| CommandOutput::ok(""));
+        runner.on("cryptsetup", |args, _| {
+            if args.iter().any(|arg| arg == "luksDump") {
+                CommandOutput::ok(LUKS1_DUMP)
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let fs = FakeFs::new().with_regular("/tmp/verify1.img");
+
+        let preflight = preflight_luks2_conversion(&runner, &fs, "/tmp/verify1.img", None).unwrap();
+        assert!(
+            preflight.in_use.is_empty(),
+            "a closed container's own header is not an in-use reason: {:?}",
+            preflight.in_use
+        );
     }
 
     #[test]
