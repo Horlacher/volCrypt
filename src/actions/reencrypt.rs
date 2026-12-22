@@ -392,7 +392,8 @@ Keyslots:
 
     fn sector_json(sector_size: u64) -> Option<serde_json::Value> {
         Some(serde_json::json!({
-            "segments": {"0": {"offset": "32768", "sector_size": sector_size}}
+            // cryptsetup writes the offset in bytes: 16 MiB.
+            "segments": {"0": {"offset": "16777216", "sector_size": sector_size}}
         }))
     }
 

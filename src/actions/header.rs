@@ -1143,13 +1143,18 @@ pub fn luks1_payload_offset(dump: &str) -> Option<u64> {
 }
 
 /// LUKS2 data-segment offset (in 512-byte sectors) from JSON metadata.
+///
+/// cryptsetup stores the segment offset in bytes in the LUKS2 JSON (for
+/// example `"offset":"2097152"` for a 2 MiB payload), so it is converted to
+/// 512-byte sectors to match the LUKS1 `Payload offset` unit.
 pub fn luks2_payload_offset(json: &serde_json::Value) -> Option<u64> {
     let value = json.get("segments")?.get("0")?.get("offset")?;
-    match value {
+    let bytes = match value {
         serde_json::Value::String(value) => value.parse().ok(),
         serde_json::Value::Number(value) => value.as_u64(),
         _ => None,
-    }
+    }?;
+    Some(bytes / 512)
 }
 
 fn enabled_keyslot_ids(header: &LuksHeader) -> Vec<u32> {
@@ -1726,9 +1731,10 @@ Keyslots:
     fn payload_offset_helpers_read_sectors_from_both_formats() {
         assert_eq!(luks1_payload_offset(LUKS1_DUMP), Some(4096));
         assert_eq!(luks1_payload_offset("Version: 1\n"), None);
-        let json = serde_json::json!({"segments": {"0": {"offset": "32768"}}});
+        // cryptsetup writes the LUKS2 offset in bytes: 16 MiB, 1 MiB.
+        let json = serde_json::json!({"segments": {"0": {"offset": "16777216"}}});
         assert_eq!(luks2_payload_offset(&json), Some(32768));
-        let numeric = serde_json::json!({"segments": {"0": {"offset": 2048}}});
+        let numeric = serde_json::json!({"segments": {"0": {"offset": 1048576}}});
         assert_eq!(luks2_payload_offset(&numeric), Some(2048));
         assert_eq!(luks2_payload_offset(&serde_json::json!({})), None);
     }
@@ -1853,7 +1859,8 @@ Keyslots:
         let runner = MockRunner::new();
         runner.on("cryptsetup", |args, _| {
             if args.iter().any(|arg| arg == "--dump-json-metadata") {
-                CommandOutput::ok(r#"{"segments":{"0":{"offset":"8192"}}}"#)
+                // 4 MiB in bytes, as cryptsetup writes it.
+                CommandOutput::ok(r#"{"segments":{"0":{"offset":"4194304"}}}"#)
             } else if args.iter().any(|arg| arg == "luksDump") {
                 CommandOutput::ok(LUKS2_DUMP)
             } else {
@@ -1885,6 +1892,44 @@ Keyslots:
             .problems
             .iter()
             .any(|p| p.contains("payload offset changed")));
+    }
+
+    #[test]
+    fn verification_does_not_flag_a_luks2_offset_expressed_in_bytes() {
+        let runner = MockRunner::new();
+        runner.on("cryptsetup", |args, _| {
+            if args.iter().any(|arg| arg == "--dump-json-metadata") {
+                // The same 2 MiB payload offset the LUKS1 dump reports as
+                // 4096 sectors, but in bytes as cryptsetup writes it.
+                CommandOutput::ok(r#"{"segments":{"0":{"offset":"2097152"}}}"#)
+            } else if args.iter().any(|arg| arg == "luksDump") {
+                CommandOutput::ok(LUKS2_DUMP)
+            } else {
+                CommandOutput::ok("")
+            }
+        });
+        let before = ConvertPreflight {
+            uuid: "uuid-1".into(),
+            keyslots: vec![0],
+            payload_offset: Some(4096),
+            ..Default::default()
+        };
+        let verification = verify_luks2_conversion(
+            &runner,
+            "/dev/sda1",
+            &HeaderSource::default(),
+            &before,
+            None,
+        );
+        assert_eq!(verification.payload_offset_after, Some(4096));
+        assert!(
+            verification
+                .problems
+                .iter()
+                .all(|p| !p.contains("payload offset changed")),
+            "{:?}",
+            verification.problems
+        );
     }
 
     #[test]
@@ -1923,7 +1968,7 @@ Keyslots:
         let runner = MockRunner::new();
         runner.on("cryptsetup", |args, _| {
             if args.iter().any(|arg| arg == "--dump-json-metadata") {
-                CommandOutput::ok(r#"{"segments":{"0":{"offset":"4096"}}}"#)
+                CommandOutput::ok(r#"{"segments":{"0":{"offset":"2097152"}}}"#)
             } else if args.iter().any(|arg| arg == "luksDump") {
                 CommandOutput::ok(LUKS2_DUMP)
             } else {
