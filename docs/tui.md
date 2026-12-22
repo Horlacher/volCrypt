@@ -296,7 +296,7 @@ vendor, so the dialog never claims one.
 | `L` / `R`        | edit label / restore header (destructive flows keep their typed confirmations) |
 | `G`              | repair header metadata (VolumeHeader / invalid-header finding; backup first, typed `REPAIR`) |
 | `X`              | upgrade a LUKS1 header to LUKS2 (destructive; backup + convert + verify) |
-| `e` / `c`        | edit crypttab entry / add crypttab entry (`e` is shown, `c` is a hidden alias) |
+| `e` / `c`        | edit crypttab entry / create crypttab entry (`e` is shown when an entry exists, `c` when adding one) |
 | `c`              | create a key on the Key slots header |
 | `Enter` / `x` / `d` | on a token row: show details / export / remove (removal also removes slots only this token unlocks; a key source is required in that case; shared slots are kept and listed) |
 | `i`              | on the Tokens header: import a token JSON file |

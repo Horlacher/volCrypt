@@ -1738,7 +1738,9 @@ fn crypttab_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
                 action.action,
                 InspectAction::Volume(ActionItem::EditCrypttab)
             ) {
-                action.label = "add crypttab entry";
+                action.label = "create crypttab entry";
+                action.key = KeyCode::Char('c');
+                action.alias = Some(KeyCode::Char('e'));
             }
         }
     }
@@ -6190,7 +6192,14 @@ mod tests {
             .iter()
             .find(|s| s.id == SectionId::Crypttab)
             .unwrap();
-        assert!(c.actions.iter().any(|a| a.label == "add crypttab entry"));
+        let action = c
+            .actions
+            .iter()
+            .find(|a| matches!(a.action, InspectAction::Volume(ActionItem::EditCrypttab)))
+            .unwrap();
+        assert_eq!(action.label, "create crypttab entry");
+        assert_eq!(action.key, KeyCode::Char('c'));
+        assert_eq!(action.alias, Some(KeyCode::Char('e')));
     }
 
     #[test]
