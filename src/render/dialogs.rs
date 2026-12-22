@@ -260,19 +260,21 @@ fn render_form_hint(app: &App, form: &crate::app::Form, field_label: &str) -> Ve
         .collect()
 }
 
+fn disabled_choice_lines(field: &crate::app::FormField) -> Vec<String> {
+    field
+        .disabled_choices
+        .iter()
+        .filter(|(choice, _)| choice != &field.value)
+        .map(|(choice, reason)| format!("{choice}: {reason}"))
+        .collect()
+}
+
 fn rendered_field_hint(
     form: &crate::app::Form,
     field_label: &str,
     keyfile_dir: Option<&std::path::Path>,
 ) -> Option<String> {
-    if let Some(field) = form.fields.iter().find(|field| field.label == field_label) {
-        if field.is_choice() {
-            if let Some(reason) = field.disabled_reason(&field.value) {
-                return Some(reason.to_string());
-            }
-        }
-    }
-    match (&form.purpose, field_label) {
+    let base = match (&form.purpose, field_label) {
         (crate::app::FormPurpose::CrypttabEntry { .. }, "key file") => {
             Some("Key file '-' means *no* key file.".into())
         }
@@ -311,6 +313,20 @@ fn rendered_field_hint(
             "advanced options",
         ) => Some("Slot and PBKDF parameters. Collapsing drops the hidden values.".into()),
         _ => None,
+    };
+    let mut lines: Vec<String> = base.into_iter().collect();
+    if let Some(field) = form.fields.iter().find(|field| field.label == field_label) {
+        if field.is_choice() {
+            if let Some(reason) = field.disabled_reason(&field.value) {
+                lines.push(format!("{}: {reason}", field.value));
+            }
+            lines.extend(disabled_choice_lines(field));
+        }
+    }
+    if lines.is_empty() {
+        None
+    } else {
+        Some(lines.join("\n"))
     }
 }
 

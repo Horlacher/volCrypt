@@ -12967,17 +12967,15 @@ fn key_source_caps_probes_format_for_unknown_device() {
 
     let caps = app.key_source_caps_for_device("/dev/sda1");
     assert!(!caps.luks2, "an unknown LUKS1 device was assumed LUKS2");
-    let (choices, _disabled) = crate::app::key_source::source_choices_for(
+    let (choices, disabled) = crate::app::key_source::source_choices_for(
         crate::app::key_source::KeySourceRole::Authorize,
         &caps,
         crate::app::key_source::AuthorizeBackend::CryptsetupTokenOnly,
     );
-    assert!(
-        !choices
-            .iter()
-            .any(|choice| choice == "fido2" || choice == "tpm2"),
-        "hardware choices offered for LUKS1: {choices:?}"
-    );
+    assert!(choices.iter().any(|choice| choice == "fido2"));
+    assert!(choices.iter().any(|choice| choice == "tpm2"));
+    let fido2 = disabled.iter().find(|(v, _)| v == "fido2").unwrap();
+    assert!(fido2.1.contains("Hardware keys need a LUKS2 header"));
 }
 
 #[test]
@@ -13145,4 +13143,61 @@ fn crypttab_matches_header_has_no_warning() {
     );
     app.sync_key_form(&mut form);
     assert!(form.warnings.is_empty(), "{:?}", form.warnings);
+}
+
+#[test]
+fn cycle_choice_skips_disabled_entries() {
+    let mut field =
+        crate::app::form::FormField::choice("x", vec!["a".into(), "b".into(), "c".into()], 0)
+            .with_disabled_choices(vec![("b".into(), "no".into())]);
+    field.cycle_choice(true);
+    assert_eq!(field.value, "c");
+    field.cycle_choice(true);
+    assert_eq!(field.value, "a");
+    field.cycle_choice(false);
+    assert_eq!(field.value, "c");
+}
+
+#[test]
+fn preserve_fields_keeps_a_now_disabled_choice() {
+    let old = vec![crate::app::form::FormField::choice(
+        "source",
+        vec!["passphrase".into(), "fido2".into()],
+        1,
+    )];
+    let mut new = vec![crate::app::form::FormField::choice(
+        "source",
+        vec!["passphrase".into(), "fido2".into()],
+        0,
+    )
+    .with_disabled_choices(vec![("fido2".into(), "no".into())])];
+    crate::app::form::preserve_fields(&mut new, &old);
+    assert_eq!(new[0].value, "fido2");
+}
+
+#[test]
+fn submit_rejects_a_disabled_choice_with_its_reason() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let form = Form::new(
+        "Unlock",
+        FormPurpose::Unlock {
+            target: "/dev/sda1".into(),
+        },
+        vec![
+            FormField::choice("source", vec!["passphrase".into(), "fido2".into()], 1)
+                .with_disabled_choices(vec![(
+                    "fido2".into(),
+                    "No FIDO2 token configured for this volume.".into(),
+                )]),
+        ],
+    );
+    let screen = app.submit_form(form).unwrap().unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form");
+    };
+    let err = form.error.unwrap_or_default();
+    assert!(err.contains("source: No FIDO2 token configured"), "{err}");
 }

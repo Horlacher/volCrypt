@@ -2086,6 +2086,69 @@ fn form_renders_warning_line() {
 }
 
 #[test]
+fn disabled_choice_reasons_render_in_the_hint() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let form = Form::new(
+        "Test",
+        FormPurpose::Unlock {
+            target: "data".into(),
+        },
+        vec![
+            FormField::choice("source", vec!["passphrase".into(), "fido2".into()], 0)
+                .with_disabled_choices(vec![(
+                    "fido2".into(),
+                    "No FIDO2 token configured for this volume.".into(),
+                )]),
+            FormField::secret("passphrase"),
+        ],
+    );
+    app.screen = Screen::Form(form);
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert!(text.contains("fido2: No FIDO2 token configured"), "{text}");
+}
+
+#[test]
+fn disabled_current_choice_renders_once() {
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let form = Form::new(
+        "Test",
+        FormPurpose::Unlock {
+            target: "data".into(),
+        },
+        vec![
+            FormField::choice("source", vec!["passphrase".into(), "fido2".into()], 1)
+                .with_disabled_choices(vec![(
+                    "fido2".into(),
+                    "No FIDO2 token configured for this volume.".into(),
+                )]),
+        ],
+    );
+    app.screen = Screen::Form(form);
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    assert_eq!(
+        text.matches("No FIDO2 token configured").count(),
+        1,
+        "{text}"
+    );
+}
+
+#[test]
 fn volume_action_items_keep_related_actions_together() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

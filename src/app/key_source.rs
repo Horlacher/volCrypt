@@ -245,19 +245,15 @@ pub fn source_choices_for(
     let kinds = match role {
         KeySourceRole::Authorize => {
             let mut kinds = vec![KeySourceKind::Passphrase, KeySourceKind::KeyFile];
-            if caps.luks2 {
-                kinds.push(KeySourceKind::Fido2);
-                kinds.push(KeySourceKind::Tpm2);
-            }
+            kinds.push(KeySourceKind::Fido2);
+            kinds.push(KeySourceKind::Tpm2);
             kinds
         }
         KeySourceRole::NewKey => {
             let mut kinds = vec![KeySourceKind::Passphrase, KeySourceKind::KeyFile];
-            if caps.luks2 {
-                kinds.push(KeySourceKind::Fido2);
-                kinds.push(KeySourceKind::Tpm2);
-                kinds.push(KeySourceKind::Pkcs11);
-            }
+            kinds.push(KeySourceKind::Fido2);
+            kinds.push(KeySourceKind::Tpm2);
+            kinds.push(KeySourceKind::Pkcs11);
             kinds
         }
     };
@@ -383,14 +379,21 @@ mod tests {
     }
 
     #[test]
-    fn non_luks2_omits_hardware_choices() {
+    fn non_luks2_disables_hardware_choices() {
         let caps = KeySourceCaps {
             luks2: false,
             ..KeySourceCaps::all_supported()
         };
-        let (choices, _disabled) =
+        let (choices, disabled) =
             source_choices_for(KeySourceRole::Authorize, &caps, AuthorizeBackend::WipeSlot);
-        assert_eq!(choices, vec!["passphrase", "key file"]);
+        assert!(choices.contains(&"passphrase".to_string()));
+        assert!(choices.contains(&"key file".to_string()));
+        assert!(choices.contains(&"fido2".to_string()));
+        assert!(choices.contains(&"tpm2".to_string()));
+        let fido2 = disabled.iter().find(|(v, _)| v == "fido2").unwrap();
+        assert!(fido2.1.contains("Hardware keys need a LUKS2 header"));
+        let tpm2 = disabled.iter().find(|(v, _)| v == "tpm2").unwrap();
+        assert!(tpm2.1.contains("Hardware keys need a LUKS2 header"));
     }
 
     #[test]
