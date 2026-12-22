@@ -335,7 +335,9 @@ FIDO2/TPM2 unlock authorization for token removal / wipe-slot
 (systemd-cryptenroll token discovery was not available on the verification
 host). Hardware choices are omitted for non-LUKS2 and shown disabled with a
 reason when they cannot work (detached header, missing/old systemd, missing
-systemd token handler, or no configured token). Convert to LUKS2 is
+systemd token handler, or no configured token). The handler plugins are named
+`libcryptsetup-token-systemd-*.so`; `VOLCRYPT_CRYPTSETUP_TOKEN_PATH` must point
+at the directory that contains them. Convert to LUKS2 is
 passphrase/key-file only. PIN/touch prompts run in the handed-over terminal
 after the TUI temporarily steps aside; PINs and passphrases are never passed
 via argv, logs, or JSON. After enrollment volCrypt confirms the new token

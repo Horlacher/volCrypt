@@ -76,6 +76,10 @@ pub struct KeySourceCaps {
     pub header_pkcs11: bool,
     /// systemd token handler directory for cryptsetup (volume-key route).
     pub cryptsetup_token_path: Option<std::path::PathBuf>,
+    /// A systemd FIDO2 token handler is available for cryptsetup.
+    pub cryptsetup_fido2: bool,
+    /// A systemd TPM2 token handler is available for cryptsetup.
+    pub cryptsetup_tpm2: bool,
     /// A PKCS#11 token is visible for enrollment.
     pub pkcs11_token: bool,
     /// Token types configured for this volume in crypttab (warnings only).
@@ -97,6 +101,8 @@ impl KeySourceCaps {
             cryptsetup_token_path: Some(std::path::PathBuf::from(
                 "/run/current-system/sw/lib/cryptsetup",
             )),
+            cryptsetup_fido2: true,
+            cryptsetup_tpm2: true,
             pkcs11_token: true,
             crypttab_fido2: false,
             crypttab_tpm2: false,
@@ -202,7 +208,21 @@ fn disabled_reason(
                     }
                     None
                 }
-                AuthorizeBackend::CryptsetupTokenOnly => None,
+                AuthorizeBackend::CryptsetupTokenOnly => {
+                    if kind == KeySourceKind::Fido2 && !caps.cryptsetup_fido2 {
+                        return Some(
+                            "No systemd FIDO2 token handler found (set VOLCRYPT_CRYPTSETUP_TOKEN_PATH)."
+                                .into(),
+                        );
+                    }
+                    if kind == KeySourceKind::Tpm2 && !caps.cryptsetup_tpm2 {
+                        return Some(
+                            "No systemd TPM2 token handler found (set VOLCRYPT_CRYPTSETUP_TOKEN_PATH)."
+                                .into(),
+                        );
+                    }
+                    None
+                }
                 AuthorizeBackend::None => None,
             }
         }
@@ -433,5 +453,26 @@ mod tests {
             "token-only authorize must not show a device field: {:?}",
             fields.iter().map(|f| &f.label).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn fido2_authorize_disabled_when_only_tpm2_handler_present() {
+        let caps = KeySourceCaps {
+            luks2: true,
+            cryptsetup_token_path: Some(std::path::PathBuf::from("/usr/lib/cryptsetup")),
+            cryptsetup_fido2: false,
+            cryptsetup_tpm2: true,
+            header_fido2: true,
+            header_tpm2: true,
+            ..KeySourceCaps::default()
+        };
+        let (_choices, disabled) = source_choices_for(
+            KeySourceRole::Authorize,
+            &caps,
+            AuthorizeBackend::CryptsetupTokenOnly,
+        );
+        let fido2 = disabled.iter().find(|(v, _)| v == "fido2").unwrap();
+        assert!(fido2.1.contains("No systemd FIDO2 token handler"));
+        assert!(!disabled.iter().any(|(v, _)| v == "tpm2"));
     }
 }

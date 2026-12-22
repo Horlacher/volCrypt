@@ -71,7 +71,9 @@ The TUI can enroll FIDO2/TPM2 tokens from Create key and Change key dialogs
 existing configured FIDO2/TPM2 token for token-only test/add/crypttab keyfile
 creation (`cryptsetup --token-only` with the selected token type and systemd
 token handler dir), and for token/keyslot removal via
-`systemd-cryptenroll --wipe-slot`. PKCS#11 enrollment is not offered yet
+`systemd-cryptenroll --wipe-slot`. The handler plugins are named
+`libcryptsetup-token-systemd-*.so`; `VOLCRYPT_CRYPTSETUP_TOKEN_PATH` must point
+at the directory that contains them. PKCS#11 enrollment is not offered yet
 (systemd-cryptenroll token discovery was not available on the verification
 host). Convert to LUKS2 is passphrase/key-file only. The TUI reads crypttab
 `fido2-*`/`tpm2-*`/`pkcs11-*` options for mismatch warnings and can write

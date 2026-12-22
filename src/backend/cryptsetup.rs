@@ -20,33 +20,53 @@ const TOKEN_HANDLER_DIRS: &[&str] = &[
     "/lib64/cryptsetup",
 ];
 
-const TOKEN_HANDLER_NAMES: &[&str] = &["systemd-fido2.so", "systemd-tpm2.so", "systemd-pkcs11.so"];
+pub fn token_handler_soname(token_type: &str) -> String {
+    format!("libcryptsetup-token-{token_type}.so")
+}
 
 /// Directory that contains at least one systemd LUKS2 token handler.
 ///
 /// `VOLCRYPT_CRYPTSETUP_TOKEN_PATH` is tried first; if it does not
 /// contain a handler, the well-known directories are tried in order.
 pub fn systemd_token_handler_dir(fs: &dyn FsProbe) -> Option<PathBuf> {
-    systemd_token_handler_dir_in(fs, TOKEN_HANDLER_DIRS)
+    let env_override = std::env::var_os(TOKEN_HANDLER_ENV).map(PathBuf::from);
+    systemd_token_handler_dir_in(fs, TOKEN_HANDLER_DIRS, env_override.as_deref(), None)
 }
 
-/// Testable form of [`systemd_token_handler_dir`] with an explicit candidate list.
-pub fn systemd_token_handler_dir_in(fs: &dyn FsProbe, dirs: &[&str]) -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os(TOKEN_HANDLER_ENV) {
-        let dir = PathBuf::from(dir);
-        if contains_token_handler(fs, &dir) {
-            return Some(dir);
+pub fn systemd_token_handler_dir_for(fs: &dyn FsProbe, token_type: &str) -> Option<PathBuf> {
+    let env_override = std::env::var_os(TOKEN_HANDLER_ENV).map(PathBuf::from);
+    systemd_token_handler_dir_in(
+        fs,
+        TOKEN_HANDLER_DIRS,
+        env_override.as_deref(),
+        Some(token_type),
+    )
+}
+
+fn systemd_token_handler_dir_in(
+    fs: &dyn FsProbe,
+    dirs: &[&str],
+    env_override: Option<&Path>,
+    token_type: Option<&str>,
+) -> Option<PathBuf> {
+    let wanted: Vec<String> = match token_type {
+        Some(kind) => vec![token_handler_soname(kind)],
+        None => ["systemd-fido2", "systemd-tpm2", "systemd-pkcs11"]
+            .iter()
+            .map(|kind| token_handler_soname(kind))
+            .collect(),
+    };
+    let contains = |dir: &Path| {
+        wanted
+            .iter()
+            .any(|name| fs.path_exists(&dir.join(name).to_string_lossy()))
+    };
+    if let Some(dir) = env_override {
+        if contains(dir) {
+            return Some(dir.to_path_buf());
         }
     }
-    dirs.iter()
-        .map(PathBuf::from)
-        .find(|dir| contains_token_handler(fs, dir))
-}
-
-fn contains_token_handler(fs: &dyn FsProbe, dir: &Path) -> bool {
-    TOKEN_HANDLER_NAMES
-        .iter()
-        .any(|name| fs.path_exists(&dir.join(name).to_string_lossy()))
+    dirs.iter().map(PathBuf::from).find(|dir| contains(dir))
 }
 
 /// Run `cryptsetup luksDump <device>`.
@@ -1165,13 +1185,16 @@ LUKS2 header:
 
     #[test]
     fn token_handler_dir_finds_first_existing_directory() {
-        let fs = crate::testkit::FakeFs::new().with_exists("/usr/lib/cryptsetup/systemd-fido2.so");
+        let fs = crate::testkit::FakeFs::new()
+            .with_exists("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so");
         let dir = systemd_token_handler_dir_in(
             &fs,
             &[
                 "/run/current-system/sw/lib/cryptsetup",
                 "/usr/lib/cryptsetup",
             ],
+            None,
+            None,
         );
         assert_eq!(dir, Some(std::path::PathBuf::from("/usr/lib/cryptsetup")));
     }
@@ -1179,7 +1202,41 @@ LUKS2 header:
     #[test]
     fn token_handler_dir_returns_none_when_no_handler_exists() {
         let fs = crate::testkit::FakeFs::new();
-        let dir = systemd_token_handler_dir_in(&fs, &["/usr/lib/cryptsetup", "/lib/cryptsetup"]);
+        let dir = systemd_token_handler_dir_in(
+            &fs,
+            &["/usr/lib/cryptsetup", "/lib/cryptsetup"],
+            None,
+            None,
+        );
         assert_eq!(dir, None);
+    }
+
+    #[test]
+    fn token_handler_dir_finds_real_soname() {
+        let fs = crate::testkit::FakeFs::new()
+            .with_exists("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so");
+        let dir = systemd_token_handler_dir_in(&fs, &["/usr/lib/cryptsetup"], None, None);
+        assert_eq!(dir, Some(std::path::PathBuf::from("/usr/lib/cryptsetup")));
+    }
+
+    #[test]
+    fn token_handler_dir_rejects_short_name() {
+        let fs = crate::testkit::FakeFs::new().with_exists("/usr/lib/cryptsetup/systemd-fido2.so");
+        let dir = systemd_token_handler_dir_in(&fs, &["/usr/lib/cryptsetup"], None, None);
+        assert_eq!(dir, None);
+    }
+
+    #[test]
+    fn env_override_must_contain_a_real_handler() {
+        let fs = crate::testkit::FakeFs::new()
+            .with_exists("/opt/override/systemd-fido2.so")
+            .with_exists("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so");
+        let dir = systemd_token_handler_dir_in(
+            &fs,
+            &["/usr/lib/cryptsetup"],
+            Some(std::path::Path::new("/opt/override")),
+            None,
+        );
+        assert_eq!(dir, Some(std::path::PathBuf::from("/usr/lib/cryptsetup")));
     }
 }
