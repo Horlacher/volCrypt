@@ -13201,3 +13201,94 @@ fn submit_rejects_a_disabled_choice_with_its_reason() {
     let err = form.error.unwrap_or_default();
     assert!(err.contains("source: No FIDO2 token configured"), "{err}");
 }
+
+#[test]
+fn remove_key_hardware_is_disabled_when_tokens_are_bound() {
+    let mut form = Form::new(
+        "Remove slot".to_string(),
+        FormPurpose::RemoveKey {
+            device: "/dev/sda1".into(),
+            slot: 0,
+            token_ids: vec![0],
+            kept_token_ids: vec![],
+        },
+        Vec::new(),
+    );
+    let caps = crate::app::key_source::KeySourceCaps::all_supported();
+    crate::app::form::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        &caps,
+    );
+    let field = form.fields.iter().find(|f| f.label == "source").unwrap();
+    let fido2 = field
+        .disabled_choices
+        .iter()
+        .find(|(v, _)| v == "fido2")
+        .unwrap();
+    assert!(fido2.1.contains(
+        "Hardware authorization is not available when removing a slot that also removes its token(s); use a passphrase or key file."
+    ));
+    let tpm2 = field
+        .disabled_choices
+        .iter()
+        .find(|(v, _)| v == "tpm2")
+        .unwrap();
+    assert!(tpm2.1.contains("Hardware authorization is not available"));
+}
+
+#[test]
+fn remove_key_hardware_available_when_no_tokens_are_bound() {
+    let mut form = Form::new(
+        "Remove slot".to_string(),
+        FormPurpose::RemoveKey {
+            device: "/dev/sda1".into(),
+            slot: 0,
+            token_ids: vec![],
+            kept_token_ids: vec![],
+        },
+        Vec::new(),
+    );
+    let caps = crate::app::key_source::KeySourceCaps::all_supported();
+    crate::app::form::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        &caps,
+    );
+    let field = form.fields.iter().find(|f| f.label == "source").unwrap();
+    assert!(!field.disabled_choices.iter().any(|(v, _)| v == "fido2"));
+}
+
+#[test]
+fn remove_key_hardware_cannot_reach_the_bound_token_guard() {
+    let mut form = Form::new(
+        "Remove slot".to_string(),
+        FormPurpose::RemoveKey {
+            device: "/dev/sda1".into(),
+            slot: 0,
+            token_ids: vec![0],
+            kept_token_ids: vec![],
+        },
+        Vec::new(),
+    );
+    let caps = crate::app::key_source::KeySourceCaps::all_supported();
+    crate::app::form::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        &caps,
+    );
+    let field = form.fields.iter().find(|f| f.label == "source").unwrap();
+    let reason = field
+        .disabled_choices
+        .iter()
+        .find(|(v, _)| v == "fido2")
+        .map(|(_, r)| r.as_str())
+        .unwrap();
+    assert_eq!(
+        reason,
+        "Hardware authorization is not available when removing a slot that also removes its token(s); use a passphrase or key file."
+    );
+}

@@ -331,7 +331,8 @@ header, hardware tokens are also offered where supported: FIDO2/TPM2 enrollment
 for new keys (`systemd-cryptenroll`), FIDO2/TPM2 authorization for supported
 token-only operations (test key, add key, crypttab keyfile creation), and
 FIDO2/TPM2 unlock authorization for token removal / wipe-slot
-(`systemd-cryptenroll --wipe-slot`). PKCS#11 enrollment is not offered yet
+(`systemd-cryptenroll --wipe-slot`). Hardware authorize is unavailable when the
+slot removal also removes token objects. PKCS#11 enrollment is not offered yet
 (systemd-cryptenroll token discovery was not available on the verification
 host). Hardware choices are shown disabled with a reason when they cannot work
 (non-LUKS2 volumes show `Hardware keys need a LUKS2 header.`, detached header,

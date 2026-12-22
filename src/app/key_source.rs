@@ -123,6 +123,8 @@ pub enum AuthorizeBackend {
     CryptsetupTokenOnly,
     /// Remove a slot via `systemd-cryptenroll --wipe-slot --unlock-*`.
     WipeSlot,
+    /// Hardware authorize is intentionally unavailable; the reason is shown.
+    Unsupported(&'static str),
     /// No hardware authorize for this dialog.
     None,
 }
@@ -174,6 +176,7 @@ fn disabled_reason(
                         "Hardware authorization for this action is not available yet.".into(),
                     );
                 }
+                AuthorizeBackend::Unsupported(reason) => return Some(reason.to_string()),
                 AuthorizeBackend::CryptsetupTokenOnly if caps.cryptsetup_token_path.is_none() => {
                     return Some(
                         "systemd LUKS2 token handler not found (set VOLCRYPT_CRYPTSETUP_TOKEN_PATH)."
@@ -223,6 +226,7 @@ fn disabled_reason(
                     }
                     None
                 }
+                AuthorizeBackend::Unsupported(reason) => Some(reason.to_string()),
                 AuthorizeBackend::None => None,
             }
         }

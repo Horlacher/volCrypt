@@ -958,6 +958,13 @@ pub fn sync_key_form_with_backup_dir(
                 .find(|field| field.label == "source")
                 .map(|field| field.value.as_str())
                 .unwrap_or(SOURCE_PASSPHRASE);
+            let backend = if token_ids.is_empty() {
+                crate::app::key_source::AuthorizeBackend::WipeSlot
+            } else {
+                crate::app::key_source::AuthorizeBackend::Unsupported(
+                    "Hardware authorization is not available when removing a slot that also removes its token(s); use a passphrase or key file.",
+                )
+            };
             crate::app::key_source::push_key_source(
                 &mut fields,
                 "source",
@@ -970,7 +977,7 @@ pub fn sync_key_form_with_backup_dir(
                 "",
                 crate::app::key_source::KeySourceRole::Authorize,
                 caps,
-                crate::app::key_source::AuthorizeBackend::WipeSlot,
+                backend,
                 "",
             );
             if !token_ids.is_empty() {
