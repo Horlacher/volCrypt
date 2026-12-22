@@ -10285,11 +10285,7 @@ fn add_key_form_shows_hardware_sources_only_for_add_key() {
     assert!(!labels.contains(&"fido2 pin".to_string()));
     assert!(!labels.contains(&"slot (empty = next)".to_string()));
     assert!(!labels.contains(&"advanced options".to_string()));
-    assert!(form
-        .note
-        .as_deref()
-        .unwrap_or("")
-        .contains("systemd-cryptenroll"));
+    assert!(form.note.is_none());
 
     form.fields
         .iter_mut()

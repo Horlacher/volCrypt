@@ -4024,7 +4024,7 @@ fn format_options_pbkdf_hint_shows_when_advanced_fields_are_visible() {
 }
 
 #[test]
-fn add_key_and_convert_key_advanced_options_hint_mentions_slot_and_pbkdf() {
+fn add_key_and_convert_key_advanced_options_hint_warns_only_when_expanded() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
     let fs = FakeFs::new();
@@ -4051,13 +4051,25 @@ fn add_key_and_convert_key_advanced_options_hint_mentions_slot_and_pbkdf() {
             std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
             &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
         );
+        app.screen = Screen::Form(form);
+        terminal
+            .draw(|frame| volcrypt::render::render(frame, &app))
+            .unwrap();
+        let text = render_to_text(&terminal);
+        assert!(
+            !text.contains("Collapsing drops the hidden values."),
+            "{purpose:?} shows the collapse warning while collapsed:\n{text}"
+        );
+        let Screen::Form(form) = &mut app.screen else {
+            panic!("expected form");
+        };
         form.fields
             .iter_mut()
             .find(|field| field.label == "advanced options")
             .unwrap()
             .value = "yes".into();
         volcrypt::app::sync_key_form_with_backup_dir(
-            &mut form,
+            form,
             &keyfile_dir,
             std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
             &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
@@ -4067,21 +4079,20 @@ fn add_key_and_convert_key_advanced_options_hint_mentions_slot_and_pbkdf() {
             .iter()
             .position(|field| field.label == "advanced options")
             .unwrap();
-        app.screen = Screen::Form(form);
         terminal
             .draw(|frame| volcrypt::render::render(frame, &app))
             .unwrap();
         let text = render_to_text(&terminal);
         let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            normalized.contains("Slot and PBKDF parameters. Collapsing drops the hidden values."),
+            normalized.contains("Collapsing drops the hidden values."),
             "{purpose:?} missing the advanced-options hint:\n{text}"
         );
     }
 }
 
 #[test]
-fn add_key_advanced_group_renders_one_caption_and_indented_fields() {
+fn add_key_advanced_group_renders_gutter_without_caption() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
     let fs = FakeFs::new();
@@ -4120,10 +4131,9 @@ fn add_key_advanced_group_renders_one_caption_and_indented_fields() {
         .draw(|frame| volcrypt::render::render(frame, &app))
         .unwrap();
     let text = render_to_text(&terminal);
-    assert_eq!(
-        text.matches("── advanced ──").count(),
-        1,
-        "group caption must render once:\n{text}"
+    assert!(
+        !text.contains("── advanced ──"),
+        "group caption must not render:\n{text}"
     );
     let slot_line = text
         .lines()
@@ -4134,12 +4144,12 @@ fn add_key_advanced_group_renders_one_caption_and_indented_fields() {
         .find(|line| line.contains(" pbkdf"))
         .unwrap_or_else(|| panic!("no pbkdf field:\n{text}"));
     assert!(
-        slot_line.contains("│    slot"),
-        "slot field is not indented into the group: {slot_line:?}"
+        slot_line.contains("││"),
+        "slot field is not in the group gutter: {slot_line:?}"
     );
     assert!(
-        pbkdf_line.contains("│    pbkdf"),
-        "pbkdf field is not indented into the group: {pbkdf_line:?}"
+        pbkdf_line.contains("││"),
+        "pbkdf field is not in the group gutter: {pbkdf_line:?}"
     );
     assert!(
         !text.contains("advanced: "),

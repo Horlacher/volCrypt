@@ -887,9 +887,7 @@ pub fn sync_key_form_with_backup_dir(
 
             let is_hardware = crate::app::key_source::is_hardware_source(new_source);
             if is_hardware {
-                form.note = Some(
-                    "systemd-cryptenroll creates the keyslot and token; slot and PBKDF are managed by systemd.".into(),
-                );
+                form.note = None;
                 if crypttab_entry.is_some() {
                     let update = preserved_value(&old, "update crypttab entry")
                         .unwrap_or_else(|| "yes".into());
@@ -1090,8 +1088,7 @@ pub fn sync_key_form_with_backup_dir(
                     if update == "no" { 1 } else { 0 },
                 ));
             } else {
-                form.note =
-                    Some("Uses luksChangeKey; slot and PBKDF are managed by cryptsetup.".into());
+                form.note = None;
             }
             fields.push(FormField::text("slot (empty = auto)", slot));
         }

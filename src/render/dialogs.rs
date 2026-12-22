@@ -85,17 +85,7 @@ fn render_form(frame: &mut Frame, app: &App, form: &crate::app::Form) {
         .max()
         .unwrap_or(0);
     let mut field_lines: Vec<Vec<Line<'static>>> = Vec::new();
-    let mut previous_group: Option<&'static str> = None;
     for (index, field) in form.fields.iter().enumerate() {
-        if field.group != previous_group {
-            if let Some(group) = field.group {
-                field_lines.push(vec![Line::from(Span::styled(
-                    format!("  ── {group} ──"),
-                    colored(app, Color::DarkGray),
-                ))]);
-            }
-            previous_group = field.group;
-        }
         field_lines.push(render_form_field(app, form, index, field, label_width));
     }
     let mut error_lines = Vec::new();
@@ -171,7 +161,6 @@ fn render_form_field(
     label_width: usize,
 ) -> Vec<Line<'static>> {
     let focused = index == form.focus;
-    let indent = if field.group.is_some() { "  " } else { "" };
     let marker = if focused { "▶ " } else { "  " };
     let (value, placeholder) = render_form_value(field, focused, form.cursor);
     let value_span = if placeholder {
@@ -179,28 +168,38 @@ fn render_form_field(
     } else {
         Span::raw(sanitize_controls(&value))
     };
-    let mut lines = vec![Line::from(vec![
-        Span::styled(
-            format!(
-                "{indent}{marker}{:<label_width$} ",
-                sanitize_controls(&field.label)
-            ),
-            if focused {
-                colored(app, Color::Cyan)
-            } else {
-                colored(app, Color::DarkGray)
-            },
-        ),
-        value_span,
-    ])];
+    let mut spans = Vec::new();
+    if field.group.is_some() {
+        spans.push(Span::styled("│ ", colored(app, Color::DarkGray)));
+    }
+    spans.push(Span::styled(
+        format!("{marker}{:<label_width$} ", sanitize_controls(&field.label)),
+        if focused {
+            colored(app, Color::Cyan)
+        } else {
+            colored(app, Color::DarkGray)
+        },
+    ));
+    spans.push(value_span);
+    let mut lines = vec![Line::from(spans)];
     let mut hint = render_form_hint(app, form, &field.label, focused);
     if field.group.is_some() {
         for line in &mut hint {
-            line.spans.insert(0, Span::raw("  ".to_string()));
+            line.spans
+                .insert(0, Span::styled("│ ", colored(app, Color::DarkGray)));
         }
     }
     lines.extend(hint);
-    lines.push(Line::from(""));
+    let group_continues = field.group.is_some()
+        && form
+            .fields
+            .get(index + 1)
+            .is_some_and(|next| next.group == field.group);
+    if group_continues {
+        lines.push(Line::from(Span::styled("│", colored(app, Color::DarkGray))));
+    } else {
+        lines.push(Line::from(""));
+    }
     lines
 }
 
@@ -320,7 +319,11 @@ fn rendered_field_hint(
             crate::app::FormPurpose::AddKey { .. }
             | crate::app::FormPurpose::ConvertKeyPbkdf { .. },
             "advanced options",
-        ) => Some("Slot and PBKDF parameters. Collapsing drops the hidden values.".into()),
+        ) if form.value_by_label(crate::app::ADVANCED_OPTIONS_LABEL)
+            == crate::app::ADVANCED_OPTIONS_YES =>
+        {
+            Some("Collapsing drops the hidden values.".into())
+        }
         _ => None,
     };
     let mut lines: Vec<String> = base.into_iter().collect();
