@@ -1147,11 +1147,14 @@ impl<'a> App<'a> {
             return self.submit_change_key_hardware_enroll(form, device);
         }
 
-        let slot = form
-            .value_by_label("slot (empty = auto)")
-            .trim()
-            .parse()
-            .ok();
+        let slot_raw = form.value_by_label("slot (empty = auto)").trim();
+        let slot = match slot_raw {
+            "" => None,
+            value => match value.parse::<u32>() {
+                Ok(slot) => Some(slot),
+                Err(_) => return Ok(Some(form_error(form, "slot must be a number or empty"))),
+            },
+        };
 
         let (current_key, secret) =
             match key_input(&form, &current_source, "current ").and_then(KeyInput::into_key_file) {

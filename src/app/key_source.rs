@@ -50,10 +50,6 @@ impl KeySourceKind {
             Self::Passphrase | Self::KeyFile => None,
         }
     }
-
-    pub fn is_hardware(self) -> bool {
-        matches!(self, Self::Fido2 | Self::Tpm2 | Self::Pkcs11)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +82,8 @@ pub struct KeySourceCaps {
     pub crypttab_fido2: bool,
     pub crypttab_tpm2: bool,
     pub crypttab_pkcs11: bool,
+    /// Whether this volume has a crypttab entry (mismatch warnings only make sense then).
+    pub has_crypttab_entry: bool,
 }
 
 impl KeySourceCaps {
@@ -107,6 +105,7 @@ impl KeySourceCaps {
             crypttab_fido2: false,
             crypttab_tpm2: false,
             crypttab_pkcs11: false,
+            has_crypttab_entry: false,
         }
     }
 
@@ -288,10 +287,6 @@ pub fn source_choice(
     FormField::choice(label, choices, idx).with_disabled_choices(disabled)
 }
 
-fn hardware_note() -> &'static str {
-    "Authorize with the hardware token; its PIN/touch prompt runs in the terminal after the TUI temporarily steps aside, never in volCrypt's argv."
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn push_key_source(
     fields: &mut Vec<FormField>,
@@ -350,13 +345,6 @@ pub fn push_key_source(
                 fields.push(FormField::secret(repeat_label));
             }
         }
-    }
-}
-
-pub fn authorize_note_for(source: &str) -> Option<&'static str> {
-    match source {
-        SOURCE_FIDO2 | SOURCE_TPM2 => Some(hardware_note()),
-        _ => None,
     }
 }
 

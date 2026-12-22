@@ -6,6 +6,10 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- TUI hardware key sources: FIDO2/TPM2 tokens can authorize supported LUKS2 actions and be enrolled as new keys; unsupported routes are shown disabled with a reason.
+
 ### Changed
 
 - TUI Volumes table uses the Inspect glyph/color vocabulary (type, state and
@@ -75,7 +79,6 @@ All notable changes to volCrypt are documented here. The format is based on
 ## [0.6.0] - 2026-12-19
 
 ### Added
-- TUI hardware key sources: FIDO2/TPM2 tokens can authorize supported LUKS2 actions and be enrolled as new keys; unsupported routes are shown disabled with a reason.
 
 - LUKS2 header, key and token management from both frontends: `verify-header`
   (backup vs live verdicts `match`/`stale`/`invalid`/`unreadable`/`missing`,

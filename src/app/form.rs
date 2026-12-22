@@ -433,7 +433,7 @@ pub const SOURCE_PASSPHRASE: &str = "passphrase";
 pub const SOURCE_KEY_FILE: &str = "key file";
 pub const SOURCE_FIDO2: &str = "fido2";
 pub const SOURCE_TPM2: &str = "tpm2";
-pub const SOURCE_PKCS11: &str = "pkcs11";
+pub use crate::app::key_source::SOURCE_PKCS11;
 pub const CREATE_KEYFILE_LABEL: &str = "create keyfile";
 pub const CREATE_KEYFILE_NO: &str = "no";
 pub const CREATE_KEYFILE_YES: &str = "yes";
@@ -652,53 +652,12 @@ pub fn keyfile_disabled(value: &str) -> bool {
     crate::model::is_disabled_keyfile(value.trim())
 }
 
-/// Thin wrapper: passphrase/key file only (no hardware). Kept for tests.
-pub fn source_choice(label: impl Into<String>, selected: &str) -> FormField {
-    crate::app::key_source::source_choice(
-        label,
-        selected,
-        crate::app::key_source::KeySourceRole::Authorize,
-        &crate::app::key_source::KeySourceCaps::passphrase_only(),
-        crate::app::key_source::AuthorizeBackend::None,
-    )
-}
-
 pub fn is_key_file_source(value: &str) -> bool {
     crate::app::key_source::is_key_file_source(value)
 }
 
 pub fn is_hardware_source(value: &str) -> bool {
     crate::app::key_source::is_hardware_source(value)
-}
-
-/// Thin wrapper: passphrase/key file only (no hardware). Kept for tests.
-#[allow(clippy::too_many_arguments)]
-pub fn push_source_fields(
-    fields: &mut Vec<FormField>,
-    source_label: &str,
-    source: &str,
-    pass_label: &str,
-    file_label: &str,
-    file_browse: Browse,
-    browse_start: Option<std::path::PathBuf>,
-    include_repeat: bool,
-    repeat_label: &str,
-) {
-    crate::app::key_source::push_key_source(
-        fields,
-        source_label,
-        source,
-        pass_label,
-        file_label,
-        file_browse,
-        browse_start,
-        include_repeat,
-        repeat_label,
-        crate::app::key_source::KeySourceRole::Authorize,
-        &crate::app::key_source::KeySourceCaps::passphrase_only(),
-        crate::app::key_source::AuthorizeBackend::None,
-        "",
-    );
 }
 
 pub fn preserved_value(old: &[FormField], label: &str) -> Option<String> {
@@ -1398,10 +1357,11 @@ pub fn sync_key_form_with_backup_dir(
             | FormPurpose::ConvertToLuks2 { .. }
             | FormPurpose::Unlock { .. }
     );
-    if has_source {
+    if has_source && caps.has_crypttab_entry {
         for (kind, configured, header_has) in [
             ("fido2", caps.crypttab_fido2, caps.header_fido2),
             ("tpm2", caps.crypttab_tpm2, caps.header_tpm2),
+            ("pkcs11", caps.crypttab_pkcs11, caps.header_pkcs11),
         ] {
             if configured && !header_has {
                 form.warnings.push(format!(

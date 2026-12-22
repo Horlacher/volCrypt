@@ -13440,3 +13440,111 @@ fn test_key_with_fido2_authorize_runs_token_only_plan() {
         .unwrap();
     assert!(env.contains("/usr/lib/cryptsetup"));
 }
+
+#[test]
+fn change_key_rejects_non_numeric_slot_without_hardware() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/tmp/existing.key")
+        .with_regular("/tmp/new.key");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+
+    let Screen::Form(mut form) = app.change_key_form("/dev/sda1".into(), None) else {
+        panic!("expected form");
+    };
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "current source")
+        .unwrap()
+        .value = "key file".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "current key file path")
+        .unwrap()
+        .value = "/tmp/existing.key".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new source")
+        .unwrap()
+        .value = "key file".into();
+    app.sync_key_form(&mut form);
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "new key file path")
+        .unwrap()
+        .value = "/tmp/new.key".into();
+    form.fields
+        .iter_mut()
+        .find(|f| f.label == "slot (empty = auto)")
+        .unwrap()
+        .value = "abc".into();
+    let screen = app.submit_form(form).unwrap().unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form");
+    };
+    let err = form.error.unwrap_or_default();
+    assert!(err.contains("slot must be a number or empty"), "{err}");
+}
+
+#[test]
+fn crypttab_pkcs11_mismatch_adds_form_warning() {
+    let mut form = Form::new(
+        "Unlock".to_string(),
+        FormPurpose::Unlock {
+            target: "/dev/sda1".into(),
+        },
+        Vec::new(),
+    );
+    let caps = crate::app::key_source::KeySourceCaps {
+        luks2: true,
+        crypttab_pkcs11: true,
+        header_pkcs11: false,
+        has_crypttab_entry: true,
+        ..crate::app::key_source::KeySourceCaps::default()
+    };
+    crate::app::form::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        &caps,
+    );
+    assert!(
+        form.warnings.iter().any(|w| w.contains("pkcs11")),
+        "{:?}",
+        form.warnings
+    );
+}
+
+#[test]
+fn standalone_token_volume_has_no_crypttab_warning() {
+    let mut form = Form::new(
+        "Unlock".to_string(),
+        FormPurpose::Unlock {
+            target: "/dev/sda1".into(),
+        },
+        Vec::new(),
+    );
+    let caps = crate::app::key_source::KeySourceCaps {
+        luks2: true,
+        header_fido2: true,
+        has_crypttab_entry: false,
+        ..crate::app::key_source::KeySourceCaps::default()
+    };
+    crate::app::form::sync_key_form_with_backup_dir(
+        &mut form,
+        std::path::Path::new("/etc/volume-keys"),
+        std::path::Path::new(crate::paths::DEFAULT_BACKUP_DIR),
+        &caps,
+    );
+    assert!(form.warnings.is_empty(), "{:?}", form.warnings);
+}

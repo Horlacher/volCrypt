@@ -804,6 +804,7 @@ pub struct App<'a> {
     /// Terminal handle for interactive command handoff; `None` in tests.
     pub(crate) terminal:
         Option<std::rc::Rc<std::cell::RefCell<Terminal<CrosstermBackend<std::io::Stdout>>>>>,
+    cryptenroll_version_cache: std::cell::Cell<Option<Option<u32>>>,
 }
 
 /// Lifecycle order: absent -> present inactive -> active.
@@ -976,6 +977,7 @@ impl<'a> App<'a> {
             inspect_generation_floor: 0,
             progress: None,
             terminal: None,
+            cryptenroll_version_cache: std::cell::Cell::new(None),
         }
     }
 
@@ -2081,10 +2083,7 @@ impl<'a> App<'a> {
             .header_source_for(device)
             .map(|source| source.detached.is_some())
             .unwrap_or(false);
-        let cryptenroll = crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs)
-            .and_then(|program| {
-                crate::actions::enroll::systemd_cryptenroll_version(self.ctx.runner, &program)
-            });
+        let cryptenroll = self.cryptenroll_version();
         let header = row
             .and_then(|row| row.header.header())
             .or(probed_header.as_ref());
@@ -2115,6 +2114,7 @@ impl<'a> App<'a> {
             })
             .unwrap_or((false, false, false));
 
+        let has_crypttab_entry = row.and_then(|row| row.crypttab.as_ref()).is_some();
         key_source::KeySourceCaps {
             luks2,
             detached_header,
@@ -2139,7 +2139,20 @@ impl<'a> App<'a> {
             crypttab_fido2,
             crypttab_tpm2,
             crypttab_pkcs11,
+            has_crypttab_entry,
         }
+    }
+
+    fn cryptenroll_version(&self) -> Option<u32> {
+        if let Some(cached) = self.cryptenroll_version_cache.get() {
+            return cached;
+        }
+        let version =
+            crate::actions::enroll::resolve_systemd_cryptenroll(self.ctx.fs).and_then(|program| {
+                crate::actions::enroll::systemd_cryptenroll_version(self.ctx.runner, &program)
+            });
+        self.cryptenroll_version_cache.set(Some(version));
+        version
     }
 
     pub fn sync_key_form(&self, form: &mut Form) {
