@@ -13061,9 +13061,97 @@ fn change_key_wipe_requires_token_handler() {
     assert!(
         form.error
             .as_deref()
-            .is_some_and(|s| s.contains("token handler is required")),
+            .is_some_and(|error| error.contains("systemd-fido2")),
         "error: {:?}",
         form.error
+    );
+}
+
+#[test]
+fn change_key_wipe_requires_matching_token_handler() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            return crate::backend::CommandOutput::ok(luks2_dump());
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            return crate::backend::CommandOutput::ok("systemd 256 (256)\n");
+        }
+        crate::backend::CommandOutput::fail(1, "unexpected")
+    });
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll")
+        .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-tpm2.so")
+        .with_link("/usr/lib/cryptsetup", "/usr/lib/cryptsetup")
+        .with_metadata(
+            "/usr/lib/cryptsetup",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr/lib",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/usr",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        )
+        .with_metadata(
+            "/",
+            crate::backend::PathMetadata {
+                is_symlink: false,
+                is_dir: true,
+                mode: 0o755,
+                uid: 0,
+                has_posix_acl: false,
+            },
+        );
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = change_key_wipe_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let form = change_key_hardware_wipe_form(&app, "0");
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Form(form) = screen else {
+        panic!("expected form error, got {screen:?}");
+    };
+    assert!(
+        form.error
+            .as_deref()
+            .is_some_and(|error| error.contains("systemd-fido2")),
+        "error: {:?}",
+        form.error
+    );
+    assert!(
+        !runner
+            .calls_for("cryptsetup")
+            .iter()
+            .any(|call| call.args.iter().any(|arg| arg == "--token-only")),
+        "a token-only verification ran without the matching handler"
     );
 }
 
@@ -13075,6 +13163,7 @@ struct WipeAfterEnrollBehavior {
     export_ok: bool,
     token_remove_ok: bool,
     token_in_header: bool,
+    token_other_slot: Option<u32>,
 }
 
 impl Default for WipeAfterEnrollBehavior {
@@ -13086,6 +13175,7 @@ impl Default for WipeAfterEnrollBehavior {
             export_ok: true,
             token_remove_ok: true,
             token_in_header: false,
+            token_other_slot: None,
         }
     }
 }
@@ -13126,9 +13216,14 @@ fn wipe_after_enroll_runner_with(behavior: WipeAfterEnrollBehavior) -> MockRunne
                     "test-uuid"
                 };
                 let tokens = if behavior.token_in_header {
-                    "Tokens:\n  0: systemd-fido2\n\tKeyslot:  0\n"
+                    let mut tokens =
+                        "Tokens:\n  0: systemd-fido2\n\tKeyslot:  0\n".to_string();
+                    if let Some(slot) = behavior.token_other_slot {
+                        tokens.push_str(&format!("\tKeyslot:  {slot}\n"));
+                    }
+                    tokens
                 } else {
-                    ""
+                    String::new()
                 };
                 crate::backend::CommandOutput::ok(format!(
                     "LUKS header information\nVersion:        2\nUUID:           {uuid}\n\nKeyslots:\n  0: luks2\n  2: luks2\n{tokens}"
@@ -13433,6 +13528,57 @@ fn wipe_after_enroll_keeps_the_token_when_the_wipe_fails() {
                 && call.args.get(1).map(String::as_str) == Some("remove")
         }),
         "the token was removed although the wipe failed"
+    );
+}
+
+#[test]
+fn wipe_after_enroll_aborts_when_removal_set_changed() {
+    let runner = wipe_after_enroll_runner_with(WipeAfterEnrollBehavior {
+        token_in_header: true,
+        token_other_slot: Some(2),
+        ..WipeAfterEnrollBehavior::default()
+    });
+    let fs = FakeFs::new()
+        .with_block("/dev/sda1")
+        .with_regular("/usr/bin/systemd-cryptenroll");
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = wipe_after_enroll_app(&runner, &fs, &dir);
+
+    let backup = dir.path().join("backups/headers/sda1.pre-wipe.bak");
+    let export = dir.path().join("exports/token-0.json");
+    let screen = app
+        .run_confirmed(
+            wipe_after_enroll_action_with_token(backup, export),
+            "remove",
+        )
+        .unwrap();
+    let Screen::Message { text, .. } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert!(
+        text.contains("header changed since the confirmation"),
+        "{text}"
+    );
+    assert!(
+        !runner
+            .calls()
+            .iter()
+            .any(|call| call.args.iter().any(|arg| arg.starts_with("--wipe-slot"))),
+        "the wipe ran although the removal set changed"
+    );
+    assert!(
+        !runner
+            .calls()
+            .iter()
+            .any(|call| call.args.first().map(String::as_str) == Some("luksHeaderBackup")),
+        "a header backup ran although the removal set changed"
+    );
+    assert!(
+        !runner.calls().iter().any(|call| {
+            call.args.first().map(String::as_str) == Some("token")
+                && call.args.get(1).map(String::as_str) == Some("remove")
+        }),
+        "a token was removed although the removal set changed"
     );
 }
 

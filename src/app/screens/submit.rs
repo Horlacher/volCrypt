@@ -894,13 +894,22 @@ impl<'a> App<'a> {
                 Err(_) => return Ok(Some(form_error(form, "slot must be a number or empty"))),
             }
         };
-        if wipe_slot_after.is_some()
-            && crate::backend::cryptsetup::systemd_token_handler_dir(self.ctx.fs).is_none()
-        {
-            return Ok(Some(form_error(
-                form,
-                "the systemd LUKS2 token handler is required to verify the new token before a wipe (set VOLCRYPT_CRYPTSETUP_TOKEN_PATH); clear the slot to enroll only",
-            )));
+        if wipe_slot_after.is_some() {
+            let token_type = crate::app::key_source::KeySourceKind::from_label(&new_source)
+                .and_then(|kind| kind.token_type());
+            let handler_found = token_type.is_some_and(|kind| {
+                crate::backend::cryptsetup::systemd_token_handler_dir_for(self.ctx.fs, kind)
+                    .is_some()
+            });
+            if !handler_found {
+                let needed = token_type.unwrap_or("hardware");
+                return Ok(Some(form_error(
+                    form,
+                    format!(
+                        "the systemd LUKS2 token handler for {needed} is required to verify the new token before a wipe (set VOLCRYPT_CRYPTSETUP_TOKEN_PATH); clear the slot to enroll only"
+                    ),
+                )));
+            }
         }
 
         let (unlock, existing_key_secret) = match current_source.as_str() {

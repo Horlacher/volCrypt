@@ -289,13 +289,19 @@ impl<'a> App<'a> {
         );
 
         if let Some(slot) = wipe_slot_after {
-            if crate::backend::cryptsetup::systemd_token_handler_dir(self.ctx.fs).is_none() {
+            let handler_dir = crate::backend::cryptsetup::systemd_token_handler_dir_for(
+                self.ctx.fs,
+                &new_token_kind,
+            );
+            let Some(handler_dir) = handler_dir else {
                 self.discard_submitted_form();
                 return Ok(self.message(
                     "not wiped",
-                    "systemd LUKS2 token handler not found; the new token cannot be verified, so the old slot was not wiped (set VOLCRYPT_CRYPTSETUP_TOKEN_PATH).",
+                    format!(
+                        "No systemd token handler for {new_token_kind} found; the new token cannot be verified, so the old slot was not wiped (set VOLCRYPT_CRYPTSETUP_TOKEN_PATH)."
+                    ),
                 ));
-            }
+            };
             if new_token_slots.contains(&slot) {
                 self.discard_submitted_form();
                 return Ok(self.message(
@@ -307,7 +313,7 @@ impl<'a> App<'a> {
             let authorize = crate::actions::TokenAuthorize {
                 token_type: Some(new_token_kind.clone()),
                 token_id: Some(new_token_id),
-                handler_dir: crate::backend::cryptsetup::systemd_token_handler_dir(self.ctx.fs),
+                handler_dir: Some(handler_dir),
             };
             let verify = crate::actions::verify_key_plan_token_only(&probe_target, &authorize);
             let verify_out = self.run_plan("Verifying the new token...", &verify);
@@ -526,6 +532,13 @@ impl<'a> App<'a> {
             return Ok(self.message(
                 "not wiped",
                 "wiping this slot would leave no usable key slot",
+            ));
+        }
+        let fresh = crate::actions::removal_from_slot(&live, slot);
+        if fresh.tokens_to_remove != token_ids {
+            return Ok(self.message(
+                "not wiped",
+                "the header changed since the confirmation was shown; nothing was wiped - re-run the wipe",
             ));
         }
 
