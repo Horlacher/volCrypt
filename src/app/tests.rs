@@ -1710,6 +1710,38 @@ fn standalone_device_only_offers_the_unlock_dialog() {
 }
 
 #[test]
+fn standalone_device_inspect_plain_u_opens_the_unlock_dialog() {
+    use crate::inspect_view::{RowKey, SectionId};
+
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let device = test_device(None);
+    let actions = action_items_for(&device);
+    let report = crate::model::InspectReport {
+        device,
+        keyfile: None,
+        open_mode: None,
+        fstab: Vec::new(),
+        lvm: None,
+        available: Vec::new(),
+        header_backup: None,
+        container_file: None,
+    };
+    let sections = crate::inspect_view::build_sections(&report, &actions);
+    app.screen = Screen::Inspect {
+        report: Box::new(report),
+        device_key: "data".into(),
+        selected: RowKey::Section(SectionId::Overview),
+        collapsed: crate::inspect_view::default_collapsed(&sections),
+        loading: false,
+    };
+    press(&mut app, KeyCode::Char('u'));
+    assert!(matches!(app.screen, Screen::Form(_)), "{:?}", app.screen);
+}
+
+#[test]
 fn luks_only_actions_are_gated_by_volume_format() {
     use crate::model::{BitlkHeader, CrypttabEntry, VolumeFormat};
 

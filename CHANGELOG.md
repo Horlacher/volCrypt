@@ -6,6 +6,12 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Inspect view: plain `u` now opens the unlock dialog when it is the only
+  unlock action (for example on a standalone device with no crypttab key file),
+  instead of doing nothing; `U` still works.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

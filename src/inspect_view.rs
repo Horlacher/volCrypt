@@ -951,11 +951,22 @@ fn dim_badge(text: impl Into<String>) -> Option<Badge> {
 }
 
 fn volume_actions_filtered(volume_actions: &[ActionItem], wanted: &[ActionItem]) -> Vec<RowAction> {
-    volume_actions
+    let mut actions: Vec<RowAction> = volume_actions
         .iter()
         .filter(|item| wanted.contains(item))
         .map(|item| volume_row_action(*item))
-        .collect()
+        .collect();
+    // `u` is the unlock key everywhere. When the only unlock path is the
+    // options dialog (`U`), plain `u` opens it too instead of doing nothing.
+    let is = |action: &RowAction, item: ActionItem| action.action == InspectAction::Volume(item);
+    if actions.iter().any(|a| is(a, ActionItem::UnlockDialog))
+        && !actions.iter().any(|a| is(a, ActionItem::Unlock))
+    {
+        if let Some(dialog) = actions.iter_mut().find(|a| is(a, ActionItem::UnlockDialog)) {
+            dialog.alias = Some(KeyCode::Char('u'));
+        }
+    }
+    actions
 }
 
 fn keyfile_gist(keyfile: &crate::model::KeyfileInfo) -> String {
@@ -5542,6 +5553,43 @@ mod tests {
                 ActionItem::EditLabel,
             ]
         );
+    }
+
+    #[test]
+    fn unlock_dialog_alone_also_answers_to_plain_u() {
+        let sections = build_sections(&report(), &[ActionItem::UnlockDialog]);
+        let overview = sections
+            .iter()
+            .find(|s| s.id == SectionId::Overview)
+            .unwrap();
+        let dialog = overview
+            .actions
+            .iter()
+            .find(|a| matches!(a.action, InspectAction::Volume(ActionItem::UnlockDialog)))
+            .expect("unlock dialog action");
+        assert_eq!(dialog.key, KeyCode::Char('U'));
+        assert_eq!(dialog.alias, Some(KeyCode::Char('u')));
+
+        // With the quick unlock available, `u` unlocks and `U` opens options.
+        let sections = build_sections(&report(), &[ActionItem::Unlock, ActionItem::UnlockDialog]);
+        let overview = sections
+            .iter()
+            .find(|s| s.id == SectionId::Overview)
+            .unwrap();
+        let unlock = overview
+            .actions
+            .iter()
+            .find(|a| matches!(a.action, InspectAction::Volume(ActionItem::Unlock)))
+            .expect("unlock action");
+        assert_eq!(unlock.key, KeyCode::Char('u'));
+        assert_eq!(unlock.alias, None);
+        let dialog = overview
+            .actions
+            .iter()
+            .find(|a| matches!(a.action, InspectAction::Volume(ActionItem::UnlockDialog)))
+            .expect("unlock dialog action");
+        assert_eq!(dialog.key, KeyCode::Char('U'));
+        assert_eq!(dialog.alias, None);
     }
 
     fn row_value(section: &InspectSection, field: &'static str) -> Option<String> {
