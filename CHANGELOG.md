@@ -6,6 +6,8 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 ### Added
 
 - TUI hardware key sources: FIDO2/TPM2 tokens can authorize supported LUKS2 actions and be enrolled as new keys; unsupported routes are shown disabled with a reason.
