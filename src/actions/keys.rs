@@ -1124,6 +1124,117 @@ Keyslots:
     }
 
     #[test]
+    fn verify_key_plan_argv_normal_and_dashed() {
+        let plan = verify_key_plan("/dev/sda1", Path::new("/k"));
+        assert_eq!(
+            plan.args,
+            ["open", "--test-passphrase", "--key-file", "/k", "/dev/sda1"]
+        );
+
+        let dashed = verify_key_plan("-disk.img", Path::new("/k"));
+        let terminator = dashed.args.iter().position(|arg| arg == "--").unwrap();
+        assert_eq!(dashed.args[terminator + 1], "-disk.img");
+        assert!(dashed.args[..terminator]
+            .windows(2)
+            .any(|w| w[0] == "--key-file" && w[1] == "/k"));
+    }
+
+    #[test]
+    fn verify_key_plan_with_secret_uses_stdin_and_keeps_it_out_of_argv() {
+        let plan = verify_key_plan_with_secret("/dev/sda1", b"hunter2");
+        assert_eq!(
+            plan.args,
+            ["open", "--test-passphrase", "--key-file=-", "/dev/sda1"]
+        );
+        assert_eq!(plan.stdin.as_deref(), Some(b"hunter2".as_slice()));
+        assert!(!plan.args.iter().any(|arg| arg.contains("hunter2")));
+        assert!(!plan.shell_line().contains("hunter2"));
+    }
+
+    #[test]
+    fn verify_key_plan_for_slot_names_the_slot() {
+        let plan = verify_key_plan_for_slot("/dev/sda1", Path::new("/k"), 3);
+        assert!(plan.args.iter().any(|arg| arg == "--test-passphrase"));
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|w| w[0] == "--key-slot" && w[1] == "3"));
+        assert_eq!(plan.args.last().map(String::as_str), Some("/dev/sda1"));
+    }
+
+    #[test]
+    fn add_key_steps_stop_before_adding_when_the_existing_key_is_rejected() {
+        let steps = add_key_steps(
+            "/dev/sda1",
+            Path::new("/old.key"),
+            Path::new("/new.key"),
+            &KeySlotOptions::default(),
+        );
+        let mut executed = Vec::new();
+        let err = crate::actions::run_steps_with(&steps, |plan| {
+            executed.push(plan.args[0].clone());
+            CommandOutput::fail(2, "No key available with this passphrase.")
+        })
+        .unwrap_err()
+        .to_string();
+        assert_eq!(executed, ["open"]);
+        assert!(err.contains("verify existing key"), "{err}");
+        assert!(err.contains("No key available"), "{err}");
+        assert!(!err.contains("completed steps"), "{err}");
+    }
+
+    #[test]
+    fn add_key_steps_report_the_added_key_when_the_new_key_check_fails() {
+        let steps = add_key_steps(
+            "/dev/sda1",
+            Path::new("/old.key"),
+            Path::new("/new.key"),
+            &KeySlotOptions::default(),
+        );
+        let mut executed = Vec::new();
+        let mut opens = 0;
+        let err = crate::actions::run_steps_with(&steps, |plan| {
+            executed.push(plan.args[0].clone());
+            if plan.args[0] == "open" {
+                opens += 1;
+                if opens == 2 {
+                    return CommandOutput::fail(1, "device busy");
+                }
+            }
+            CommandOutput::ok("")
+        })
+        .unwrap_err()
+        .to_string();
+        assert_eq!(executed, ["open", "luksAddKey", "open"]);
+        assert!(err.contains("verify new key"), "{err}");
+        assert!(
+            err.contains("completed steps before failure: verify existing key, add new key"),
+            "{err}"
+        );
+        assert!(err.contains("inspect before retrying"), "{err}");
+    }
+
+    #[test]
+    fn convert_key_steps_stop_before_convert_when_the_existing_key_is_rejected() {
+        let steps = convert_key_steps(
+            "/dev/sda1",
+            Path::new("/k"),
+            1,
+            &KeySlotPbkdf::default(),
+            &crate::actions::HeaderSource::default(),
+        );
+        let mut executed = Vec::new();
+        let err = crate::actions::run_steps_with(&steps, |plan| {
+            executed.push(plan.args[0].clone());
+            CommandOutput::fail(2, "No key available with this passphrase.")
+        })
+        .unwrap_err()
+        .to_string();
+        assert_eq!(executed, ["open"]);
+        assert!(err.contains("verify existing key"), "{err}");
+    }
+
+    #[test]
     fn preflight_refuses_luks1_and_missing_slots() {
         let luks1 = slot_runner("Version:        1\nUUID:           uuid-1\n");
         let err = preflight_key_conversion(

@@ -12573,11 +12573,21 @@ fn change_key_wipe_runner_with_tokens(
     enabled_slots: &[u32],
     tokens: &[(u32, &str, &[u32])],
 ) -> MockRunner {
+    change_key_wipe_runner_full(verify_succeeds, true, enabled_slots, tokens)
+}
+
+fn change_key_wipe_runner_full(
+    verify_succeeds: bool,
+    existing_verify_succeeds: bool,
+    enabled_slots: &[u32],
+    tokens: &[(u32, &str, &[u32])],
+) -> MockRunner {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let runner = MockRunner::new();
     let json_calls = std::sync::Arc::new(AtomicUsize::new(0));
     let json_calls_for_mock = json_calls.clone();
     let verify_succeeds = std::sync::Arc::new(AtomicBool::new(verify_succeeds));
+    let existing_verify_succeeds = std::sync::Arc::new(AtomicBool::new(existing_verify_succeeds));
     let mut dump = luks2_dump_with_slots(enabled_slots);
     if !tokens.is_empty() {
         dump.push_str("Tokens:\n");
@@ -12610,8 +12620,10 @@ fn change_key_wipe_runner_with_tokens(
                     } else {
                         crate::backend::CommandOutput::fail(1, "token did not unlock")
                     }
-                } else {
+                } else if existing_verify_succeeds.load(Ordering::SeqCst) {
                     crate::backend::CommandOutput::ok("")
+                } else {
+                    crate::backend::CommandOutput::fail(1, "No key available with this passphrase.")
                 }
             }
             Some("luksHeaderBackup") => {
@@ -12649,10 +12661,8 @@ fn change_key_wipe_context<'a>(
         .with_backup_dir(dir.path().join("backups"))
 }
 
-#[test]
-fn change_key_wipe_requires_new_token_verification() {
-    let runner = change_key_wipe_runner(false, &[0, 2]);
-    let fs = FakeFs::new()
+fn change_key_wipe_fs() -> FakeFs {
+    FakeFs::new()
         .with_block("/dev/sda1")
         .with_regular("/usr/bin/systemd-cryptenroll")
         .with_regular("/usr/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so")
@@ -12696,7 +12706,13 @@ fn change_key_wipe_requires_new_token_verification() {
                 uid: 0,
                 has_posix_acl: false,
             },
-        );
+        )
+}
+
+#[test]
+fn change_key_wipe_requires_new_token_verification() {
+    let runner = change_key_wipe_runner(false, &[0, 2]);
+    let fs = change_key_wipe_fs();
     let dir = tempfile::tempdir().unwrap();
     let ctx = change_key_wipe_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
@@ -12715,6 +12731,39 @@ fn change_key_wipe_requires_new_token_verification() {
     };
     assert_eq!(title, "not wiped");
     assert!(text.contains("did not unlock"), "{text}");
+}
+
+#[test]
+fn change_key_enroll_reports_a_failed_existing_key_verification() {
+    let runner = change_key_wipe_runner_full(true, false, &[0, 2], &[]);
+    let fs = change_key_wipe_fs().with_regular("/tmp/old.key");
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = change_key_wipe_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let mut form = change_key_hardware_wipe_form(&app, "0");
+    set_form_field(&mut form, "current source", "key file");
+    app.sync_key_form(&mut form);
+    set_form_field(&mut form, "current key file path", "/tmp/old.key");
+
+    let screen = app
+        .submit_change_key(form, "/dev/sda1".into())
+        .unwrap()
+        .unwrap();
+    let Screen::Confirm { action, .. } = screen else {
+        panic!("expected enroll confirm, got {screen:?}");
+    };
+    let screen = app.run_confirmed(action, "").unwrap();
+    let Screen::Message { title, text } = screen else {
+        panic!("expected message, got {screen:?}");
+    };
+    assert_eq!(title, "enroll failed");
+    assert!(text.contains("No key available"), "{text}");
+    let enroll_calls = runner.calls_for("/usr/bin/systemd-cryptenroll");
+    assert!(
+        enroll_calls.iter().all(|call| call.args == ["--version"]),
+        "enrollment ran despite the failed verification: {enroll_calls:?}"
+    );
 }
 
 #[test]
