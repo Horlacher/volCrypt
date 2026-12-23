@@ -1747,13 +1747,13 @@ fn crypttab_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
     }
 
     let summary = match &device.crypttab {
-        Some(entry) if entry.options.is_empty() => format!("{} · {}", entry.name, entry.device),
-        Some(entry) => format!(
-            "{} · {} · {}",
-            entry.name,
-            entry.device,
-            entry.options.join(",")
-        ),
+        Some(entry) => {
+            let mut parts = vec![entry.name.clone(), entry.device.clone()];
+            if !entry.options.is_empty() {
+                parts.push(entry.options.join(","));
+            }
+            parts.join(" · ")
+        }
         None => "not in crypttab".to_string(),
     };
     let mut actions = volume_actions_filtered(volume_actions, &[ActionItem::EditCrypttab]);
