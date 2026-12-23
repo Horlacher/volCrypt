@@ -278,6 +278,10 @@ impl<'a> SystemSnapshot<'a> {
     }
 }
 
+fn row_kname(row: &HashMap<String, String>) -> &str {
+    row.get("KNAME").map(String::as_str).unwrap_or("")
+}
+
 fn find_row_for_path<'a>(
     rows: &'a [HashMap<String, String>],
     path: &str,
@@ -301,8 +305,6 @@ fn find_row_for_path<'a>(
             || vg_lv.as_deref() == Some(rname)
             || vg_lv.as_deref() == Some(rkname)
     };
-    let kname =
-        |r: &HashMap<String, String>| r.get("KNAME").map(String::as_str).unwrap_or("").to_string();
     // A dm mapper can share its NAME with the partition it was opened from
     // (`cryptsetup open /dev/nvme0n1p8 nvme0n1p8`): both rows carry
     // NAME="nvme0n1p8". /dev/mapper/<name> is always the dm device, while a
@@ -311,17 +313,17 @@ fn find_row_for_path<'a>(
     if path.starts_with("/dev/mapper/") {
         if let Some(row) = rows
             .iter()
-            .find(|r| matches(r) && kname(r).starts_with("dm-"))
+            .find(|r| matches(r) && row_kname(r).starts_with("dm-"))
         {
             return Some(row);
         }
-    } else if let Some(row) = rows.iter().find(|r| matches(r) && kname(r) == name) {
+    } else if let Some(row) = rows.iter().find(|r| matches(r) && row_kname(r) == name) {
         return Some(row);
     }
     if let Some(vg_lv) = vg_lv.as_deref() {
         if let Some(row) = rows.iter().find(|r| {
             let rname = r.get("NAME").map(String::as_str).unwrap_or("");
-            rname == vg_lv || kname(r) == vg_lv
+            rname == vg_lv || row_kname(r) == vg_lv
         }) {
             return Some(row);
         }

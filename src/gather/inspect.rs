@@ -1056,13 +1056,24 @@ fn build_available(
             .collect(),
         _ => std::collections::BTreeSet::new(),
     };
+    let mut seen_fs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     if open == OpenState::Opened {
         if let Some(fs) = fs.filter(|fs| mountable_fstype(&fs.fstype)) {
             let source = format!("/dev/mapper/{mapping}");
             let mounted = mounts
                 .iter()
-                .any(|mount| findmnt_df::strip_btrfs_subvol_suffix(&mount.source) == source);
-            if !mounted && seen.insert(source.clone()) {
+                .any(|mount| findmnt_df::strip_btrfs_subvol_suffix(&mount.source) == source)
+                || graph.is_some_and(|graph| {
+                    graph
+                        .mapper_devno_by_name(mapping)
+                        .is_some_and(|devno| mounted_devnos.contains(&devno))
+                });
+            let uuid = fs.uuid.as_deref().filter(|uuid| !uuid.is_empty());
+            let fs_mounted = uuid.is_some_and(|uuid| mounted_fs.contains(uuid));
+            if !mounted && !fs_mounted && seen.insert(source.clone()) {
+                if let Some(uuid) = uuid {
+                    seen_fs.insert(uuid.to_string());
+                }
                 available.push(AvailableMount {
                     source,
                     fstype: Some(fs.fstype.clone()),
@@ -1138,8 +1149,6 @@ fn build_available(
                             findmnt_df::strip_btrfs_subvol_suffix(&mount.source) == path
                         })
                 };
-                let mut seen_fs: std::collections::BTreeSet<String> =
-                    std::collections::BTreeSet::new();
                 for devno in graph.descendants_inclusive(&root) {
                     if devno == root {
                         continue;
@@ -1572,6 +1581,48 @@ mod tests {
             "cryptroot",
             OpenState::Opened,
             None,
+            &mounts,
+            None,
+            None,
+            None,
+            Some(&snapshot),
+        );
+        let sources: Vec<&str> = available.iter().map(|a| a.source.as_str()).collect();
+        assert_eq!(sources, vec!["/dev/mapper/cryptroot2"], "{available:?}");
+
+        // The mapper's own filesystem joins the same bookkeeping: it is
+        // listed once, and its UUID covers multi-device siblings.
+        let mapper_fs = FsInfo {
+            fstype: "btrfs".into(),
+            uuid: Some("fs-btrfs".into()),
+            label: Some("data".into()),
+        };
+        let available = build_available(
+            &runner,
+            "cryptroot",
+            OpenState::Opened,
+            Some(&mapper_fs),
+            &[],
+            None,
+            None,
+            None,
+            Some(&snapshot),
+        );
+        let sources: Vec<&str> = available.iter().map(|a| a.source.as_str()).collect();
+        assert_eq!(
+            sources,
+            vec!["/dev/mapper/cryptroot", "/dev/mapper/cryptroot2"],
+            "{available:?}"
+        );
+
+        // Mounted through another member of the same filesystem: neither the
+        // mapper nor its sibling is offered.
+        let mounts = vec![mount("/dev/mapper/cryptroot1[/@]")];
+        let available = build_available(
+            &runner,
+            "cryptroot",
+            OpenState::Opened,
+            Some(&mapper_fs),
             &mounts,
             None,
             None,

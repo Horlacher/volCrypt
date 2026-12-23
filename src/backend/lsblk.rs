@@ -437,7 +437,8 @@ pub struct BlockGraph {
     nodes: BTreeMap<String, BlockNode>,
     parents: BTreeMap<String, Vec<String>>,
     children: BTreeMap<String, Vec<String>>,
-    /// Lookup by kernel name (`dm-2`), mapper name (`cryptroot`), or full path.
+    /// Lookup by kernel name (`dm-2`) or kernel device path; dm mapper
+    /// aliases live in `mapper_to_devno`.
     name_to_devno: BTreeMap<String, String>,
     /// dm mapper aliases (`cryptroot`), kept apart so a mapper that shares
     /// its name with a kernel device does not shadow it.
@@ -684,13 +685,11 @@ impl BlockGraph {
     }
 
     /// Devno of a dm mapper by mapper name (`cryptroot` or
-    /// `/dev/mapper/cryptroot`), ignoring same-named kernel devices.
+    /// `/dev/mapper/cryptroot`). Returns `None` for same-named kernel devices:
+    /// callers that accept a kernel name resolve it themselves.
     pub fn mapper_devno_by_name(&self, name: &str) -> Option<String> {
         let name = name.strip_prefix("/dev/mapper/").unwrap_or(name);
-        self.mapper_to_devno
-            .get(name)
-            .or_else(|| self.name_to_devno.get(name))
-            .cloned()
+        self.mapper_to_devno.get(name).cloned()
     }
 
     pub fn node_by_devno(&self, devno: &str) -> Option<&BlockNode> {
