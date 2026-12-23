@@ -6,6 +6,8 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-23
+
 ### Changed
 
 - Volume list, inspect title and CLI targets share one stable display name
