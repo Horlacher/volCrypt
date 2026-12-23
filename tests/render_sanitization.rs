@@ -21,6 +21,7 @@ fn base_device(name: &str) -> Device {
         stack: Vec::new(),
         key: name.into(),
         name: name.into(),
+        display: None,
         source: DeviceSource::Crypttab(name.into()),
         container: Some("/dev/sda1".into()),
         device_path: Some("/dev/sda1".into()),

@@ -709,9 +709,17 @@ impl Device {
 
     /// Text for the Name column: mapping name first, then the open mapper.
     ///
-    /// Labels are deliberately not used here: the Name column is the argument
-    /// accepted by the CLI, and a descriptive label would be misleading.
+    /// The stable, human-facing name is computed by the naming pass; see
+    /// `docs/naming.md`.
     pub fn display_name(&self) -> &str {
+        if let Some(display) = self
+            .display
+            .as_deref()
+            .map(str::trim)
+            .filter(|display| !display.is_empty() && *display != "-")
+        {
+            return display;
+        }
         if !self.name.is_empty() && self.name != "-" {
             return &self.name;
         }
@@ -1271,6 +1279,7 @@ mod tests {
             stack: Vec::new(),
             key: "data".into(),
             name: "data".into(),
+            display: None,
             source: DeviceSource::Crypttab("data".into()),
             container: None,
             device_path: None,

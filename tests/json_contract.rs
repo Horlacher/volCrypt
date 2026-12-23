@@ -34,6 +34,7 @@ fn device() -> Device {
         stack: Vec::new(),
         key: "data".into(),
         name: "data".into(),
+        display: None,
         source: DeviceSource::Crypttab("data".into()),
         container: Some("/dev/sda1".into()),
         device_path: Some("/dev/sda1".into()),
@@ -330,4 +331,17 @@ fn token_json_is_structured_and_omits_metadata() {
         value.get("metadata").is_none(),
         "metadata must not be serialized: {value}"
     );
+}
+
+#[test]
+fn display_name_is_additive_and_backward_compatible() {
+    let mut dev = device();
+    dev.display = Some("cachy".into());
+    let value = serde_json::to_value(dev).unwrap();
+    assert_eq!(value["display_name"], "cachy");
+
+    let mut legacy = value;
+    legacy.as_object_mut().unwrap().remove("display_name");
+    let parsed: Device = serde_json::from_value(legacy).unwrap();
+    assert!(parsed.display.is_none());
 }

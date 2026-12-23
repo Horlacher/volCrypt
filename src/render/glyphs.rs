@@ -132,6 +132,7 @@ mod tests {
         Device {
             key: "k".into(),
             name: "d".into(),
+            display: None,
             source: DeviceSource::Standalone,
             container: None,
             device_path: None,

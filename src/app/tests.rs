@@ -1522,6 +1522,7 @@ fn test_device(crypttab: Option<crate::model::CrypttabEntry>) -> Device {
         stack: Vec::new(),
         key: "data".into(),
         name: "data".into(),
+        display: None,
         source: if crypttab.is_some() {
             DeviceSource::Crypttab("data".into())
         } else {

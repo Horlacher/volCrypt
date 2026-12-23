@@ -33,6 +33,7 @@ fn device(header: HeaderProbe) -> Device {
         stack: Vec::new(),
         key: "data".into(),
         name: "data".into(),
+        display: None,
         source: DeviceSource::Crypttab("data".into()),
         container: Some("/dev/sda1".into()),
         device_path: Some("/dev/sda1".into()),

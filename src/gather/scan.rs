@@ -585,6 +585,7 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
             stack: Vec::new(),
             key: mapping.clone(),
             name: display_name,
+            display: None,
             source: if in_crypttab {
                 DeviceSource::Crypttab(mapping.clone())
             } else {

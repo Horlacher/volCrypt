@@ -502,6 +502,7 @@ fn build_inspect_report(
         } else {
             mapping.clone()
         },
+        display: None,
         source: if in_crypttab {
             DeviceSource::Crypttab(mapping.clone())
         } else {

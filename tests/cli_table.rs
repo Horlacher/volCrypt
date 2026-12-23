@@ -9,6 +9,7 @@ fn device(name: &str, device_path: &str, uuid: &str) -> Device {
         stack: Vec::new(),
         key: name.into(),
         name: name.into(),
+        display: None,
         source: DeviceSource::Crypttab(name.into()),
         container: Some(device_path.into()),
         device_path: Some(device_path.into()),

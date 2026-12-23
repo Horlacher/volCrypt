@@ -3518,6 +3518,7 @@ mod tests {
                 stack: Vec::new(),
                 key: "cryptroot".into(),
                 name: "cryptroot".into(),
+                display: None,
                 source: DeviceSource::Crypttab("cryptroot".into()),
                 container: Some("/dev/sda2".into()),
                 device_path: Some("/dev/sda2".into()),
