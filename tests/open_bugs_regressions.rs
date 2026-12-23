@@ -2125,7 +2125,7 @@ fn bug49_closing_dash_x_inserts_terminator() {
         volcrypt::backend::CommandOutput::ok("-x\n")
     });
     runner.on("findmnt", |_, _| volcrypt::backend::CommandOutput::ok(""));
-    let fs = FakeFs::new();
+    let fs = FakeFs::new().with_mapper("-x");
     let ctx = volcrypt::gather::Context::new(&runner, &fs);
     let (steps, _) = volcrypt::actions::plan_close(&ctx, "-x", false, false).unwrap();
     let close = steps
