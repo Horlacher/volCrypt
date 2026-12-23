@@ -213,9 +213,11 @@ first open of a volume still probes once. Actions invalidate the cached
 report and re-probe automatically, preserving folds and selection. `r`
 forces a background refresh.
 
-Filesystem is shown only for opened volumes. It groups mounts by filesystem
-instance: btrfs subvolumes and bind mounts share one bar, separate
-partitions each get their own aligned bar, and a
+Filesystem is shown for opened volumes; for a locked/closed volume it lists
+only what is known without opening (unmounted fstab targets and LVs outside the
+closed payload) and is omitted when there is nothing to mount. It groups
+mounts by filesystem instance: btrfs subvolumes and bind mounts share one bar,
+separate partitions each get their own aligned bar, and a
 missing usage result shows a placeholder bar without shifting the other
 rows. Every group also lists each of its mountpoints on its own line, so a
 single-mount filesystem still shows where it is mounted. For Btrfs, space usage comes from `btrfs filesystem usage` (chunk
@@ -240,8 +242,9 @@ inspect shows an `reencryption-in-progress` finding. The only volume action is
 `E` (resume), which shows the `volcrypt reencrypt --resume ...` command to run
 in a terminal (the TUI does not auto-resume).
 
-Filesystem also lists what is not mounted yet: unmounted LVs (and the opened
-mapper's own filesystem) with a known filesystem, plus unmounted fstab
+Filesystem also lists what is not mounted yet: unmounted LVs, the opened
+mapper's own filesystem, unmounted filesystems on partitions or nested block
+devices inside the opened payload, plus unmounted fstab
 targets for this volume. `Enter` on such a row mounts it — via its fstab
 target when one matches, otherwise the directory picker opens (starting at
 `/mnt`, `Space`/`x`/`s` choose a directory, `O` creates one) and the device

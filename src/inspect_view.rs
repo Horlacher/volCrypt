@@ -1969,12 +1969,20 @@ fn available_capacity_rows(report: &InspectReport) -> Vec<InspectRow> {
 }
 
 fn capacity_section(report: &InspectReport) -> Option<InspectSection> {
-    if report.device.open != OpenState::Opened {
+    let id = SectionId::Filesystem;
+    let opened = report.device.open == OpenState::Opened;
+    let groups = if opened {
+        capacity_groups(&report.device.mounts)
+    } else {
+        Vec::new()
+    };
+    let available_rows = available_capacity_rows(report);
+    // A closed volume's contents cannot be probed, but fstab targets and LVs
+    // outside the closed payload are still known: keep listing those instead
+    // of hiding the section entirely. With nothing to show, stay omitted.
+    if !opened && available_rows.is_empty() {
         return None;
     }
-    let id = SectionId::Filesystem;
-    let groups = capacity_groups(&report.device.mounts);
-    let available_rows = available_capacity_rows(report);
     if groups.is_empty() {
         let available_count = available_rows.len();
         let mut rows = Vec::new();
@@ -1989,8 +1997,10 @@ fn capacity_section(report: &InspectReport) -> Option<InspectSection> {
         }
         let summary = if available_count == 0 {
             "no mounts".to_string()
-        } else {
+        } else if opened {
             format!("no mounts · {available_count} mountable")
+        } else {
+            format!("not opened · {available_count} mountable")
         };
         return Some(section(id, Some(summary), None, rows, Vec::new()));
     }
@@ -3665,6 +3675,7 @@ mod tests {
         closed.device.open = OpenState::Closed;
         closed.device.mounts.clear();
         closed.device.fs = None;
+        closed.fstab.clear();
         let closed_ids: Vec<SectionId> =
             build_sections(&closed, &[]).iter().map(|s| s.id).collect();
         assert!(!closed_ids.contains(&SectionId::Filesystem));
@@ -5968,6 +5979,7 @@ mod tests {
     fn capacity_is_omitted_for_closed_volumes() {
         let mut r = report();
         r.device.open = OpenState::Closed;
+        r.fstab.clear();
         let sections = build_sections(&r, &[]);
         assert!(!sections.iter().any(|s| s.id == SectionId::Filesystem));
     }
@@ -5976,8 +5988,26 @@ mod tests {
     fn capacity_is_omitted_for_offline_volumes() {
         let mut r = report();
         r.device.open = OpenState::Offline;
+        r.fstab.clear();
         let sections = build_sections(&r, &[]);
         assert!(!sections.iter().any(|s| s.id == SectionId::Filesystem));
+    }
+
+    #[test]
+    fn capacity_lists_fstab_targets_when_not_opened() {
+        let mut r = report();
+        r.device.open = OpenState::Closed;
+        r.device.mounts.clear();
+        let sections = build_sections(&r, &[]);
+        let cap = sections
+            .iter()
+            .find(|s| s.id == SectionId::Filesystem)
+            .expect("filesystem section for a closed volume with fstab");
+        assert_eq!(cap.summary.as_deref(), Some("not opened · 1 mountable"));
+        assert!(cap
+            .rows
+            .iter()
+            .any(|row| matches!(row.key(), RowKey::Available { .. }) && !row.actions().is_empty()));
     }
 
     #[test]

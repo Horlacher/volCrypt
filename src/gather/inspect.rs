@@ -1073,8 +1073,93 @@ fn build_available(
             });
         }
     }
+    // Partitions and nested block devices inside the opened payload: walk the
+    // block graph below the mapper instead of only looking at LVs, so a
+    // filesystem on a partition of the opened volume is offered too (a btrfs
+    // partition, for example, has no LV to be discovered through).
+    if open == OpenState::Opened {
+        if let Some(graph) = snapshot.and_then(|snapshot| snapshot.graph()) {
+            if let Some(root) = graph.devno_by_name(mapping) {
+                let mounted: std::collections::BTreeSet<String> = mounts
+                    .iter()
+                    .filter_map(|mount| {
+                        graph.devno_by_name(&findmnt_df::strip_btrfs_subvol_suffix(&mount.source))
+                    })
+                    .collect();
+                let container_devno = container.and_then(|path| graph.devno_by_name(path));
+                for devno in graph.descendants_inclusive(&root) {
+                    if devno == root
+                        || mounted.contains(&devno)
+                        || container_devno.as_deref() == Some(devno.as_str())
+                    {
+                        continue;
+                    }
+                    let Some(node) = graph.node_by_devno(&devno) else {
+                        continue;
+                    };
+                    let path = graph_node_path(node);
+                    if mounts
+                        .iter()
+                        .any(|mount| findmnt_df::strip_btrfs_subvol_suffix(&mount.source) == path)
+                    {
+                        continue;
+                    }
+                    // LVs are offered above under their canonical
+                    // /dev/<vg>/<lv> path; skip the graph alias.
+                    if lvm_report.is_some_and(|lvm| {
+                        lvm.lvs
+                            .iter()
+                            .any(|lv| crate::inspect_view::lv_matches_source(lv, &path))
+                    }) {
+                        continue;
+                    }
+                    // The tree already knows the signature: skip container
+                    // layers (LUKS, LVM PV, RAID member, swap) before probing.
+                    if node
+                        .fstype
+                        .as_deref()
+                        .is_some_and(|fstype| !mountable_fstype(fstype))
+                    {
+                        continue;
+                    }
+                    let fs = snapshot
+                        .and_then(|snapshot| snapshot.fs_info_for_path(&path))
+                        .or_else(|| lsblk::fs_identity(runner, &path));
+                    let Some(fs) = fs else {
+                        continue;
+                    };
+                    if !mountable_fstype(&fs.fstype) || !seen.insert(path.clone()) {
+                        continue;
+                    }
+                    available.push(AvailableMount {
+                        source: path,
+                        fstype: Some(fs.fstype),
+                        uuid: fs.uuid,
+                        label: fs.label,
+                        size: node.size.clone(),
+                    });
+                }
+            }
+        }
+    }
     available.sort_by(|a, b| a.source.cmp(&b.source));
     available
+}
+
+/// Device path for a graph node: the `/dev/mapper` alias for dm devices,
+/// the kernel path otherwise.
+fn graph_node_path(node: &lsblk::BlockNode) -> String {
+    let mapper = if node.display != node.kname {
+        Some(node.display.as_str())
+    } else if node.name != node.kname {
+        Some(node.name.as_str())
+    } else {
+        None
+    };
+    match mapper {
+        Some(name) => format!("/dev/mapper/{name}"),
+        None => format!("/dev/{}", node.kname),
+    }
 }
 
 /// Thin-pool findings owned by the LVM report (appended after main warnings).
@@ -1278,6 +1363,74 @@ mod tests {
         assert_eq!(available[0].source, "/dev/vg0/home");
         assert_eq!(available[0].fstype.as_deref(), Some("ext4"));
         assert_eq!(available[0].uuid.as_deref(), Some("fs-home"));
+    }
+
+    #[test]
+    fn available_lists_unmounted_partitions_inside_opened_payload() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                return CommandOutput::ok(
+                    "NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda1\" SIZE=\"100G\" MAJ:MIN=\"253:0\" FSTYPE=\"\" UUID=\"\" LABEL=\"\"\n\
+                     NAME=\"cryptroot1\" KNAME=\"dm-1\" TYPE=\"part\" PKNAME=\"dm-0\" SIZE=\"60G\" MAJ:MIN=\"253:1\" FSTYPE=\"btrfs\" UUID=\"fs-btrfs\" LABEL=\"data\"\n\
+                     NAME=\"cryptroot2\" KNAME=\"dm-2\" TYPE=\"part\" PKNAME=\"dm-0\" SIZE=\"40G\" MAJ:MIN=\"253:2\" FSTYPE=\"ext4\" UUID=\"fs-ext4\" LABEL=\"\"\n",
+                );
+            }
+            CommandOutput::ok("")
+        });
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let snapshot = super::super::snapshot::SystemSnapshot::new(&ctx);
+        let mount = |source: &str| MountPoint {
+            target: "/mnt/x".into(),
+            source: source.into(),
+            fstype: Some("ext4".into()),
+            options: None,
+            label: None,
+            uuid: None,
+            df: None,
+            capacity_key: None,
+            fsroot: None,
+            stack: Vec::new(),
+            stack_nodes: Vec::new(),
+        };
+        let available = build_available(
+            &runner,
+            "cryptroot",
+            OpenState::Opened,
+            None,
+            &[],
+            None,
+            None,
+            None,
+            Some(&snapshot),
+        );
+        let sources: Vec<&str> = available.iter().map(|a| a.source.as_str()).collect();
+        assert_eq!(
+            sources,
+            vec!["/dev/mapper/cryptroot1", "/dev/mapper/cryptroot2"],
+            "{available:?}"
+        );
+        assert_eq!(available[0].fstype.as_deref(), Some("btrfs"));
+        assert_eq!(available[0].uuid.as_deref(), Some("fs-btrfs"));
+        assert_eq!(available[0].label.as_deref(), Some("data"));
+        assert_eq!(available[0].size.as_deref(), Some("60G"));
+
+        // A mounted partition (even through a subvolume suffix) is not offered.
+        let mounts = vec![mount("/dev/mapper/cryptroot2[/@]")];
+        let available = build_available(
+            &runner,
+            "cryptroot",
+            OpenState::Opened,
+            None,
+            &mounts,
+            None,
+            None,
+            None,
+            Some(&snapshot),
+        );
+        let sources: Vec<&str> = available.iter().map(|a| a.source.as_str()).collect();
+        assert_eq!(sources, vec!["/dev/mapper/cryptroot1"], "{available:?}");
     }
 
     #[test]
