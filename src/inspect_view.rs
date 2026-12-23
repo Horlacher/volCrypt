@@ -1714,6 +1714,7 @@ fn crypttab_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
     let mut rows: Vec<InspectRow> = Vec::new();
 
     if let Some(entry) = &device.crypttab {
+        rows.push(field_row(id, "name", "Name", &entry.name));
         rows.push(field_row(id, "device", "Device", &entry.device));
         let options = if entry.options.is_empty() {
             "(none)".to_string()
@@ -1746,8 +1747,13 @@ fn crypttab_section(report: &InspectReport, volume_actions: &[ActionItem]) -> In
     }
 
     let summary = match &device.crypttab {
-        Some(entry) if entry.options.is_empty() => entry.device.clone(),
-        Some(entry) => format!("{} · {}", entry.device, entry.options.join(",")),
+        Some(entry) if entry.options.is_empty() => format!("{} · {}", entry.name, entry.device),
+        Some(entry) => format!(
+            "{} · {} · {}",
+            entry.name,
+            entry.device,
+            entry.options.join(",")
+        ),
         None => "not in crypttab".to_string(),
     };
     let mut actions = volume_actions_filtered(volume_actions, &[ActionItem::EditCrypttab]);
@@ -5734,7 +5740,11 @@ mod tests {
             .iter()
             .find(|s| s.id == SectionId::Crypttab)
             .unwrap();
-        assert_eq!(section.summary.as_deref(), Some("UUID=abc · luks,discard"));
+        assert_eq!(
+            section.summary.as_deref(),
+            Some("cryptroot · UUID=abc · luks,discard")
+        );
+        assert_eq!(row_value(section, "name").as_deref(), Some("cryptroot"));
         assert_eq!(row_value(section, "device").as_deref(), Some("UUID=abc"));
         assert_eq!(
             row_value(section, "options").as_deref(),
@@ -5752,7 +5762,7 @@ mod tests {
             .iter()
             .find(|s| s.id == SectionId::Crypttab)
             .unwrap();
-        assert_eq!(section.summary.as_deref(), Some("UUID=abc"));
+        assert_eq!(section.summary.as_deref(), Some("cryptroot · UUID=abc"));
         assert_eq!(row_value(section, "options").as_deref(), Some("(none)"));
 
         // no entry
