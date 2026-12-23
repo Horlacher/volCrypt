@@ -33,6 +33,10 @@ All notable changes to volCrypt are documented here. The format is based on
   only LVs and the opened mapper's own filesystem. A closed volume keeps the
   section when fstab targets or LVs outside the closed payload are known,
   instead of hiding it entirely.
+- Inspect no longer reads the LUKS container's signature when a mapper shares
+  its name with the underlying partition (opening `/dev/nvme0n1p8` as
+  `nvme0n1p8`): `/dev/mapper/<name>` lookups now prefer the dm device, so the
+  filesystem inside is detected and offered as mountable.
 
 ## [0.7.0] - 2026-12-22
 

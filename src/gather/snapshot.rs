@@ -286,7 +286,7 @@ fn find_row_for_path<'a>(
         }
         Some(crate::backend::lvm::dm_name(vg, lv))
     });
-    rows.iter().find(|r| {
+    let matches = |r: &HashMap<String, String>| {
         let rname = r.get("NAME").map(String::as_str).unwrap_or("");
         let rkname = r.get("KNAME").map(String::as_str).unwrap_or("");
         rname == name
@@ -294,7 +294,33 @@ fn find_row_for_path<'a>(
             || rname == mapper
             || vg_lv.as_deref() == Some(rname)
             || vg_lv.as_deref() == Some(rkname)
-    })
+    };
+    let kname =
+        |r: &HashMap<String, String>| r.get("KNAME").map(String::as_str).unwrap_or("").to_string();
+    // A dm mapper can share its NAME with the partition it was opened from
+    // (`cryptsetup open /dev/nvme0n1p8 nvme0n1p8`): both rows carry
+    // NAME="nvme0n1p8". /dev/mapper/<name> is always the dm device, while a
+    // plain /dev/<name> path is the kernel device, so disambiguate by KNAME
+    // before falling back to tree order.
+    if path.starts_with("/dev/mapper/") {
+        if let Some(row) = rows
+            .iter()
+            .find(|r| matches(r) && kname(r).starts_with("dm-"))
+        {
+            return Some(row);
+        }
+    } else if let Some(row) = rows.iter().find(|r| matches(r) && kname(r) == name) {
+        return Some(row);
+    }
+    if let Some(vg_lv) = vg_lv.as_deref() {
+        if let Some(row) = rows.iter().find(|r| {
+            let rname = r.get("NAME").map(String::as_str).unwrap_or("");
+            rname == vg_lv || kname(r) == vg_lv
+        }) {
+            return Some(row);
+        }
+    }
+    rows.iter().find(|r| matches(r))
 }
 
 fn parse_lsblk_pairs(line: &str) -> HashMap<String, String> {
@@ -368,6 +394,27 @@ mod tests {
             found.get("NAME").map(String::as_str),
             Some("my--vg-data--1")
         );
+    }
+
+    #[test]
+    fn find_row_for_path_prefers_the_dm_mapper_over_a_same_named_partition() {
+        let row = |name: &str, kname: &str, fstype: &str| {
+            let mut row = HashMap::new();
+            row.insert("NAME".into(), name.to_string());
+            row.insert("KNAME".into(), kname.to_string());
+            row.insert("FSTYPE".into(), fstype.to_string());
+            row
+        };
+        // `cryptsetup open /dev/nvme0n1p8 nvme0n1p8`: the container partition
+        // and the dm mapper share NAME; only the mapper holds the btrfs.
+        let rows = vec![
+            row("nvme0n1p8", "nvme0n1p8", "crypto_LUKS"),
+            row("nvme0n1p8", "dm-0", "btrfs"),
+        ];
+        let found = find_row_for_path(&rows, "/dev/mapper/nvme0n1p8").expect("mapper row");
+        assert_eq!(found.get("FSTYPE").map(String::as_str), Some("btrfs"));
+        let found = find_row_for_path(&rows, "/dev/nvme0n1p8").expect("partition row");
+        assert_eq!(found.get("FSTYPE").map(String::as_str), Some("crypto_LUKS"));
     }
 
     #[test]
