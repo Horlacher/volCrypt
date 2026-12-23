@@ -190,6 +190,20 @@ pub fn create_random_keyfile(path: &Path) -> Result<PathBuf> {
     Ok(path.to_path_buf())
 }
 
+/// Remove a generated key file after a failed action and describe the outcome.
+pub fn remove_generated_keyfile(path: &Path) -> String {
+    match std::fs::remove_file(path) {
+        Ok(()) => format!("Generated key file {} was removed.", path.display()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            format!("Generated key file {} was removed.", path.display())
+        }
+        Err(err) => format!(
+            "Generated key file {} could not be removed: {err}.",
+            path.display()
+        ),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LuksVersion {
     Luks1,

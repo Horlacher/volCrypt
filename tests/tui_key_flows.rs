@@ -625,6 +625,84 @@ fn change_key_creates_a_missing_new_keyfile_on_confirm() {
 }
 
 #[test]
+fn add_key_removes_the_generated_keyfile_when_a_step_fails() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            CommandOutput::ok("Version:      \t2\n")
+        } else {
+            CommandOutput::fail(1, "bad existing key")
+        }
+    });
+    let fs = FakeFs::new();
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('c'));
+    set_field(&mut app, "existing key file path", "/tmp/old.key");
+    focus_field(&mut app, "new source");
+    choose_next(&mut app);
+    let new_key = dir.path().join("generated.key");
+    set_field(&mut app, "new key file path", new_key.to_str().unwrap());
+    enter(&mut app);
+
+    assert!(
+        !new_key.exists(),
+        "{} survived the failed add-key flow",
+        new_key.display()
+    );
+    let Screen::Message { text, .. } = &app.screen else {
+        panic!("expected a failure message, got {:?}", app.screen);
+    };
+    assert!(text.contains("was removed"), "{text}");
+}
+
+#[test]
+fn change_key_removes_the_generated_keyfile_when_the_change_fails() {
+    let runner = MockRunner::new();
+    let dump = two_slot_luks_dump();
+    runner.on("cryptsetup", move |args, _| {
+        match args.first().map(String::as_str) {
+            Some("luksDump") => CommandOutput::ok(dump.clone()),
+            Some("luksChangeKey") => CommandOutput::fail(1, "change failed"),
+            _ => CommandOutput::ok(""),
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut dev = device();
+    dev.key = "/dev/sda1".into();
+    dev.header = HeaderProbe::Valid(header());
+    app.devices = vec![dev];
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('e'));
+    tab(&mut app);
+    type_text(&mut app, "old-pass");
+    tab(&mut app);
+    choose_next(&mut app);
+    let new_key = dir.path().join("changed.key");
+    set_field(&mut app, "new key file path", new_key.to_str().unwrap());
+    enter(&mut app);
+    assert!(matches!(app.screen, Screen::Confirm { .. }));
+    enter(&mut app);
+
+    assert!(
+        !new_key.exists(),
+        "{} survived the failed change-key flow",
+        new_key.display()
+    );
+    let Screen::Message { text, .. } = &app.screen else {
+        panic!("expected a failure message, got {:?}", app.screen);
+    };
+    assert!(text.contains("was removed"), "{text}");
+}
+
+#[test]
 fn f2_opens_label_editor() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();

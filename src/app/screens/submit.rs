@@ -592,10 +592,8 @@ impl<'a> App<'a> {
         drop(existing_key_secret);
         Ok(Some(match (created_keyfile, screen) {
             (Some(path), Screen::Message { title, mut text }) => {
-                text.push_str(&format!(
-                    "\nA random key file was created at {} and kept; remove it if no key slot was added.",
-                    path.display()
-                ));
+                text.push('\n');
+                text.push_str(&actions::remove_generated_keyfile(&path));
                 Screen::Message { title, text }
             }
             (_, screen) => screen,

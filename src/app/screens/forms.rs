@@ -44,11 +44,8 @@ impl<'a> App<'a> {
         Screen::Form(form)
     }
 
-    /// Proposes `<keyfile_dir>/<display name>.key` for a new key file when the
-    /// path is still free; the submit flow generates the missing file. An
-    /// existing file is never proposed: the field stays empty so the user has
-    /// to choose a path explicitly.
-    fn default_new_keyfile_path(&self, form: &Form) -> Option<std::path::PathBuf> {
+    /// Display name used to propose a new key-file path, when one is known.
+    fn new_keyfile_name(&self, form: &Form) -> Option<String> {
         let device = match &form.purpose {
             FormPurpose::AddKey { device, .. } | FormPurpose::ChangeKey { device } => device,
             _ => return None,
@@ -56,8 +53,7 @@ impl<'a> App<'a> {
         if form.value_by_label("new source") != SOURCE_KEY_FILE {
             return None;
         }
-        let name = self
-            .find_device_row(device)
+        self.find_device_row(device)
             .map(Device::display_name)
             .filter(|name| !name.is_empty() && *name != "-")
             .map(str::to_string)
@@ -67,31 +63,20 @@ impl<'a> App<'a> {
                     ..
                 } => Some(name.clone()),
                 _ => None,
-            })?;
-        let path = crate::app::form::generated_keyfile_path_in(&self.settings.keyfile_dir, &name);
-        (!path.exists()).then_some(path)
+            })
     }
 
     fn fill_new_keyfile_default(&self, form: &mut Form) {
-        let Some(path) = self.default_new_keyfile_path(form) else {
+        let Some(name) = self.new_keyfile_name(form) else {
             return;
         };
-        let focused = form.focus;
-        let Some(index) = form
-            .fields
-            .iter()
-            .position(|field| field.label == "new key file path")
-        else {
-            return;
-        };
-        let field = &mut form.fields[index];
-        if !field.value.is_empty() {
-            return;
-        }
-        field.value = path.to_string_lossy().into_owned();
-        if focused == index {
-            form.cursor = field.value.chars().count();
-        }
+        crate::app::form::prefill_generated_keyfile_path(
+            form,
+            &self.settings.keyfile_dir,
+            &name,
+            "new key file path",
+            true,
+        );
     }
 
     pub(in crate::app) fn remove_key_form(

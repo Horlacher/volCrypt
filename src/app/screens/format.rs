@@ -184,22 +184,13 @@ impl<'a> App<'a> {
         let Some(name) = target_name else {
             return;
         };
-        let Some(field) = form
-            .fields
-            .iter_mut()
-            .find(|field| field.label == "new keyfile")
-        else {
-            return;
-        };
-        if field.value.is_empty() {
-            field.value = crate::app::form::available_generated_keyfile_path_in(
-                &self.settings.keyfile_dir,
-                name,
-            )
-            .to_string_lossy()
-            .into_owned();
-            form.cursor = field.value.chars().count();
-        }
+        crate::app::form::prefill_generated_keyfile_path(
+            form,
+            &self.settings.keyfile_dir,
+            name,
+            "new keyfile",
+            true,
+        );
     }
 
     pub(in crate::app) fn sync_format_target(&mut self, state: &mut FormatState) {

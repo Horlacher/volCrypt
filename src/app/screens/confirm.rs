@@ -1453,10 +1453,8 @@ impl<'a> App<'a> {
         let screen = self.confirm_run_plan(title, plan, None, secrets, device, typed)?;
         Ok(match screen {
             Screen::Message { title, mut text } => {
-                text.push_str(&format!(
-                    "\nA random key file was created at {} and kept; remove it if no key slot was added.",
-                    keyfile.display()
-                ));
+                text.push('\n');
+                text.push_str(&actions::remove_generated_keyfile(&keyfile));
                 Screen::Message { title, text }
             }
             screen => screen,
@@ -1518,16 +1516,7 @@ impl<'a> App<'a> {
             let output = self.run_plan("Creating keyfile + key slot...", &step.plan);
             if !output.success {
                 let rendered = command_message_text(&step.plan.shell_line(), &output);
-                let keyfile_cleanup = match std::fs::remove_file(&keyfile) {
-                    Ok(()) => format!("Generated keyfile {} was removed.", keyfile.display()),
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        format!("Generated keyfile {} was removed.", keyfile.display())
-                    }
-                    Err(err) => format!(
-                        "Generated keyfile {} could not be removed: {err}.",
-                        keyfile.display(),
-                    ),
-                };
+                let keyfile_cleanup = actions::remove_generated_keyfile(&keyfile);
                 return Ok(self.message(
                     "create keyfile failed",
                     format!(

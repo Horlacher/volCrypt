@@ -648,6 +648,36 @@ pub fn available_generated_keyfile_path_in(dir: &std::path::Path, name: &str) ->
     first
 }
 
+/// Prefill the field `field_label` with the next free generated key-file path
+/// for `name`. With `keep_existing`, a path the user already entered wins;
+/// pass `false` for derived fields that must follow the name. Keeps the cursor
+/// at the end of the field when it is focused.
+pub fn prefill_generated_keyfile_path(
+    form: &mut Form,
+    dir: &std::path::Path,
+    name: &str,
+    field_label: &str,
+    keep_existing: bool,
+) {
+    let focused = form.focus;
+    let Some(index) = form
+        .fields
+        .iter()
+        .position(|field| field.label == field_label)
+    else {
+        return;
+    };
+    if keep_existing && !form.fields[index].value.is_empty() {
+        return;
+    }
+    form.fields[index].value = available_generated_keyfile_path_in(dir, name)
+        .to_string_lossy()
+        .into_owned();
+    if focused == index {
+        form.cursor = form.fields[index].value.chars().count();
+    }
+}
+
 pub fn keyfile_disabled(value: &str) -> bool {
     crate::model::is_disabled_keyfile(value.trim())
 }
@@ -1390,15 +1420,7 @@ pub fn sync_key_form_with_backup_dir(
             .find(|field| field.label == "name")
             .map(|field| field.value.clone())
             .unwrap_or_default();
-        if let Some(field) = form
-            .fields
-            .iter_mut()
-            .find(|field| field.label == "key file")
-        {
-            field.value = available_generated_keyfile_path_in(keyfile_dir, &name)
-                .to_string_lossy()
-                .into_owned();
-        }
+        prefill_generated_keyfile_path(form, keyfile_dir, &name, "key file", false);
     }
     if let Some(label) = focused_label {
         if let Some(index) = form.fields.iter().position(|field| field.label == label) {

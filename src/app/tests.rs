@@ -12254,7 +12254,7 @@ fn add_key_form_defaults_new_keyfile_to_the_display_name() {
 }
 
 #[test]
-fn add_key_form_does_not_default_to_an_existing_keyfile() {
+fn add_key_form_skips_an_existing_keyfile() {
     let runner = MockRunner::new();
     runner.on("cryptsetup", |args, _| {
         if args.iter().any(|a| a == "luksDump") {
@@ -12286,7 +12286,10 @@ fn add_key_form_does_not_default_to_an_existing_keyfile() {
         .unwrap();
 
     assert_eq!(form.value_by_label("new source"), SOURCE_KEY_FILE);
-    assert!(form.value_by_label("new key file path").is_empty());
+    assert_eq!(
+        form.value_by_label("new key file path"),
+        keys.path().join("cachy-1.key").to_string_lossy()
+    );
 }
 
 #[test]

@@ -22,11 +22,11 @@ All notable changes to volCrypt are documented here. The format is based on
 - The Volumes footer only advertises inspect, lock/unlock, format and add file;
   keys, passphrase, header backup and label stay in the help popup, which now
   groups Volumes commands into navigation, volume actions and adding volumes.
-- Create key and Change key prefill the new key file path with
-  `<keyfile_dir>/<display name>.key` when that file does not exist yet. The
+- Create key and Change key prefill the new key file path with the next free
+  `<keyfile_dir>/<display name>.key` (suffixed `-1`, `-2`, ... when taken). The
   missing file is generated as a random 64-byte `0600` key file before
-  `cryptsetup` runs (after confirmation for Change key), so the proposed
-  default is usable. An existing file is never overwritten.
+  `cryptsetup` runs (after confirmation for Change key), and removed again when
+  the operation fails. An existing file is never overwritten.
 
 ### Fixed
 
