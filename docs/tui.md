@@ -213,11 +213,12 @@ first open of a volume still probes once. Actions invalidate the cached
 report and re-probe automatically, preserving folds and selection. `r`
 forces a background refresh.
 
-Filesystem is shown for opened volumes; for a locked/closed volume it lists
-only what is known without opening (unmounted fstab targets and LVs outside the
-closed payload) and is omitted when there is nothing to mount. It groups
-mounts by filesystem instance: btrfs subvolumes and bind mounts share one bar,
-separate partitions each get their own aligned bar, and a
+Filesystem is shown for opened volumes; for a closed volume it lists only
+unmounted LVs outside the closed payload (fstab targets stay in the fstab
+section) and is omitted when there is nothing to mount. An offline volume has
+no Filesystem section: its devices do not exist, so nothing can be mounted. It
+groups mounts by filesystem instance: btrfs subvolumes and bind mounts share
+one bar, separate partitions each get their own aligned bar, and a
 missing usage result shows a placeholder bar without shifting the other
 rows. Every group also lists each of its mountpoints on its own line, so a
 single-mount filesystem still shows where it is mounted. For Btrfs, space usage comes from `btrfs filesystem usage` (chunk

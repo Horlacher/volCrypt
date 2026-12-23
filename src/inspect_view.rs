@@ -1873,8 +1873,10 @@ fn mount_row_action(action: InspectAction) -> RowAction {
 
 /// Capacity rows for everything mountable that is not currently mounted:
 /// available filesystems (matched to an fstab target when one exists,
-/// otherwise mounted via a target picker) plus fstab-only targets.
-fn available_capacity_rows(report: &InspectReport) -> Vec<InspectRow> {
+/// otherwise mounted via a target picker). Fstab-only targets are added
+/// when `include_fstab_only` is set (opened volumes); a closed volume keeps
+/// them in the fstab section instead.
+fn available_capacity_rows(report: &InspectReport, include_fstab_only: bool) -> Vec<InspectRow> {
     let mounted_targets: BTreeSet<&str> = report
         .device
         .mounts
@@ -1946,24 +1948,26 @@ fn available_capacity_rows(report: &InspectReport) -> Vec<InspectRow> {
     }
     let mut claimed: BTreeSet<&str> = mounted_targets.clone();
     claimed.extend(matched_targets.iter().copied());
-    for entry in &report.fstab {
-        if !claimed.insert(entry.target.as_str()) {
-            continue;
+    if include_fstab_only {
+        for entry in &report.fstab {
+            if !claimed.insert(entry.target.as_str()) {
+                continue;
+            }
+            let text = format!(
+                "{} · {} · {} · not mounted",
+                entry.target, entry.spec, entry.fstype
+            );
+            rows.push(InspectRow::Item {
+                key: RowKey::Available {
+                    source: format!("{}:{}", entry.spec, entry.target),
+                },
+                glyph: Glyph::Bullet,
+                text,
+                actions: vec![mount_row_action(InspectAction::Mount {
+                    target: entry.target.clone(),
+                })],
+            });
         }
-        let text = format!(
-            "{} · {} · {} · not mounted",
-            entry.target, entry.spec, entry.fstype
-        );
-        rows.push(InspectRow::Item {
-            key: RowKey::Available {
-                source: format!("{}:{}", entry.spec, entry.target),
-            },
-            glyph: Glyph::Bullet,
-            text,
-            actions: vec![mount_row_action(InspectAction::Mount {
-                target: entry.target.clone(),
-            })],
-        });
     }
     rows
 }
@@ -1971,16 +1975,19 @@ fn available_capacity_rows(report: &InspectReport) -> Vec<InspectRow> {
 fn capacity_section(report: &InspectReport) -> Option<InspectSection> {
     let id = SectionId::Filesystem;
     let opened = report.device.open == OpenState::Opened;
+    let closed = report.device.open == OpenState::Closed;
     let groups = if opened {
         capacity_groups(&report.device.mounts)
     } else {
         Vec::new()
     };
-    let available_rows = available_capacity_rows(report);
-    // A closed volume's contents cannot be probed, but fstab targets and LVs
-    // outside the closed payload are still known: keep listing those instead
-    // of hiding the section entirely. With nothing to show, stay omitted.
-    if !opened && available_rows.is_empty() {
+    // A closed volume's contents cannot be probed. LVs outside the closed
+    // payload are still known and mountable, so list those; fstab targets
+    // stay in the fstab section (a closed LUKS target cannot be mounted
+    // without opening the volume first). Offline volumes are omitted
+    // entirely: their devices do not exist, so nothing there can be mounted.
+    let available_rows = available_capacity_rows(report, opened);
+    if !opened && (!closed || available_rows.is_empty()) {
         return None;
     }
     if groups.is_empty() {
@@ -5979,7 +5986,6 @@ mod tests {
     fn capacity_is_omitted_for_closed_volumes() {
         let mut r = report();
         r.device.open = OpenState::Closed;
-        r.fstab.clear();
         let sections = build_sections(&r, &[]);
         assert!(!sections.iter().any(|s| s.id == SectionId::Filesystem));
     }
@@ -5988,21 +5994,33 @@ mod tests {
     fn capacity_is_omitted_for_offline_volumes() {
         let mut r = report();
         r.device.open = OpenState::Offline;
-        r.fstab.clear();
+        r.available = vec![crate::model::AvailableMount {
+            source: "/dev/vg0/home".into(),
+            fstype: Some("ext4".into()),
+            uuid: None,
+            label: None,
+            size: None,
+        }];
         let sections = build_sections(&r, &[]);
         assert!(!sections.iter().any(|s| s.id == SectionId::Filesystem));
     }
 
     #[test]
-    fn capacity_lists_fstab_targets_when_not_opened() {
+    fn capacity_lists_available_lvs_when_closed() {
         let mut r = report();
         r.device.open = OpenState::Closed;
-        r.device.mounts.clear();
+        r.available = vec![crate::model::AvailableMount {
+            source: "/dev/vg0/home".into(),
+            fstype: Some("ext4".into()),
+            uuid: None,
+            label: None,
+            size: Some("10G".into()),
+        }];
         let sections = build_sections(&r, &[]);
         let cap = sections
             .iter()
             .find(|s| s.id == SectionId::Filesystem)
-            .expect("filesystem section for a closed volume with fstab");
+            .expect("filesystem section for a closed volume with an LV to mount");
         assert_eq!(cap.summary.as_deref(), Some("not opened · 1 mountable"));
         assert!(cap
             .rows

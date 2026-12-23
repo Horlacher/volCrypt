@@ -103,6 +103,12 @@ impl<'a> SystemSnapshot<'a> {
             .as_ref()
     }
 
+    /// Devno for a mount source, following a symlink (`/dev/disk/by-uuid/...`)
+    /// when the graph has no entry for the path itself.
+    pub fn source_devno(&self, source: &str) -> Option<String> {
+        crate::backend::findmnt_df::resolve_source_block_devno(self.graph()?, self.ctx.fs, source)
+    }
+
     /// Parsed lsblk tree rows as key/value maps (for device index). None when unavailable.
     pub fn lsblk_rows(&self) -> Option<&[HashMap<String, String>]> {
         self.lsblk_rows

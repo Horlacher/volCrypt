@@ -298,7 +298,7 @@ pub(crate) fn strip_btrfs_subvol_suffix(source: &str) -> String {
     source.to_string()
 }
 
-fn resolve_source_block_devno(
+pub(crate) fn resolve_source_block_devno(
     graph: &BlockGraph,
     fs: &dyn FsProbe,
     source: &str,

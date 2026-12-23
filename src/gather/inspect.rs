@@ -1083,25 +1083,28 @@ fn build_available(
                 let mounted: std::collections::BTreeSet<String> = mounts
                     .iter()
                     .filter_map(|mount| {
-                        graph.devno_by_name(&findmnt_df::strip_btrfs_subvol_suffix(&mount.source))
+                        // Symlinked sources (/dev/disk/by-uuid/...) resolve
+                        // through the snapshot's FsProbe when the graph does
+                        // not know the path itself.
+                        snapshot?
+                            .source_devno(&findmnt_df::strip_btrfs_subvol_suffix(&mount.source))
                     })
                     .collect();
-                let container_devno = container.and_then(|path| graph.devno_by_name(path));
+                let is_mounted = |devno: &str, path: &str| {
+                    mounted.contains(devno)
+                        || mounts.iter().any(|mount| {
+                            findmnt_df::strip_btrfs_subvol_suffix(&mount.source) == path
+                        })
+                };
                 for devno in graph.descendants_inclusive(&root) {
-                    if devno == root
-                        || mounted.contains(&devno)
-                        || container_devno.as_deref() == Some(devno.as_str())
-                    {
+                    if devno == root {
                         continue;
                     }
                     let Some(node) = graph.node_by_devno(&devno) else {
                         continue;
                     };
-                    let path = graph_node_path(node);
-                    if mounts
-                        .iter()
-                        .any(|mount| findmnt_df::strip_btrfs_subvol_suffix(&mount.source) == path)
-                    {
+                    let path = node.device_path();
+                    if is_mounted(&devno, &path) {
                         continue;
                     }
                     // LVs are offered above under their canonical
@@ -1144,22 +1147,6 @@ fn build_available(
     }
     available.sort_by(|a, b| a.source.cmp(&b.source));
     available
-}
-
-/// Device path for a graph node: the `/dev/mapper` alias for dm devices,
-/// the kernel path otherwise.
-fn graph_node_path(node: &lsblk::BlockNode) -> String {
-    let mapper = if node.display != node.kname {
-        Some(node.display.as_str())
-    } else if node.name != node.kname {
-        Some(node.name.as_str())
-    } else {
-        None
-    };
-    match mapper {
-        Some(name) => format!("/dev/mapper/{name}"),
-        None => format!("/dev/{}", node.kname),
-    }
 }
 
 /// Thin-pool findings owned by the LVM report (appended after main warnings).
@@ -1373,12 +1360,33 @@ mod tests {
                 return CommandOutput::ok(
                     "NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda1\" SIZE=\"100G\" MAJ:MIN=\"253:0\" FSTYPE=\"\" UUID=\"\" LABEL=\"\"\n\
                      NAME=\"cryptroot1\" KNAME=\"dm-1\" TYPE=\"part\" PKNAME=\"dm-0\" SIZE=\"60G\" MAJ:MIN=\"253:1\" FSTYPE=\"btrfs\" UUID=\"fs-btrfs\" LABEL=\"data\"\n\
-                     NAME=\"cryptroot2\" KNAME=\"dm-2\" TYPE=\"part\" PKNAME=\"dm-0\" SIZE=\"40G\" MAJ:MIN=\"253:2\" FSTYPE=\"ext4\" UUID=\"fs-ext4\" LABEL=\"\"\n",
+                     NAME=\"cryptroot2\" KNAME=\"dm-2\" TYPE=\"part\" PKNAME=\"dm-0\" SIZE=\"40G\" MAJ:MIN=\"253:2\" FSTYPE=\"ext4\" UUID=\"fs-ext4\" LABEL=\"\"\n\
+                     NAME=\"cryptroot3\" KNAME=\"dm-3\" TYPE=\"crypt\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:3\" FSTYPE=\"crypto_LUKS\" UUID=\"\" LABEL=\"\"\n",
                 );
             }
             CommandOutput::ok("")
         });
-        let fs = FakeFs::new();
+        let mut fs = FakeFs::new();
+        // Mapper aliases so BlockNode::device_path resolves through `display`.
+        fs.dirs.insert(
+            "/dev/mapper".into(),
+            vec![
+                "cryptroot".into(),
+                "cryptroot1".into(),
+                "cryptroot2".into(),
+                "cryptroot3".into(),
+            ],
+        );
+        for name in ["cryptroot", "cryptroot1", "cryptroot2", "cryptroot3"] {
+            let dm = match name {
+                "cryptroot" => "dm-0",
+                "cryptroot1" => "dm-1",
+                "cryptroot2" => "dm-2",
+                _ => "dm-3",
+            };
+            fs.links
+                .insert(format!("/dev/mapper/{name}"), format!("/dev/{dm}"));
+        }
         let ctx = Context::new(&runner, &fs);
         let snapshot = super::super::snapshot::SystemSnapshot::new(&ctx);
         let mount = |source: &str| MountPoint {
@@ -1440,10 +1448,12 @@ mod tests {
             runner.on("lsblk", |args, _| {
                 if args.iter().any(|a| a.contains("MAJ:MIN")) {
                     return CommandOutput::ok(
-                        "NAME=\"vg0-lv0\" KNAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:1\" FSTYPE=\"ext4\" UUID=\"u0\" LABEL=\"rootfs\"\n\
+                        "NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\" FSTYPE=\"\" UUID=\"\" LABEL=\"\"\n\
+                         NAME=\"vg0-lv0\" KNAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:1\" FSTYPE=\"ext4\" UUID=\"u0\" LABEL=\"rootfs\"\n\
                          NAME=\"vg0-lv1\" KNAME=\"dm-2\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:2\" FSTYPE=\"\" UUID=\"\" LABEL=\"\"\n\
                          NAME=\"vg0-lv2\" KNAME=\"dm-3\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:3\" FSTYPE=\"xfs\" UUID=\"u2\" LABEL=\"data\"\n\
-                         NAME=\"vg0-lv4\" KNAME=\"dm-4\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:4\" FSTYPE=\"swap\" UUID=\"swap-uuid\" LABEL=\"\"\n",
+                         NAME=\"vg0-lv4\" KNAME=\"dm-4\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:4\" FSTYPE=\"swap\" UUID=\"swap-uuid\" LABEL=\"\"\n\
+                         NAME=\"nested\" KNAME=\"dm-5\" TYPE=\"crypt\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:5\" FSTYPE=\"crypto_LUKS\" UUID=\"\" LABEL=\"\"\n",
                     );
                 }
                 let dev = args.last().map(String::as_str).unwrap_or("");

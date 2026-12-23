@@ -31,8 +31,8 @@ All notable changes to volCrypt are documented here. The format is based on
 - Inspect Filesystem now lists unmounted filesystems on partitions and nested
   block devices inside an opened volume (for example a btrfs partition), not
   only LVs and the opened mapper's own filesystem. A closed volume keeps the
-  section when fstab targets or LVs outside the closed payload are known,
-  instead of hiding it entirely.
+  section when LVs outside the closed payload are known (fstab targets stay in
+  the fstab section), while offline volumes stay omitted.
 - Inspect no longer reads the LUKS container's signature when a mapper shares
   its name with the underlying partition (opening `/dev/nvme0n1p8` as
   `nvme0n1p8`): `/dev/mapper/<name>` lookups now prefer the dm device, so the

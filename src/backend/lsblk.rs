@@ -413,6 +413,24 @@ pub struct BlockNode {
     pub devno: String,
 }
 
+impl BlockNode {
+    /// Stable device path: the `/dev/mapper` alias for dm devices, the
+    /// kernel path otherwise.
+    pub fn device_path(&self) -> String {
+        let mapper = if self.display != self.kname {
+            Some(self.display.as_str())
+        } else if self.name != self.kname {
+            Some(self.name.as_str())
+        } else {
+            None
+        };
+        match mapper {
+            Some(name) => format!("/dev/mapper/{name}"),
+            None => format!("/dev/{}", self.kname),
+        }
+    }
+}
+
 /// Parent/child block graph keyed by MAJ:MIN devno.
 #[derive(Debug, Clone, Default)]
 pub struct BlockGraph {
