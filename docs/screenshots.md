@@ -1,24 +1,28 @@
 # Screenshots
 
 The TUI rendered from fixture data at 100×35 cells (`ratatui::TestBackend`), except
-the fully expanded inspect reference, which is 100×95 so the whole accordion fits.
+the fully expanded inspect reference, which is 100×98 so the whole accordion fits.
 No real device is touched, but the widgets, layout and popup layering are the real
 ones: dialogs are drawn over the dimmed screen below them, exactly as in the running
 TUI.
 
 ![Animated preview](media/preview.webp)
 
+The animated preview is a short teaser: main screen, inspect, inspect with findings,
+inspect with the key-slot grid expanded.
+
 ## Main screen
 
 ![Main screen](media/main.svg)
 
-The merged crypttab + disk-scan table. Ten volumes cover the interesting states
-(open/closed/offline), LUKS1/LUKS2/BitLocker/plain, crypttab-managed (`YES`),
-standalone (`NO`) and session (`TMP`) rows, and clean/warn/error/not-assessed
-findings. Type, state and warning are shown with glyphs; the selected row is
-marked with `▶` and shown in bold. The two-line footer summarizes the selected
-volume (format, keys, mount) and its actions on line 1, with fixed navigation
-hints on line 2.
+Volumes and Crypttab are peer tabs in the header (the active tab is highlighted and
+the volume count follows). The merged crypttab + disk-scan table shows ten volumes
+covering the interesting states (open/closed/offline), LUKS1/LUKS2/BitLocker/plain,
+crypttab-managed (`YES`), standalone (`NO`) and session (`TMP`) rows, and
+clean/warn/error/not-assessed findings. Type, state and warning are shown with
+glyphs; the selected row is marked with `▶` and shown in bold. The two-line footer
+summarizes the selected volume (format, keys, mount) and its actions on line 1,
+with fixed navigation hints on line 2.
 
 ## Inspect
 
@@ -39,7 +43,8 @@ logical volumes and thin pools.
 The same panel with every section expanded, on a taller canvas: the keyfile comes
 from SOPS, the Stack shows one disk with three partition branches (a shared btrfs
 with three subvolume mounts, a thin-provisioned LVM, an ext4 root), the key-slot
-grid has one PBKDF2 slot selected, and Findings is open with both warnings.
+grid has a token-bound slot selected (with a second PBKDF2 slot flagged by
+Findings), and Findings is open with both warnings.
 
 ## Key slots
 
@@ -132,7 +137,7 @@ Volumes keys, under `Commands — Volumes`.
 
 ![Settings](media/settings.svg)
 
-`,` edits the crypttab path, color mode, `df` units, the target unlock time for
+`,` edits the crypttab path, color mode, the target unlock time for
 new LUKS keys, the probe worker count, the key directory used for generated
 and browsed key files, and the backup directory used for header backups, token
 exports and crypttab copies.

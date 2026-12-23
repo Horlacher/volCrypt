@@ -6,6 +6,7 @@ use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
 
 use volcrypt::actions::{FormatOptions, LuksVersion};
+use volcrypt::app::key_source::KeySourceCaps;
 use volcrypt::app::{App, ConfirmAction, Form, FormPurpose, FormatState, HelpView, Screen};
 use volcrypt::benchmark::Recommendation;
 use volcrypt::crypttab::CrypttabDocument;
@@ -414,6 +415,16 @@ fn stack_node(name: &str, kind: StackKind, size: &str) -> StackNode {
     }
 }
 
+/// LUKS2 capabilities for form fixtures: hardware sources stay listed but
+/// disabled, since the fixture environment has no systemd-cryptenroll or
+/// tokens.
+fn luks2_caps() -> KeySourceCaps {
+    KeySourceCaps {
+        luks2: true,
+        ..KeySourceCaps::passphrase_only()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn mounted(
     target: &str,
@@ -547,6 +558,16 @@ fn full_inspect_report() -> InspectReport {
             enabled: true,
             pbkdf: Some("pbkdf2".into()),
             iterations: Some(600123),
+            memory_kib: None,
+            threads: None,
+        });
+        // Not bound to a token, so it also produces a keyslot-pbkdf2 finding.
+        header.keyslots.push(KeySlot {
+            id: 3,
+            kind: "luks2".into(),
+            enabled: true,
+            pbkdf: Some("pbkdf2".into()),
+            iterations: Some(450000),
             memory_kib: None,
             threads: None,
         });
@@ -1191,15 +1212,44 @@ fn main() {
     // with three partition branches (shared btrfs, thin LVM, ext4), an
     // expanded key-slot grid and findings.
     let full_report = full_inspect_report();
+    let full_sections = volcrypt::inspect_view::build_sections(
+        &full_report,
+        &volcrypt::app::action_items_for(&full_report.device),
+    );
     app.back_stack = vec![Screen::Main];
     app.screen = Screen::Inspect {
-        report: Box::new(full_report),
+        report: Box::new(full_report.clone()),
         device_key: "data".into(),
         selected: volcrypt::inspect_view::RowKey::KeySlot(1),
         collapsed: std::collections::BTreeSet::new(),
         loading: false,
     };
     shot_sized(&out_dir, &app, "inspect-full", WIDTH, FULL_INSPECT_HEIGHT);
+
+    // 3a. Preview frames: the same rich volume with Findings open...
+    app.screen = Screen::Inspect {
+        report: Box::new(full_report.clone()),
+        device_key: "data".into(),
+        selected: volcrypt::inspect_view::RowKey::Finding {
+            code: "filesystem-nearly-full".into(),
+            ordinal: 0,
+        },
+        collapsed: volcrypt::inspect_view::default_collapsed(&full_sections),
+        loading: false,
+    };
+    shot(&out_dir, &app, "inspect-findings");
+
+    // ... and with the key-slot grid expanded on a token-bound slot.
+    let mut keyslots_collapsed = volcrypt::inspect_view::default_collapsed(&full_sections);
+    keyslots_collapsed.remove(&volcrypt::inspect_view::SectionId::KeySlots);
+    app.screen = Screen::Inspect {
+        report: Box::new(full_report),
+        device_key: "data".into(),
+        selected: volcrypt::inspect_view::RowKey::KeySlot(1),
+        collapsed: keyslots_collapsed,
+        loading: false,
+    };
+    shot(&out_dir, &app, "inspect-keyslots");
 
     // 4. Key slots for the opened data volume.
     let keys_header = match &device_by_key(&app.devices, "data").header {
@@ -1259,7 +1309,7 @@ fn main() {
         &mut form,
         std::path::Path::new("/etc/volume-keys"),
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
-        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
+        &KeySourceCaps::passphrase_only(),
     );
     form.focus = 1;
     if let Some(field) = form.fields.iter_mut().find(|f| f.label == "passphrase") {
@@ -1402,7 +1452,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         &mut form,
         std::path::Path::new("/etc/volume-keys"),
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
-        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
+        &luks2_caps(),
     );
     if let Some(field) = form.fields.iter_mut().find(|f| f.label == "passphrase") {
         field.value = "correct horse battery staple".into();
@@ -1457,7 +1507,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         &mut form,
         std::path::Path::new("/etc/volume-keys"),
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
-        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
+        &luks2_caps(),
     );
     if let Some(field) = form
         .fields
@@ -1473,7 +1523,7 @@ olddisk /dev/sdf1 /etc/keys/olddisk.key luks
         &mut form,
         std::path::Path::new("/etc/volume-keys"),
         std::path::Path::new(volcrypt::paths::DEFAULT_BACKUP_DIR),
-        &volcrypt::app::key_source::KeySourceCaps::passphrase_only(),
+        &luks2_caps(),
     );
     // Fill example values for readability.
     if let Some(field) = form

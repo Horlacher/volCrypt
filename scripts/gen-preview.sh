@@ -8,7 +8,7 @@
 #
 # Usage: gen-preview.sh [preview|story-keys|story-unlock|all]   (default: all)
 #
-# preview       a short tour: main -> inspect -> keys -> help
+# preview       a short tour: main -> inspect -> findings -> key slots
 # story-keys    removing a key slot and its result
 # story-unlock  unlocking a closed crypttab volume
 set -euo pipefail
@@ -40,7 +40,7 @@ render() {
     echo "wrote $media/$output"
 }
 
-preview=(main inspect keys help)
+preview=(main inspect inspect-findings inspect-keyslots)
 story_keys=(main inspect keys key-dialog key-confirm key-removed)
 story_unlock=(story-unlock-main story-unlock-inspect unlock story-unlock-ok)
 
