@@ -24,6 +24,15 @@ pub enum ConfirmAction {
         device: Option<String>,
         secrets: Vec<std::sync::Arc<SecretFile>>,
     },
+    /// Like `RunPlan`, but creates a random keyfile at `keyfile` first.
+    RunPlanWithKeyfile {
+        title: String,
+        plan: crate::actions::CommandPlan,
+        token: Option<String>,
+        device: Option<String>,
+        secrets: Vec<std::sync::Arc<SecretFile>>,
+        keyfile: PathBuf,
+    },
     CreateCrypttabKeyfile {
         name: String,
         device: String,

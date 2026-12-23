@@ -134,6 +134,22 @@ impl<'a> App<'a> {
                 device,
                 secrets,
             } => self.confirm_run_plan(title, plan, token, secrets, device.as_deref(), typed),
+            ConfirmAction::RunPlanWithKeyfile {
+                title,
+                plan,
+                token,
+                device,
+                secrets,
+                keyfile,
+            } => self.confirm_run_plan_with_keyfile(
+                title,
+                plan,
+                token,
+                secrets,
+                device.as_deref(),
+                typed,
+                keyfile,
+            ),
             ConfirmAction::CreateCrypttabKeyfile {
                 name,
                 device,
@@ -1407,6 +1423,44 @@ impl<'a> App<'a> {
             self.discard_submitted_form();
         }
         Ok(self.finish_command(done, format!("{title} failed"), &plan.shell_line(), &output))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app) fn confirm_run_plan_with_keyfile(
+        &mut self,
+        title: String,
+        plan: actions::CommandPlan,
+        token: Option<String>,
+        secrets: Vec<std::sync::Arc<SecretFile>>,
+        device: Option<&str>,
+        typed: &str,
+        keyfile: PathBuf,
+    ) -> Result<Screen> {
+        if let Some(token) = &token {
+            if typed.trim() != token {
+                return Ok(self.message(
+                    format!("{title} cancelled"),
+                    "confirmation text did not match",
+                ));
+            }
+        }
+        if let Err(err) = actions::create_random_keyfile(&keyfile) {
+            return Ok(self.message(
+                "create keyfile failed",
+                format!("creating keyfile {}: {err}", keyfile.display()),
+            ));
+        }
+        let screen = self.confirm_run_plan(title, plan, None, secrets, device, typed)?;
+        Ok(match screen {
+            Screen::Message { title, mut text } => {
+                text.push_str(&format!(
+                    "\nA random key file was created at {} and kept; remove it if no key slot was added.",
+                    keyfile.display()
+                ));
+                Screen::Message { title, text }
+            }
+            screen => screen,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

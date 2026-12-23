@@ -12211,6 +12211,85 @@ fn toggling_source_preserves_key_file_path() {
 }
 
 #[test]
+fn add_key_form_defaults_new_keyfile_to_the_display_name() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let keys = tempfile::tempdir().unwrap();
+    app.settings.keyfile_dir = keys.path().to_path_buf();
+    let mut device = test_device(None);
+    device.key = "/dev/sda1".into();
+    device.name = "-".into();
+    device.display = Some("cachy".into());
+    app.devices = vec![device];
+
+    let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    form.focus = form
+        .fields
+        .iter()
+        .position(|field| field.label == "new source")
+        .unwrap();
+    app.handle_form_key(&mut form, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+        .unwrap();
+
+    assert_eq!(form.value_by_label("new source"), SOURCE_KEY_FILE);
+    assert_eq!(
+        form.value_by_label("new key file path"),
+        keys.path().join("cachy.key").to_string_lossy()
+    );
+    assert_eq!(
+        form.cursor,
+        form.fields[form.focus].value.chars().count(),
+        "filling the parked key path must not move the cursor of the focused choice"
+    );
+}
+
+#[test]
+fn add_key_form_does_not_default_to_an_existing_keyfile() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        if args.iter().any(|a| a == "luksDump") {
+            return crate::backend::CommandOutput::ok("Version:      \t2\n");
+        }
+        crate::backend::CommandOutput::ok("")
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let (_crypttab_dir, ctx) = test_context(&runner, &fs);
+    let mut app = App::new(&ctx);
+    let keys = tempfile::tempdir().unwrap();
+    app.settings.keyfile_dir = keys.path().to_path_buf();
+    std::fs::write(keys.path().join("cachy.key"), b"existing").unwrap();
+    let mut device = test_device(None);
+    device.key = "/dev/sda1".into();
+    device.name = "-".into();
+    device.display = Some("cachy".into());
+    app.devices = vec![device];
+
+    let Screen::Form(mut form) = app.add_key_form("/dev/sda1".into()) else {
+        panic!("expected form");
+    };
+    form.focus = form
+        .fields
+        .iter()
+        .position(|field| field.label == "new source")
+        .unwrap();
+    app.handle_form_key(&mut form, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+        .unwrap();
+
+    assert_eq!(form.value_by_label("new source"), SOURCE_KEY_FILE);
+    assert!(form.value_by_label("new key file path").is_empty());
+}
+
+#[test]
 fn toggling_current_source_preserves_change_key_fields() {
     let runner = MockRunner::new();
     runner.on("cryptsetup", |args, _| {

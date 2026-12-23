@@ -328,7 +328,12 @@ vendor, so the dialog never claims one.
 Creating a key (`c`) uses cryptsetup's defaults unless `advanced options` is set
 to `yes`. That expands optional PBKDF fields (PBKDF, time cost, memory, parallel
 threads, or PBKDF2 iterations); collapsing the section drops the hidden values,
-so they are never passed to `cryptsetup`.
+so they are never passed to `cryptsetup`. With a key-file source, the path field
+is prefilled with `<key directory>/<display name>.key` when that file does not
+exist yet. Submitting creates a random 64-byte key file (mode `0600`) there
+before `cryptsetup` runs; Change key creates it only after you confirm. An
+existing file is never overwritten and is not proposed as a default, so you
+have to choose it explicitly.
 
 Key sources can be a passphrase or key file. On LUKS2 volumes with an attached
 header, hardware tokens are also offered where supported: FIDO2/TPM2 enrollment

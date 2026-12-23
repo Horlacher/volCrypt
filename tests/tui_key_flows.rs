@@ -379,6 +379,13 @@ fn run_plan(app: &App<'_>) -> (String, CommandPlan, Option<String>, Vec<Arc<Secr
                     token,
                     secrets,
                     ..
+                }
+                | ConfirmAction::RunPlanWithKeyfile {
+                    title,
+                    plan,
+                    token,
+                    secrets,
+                    ..
                 },
             ..
         } => (title.clone(), plan.clone(), token.clone(), secrets.clone()),
@@ -549,6 +556,72 @@ fn add_key_flow_drops_a_hidden_passphrase_when_switching_to_key_file() {
         "/tmp/real-existing.key"
     );
     assert!(!is_secret_path(value_after(&calls[0].args, "--key-file")));
+}
+
+#[test]
+fn add_key_creates_a_missing_new_keyfile_before_running_cryptsetup() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |_, _| CommandOutput::ok(""));
+    let fs = FakeFs::new();
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('c'));
+    set_field(&mut app, "existing key file path", "/tmp/old.key");
+    focus_field(&mut app, "new source");
+    choose_next(&mut app);
+    let new_key = dir.path().join("generated.key");
+    set_field(&mut app, "new key file path", new_key.to_str().unwrap());
+    enter(&mut app);
+
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(&new_key).expect("generated keyfile");
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read(&new_key).unwrap().len(), 64);
+    assert!(runner
+        .calls_for("cryptsetup")
+        .iter()
+        .any(|call| call.args.iter().any(|arg| arg == new_key.to_str().unwrap())));
+}
+
+#[test]
+fn change_key_creates_a_missing_new_keyfile_on_confirm() {
+    let runner = MockRunner::new();
+    let dump = two_slot_luks_dump();
+    runner.on("cryptsetup", move |args, _| {
+        if args.first().map(String::as_str) == Some("luksDump") {
+            CommandOutput::ok(dump.clone())
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+    let fs = FakeFs::new().with_block("/dev/sda1");
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+    let mut dev = device();
+    dev.key = "/dev/sda1".into();
+    dev.header = HeaderProbe::Valid(header());
+    app.devices = vec![dev];
+    app.screen = keys_screen();
+
+    press(&mut app, KeyCode::Char('e'));
+    tab(&mut app);
+    type_text(&mut app, "old-pass");
+    tab(&mut app);
+    choose_next(&mut app);
+    let new_key = dir.path().join("changed.key");
+    set_field(&mut app, "new key file path", new_key.to_str().unwrap());
+    enter(&mut app);
+    assert!(matches!(app.screen, Screen::Confirm { .. }));
+    enter(&mut app);
+
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(&new_key).expect("generated keyfile");
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read(&new_key).unwrap().len(), 64);
 }
 
 #[test]
@@ -2183,7 +2256,14 @@ fn change_key_flow_works_for_both_sources() {
     tab(&mut app);
     choose_next(&mut app);
     tab(&mut app);
-    type_text(&mut app, "/tmp/new.key");
+    let Screen::Form(form) = &app.screen else {
+        panic!("expected a form");
+    };
+    assert_eq!(
+        form.value_by_label("new key file path"),
+        app.settings.keyfile_dir.join("data.key").to_string_lossy()
+    );
+    set_field(&mut app, "new key file path", "/tmp/new.key");
     tab(&mut app);
     enter(&mut app);
 

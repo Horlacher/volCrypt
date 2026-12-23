@@ -490,6 +490,18 @@ impl<'a> App<'a> {
             Ok(key) => key,
             Err(msg) => return Ok(Some(form_error(form, msg))),
         };
+        let created_keyfile = match &new_key {
+            KeyInput::File(path) if !path.exists() => {
+                if let Err(err) = actions::create_random_keyfile(path) {
+                    return Ok(Some(form_error(
+                        form,
+                        format!("creating new key file {}: {err}", path.display()),
+                    )));
+                }
+                Some(path.clone())
+            }
+            _ => None,
+        };
 
         let options = actions::KeySlotOptions { slot, pbkdf };
         let screen = match &new_key {
@@ -578,7 +590,16 @@ impl<'a> App<'a> {
         };
         drop(new_key);
         drop(existing_key_secret);
-        Ok(Some(screen))
+        Ok(Some(match (created_keyfile, screen) {
+            (Some(path), Screen::Message { title, mut text }) => {
+                text.push_str(&format!(
+                    "\nA random key file was created at {} and kept; remove it if no key slot was added.",
+                    path.display()
+                ));
+                Screen::Message { title, text }
+            }
+            (_, screen) => screen,
+        }))
     }
 
     pub(in crate::app) fn submit_remove_key(
@@ -1200,18 +1221,45 @@ impl<'a> App<'a> {
             ),
         };
         header.apply(&mut plan);
+        let create_keyfile = match &new_key {
+            KeyInput::File(path) if !path.exists() => Some(path.clone()),
+            _ => None,
+        };
         drop(new_key);
+        let (text, action) = if let Some(keyfile) = create_keyfile {
+            let text = format!(
+                "{}\n\nA new random key file will be created at {}.",
+                plan.shell_line(),
+                keyfile.display()
+            );
+            (
+                text,
+                ConfirmAction::RunPlanWithKeyfile {
+                    title: "edit keyslot".into(),
+                    plan,
+                    token: None,
+                    device: Some(device),
+                    secrets,
+                    keyfile,
+                },
+            )
+        } else {
+            (
+                plan.shell_line(),
+                ConfirmAction::RunPlan {
+                    title: "edit keyslot".into(),
+                    plan,
+                    token: None,
+                    device: Some(device),
+                    secrets,
+                },
+            )
+        };
         Ok(Some(Screen::Confirm {
             title: "Edit keyslot".into(),
-            text: plan.shell_line(),
+            text,
             typed: String::new(),
-            action: ConfirmAction::RunPlan {
-                title: "edit keyslot".into(),
-                plan,
-                token: None,
-                device: Some(device),
-                secrets,
-            },
+            action,
         }))
     }
 

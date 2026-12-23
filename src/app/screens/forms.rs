@@ -40,7 +40,58 @@ impl<'a> App<'a> {
             Vec::new(),
         );
         self.sync_key_form(&mut form);
+        self.fill_new_keyfile_default(&mut form);
         Screen::Form(form)
+    }
+
+    /// Proposes `<keyfile_dir>/<display name>.key` for a new key file when the
+    /// path is still free; the submit flow generates the missing file. An
+    /// existing file is never proposed: the field stays empty so the user has
+    /// to choose a path explicitly.
+    fn default_new_keyfile_path(&self, form: &Form) -> Option<std::path::PathBuf> {
+        let device = match &form.purpose {
+            FormPurpose::AddKey { device, .. } | FormPurpose::ChangeKey { device } => device,
+            _ => return None,
+        };
+        if form.value_by_label("new source") != SOURCE_KEY_FILE {
+            return None;
+        }
+        let name = self
+            .find_device_row(device)
+            .map(Device::display_name)
+            .filter(|name| !name.is_empty() && *name != "-")
+            .map(str::to_string)
+            .or_else(|| match &form.purpose {
+                FormPurpose::AddKey {
+                    crypttab_entry: Some(name),
+                    ..
+                } => Some(name.clone()),
+                _ => None,
+            })?;
+        let path = crate::app::form::generated_keyfile_path_in(&self.settings.keyfile_dir, &name);
+        (!path.exists()).then_some(path)
+    }
+
+    fn fill_new_keyfile_default(&self, form: &mut Form) {
+        let Some(path) = self.default_new_keyfile_path(form) else {
+            return;
+        };
+        let focused = form.focus;
+        let Some(index) = form
+            .fields
+            .iter()
+            .position(|field| field.label == "new key file path")
+        else {
+            return;
+        };
+        let field = &mut form.fields[index];
+        if !field.value.is_empty() {
+            return;
+        }
+        field.value = path.to_string_lossy().into_owned();
+        if focused == index {
+            form.cursor = field.value.chars().count();
+        }
     }
 
     pub(in crate::app) fn remove_key_form(
@@ -134,6 +185,7 @@ impl<'a> App<'a> {
                 .push(FormField::text("slot (empty = auto)", slot.to_string()));
         }
         self.sync_key_form(&mut form);
+        self.fill_new_keyfile_default(&mut form);
         // Fresh form: keep focus at the first field (the slot pre-seed above
         // would otherwise make sync_key_form restore focus to the slot field).
         form.focus = 0;
@@ -834,6 +886,14 @@ impl<'a> App<'a> {
                 return self.submit_form(form);
             }
             _ => {}
+        }
+        if focused_is_choice
+            && matches!(
+                key.code,
+                KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
+            )
+        {
+            self.fill_new_keyfile_default(form);
         }
         Ok(None)
     }
