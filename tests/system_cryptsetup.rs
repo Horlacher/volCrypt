@@ -237,6 +237,35 @@ fn enabled_slots(metadata: &Value) -> Vec<u64> {
     ids
 }
 
+/// Zero every on-disk copy of a LUKS2 header so the device is genuinely
+/// unreadable. cryptsetup keeps a secondary copy directly after the primary
+/// metadata area and silently falls back to it, so corrupting only the first
+/// 4 KiB leaves the device readable.
+fn corrupt_all_luks2_header_copies(image: &Path) {
+    let metadata = luks2_metadata(image);
+    let json_size = metadata["config"]["json_size"]
+        .as_u64()
+        .or_else(|| {
+            metadata["config"]["json_size"]
+                .as_str()
+                .and_then(|size| size.parse().ok())
+        })
+        .expect("LUKS2 config.json_size");
+    // One copy is the 4 KiB binary header plus the JSON area; the secondary
+    // copy follows the primary, so both live in the first two metadata areas.
+    let metadata_area = 4096 + json_size;
+
+    use std::io::{Seek, SeekFrom, Write};
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(image)
+        .expect("open image for corruption");
+    file.seek(SeekFrom::Start(0)).expect("seek image");
+    file.write_all(&vec![0u8; (2 * metadata_area) as usize])
+        .expect("corrupt LUKS2 header copies");
+    file.sync_all().expect("sync corrupted image");
+}
+
 fn inspect_json(target: &str) -> Value {
     let output = volcrypt(&["--json", "inspect", target]);
     assert_ok(&output, "volcrypt --json inspect");
@@ -1313,17 +1342,9 @@ fn verify_header_reports_match_and_detects_bad_backup() {
         "expected match/ok verdict:\n{text}"
     );
 
-    // Corrupt the device header primary area. verify-header should report failure.
-    {
-        use std::io::{Seek, SeekFrom, Write};
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .open(fixture.image())
-            .unwrap();
-        f.seek(SeekFrom::Start(0)).unwrap();
-        f.write_all(&[0u8; 4096]).unwrap();
-        f.sync_all().unwrap();
-    }
+    // Corrupt every on-disk copy of the header. verify-header should report
+    // failure.
+    corrupt_all_luks2_header_copies(fixture.image());
     let out = volcrypt(&[
         "verify-header",
         fixture.image_str(),
@@ -1400,7 +1421,9 @@ fn repair_header_and_restore_header_recover_corrupted_luks2() {
     ]);
     assert_ok(&out, "volcrypt verify-header (baseline)");
 
-    // Corrupt primary LUKS2 header area.
+    // Corrupt primary LUKS2 header area. LUKS2 keeps a secondary copy after
+    // the primary metadata area, so cryptsetup still reads the device - and
+    // `cryptsetup repair` rewrites the primary from that remaining copy.
     {
         use std::io::{Seek, SeekFrom, Write};
         let mut f = std::fs::OpenOptions::new()
@@ -1411,11 +1434,14 @@ fn repair_header_and_restore_header_recover_corrupted_luks2() {
         f.write_all(&[0u8; 4096]).unwrap();
         f.sync_all().unwrap();
     }
-    assert!(
-        !cryptsetup(&["luksDump", fixture.image_str()])
-            .status
-            .success(),
-        "header should be corrupted before repair"
+    let mut magic = [0u8; 6];
+    std::fs::File::open(fixture.image())
+        .expect("open corrupted image")
+        .read_exact(&mut magic)
+        .expect("read corrupted header magic");
+    assert_ne!(
+        &magic, b"LUKS\xba\xbe",
+        "primary header should be corrupted before repair"
     );
 
     // Real repair-header command (cryptsetup repair). It backs up first.
@@ -1537,16 +1563,20 @@ fn reencrypt_dry_run_plans_against_real_luks2_and_resume_plan() {
     let before = inspect_json(fixture.image_str());
     assert_eq!(before["device"]["format"], "luks2");
     assert_eq!(
-        before["device"]["header"]["header"]["segments"][0]["encryption"],
+        before["device"]["header"]["header"]["cipher"],
         "aes-xts-plain64"
     );
 
+    // Reencrypt to a different sector size: cryptsetup already uses the
+    // default cipher, and a request that changes nothing is rejected.
     let out = volcrypt(&[
         "--json",
         "reencrypt",
         fixture.image_str(),
         "--cipher",
         "aes-xts-plain64",
+        "--sector-size",
+        "512",
         "--dry-run",
     ]);
     assert_ok(&out, "volcrypt reencrypt --dry-run");
@@ -1587,6 +1617,8 @@ fn reencrypt_dry_run_plans_against_real_luks2_and_resume_plan() {
         fixture.image_str(),
         "--cipher",
         "aes-xts-plain64",
+        "--sector-size",
+        "512",
         "--yes",
     ]);
     assert_failed(&out, "reencrypt start (not enabled)", "not enabled yet");
