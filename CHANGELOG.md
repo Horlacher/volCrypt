@@ -16,6 +16,12 @@ All notable changes to volCrypt are documented here. The format is based on
   Ambiguous-name errors list the matching device identities, and the crypttab
   form defaults from the display name instead of a transient `luks-<uuid>`
   mapper name.
+- Volume table columns stop growing once their actual text fits. Label, Name
+  and UUID share spare width (Label gets the largest share), and Name is no
+  longer capped at 24 cells. The TUI and CLI tables use the same weights.
+- The Volumes footer only advertises inspect, lock/unlock, format and add file;
+  keys, passphrase, header backup and label stay in the help popup, which now
+  groups Volumes commands into navigation, volume actions and adding volumes.
 
 ### Fixed
 

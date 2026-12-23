@@ -80,15 +80,59 @@ pub const ELLIPSIS: char = '…';
 /// Comfortable base widths for Name, Ctab, State, Warn, Size and Device.
 const BASE_WIDTHS: [usize; 6] = [20, 5, 8, 5, 8, 20];
 
-/// Label column: preferred, minimum and maximum width.
+/// Minimum widths for the six core CLI columns, in `BASE_WIDTHS` order.
+const CORE_MIN_WIDTHS: [usize; 6] = [4, 4, 7, 4, 4, 8];
+
+/// Label column: preferred and minimum width.
+///
+/// The CLI table starts the Label at 12 because it is only allocated once
+/// there is spare width. The TUI always shows it from 80 columns on and starts
+/// it at 16 instead (see `main_layout`), since it competes with more columns.
 const LABEL_WIDTH: usize = 12;
 const LABEL_MIN_WIDTH: usize = 8;
-const LABEL_MAX_WIDTH: usize = 24;
 
-/// Spare width past a full UUID is only used to make names readable; beyond
-/// this the table stays compact instead of stretching a column into a large
-/// empty gap before the next one.
-const NAME_MAX_WIDTH: usize = 36;
+/// Spare width goes to these columns in weighted rounds. The label gets two
+/// cells per one for the name and UUID: a readable label identifies a volume
+/// better than a clipped name or UUID, while the name is expected to be
+/// shorter than the label anyway.
+const GROW_WEIGHTS: [(MainColumn, usize); 3] = [
+    (MainColumn::Label, 2),
+    (MainColumn::Name, 1),
+    (MainColumn::Uuid, 1),
+];
+
+/// Longest text each main-table column has to hold, headers included.
+///
+/// Layouts use it to stop growing a column once its content fits, instead of
+/// padding every column to a fixed maximum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentWidths {
+    widths: [usize; 8],
+}
+
+impl Default for ContentWidths {
+    fn default() -> Self {
+        let mut widths = Self { widths: [0; 8] };
+        for (column, label) in MAIN_COLUMN_ORDER.into_iter().zip(MAIN_COLUMNS) {
+            widths.observe(column, label);
+        }
+        widths
+    }
+}
+
+impl ContentWidths {
+    /// Record `text` as content of `column`.
+    pub fn observe(&mut self, column: MainColumn, text: &str) {
+        let width = display_width(&sanitize_controls(text));
+        let slot = &mut self.widths[column.index()];
+        *slot = (*slot).max(width);
+    }
+
+    /// Longest text observed for `column` (header included).
+    pub fn width(&self, column: MainColumn) -> usize {
+        self.widths[column.index()]
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableLayout {
@@ -114,8 +158,9 @@ impl TableLayout {
 ///
 /// The Label is allocated before the UUID: a readable label identifies the
 /// volume better than a clipped UUID. Both optional columns shrink/hide before
-/// the core columns lose their minimum width.
-pub fn responsive_layout(total_width: usize) -> TableLayout {
+/// the core columns lose their minimum width. Spare width is then shared with
+/// [`grow_weighted`], bounded by the actual content of each column.
+pub fn responsive_layout(total_width: usize, content: &ContentWidths) -> TableLayout {
     let mut widths = BASE_WIDTHS.to_vec();
     let core: usize = widths.iter().sum();
     let core_separators = widths.len() - 1;
@@ -129,30 +174,49 @@ pub fn responsive_layout(total_width: usize) -> TableLayout {
         available -= 1 + width;
     }
 
+    // Only reserve the UUID minimum here; the rest is shared below so a long
+    // label or name is not starved by a UUID that grabbed every spare cell.
     let mut uuid_width = None;
     if available > UUID_MIN_WIDTH {
-        let width = (available - 1).min(UUID_FULL_WIDTH);
-        uuid_width = Some(width);
-        available -= 1 + width;
+        uuid_width = Some(UUID_MIN_WIDTH);
+        available -= 1 + UUID_MIN_WIDTH;
     }
 
     if available > 0 {
-        let room = NAME_MAX_WIDTH.saturating_sub(widths[0]);
-        let grown = room.min(available);
-        widths[0] += grown;
-        available -= grown;
-        if let (Some(label_width), true) = (label_width.as_mut(), available > 0) {
-            let room = LABEL_MAX_WIDTH.saturating_sub(*label_width);
-            *label_width += room.min(available);
+        let mut columns: Vec<MainColumn> = MAIN_COLUMN_ORDER[..6].to_vec();
+        let mut all_widths = widths.clone();
+        let mut limits: Vec<usize> = MAIN_COLUMN_ORDER[..6]
+            .iter()
+            .zip(CORE_MIN_WIDTHS)
+            .map(|(column, min)| content.width(*column).max(min))
+            .collect();
+        let has_label = label_width.is_some();
+        let has_uuid = uuid_width.is_some();
+        if let Some(label) = label_width {
+            columns.push(MainColumn::Label);
+            all_widths.push(label);
+            limits.push(content.width(MainColumn::Label).max(LABEL_MIN_WIDTH));
         }
-    } else if total_width < core + core_separators {
+        if let Some(uuid) = uuid_width {
+            columns.push(MainColumn::Uuid);
+            all_widths.push(uuid);
+            limits.push(content.width(MainColumn::Uuid).max(UUID_MIN_WIDTH));
+        }
+        grow_weighted(&mut all_widths, &columns, &limits, available);
+        widths.copy_from_slice(&all_widths[..6]);
+        if has_label {
+            label_width = Some(all_widths[6]);
+        }
+        if has_uuid {
+            uuid_width = Some(all_widths[6 + usize::from(has_label)]);
+        }
+    }
+
+    if total_width < core + core_separators {
         let mut deficit = core + core_separators - total_width;
-        shrink(&mut widths, 5, 8, &mut deficit); // Device
-        shrink(&mut widths, 0, 4, &mut deficit); // Name
-        shrink(&mut widths, 4, 4, &mut deficit); // Size
-        shrink(&mut widths, 2, 7, &mut deficit); // State
-        shrink(&mut widths, 1, 4, &mut deficit); // Ctab
-        shrink(&mut widths, 3, 4, &mut deficit); // Warn
+        for index in [5, 0, 4, 2, 1, 3] {
+            shrink(&mut widths, index, CORE_MIN_WIDTHS[index], &mut deficit);
+        }
     }
 
     TableLayout {
@@ -160,6 +224,36 @@ pub fn responsive_layout(total_width: usize) -> TableLayout {
         label_width,
         uuid_width,
     }
+}
+
+/// Give `spare` cells to the columns in [`GROW_WEIGHTS`] in rounds, stopping at
+/// each column's `limits`. Returns the cells nobody needed.
+fn grow_weighted(
+    widths: &mut [usize],
+    columns: &[MainColumn],
+    limits: &[usize],
+    mut spare: usize,
+) -> usize {
+    debug_assert_eq!(widths.len(), columns.len());
+    debug_assert_eq!(limits.len(), columns.len());
+    while spare > 0 {
+        let mut gave = 0;
+        for (column, weight) in GROW_WEIGHTS {
+            let Some(index) = columns.iter().position(|candidate| *candidate == column) else {
+                continue;
+            };
+            let give = weight
+                .min(limits[index].saturating_sub(widths[index]))
+                .min(spare);
+            widths[index] += give;
+            spare -= give;
+            gave += give;
+        }
+        if gave == 0 {
+            break;
+        }
+    }
+    spare
 }
 
 fn shrink(widths: &mut [usize], index: usize, minimum: usize, deficit: &mut usize) {
@@ -454,6 +548,20 @@ impl MainColumn {
             MainColumn::Uuid => "UUID",
         }
     }
+
+    /// Slot in [`MAIN_COLUMN_ORDER`], used by [`ContentWidths`].
+    const fn index(self) -> usize {
+        match self {
+            MainColumn::Name => 0,
+            MainColumn::Ctab => 1,
+            MainColumn::State => 2,
+            MainColumn::Warn => 3,
+            MainColumn::Size => 4,
+            MainColumn::Device => 5,
+            MainColumn::Label => 6,
+            MainColumn::Uuid => 7,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -477,7 +585,7 @@ struct MainSpec {
 }
 
 /// `area_width` is the full table area, including the 2-cell `▶ ` marker.
-pub fn main_layout(area_width: usize) -> MainLayout {
+pub fn main_layout(area_width: usize, content: &ContentWidths) -> MainLayout {
     let usable = area_width.saturating_sub(2);
     let merged_state = area_width < 80;
 
@@ -506,7 +614,7 @@ pub fn main_layout(area_width: usize) -> MainLayout {
             continue;
         }
         let (base, min, max) = match column {
-            MainColumn::Name => (20usize, 4usize, 36usize),
+            MainColumn::Name => (20usize, 4usize, 20usize),
             MainColumn::Ctab => (5, 4, 5),
             MainColumn::State => {
                 if merged_state {
@@ -518,8 +626,16 @@ pub fn main_layout(area_width: usize) -> MainLayout {
             MainColumn::Warn => (4, 2, 4),
             MainColumn::Size => (8, 6, 8),
             MainColumn::Device => (20, 12, 20),
-            MainColumn::Label => (12, 8, 24),
-            MainColumn::Uuid => (5, 5, 36),
+            MainColumn::Label => (16, 8, 16),
+            MainColumn::Uuid => (5, 5, UUID_FULL_WIDTH),
+        };
+        // Flexible columns may grow up to their actual content; there is no
+        // fixed cap beyond what the data needs.
+        let max = match column {
+            MainColumn::Name | MainColumn::Label | MainColumn::Uuid => {
+                content.width(column).max(base)
+            }
+            _ => max,
         };
         specs.push(MainSpec {
             column,
@@ -632,26 +748,13 @@ pub fn main_layout(area_width: usize) -> MainLayout {
         }
     }
 
-    // Grow in order: Name to 36, Label to 24, UUID to 36.
+    // Share spare width between Label, Name and UUID, weighted towards the
+    // label and bounded by each column's actual content.
     if total_with_seps(&widths) < usable {
-        let mut spare = usable - total_with_seps(&widths);
-        for (col, max) in [
-            (MainColumn::Name, 36usize),
-            (MainColumn::Label, 24usize),
-            (MainColumn::Uuid, 36usize),
-        ] {
-            if spare == 0 {
-                break;
-            }
-            if let Some(pos) = specs.iter().position(|s| s.column == col) {
-                let room = max
-                    .saturating_sub(widths[pos])
-                    .min(specs[pos].max.saturating_sub(widths[pos]));
-                let give = room.min(spare);
-                widths[pos] += give;
-                spare -= give;
-            }
-        }
+        let spare = usable - total_with_seps(&widths);
+        let columns: Vec<MainColumn> = specs.iter().map(|s| s.column).collect();
+        let limits: Vec<usize> = specs.iter().map(|s| s.max).collect();
+        grow_weighted(&mut widths, &columns, &limits, spare);
     }
 
     // Merged state is determined by the width gate only (<80 columns).
@@ -713,24 +816,68 @@ mod tests {
         assert_eq!(format_size(""), "");
     }
 
+    fn content_with(widths: &[(MainColumn, usize)]) -> ContentWidths {
+        let mut content = ContentWidths::default();
+        for (column, width) in widths {
+            content.observe(*column, &"x".repeat(*width));
+        }
+        content
+    }
+
     #[test]
-    fn layout_expands_uuid_before_other_columns() {
-        assert_eq!(responsive_layout(77).uuid_width, Some(5));
-        assert_eq!(responsive_layout(76).uuid_width, None);
-        assert_eq!(responsive_layout(100).uuid_width, Some(15));
-        assert_eq!(responsive_layout(121).uuid_width, Some(36));
-        let wide = responsive_layout(130);
-        assert!(wide.widths[0] > responsive_layout(121).widths[0]);
-        assert_eq!(wide.widths[5], responsive_layout(121).widths[5]);
+    fn layout_keeps_uuid_minimum_then_shares_spare() {
+        let content = content_with(&[(MainColumn::Uuid, UUID_FULL_WIDTH)]);
+        assert_eq!(
+            responsive_layout(77, &content).uuid_width,
+            Some(UUID_MIN_WIDTH)
+        );
+        assert_eq!(responsive_layout(76, &content).uuid_width, None);
+        assert_eq!(responsive_layout(100, &content).uuid_width, Some(15));
+        assert_eq!(
+            responsive_layout(121, &content).uuid_width,
+            Some(UUID_FULL_WIDTH)
+        );
+        assert_eq!(
+            responsive_layout(130, &content).uuid_width,
+            Some(UUID_FULL_WIDTH)
+        );
+    }
+
+    #[test]
+    fn layout_grows_label_before_name() {
+        let content = content_with(&[(MainColumn::Label, 30)]);
+        let l = responsive_layout(130, &content);
+        assert_eq!(l.label_width, Some(30));
+        assert_eq!(l.widths[0], BASE_WIDTHS[0], "short name keeps its base");
+    }
+
+    #[test]
+    fn layout_grows_name_past_its_base_when_content_needs_it() {
+        let content = content_with(&[(MainColumn::Name, 40)]);
+        let l = responsive_layout(200, &content);
+        assert_eq!(l.widths[0], 40, "no hard cap beyond the actual content");
+    }
+
+    #[test]
+    fn layout_grows_label_faster_than_name() {
+        let content = content_with(&[(MainColumn::Label, 40), (MainColumn::Name, 40)]);
+        let l = responsive_layout(130, &content);
+        let label_growth = l.label_width.unwrap() - LABEL_WIDTH;
+        let name_growth = l.widths[0] - BASE_WIDTHS[0];
+        assert!(
+            label_growth > name_growth,
+            "label {label_growth} should outgrow name {name_growth}"
+        );
     }
 
     #[test]
     fn layout_prefers_label_over_uuid() {
-        assert_eq!(responsive_layout(79).label_width, None);
-        assert_eq!(responsive_layout(80).label_width, Some(8));
-        assert_eq!(responsive_layout(80).uuid_width, None);
-        assert_eq!(responsive_layout(84).label_width, Some(12));
-        let both = responsive_layout(90);
+        let content = ContentWidths::default();
+        assert_eq!(responsive_layout(79, &content).label_width, None);
+        assert_eq!(responsive_layout(80, &content).label_width, Some(8));
+        assert_eq!(responsive_layout(80, &content).uuid_width, None);
+        assert_eq!(responsive_layout(84, &content).label_width, Some(12));
+        let both = responsive_layout(90, &content);
         assert_eq!(both.label_width, Some(12));
         assert_eq!(both.uuid_width, Some(5));
         assert_eq!(both.all_widths().len(), 8);
@@ -782,7 +929,7 @@ mod tests {
             (5, vec![Name]),
         ];
         for (width, expected) in cases {
-            let l = main_layout(width);
+            let l = main_layout(width, &ContentWidths::default());
             assert_eq!(cols(&l), expected, "width {width}");
         }
     }
@@ -790,7 +937,7 @@ mod tests {
     #[test]
     fn main_layout_never_exceeds_the_width() {
         for width in [3, 4, 5, 10, 20, 40, 50, 55, 70, 79, 80, 90, 100, 140, 200] {
-            let l = main_layout(width);
+            let l = main_layout(width, &ContentWidths::default());
             let total: usize = l.sections.iter().map(|s| s.width).sum::<usize>()
                 + l.sections.len().saturating_sub(1);
             let usable = width.saturating_sub(2);
@@ -804,19 +951,19 @@ mod tests {
     #[test]
     fn main_layout_keeps_name_and_state() {
         for width in [10, 20, 40, 80, 140] {
-            let l = main_layout(width);
+            let l = main_layout(width, &ContentWidths::default());
             assert_eq!(l.sections.first().unwrap().column, MainColumn::Name);
             assert!(l.sections.iter().any(|s| s.column == MainColumn::State));
         }
-        let tiny = main_layout(5);
+        let tiny = main_layout(5, &ContentWidths::default());
         assert_eq!(cols(&tiny), vec![MainColumn::Name]);
     }
 
     #[test]
     fn main_layout_merges_state_below_80() {
-        assert!(main_layout(79).merged_state);
-        assert!(!main_layout(80).merged_state);
-        assert!(!main_layout(100).merged_state);
+        assert!(main_layout(79, &ContentWidths::default()).merged_state);
+        assert!(!main_layout(80, &ContentWidths::default()).merged_state);
+        assert!(!main_layout(100, &ContentWidths::default()).merged_state);
     }
 
     #[test]
@@ -829,28 +976,37 @@ mod tests {
     }
 
     #[test]
-    fn main_layout_grows_name_then_label_then_uuid() {
-        let l = main_layout(140);
-        let name = l
-            .sections
-            .iter()
-            .find(|s| s.column == MainColumn::Name)
-            .unwrap()
-            .width;
-        let label = l
-            .sections
-            .iter()
-            .find(|s| s.column == MainColumn::Label)
-            .unwrap()
-            .width;
-        let uuid = l
-            .sections
-            .iter()
-            .find(|s| s.column == MainColumn::Uuid)
-            .unwrap()
-            .width;
-        assert!(name >= 30, "name {name}");
-        assert!(label >= 20, "label {label}");
-        assert!(uuid >= 20, "uuid {uuid}");
+    fn main_layout_grows_label_faster_and_name_without_a_cap() {
+        let content = content_with(&[
+            (MainColumn::Label, 40),
+            (MainColumn::Name, 40),
+            (MainColumn::Uuid, UUID_FULL_WIDTH),
+        ]);
+        let l = main_layout(140, &content);
+        let width = |column| {
+            l.sections
+                .iter()
+                .find(|s| s.column == column)
+                .unwrap()
+                .width
+        };
+        let label = width(MainColumn::Label);
+        let name = width(MainColumn::Name);
+        let uuid = width(MainColumn::Uuid);
+        assert!(label > name, "label {label} should outgrow name {name}");
+        assert!(name > 20, "name {name} should grow past its base");
+        assert!(uuid > UUID_MIN_WIDTH, "uuid {uuid} should get spare width");
+
+        let wide = main_layout(300, &content);
+        let width = |column| {
+            wide.sections
+                .iter()
+                .find(|s| s.column == column)
+                .unwrap()
+                .width
+        };
+        assert_eq!(width(MainColumn::Label), 40);
+        assert_eq!(width(MainColumn::Name), 40, "no hard cap on Name");
+        assert_eq!(width(MainColumn::Uuid), UUID_FULL_WIDTH);
     }
 }

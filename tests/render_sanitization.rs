@@ -201,11 +201,19 @@ fn bug50_mountpoint_controls_are_escaped() {
 
 #[test]
 fn bug50_cli_table_controls_are_escaped() {
-    let rendered = render_device_table(&[base_device(&injected())], false, 180);
+    // Short enough to survive the Name column's truncation, so both escapes
+    // stay visible in the rendered table.
+    let rendered = render_device_table(&[base_device("evil\x1b[31m\x07RED")], false, 180);
     assert!(!rendered.contains('\x1b'), "{rendered:?}");
     assert!(!rendered.contains('\x07'), "{rendered:?}");
     assert!(rendered.contains("\\x1b"), "{rendered}");
     assert!(rendered.contains("\\x07"), "{rendered}");
+
+    // The full payload (including the OSC 52 sequence) fits at this width.
+    let full = render_device_table(&[base_device(&injected())], false, 200);
+    assert!(!full.contains('\x1b'), "{full:?}");
+    assert!(!full.contains('\x07'), "{full:?}");
+    assert!(full.contains("U2VjcmV0"), "{full}");
 }
 
 #[test]

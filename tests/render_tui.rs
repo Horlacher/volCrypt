@@ -2688,6 +2688,43 @@ fn help_overlay_lists_only_the_current_view() {
 }
 
 #[test]
+fn volumes_help_groups_footer_actions_under_three_titles() {
+    let text = render_help_text(HelpView::Volumes);
+    let navigation = text.find("Navigation").expect("navigation section");
+    let actions = text.find("Volume actions").expect("volume actions section");
+    let adding = text.find("Add volumes").expect("add volumes section");
+    assert!(
+        navigation < actions && actions < adding,
+        "sections are out of order:\n{text}"
+    );
+    // Every action the footer shows (and every one it used to show) must
+    // stay documented in the popup, under the right title.
+    let in_section = |description: &str, start: usize, end: usize| {
+        let position = text
+            .find(description)
+            .unwrap_or_else(|| panic!("volumes help missing {description}:\n{text}"));
+        assert!(
+            (start..end).contains(&position),
+            "{description} is outside its section:\n{text}"
+        );
+    };
+    in_section("inspect", navigation, actions);
+    for description in [
+        "unlock",
+        "lock",
+        "manage keys",
+        "change passphrase (finds matching slot(s))",
+        "backup header",
+        "edit label",
+    ] {
+        in_section(description, actions, adding);
+    }
+    for description in ["format volume (wizard)", "add file container"] {
+        in_section(description, adding, text.len());
+    }
+}
+
+#[test]
 fn help_overlay_uses_enter_tab_glyphs() {
     let volumes = render_help_text(HelpView::Volumes);
     assert!(volumes.contains("⏎"), "{volumes}");
@@ -5280,14 +5317,14 @@ fn main_footer_lists_actions_for_the_selected_volume() {
     assert!(footer.contains("l lock"), "{footer}");
     assert!(footer.contains("f format"), "{footer}");
     assert!(footer.contains("a add file"), "{footer}");
-    assert!(footer.contains("K keys"), "{footer}");
-    assert!(footer.contains("p passphrase"), "{footer}");
-    assert!(footer.contains("b backup"), "{footer}");
-    assert!(footer.contains("L label"), "{footer}");
+    assert!(!footer.contains("K keys"), "{footer}");
+    assert!(!footer.contains("p passphrase"), "{footer}");
+    assert!(!footer.contains("b backup"), "{footer}");
+    assert!(!footer.contains("L label"), "{footer}");
 }
 
 #[test]
-fn main_footer_only_lists_actions_reachable_from_volumes() {
+fn main_footer_lists_the_trimmed_volume_actions() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();
     let fs = FakeFs::new();
@@ -5305,10 +5342,10 @@ fn main_footer_only_lists_actions_reachable_from_volumes() {
     assert!(footer.contains("l lock"), "{footer}");
     assert!(footer.contains("f format"), "{footer}");
     assert!(footer.contains("a add file"), "{footer}");
-    assert!(footer.contains("K keys"), "{footer}");
-    assert!(footer.contains("p passphrase"), "{footer}");
-    assert!(footer.contains("b backup"), "{footer}");
-    assert!(footer.contains("L label"), "{footer}");
+    assert!(!footer.contains("K keys"), "{footer}");
+    assert!(!footer.contains("p passphrase"), "{footer}");
+    assert!(!footer.contains("b backup"), "{footer}");
+    assert!(!footer.contains("L label"), "{footer}");
     assert!(!footer.contains("wipe"), "{footer}");
     assert!(!footer.contains("repair"), "{footer}");
     assert!(!footer.contains("restore"), "{footer}");
@@ -5600,34 +5637,37 @@ fn main_footer_left_summary_drops_keys_then_badge_then_mount_when_narrow() {
     assert!(line200.contains("inspect"), "{line200}");
     assert!(line200.contains("● /mnt/data"), "{line200}");
 
-    let text120 = render_at(120);
-    let line120 = text120.lines().rev().nth(1).unwrap();
+    let text100 = render_at(100);
+    let line100 = text100.lines().rev().nth(1).unwrap();
     assert!(
-        unicode_width::UnicodeWidthStr::width(line120) <= 120,
-        "{line120}"
+        unicode_width::UnicodeWidthStr::width(line100) <= 100,
+        "{line100}"
     );
-    assert!(!line120.contains("2 keys"), "{line120}");
-    assert!(!line120.contains("LUKS2"), "{line120}");
-    assert!(line120.contains("⏎"), "{line120}");
-    assert!(line120.contains("● /mnt/data"), "{line120}");
+    assert!(!line100.contains("2 keys"), "{line100}");
+    assert!(!line100.contains("LUKS2"), "{line100}");
+    assert!(line100.contains("⏎"), "{line100}");
+    assert!(line100.contains("● /mnt/data"), "{line100}");
 
-    let text80 = render_at(80);
-    let line80 = text80.lines().rev().nth(1).unwrap();
+    // 72 is the last width where the chips still fit in keys-only form.
+    let text72 = render_at(72);
+    let line72 = text72.lines().rev().nth(1).unwrap();
     assert!(
-        unicode_width::UnicodeWidthStr::width(line80) <= 80,
-        "{line80}"
+        unicode_width::UnicodeWidthStr::width(line72) <= 72,
+        "{line72}"
     );
-    assert!(!line80.contains("⏎"), "{line80}");
-    assert!(line80.contains("● /mnt/data"), "{line80}");
+    assert!(line72.contains("⏎"), "{line72}");
+    assert!(!line72.contains("inspect"), "{line72}");
+    assert!(line72.contains("● /mnt/data"), "{line72}");
 
-    let text60 = render_at(60);
-    let line60 = text60.lines().rev().nth(1).unwrap();
+    // One cell narrower and the chips are dropped entirely; the mount stays.
+    let text71 = render_at(71);
+    let line71 = text71.lines().rev().nth(1).unwrap();
     assert!(
-        unicode_width::UnicodeWidthStr::width(line60) <= 60,
-        "{line60}"
+        unicode_width::UnicodeWidthStr::width(line71) <= 71,
+        "{line71}"
     );
-    assert!(!line60.contains("⏎"), "{line60}");
-    assert!(line60.contains("● /mnt/data"), "{line60}");
+    assert!(!line71.contains("⏎"), "{line71}");
+    assert!(line71.contains("● /mnt/data"), "{line71}");
 
     let text40 = render_at(40);
     let line40 = text40.lines().rev().nth(1).unwrap();

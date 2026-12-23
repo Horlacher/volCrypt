@@ -860,6 +860,11 @@ fn help_sections(
                     ("p", "change passphrase (finds matching slot(s))"),
                     ("b", "backup header"),
                     ("L / F2", "edit label"),
+                ],
+            ),
+            (
+                "Add volumes",
+                &[
                     ("f", "format volume (wizard)"),
                     ("a / Ctrl+O", "add file container"),
                 ],

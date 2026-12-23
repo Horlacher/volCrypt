@@ -2,7 +2,7 @@
 
 use volcrypt::cli::render_device_table;
 use volcrypt::model::{Device, DeviceSource, OpenState, Severity, Warning};
-use volcrypt::render::table::responsive_layout;
+use volcrypt::render::table::{responsive_layout, ContentWidths, MainColumn, UUID_FULL_WIDTH};
 
 fn device(name: &str, device_path: &str, uuid: &str) -> Device {
     Device {
@@ -140,21 +140,26 @@ fn label_column_shows_fs_label() {
 }
 
 #[test]
-fn responsive_layout_expands_uuid_before_other_columns() {
-    assert_eq!(responsive_layout(77).uuid_width, Some(5));
-    assert!(responsive_layout(76).uuid_width.is_none());
-    assert_eq!(responsive_layout(100).uuid_width, Some(15));
-    assert_eq!(responsive_layout(121).uuid_width, Some(36));
+fn responsive_layout_shares_spare_between_label_and_name() {
+    let mut content = ContentWidths::default();
+    content.observe(MainColumn::Uuid, &"u".repeat(UUID_FULL_WIDTH));
+    assert_eq!(responsive_layout(77, &content).uuid_width, Some(5));
+    assert!(responsive_layout(76, &content).uuid_width.is_none());
+    assert_eq!(responsive_layout(100, &content).uuid_width, Some(15));
+    assert_eq!(
+        responsive_layout(121, &content).uuid_width,
+        Some(UUID_FULL_WIDTH)
+    );
 
-    let wide = responsive_layout(130);
-    assert_eq!(wide.uuid_width, Some(36));
+    content.observe(MainColumn::Label, &"l".repeat(36));
+    let wide = responsive_layout(130, &content);
     assert!(
-        wide.widths[0] > responsive_layout(121).widths[0],
-        "name should absorb spare width"
+        wide.label_width.unwrap() > responsive_layout(121, &content).label_width.unwrap(),
+        "label should absorb spare width"
     );
     assert_eq!(
         wide.widths[5],
-        responsive_layout(121).widths[5],
+        responsive_layout(121, &content).widths[5],
         "device stays compact"
     );
 }

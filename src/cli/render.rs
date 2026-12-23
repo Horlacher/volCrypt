@@ -50,10 +50,30 @@ pub(super) fn print_device_table(devices: &[Device], crypttab: &Path, color: boo
 pub fn render_device_table(devices: &[Device], color: bool, total_width: usize) -> String {
     use crate::render::table::{
         format_size, pad_left, pad_right, responsive_layout, truncate_end, truncate_middle,
-        uuid_display_with_peers, MAIN_COLUMNS,
+        uuid_display_with_peers, ContentWidths, MainColumn, MAIN_COLUMNS,
     };
 
-    let layout = responsive_layout(total_width);
+    let mut content = ContentWidths::default();
+    for device in devices {
+        content.observe(MainColumn::Name, device.display_name());
+        content.observe(MainColumn::Ctab, device.ctab_label());
+        content.observe(MainColumn::State, device.open.label());
+        content.observe(MainColumn::Warn, device.warning_indicator().label());
+        let size = device
+            .backing
+            .as_ref()
+            .and_then(|backing| backing.size.as_deref())
+            .filter(|size| !size.is_empty())
+            .unwrap_or("-");
+        content.observe(MainColumn::Size, &format_size(size));
+        content.observe(
+            MainColumn::Device,
+            device.device_path.as_deref().unwrap_or("-"),
+        );
+        content.observe(MainColumn::Label, &device.label_text());
+        content.observe(MainColumn::Uuid, device.uid.as_deref().unwrap_or("-"));
+    }
+    let layout = responsive_layout(total_width, &content);
     let widths = layout.all_widths();
     let name_width = widths[0];
     let ctab_width = widths[1];

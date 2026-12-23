@@ -17,7 +17,7 @@ use crate::render::glyphs::{
 };
 use crate::render::table::{
     format_size, main_layout, sanitize_controls, take_end_cells, truncate_end, truncate_middle,
-    uuid_display_with_peers, MainColumn, MainLayout,
+    uuid_display_with_peers, ContentWidths, MainColumn, MainLayout,
 };
 use crate::render::{
     append_chips, chips_width, colored, hint_spans, scroll_offset, scrollbar_state, Chip,
@@ -164,7 +164,9 @@ fn render_table(frame: &mut Frame, app: &App, area: Rect, show_scrollbar: bool) 
         area.width
     };
 
-    let layout = main_layout(table_area_width as usize);
+    let visible: Vec<&Device> = indices.iter().map(|index| &app.devices[*index]).collect();
+    let content = content_widths(&visible, table_area_width < 80);
+    let layout = main_layout(table_area_width as usize, &content);
 
     let uuid_peers: Vec<&str> = indices
         .iter()
@@ -297,6 +299,47 @@ fn render_empty_state(frame: &mut Frame, app: &App, area: Rect, no_match: bool) 
         .collect();
 
     frame.render_widget(Paragraph::new(centered), inner);
+}
+
+/// Longest text each table column renders for `devices`, so the layout can
+/// stop growing a column once its content fits.
+pub(crate) fn content_widths(devices: &[&Device], merged_state: bool) -> ContentWidths {
+    let mut content = ContentWidths::default();
+    for device in devices {
+        let name = match volume_glyph(device) {
+            Some(glyph) => format!("{glyph} {}", device.display_name()),
+            None => device.display_name().to_string(),
+        };
+        content.observe(MainColumn::Name, &name);
+        content.observe(MainColumn::Ctab, device.ctab_label());
+
+        let warning = device.warning_indicator();
+        let warn_count = warning_count(device, warning);
+        let state = if merged_state {
+            merged_glyph(device.open, warning, warn_count, usize::MAX)
+        } else {
+            format!("{} {}", state_glyph(device.open), device.open.short_label())
+        };
+        content.observe(MainColumn::State, &state);
+        content.observe(MainColumn::Warn, &warning_glyph(warning, warn_count));
+
+        let size = format_size(
+            device
+                .backing
+                .as_ref()
+                .and_then(|backing| backing.size.as_deref())
+                .filter(|size| !size.is_empty())
+                .unwrap_or("-"),
+        );
+        content.observe(MainColumn::Size, &size);
+        content.observe(
+            MainColumn::Device,
+            device.device_path.as_deref().unwrap_or("-"),
+        );
+        content.observe(MainColumn::Label, &device.label_text());
+        content.observe(MainColumn::Uuid, device.uid.as_deref().unwrap_or("-"));
+    }
+    content
 }
 
 fn row_for_device(
@@ -489,16 +532,6 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(footer, area);
 }
 
-/// Actions the Volumes footer may advertise: every `ActionItem` that
-/// `handle_main_key` can execute from this screen. Inspect-only actions
-/// (wipe, repair, restore, resume, convert, edit crypttab) stay in Inspect.
-const VOLUMES_FOOTER_ACTIONS: [ActionItem; 4] = [
-    ActionItem::Keys,
-    ActionItem::ChangePassphrase,
-    ActionItem::BackupHeader,
-    ActionItem::EditLabel,
-];
-
 fn footer_chips(device: Option<&Device>) -> Vec<Chip> {
     let Some(device) = device else {
         return vec![
@@ -515,15 +548,12 @@ fn footer_chips(device: Option<&Device>) -> Vec<Chip> {
         ];
     };
 
-    let mut chips: Vec<Chip> = Vec::new();
-    // 1. Enter inspect
-    chips.push(Chip {
+    let mut chips = vec![Chip {
         key: crossterm::event::KeyCode::Enter,
         label: "inspect",
         destructive: false,
-    });
+    }];
 
-    // 2. State action.
     let action_items = action_items_for(device);
     let state_action = match device.open {
         OpenState::Opened => Some(ActionItem::Lock),
@@ -546,7 +576,6 @@ fn footer_chips(device: Option<&Device>) -> Vec<Chip> {
         });
     }
 
-    // 3. f format, a add file
     chips.push(Chip {
         key: crossterm::event::KeyCode::Char('f'),
         label: "format",
@@ -557,22 +586,6 @@ fn footer_chips(device: Option<&Device>) -> Vec<Chip> {
         label: "add file",
         destructive: false,
     });
-
-    // 4. Remaining allowlisted actions (Inspect-only actions stay in Inspect).
-    for item in action_items {
-        if !VOLUMES_FOOTER_ACTIONS.contains(&item) {
-            continue;
-        }
-        let ra = volume_row_action(item);
-        if chips.iter().any(|c| c.key == ra.key && c.label == ra.label) {
-            continue;
-        }
-        chips.push(Chip {
-            key: ra.key,
-            label: ra.label,
-            destructive: ra.destructive,
-        });
-    }
 
     chips
 }

@@ -223,7 +223,13 @@ fn tab_header_context(app: &App, active: Tab) -> String {
 fn hidden_sort_label(app: &App, table_width: u16) -> Option<String> {
     use crate::render::table::{main_layout, MainColumn};
 
-    let layout = main_layout(table_width as usize);
+    let visible: Vec<&crate::model::Device> = app
+        .visible_indices()
+        .iter()
+        .map(|index| &app.devices[*index])
+        .collect();
+    let content = crate::render::list::content_widths(&visible, table_width < 80);
+    let layout = main_layout(table_width as usize, &content);
     let (column, name) = match app.sort {
         crate::app::SortColumn::Mapping => (MainColumn::Name, "Name"),
         crate::app::SortColumn::Crypttab => (MainColumn::Ctab, "Ctab"),
