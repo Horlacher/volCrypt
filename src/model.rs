@@ -605,6 +605,14 @@ pub struct Device {
     pub key: String,
     /// Mapping name, or `-` for a closed standalone device.
     pub name: String,
+    /// Display name assigned by the naming pass. None means "not assigned"
+    /// and display_name() keeps the legacy fallback.
+    #[serde(
+        default,
+        rename = "display_name",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub display: Option<String>,
     pub source: DeviceSource,
     /// Encrypted-volume container (data) device, when known. The LUKS header
     /// normally lives here, but a crypttab `header=` detached header is

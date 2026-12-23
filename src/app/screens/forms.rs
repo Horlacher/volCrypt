@@ -18,10 +18,9 @@ impl<'a> App<'a> {
             crate::model::VolumeFormat::Bitlk => {
                 Some("BitLocker: enter the passphrase or the 48-digit recovery key.".into())
             }
-            crate::model::VolumeFormat::Tcrypt => Some(
-                "TrueCrypt/VeraCrypt: a passphrase is required; hidden/system/VeraCrypt flags come from crypttab."
-                    .into(),
-            ),
+            crate::model::VolumeFormat::Tcrypt => {
+                Some("TrueCrypt/VeraCrypt: enter the passphrase.".into())
+            }
             crate::model::VolumeFormat::Plain => {
                 Some("Plain volume: a passphrase or key file is required.".into())
             }
@@ -307,11 +306,8 @@ impl<'a> App<'a> {
             Vec::new(),
         );
         self.sync_key_form(&mut form);
-        form.note = Some(
-            "The JSON file must be a regular file. An imported token may not unlock anything \
-             until its keyslot exists."
-                .into(),
-        );
+        form.note =
+            Some("An imported token may not unlock anything until its keyslot exists.".into());
         Screen::Form(form)
     }
 

@@ -3969,8 +3969,7 @@ fn format_options_pbkdf_hint_shows_when_advanced_fields_are_visible() {
     press(&mut app, crossterm::event::KeyCode::Enter);
     let keyfile_dir = app.settings.keyfile_dir.clone();
 
-    let hint = "Advanced fields are visible: their values are used instead of the \
-                recommendation.";
+    let hint = "Values entered here override the recommended defaults.";
     let normalized = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
 
@@ -4018,7 +4017,7 @@ fn format_options_pbkdf_hint_shows_when_advanced_fields_are_visible() {
         .unwrap();
     let text = render_to_text(&terminal);
     assert!(
-        !normalized(&text).contains("Advanced fields are visible:"),
+        !normalized(&text).contains("Values entered here override"),
         "pbkdf hint shown with advanced off:\n{text}"
     );
 }

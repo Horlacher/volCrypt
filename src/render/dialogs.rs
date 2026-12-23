@@ -310,10 +310,7 @@ fn rendered_field_hint(
             if form.value_by_label(crate::app::ADVANCED_OPTIONS_LABEL)
                 == crate::app::ADVANCED_OPTIONS_YES =>
         {
-            Some(
-                "Advanced fields are visible: their values are used instead of the recommendation."
-                    .into(),
-            )
+            Some("Values entered here override the recommended defaults.".into())
         }
         (
             crate::app::FormPurpose::AddKey { .. }
