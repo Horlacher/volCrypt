@@ -40,7 +40,7 @@ render() {
     echo "wrote $media/$output"
 }
 
-preview=(main inspect inspect-findings inspect-keyslots)
+preview=(main preview-inspect inspect-findings inspect-keyslots)
 story_keys=(main inspect keys key-dialog key-confirm key-removed)
 story_unlock=(story-unlock-main story-unlock-inspect unlock story-unlock-ok)
 

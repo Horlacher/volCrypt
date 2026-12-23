@@ -1226,7 +1226,19 @@ fn main() {
     };
     shot_sized(&out_dir, &app, "inspect-full", WIDTH, FULL_INSPECT_HEIGHT);
 
-    // 3a. Preview frames: the same rich volume with Findings open...
+    // 3a. Preview frames, all on the same rich volume: the default view,
+    // Findings open, then the key-slot grid expanded on a token-bound slot.
+    app.screen = Screen::Inspect {
+        report: Box::new(full_report.clone()),
+        device_key: "data".into(),
+        selected: volcrypt::inspect_view::RowKey::Section(
+            volcrypt::inspect_view::SectionId::Overview,
+        ),
+        collapsed: volcrypt::inspect_view::default_collapsed(&full_sections),
+        loading: false,
+    };
+    shot(&out_dir, &app, "preview-inspect");
+
     app.screen = Screen::Inspect {
         report: Box::new(full_report.clone()),
         device_key: "data".into(),
@@ -1748,5 +1760,17 @@ mod tests {
             .rows
             .iter()
             .any(|row| matches!(row.key(), volcrypt::inspect_view::RowKey::Finding { .. })));
+
+        // docs/screenshots.md promises both warnings: a PBKDF2 key slot and a
+        // nearly-full filesystem.
+        let codes: std::collections::BTreeSet<&str> = report
+            .device
+            .warnings
+            .iter()
+            .map(|warning| warning.code.as_str())
+            .collect();
+        assert_eq!(report.device.warnings.len(), 2, "{codes:?}");
+        assert!(codes.contains("keyslot-pbkdf2"), "{codes:?}");
+        assert!(codes.contains("filesystem-nearly-full"), "{codes:?}");
     }
 }
