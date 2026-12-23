@@ -439,6 +439,9 @@ pub struct BlockGraph {
     children: BTreeMap<String, Vec<String>>,
     /// Lookup by kernel name (`dm-2`), mapper name (`cryptroot`), or full path.
     name_to_devno: BTreeMap<String, String>,
+    /// dm mapper aliases (`cryptroot`), kept apart so a mapper that shares
+    /// its name with a kernel device does not shadow it.
+    mapper_to_devno: BTreeMap<String, String>,
     /// Devnos for which `lsblk -s` fallback was already attempted, so
     /// unparentable nodes (loop, failed lookup) are not queried repeatedly.
     fallback_attempted: BTreeSet<String>,
@@ -482,18 +485,36 @@ impl BlockGraph {
                 size: (!size.is_empty()).then_some(size),
                 devno: devno.clone(),
             };
-            graph.name_to_devno.insert(kname.clone(), devno.clone());
+            // Kernel names are first-wins: a dm mapper may reuse the name of
+            // the partition it was opened from, and PKNAME lookups below
+            // always mean the kernel device.
             graph
                 .name_to_devno
-                .insert(format!("/dev/{kname}"), devno.clone());
+                .entry(kname.clone())
+                .or_insert_with(|| devno.clone());
+            graph
+                .name_to_devno
+                .entry(format!("/dev/{kname}"))
+                .or_insert_with(|| devno.clone());
+            let is_dm = kname.starts_with("dm-");
             if name != kname {
-                graph.name_to_devno.insert(name, devno.clone());
+                if is_dm {
+                    graph
+                        .mapper_to_devno
+                        .entry(name.clone())
+                        .or_insert_with(|| devno.clone());
+                } else {
+                    graph
+                        .name_to_devno
+                        .entry(name.clone())
+                        .or_insert_with(|| devno.clone());
+                }
             }
             if display != kname {
-                graph.name_to_devno.insert(display.clone(), devno.clone());
                 graph
-                    .name_to_devno
-                    .insert(format!("/dev/mapper/{display}"), devno.clone());
+                    .mapper_to_devno
+                    .entry(display.clone())
+                    .or_insert_with(|| devno.clone());
             }
             graph.nodes.insert(devno.clone(), node);
             if !pkname.is_empty() && pkname != kname {
@@ -597,10 +618,10 @@ impl BlockGraph {
             if dep_name.is_empty() || holder_name.is_empty() || dep_name == holder_name {
                 continue;
             }
-            let Some(dep_devno) = self.name_to_devno.get(&dep_name).cloned() else {
+            let Some(dep_devno) = self.devno_by_name(&dep_name) else {
                 continue;
             };
-            let Some(holder_devno) = self.name_to_devno.get(&holder_name).cloned() else {
+            let Some(holder_devno) = self.devno_by_name(&holder_name) else {
                 continue;
             };
             // Inverse tree: NAME is a dependency (slave) of PKNAME (holder).
@@ -646,14 +667,30 @@ impl BlockGraph {
     }
 
     pub fn devno_by_name(&self, name: &str) -> Option<String> {
+        // `/dev/mapper/<name>` is a dm alias: it must win over a kernel
+        // device that happens to share the name.
+        if let Some(mapper) = name.strip_prefix("/dev/mapper/") {
+            return self
+                .mapper_to_devno
+                .get(mapper)
+                .or_else(|| self.name_to_devno.get(mapper))
+                .cloned();
+        }
         let normalized = normalize_block_name(name);
-        self.name_to_devno.get(&normalized).cloned().or_else(|| {
-            let stripped = name
-                .strip_prefix("/dev/mapper/")
-                .or_else(|| name.strip_prefix("/dev/"))
-                .unwrap_or(name);
-            self.name_to_devno.get(stripped).cloned()
-        })
+        self.name_to_devno
+            .get(&normalized)
+            .or_else(|| self.mapper_to_devno.get(&normalized))
+            .cloned()
+    }
+
+    /// Devno of a dm mapper by mapper name (`cryptroot` or
+    /// `/dev/mapper/cryptroot`), ignoring same-named kernel devices.
+    pub fn mapper_devno_by_name(&self, name: &str) -> Option<String> {
+        let name = name.strip_prefix("/dev/mapper/").unwrap_or(name);
+        self.mapper_to_devno
+            .get(name)
+            .or_else(|| self.name_to_devno.get(name))
+            .cloned()
     }
 
     pub fn node_by_devno(&self, devno: &str) -> Option<&BlockNode> {
@@ -877,6 +914,32 @@ mod tests {
     use super::*;
     use crate::backend::CommandOutput;
     use crate::testkit::{FakeFs, MockRunner};
+
+    #[test]
+    fn block_graph_keeps_kernel_names_apart_from_mapper_aliases() {
+        let fs = FakeFs::new();
+        // `cryptsetup open /dev/nvme0n1p8 nvme0n1p8`: partition and mapper
+        // share the name; the kernel path must stay the partition.
+        let graph = BlockGraph::from_text(
+            "NAME=\"nvme0n1p8\" KNAME=\"nvme0n1p8\" TYPE=\"part\" PKNAME=\"nvme0n1\" SIZE=\"250G\" MAJ:MIN=\"259:8\" FSTYPE=\"crypto_LUKS\"\n\
+             NAME=\"nvme0n1p8\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"nvme0n1p8\" SIZE=\"250G\" MAJ:MIN=\"253:0\" FSTYPE=\"btrfs\"\n",
+            &fs,
+        );
+        assert_eq!(
+            graph.devno_by_name("/dev/nvme0n1p8").as_deref(),
+            Some("259:8")
+        );
+        assert_eq!(
+            graph.devno_by_name("/dev/mapper/nvme0n1p8").as_deref(),
+            Some("253:0")
+        );
+        assert_eq!(
+            graph.mapper_devno_by_name("nvme0n1p8").as_deref(),
+            Some("253:0")
+        );
+        // The dm node still hangs below the partition it was opened from.
+        assert!(graph.descendants_inclusive("259:8").contains("253:0"));
+    }
 
     #[test]
     fn lists_only_partitions() {

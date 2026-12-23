@@ -42,6 +42,12 @@ All notable changes to volCrypt are documented here. The format is based on
   its name with the underlying partition (opening `/dev/nvme0n1p8` as
   `nvme0n1p8`): `/dev/mapper/<name>` lookups now prefer the dm device, so the
   filesystem inside is detected and offered as mountable.
+- Inspect no longer offers an already-mounted LV as mountable on a closed
+  volume: the system mount table is checked independently of the volume's open
+  state. Multi-device filesystems (btrfs RAID1, ...) are listed once, because
+  a mounted device covers its siblings by filesystem UUID. Block-graph name
+  lookups also keep kernel device names apart from dm mapper aliases that
+  reuse them.
 
 ## [0.7.0] - 2026-12-22
 

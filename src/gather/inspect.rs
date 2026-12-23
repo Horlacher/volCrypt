@@ -1018,6 +1018,44 @@ fn build_available(
 ) -> Vec<AvailableMount> {
     let mut available: Vec<AvailableMount> = Vec::new();
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // Mounted devices across the whole system, independent of this volume's
+    // open state: a closed volume can still have mounted sibling LVs. The
+    // scan is only worth starting when there is something to filter.
+    let needs_mount_table = open == OpenState::Opened || lvm_report.is_some();
+    let graph = snapshot.and_then(|snapshot| snapshot.graph());
+    let system_mounts: &[findmnt_df::RawMount] = if needs_mount_table {
+        snapshot
+            .and_then(|snapshot| snapshot.mounts())
+            .map(|inventory| inventory.mounts.as_slice())
+            .unwrap_or(&[])
+    } else {
+        &[]
+    };
+    let mounted_devnos: std::collections::BTreeSet<String> = {
+        let mut mounted: std::collections::BTreeSet<String> = system_mounts
+            .iter()
+            .map(|mount| mount.block_devno.clone())
+            .collect();
+        if let Some(snapshot) = snapshot {
+            mounted.extend(mounts.iter().filter_map(|mount| {
+                snapshot.source_devno(&findmnt_df::strip_btrfs_subvol_suffix(&mount.source))
+            }));
+        }
+        mounted
+    };
+    // A multi-device filesystem (btrfs RAID1, ...) is one filesystem spread
+    // over several devices: a mounted device marks its filesystem UUID as
+    // mounted, so its siblings are not offered separately.
+    let mounted_fs: std::collections::BTreeSet<String> = match (snapshot, graph) {
+        (Some(snapshot), Some(graph)) => mounted_devnos
+            .iter()
+            .filter_map(|devno| graph.node_by_devno(devno))
+            .filter_map(|node| snapshot.fs_info_for_path(&node.device_path()))
+            .filter_map(|fs| fs.uuid)
+            .filter(|uuid| !uuid.is_empty())
+            .collect(),
+        _ => std::collections::BTreeSet::new(),
+    };
     if open == OpenState::Opened {
         if let Some(fs) = fs.filter(|fs| mountable_fstype(&fs.fstype)) {
             let source = format!("/dev/mapper/{mapping}");
@@ -1041,10 +1079,13 @@ fn build_available(
             if lv.attr.starts_with('t') {
                 continue;
             }
-            if mounts
+            let mounted = mounts
                 .iter()
                 .any(|mount| crate::inspect_view::lv_matches_source(lv, &mount.source))
-            {
+                || graph.is_some_and(|graph| {
+                    lv_graph_devno(graph, lv).is_some_and(|devno| mounted_devnos.contains(&devno))
+                });
+            if mounted {
                 continue;
             }
             if let Some(container) = container {
@@ -1059,6 +1100,14 @@ fn build_available(
                 continue;
             };
             if !mountable_fstype(&fs.fstype) {
+                continue;
+            }
+            if fs
+                .uuid
+                .as_deref()
+                .filter(|uuid| !uuid.is_empty())
+                .is_some_and(|uuid| mounted_fs.contains(uuid))
+            {
                 continue;
             }
             if !seen.insert(lv.path.clone()) {
@@ -1079,23 +1128,18 @@ fn build_available(
     // partition, for example, has no LV to be discovered through).
     if open == OpenState::Opened {
         if let Some(graph) = snapshot.and_then(|snapshot| snapshot.graph()) {
-            if let Some(root) = graph.devno_by_name(mapping) {
-                let mounted: std::collections::BTreeSet<String> = mounts
-                    .iter()
-                    .filter_map(|mount| {
-                        // Symlinked sources (/dev/disk/by-uuid/...) resolve
-                        // through the snapshot's FsProbe when the graph does
-                        // not know the path itself.
-                        snapshot?
-                            .source_devno(&findmnt_df::strip_btrfs_subvol_suffix(&mount.source))
-                    })
-                    .collect();
+            if let Some(root) = graph
+                .mapper_devno_by_name(mapping)
+                .or_else(|| graph.devno_by_name(mapping))
+            {
                 let is_mounted = |devno: &str, path: &str| {
-                    mounted.contains(devno)
+                    mounted_devnos.contains(devno)
                         || mounts.iter().any(|mount| {
                             findmnt_df::strip_btrfs_subvol_suffix(&mount.source) == path
                         })
                 };
+                let mut seen_fs: std::collections::BTreeSet<String> =
+                    std::collections::BTreeSet::new();
                 for devno in graph.descendants_inclusive(&root) {
                     if devno == root {
                         continue;
@@ -1131,7 +1175,15 @@ fn build_available(
                     let Some(fs) = fs else {
                         continue;
                     };
-                    if !mountable_fstype(&fs.fstype) || !seen.insert(path.clone()) {
+                    if !mountable_fstype(&fs.fstype) {
+                        continue;
+                    }
+                    if let Some(uuid) = fs.uuid.as_deref().filter(|uuid| !uuid.is_empty()) {
+                        if mounted_fs.contains(uuid) || !seen_fs.insert(uuid.to_string()) {
+                            continue;
+                        }
+                    }
+                    if !seen.insert(path.clone()) {
                         continue;
                     }
                     available.push(AvailableMount {
@@ -1147,6 +1199,15 @@ fn build_available(
     }
     available.sort_by(|a, b| a.source.cmp(&b.source));
     available
+}
+
+/// Graph devno of an LVM logical volume, by dm alias or device path.
+fn lv_graph_devno(graph: &lsblk::BlockGraph, lv: &crate::model::LvInfo) -> Option<String> {
+    let dm_name = crate::backend::lvm::dm_name(&lv.vg, &lv.name);
+    graph
+        .mapper_devno_by_name(&dm_name)
+        .or_else(|| graph.devno_by_name(&lv.path))
+        .or_else(|| graph.devno_by_name(&dm_name))
 }
 
 /// Thin-pool findings owned by the LVM report (appended after main warnings).
@@ -1353,6 +1414,60 @@ mod tests {
     }
 
     #[test]
+    fn available_excludes_mounted_sibling_lvs_when_closed() {
+        let runner = MockRunner::new();
+        runner.on("lsblk", |args, _| {
+            if args.iter().any(|a| a.contains("MAJ:MIN")) {
+                return CommandOutput::ok(
+                    "NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda2\" SIZE=\"100G\" MAJ:MIN=\"253:0\" FSTYPE=\"\" UUID=\"\" LABEL=\"\"\n\
+                     NAME=\"vg0-root\" KNAME=\"dm-1\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:1\" FSTYPE=\"ext4\" UUID=\"u-root\" LABEL=\"\"\n\
+                     NAME=\"vg0-home\" KNAME=\"dm-2\" TYPE=\"lvm\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:2\" FSTYPE=\"ext4\" UUID=\"u-home\" LABEL=\"\"\n",
+                );
+            }
+            CommandOutput::ok("")
+        });
+        runner.on("findmnt", |_, _| {
+            CommandOutput::ok(
+                "TARGET=\"/\" SOURCE=\"/dev/mapper/vg0-root\" FSTYPE=\"ext4\" OPTIONS=\"rw\" FSROOT=\"/\" UUID=\"u-root\" LABEL=\"\" MAJ:MIN=\"253:1\"\n",
+            )
+        });
+        let fs = FakeFs::new();
+        let ctx = Context::new(&runner, &fs);
+        let snapshot = super::super::snapshot::SystemSnapshot::new(&ctx);
+        let lv_info = |path: &str, name: &str| LvInfo {
+            path: path.into(),
+            vg: "vg0".into(),
+            name: name.into(),
+            size: "10g".into(),
+            pool: None,
+            attr: "-wi-ao----".into(),
+        };
+        let lvm = LvmReport {
+            vgs: Vec::new(),
+            lvs: vec![
+                lv_info("/dev/vg0/root", "root"),
+                lv_info("/dev/vg0/home", "home"),
+            ],
+            pools: Vec::new(),
+        };
+        // Closed volume: report mounts are empty, but the VG's root LV is
+        // mounted on the running system and must not be offered again.
+        let available = build_available(
+            &runner,
+            "cryptroot",
+            OpenState::Closed,
+            None,
+            &[],
+            Some(&lvm),
+            None,
+            None,
+            Some(&snapshot),
+        );
+        let sources: Vec<&str> = available.iter().map(|a| a.source.as_str()).collect();
+        assert_eq!(sources, vec!["/dev/vg0/home"], "{available:?}");
+    }
+
+    #[test]
     fn available_lists_unmounted_partitions_inside_opened_payload() {
         let runner = MockRunner::new();
         runner.on("lsblk", |args, _| {
@@ -1361,7 +1476,8 @@ mod tests {
                     "NAME=\"cryptroot\" KNAME=\"dm-0\" TYPE=\"crypt\" PKNAME=\"sda1\" SIZE=\"100G\" MAJ:MIN=\"253:0\" FSTYPE=\"\" UUID=\"\" LABEL=\"\"\n\
                      NAME=\"cryptroot1\" KNAME=\"dm-1\" TYPE=\"part\" PKNAME=\"dm-0\" SIZE=\"60G\" MAJ:MIN=\"253:1\" FSTYPE=\"btrfs\" UUID=\"fs-btrfs\" LABEL=\"data\"\n\
                      NAME=\"cryptroot2\" KNAME=\"dm-2\" TYPE=\"part\" PKNAME=\"dm-0\" SIZE=\"40G\" MAJ:MIN=\"253:2\" FSTYPE=\"ext4\" UUID=\"fs-ext4\" LABEL=\"\"\n\
-                     NAME=\"cryptroot3\" KNAME=\"dm-3\" TYPE=\"crypt\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:3\" FSTYPE=\"crypto_LUKS\" UUID=\"\" LABEL=\"\"\n",
+                     NAME=\"cryptroot3\" KNAME=\"dm-3\" TYPE=\"crypt\" PKNAME=\"dm-0\" SIZE=\"10G\" MAJ:MIN=\"253:3\" FSTYPE=\"crypto_LUKS\" UUID=\"\" LABEL=\"\"\n\
+                     NAME=\"cryptroot4\" KNAME=\"dm-4\" TYPE=\"part\" PKNAME=\"dm-0\" SIZE=\"20G\" MAJ:MIN=\"253:4\" FSTYPE=\"btrfs\" UUID=\"fs-btrfs\" LABEL=\"data\"\n",
                 );
             }
             CommandOutput::ok("")
@@ -1375,14 +1491,22 @@ mod tests {
                 "cryptroot1".into(),
                 "cryptroot2".into(),
                 "cryptroot3".into(),
+                "cryptroot4".into(),
             ],
         );
-        for name in ["cryptroot", "cryptroot1", "cryptroot2", "cryptroot3"] {
+        for name in [
+            "cryptroot",
+            "cryptroot1",
+            "cryptroot2",
+            "cryptroot3",
+            "cryptroot4",
+        ] {
             let dm = match name {
                 "cryptroot" => "dm-0",
                 "cryptroot1" => "dm-1",
                 "cryptroot2" => "dm-2",
-                _ => "dm-3",
+                "cryptroot3" => "dm-3",
+                _ => "dm-4",
             };
             fs.links
                 .insert(format!("/dev/mapper/{name}"), format!("/dev/{dm}"));
@@ -1439,6 +1563,23 @@ mod tests {
         );
         let sources: Vec<&str> = available.iter().map(|a| a.source.as_str()).collect();
         assert_eq!(sources, vec!["/dev/mapper/cryptroot1"], "{available:?}");
+
+        // A mounted device also covers its multi-device siblings: cryptroot4
+        // shares the btrfs UUID with cryptroot1 and is not offered separately.
+        let mounts = vec![mount("/dev/mapper/cryptroot1")];
+        let available = build_available(
+            &runner,
+            "cryptroot",
+            OpenState::Opened,
+            None,
+            &mounts,
+            None,
+            None,
+            None,
+            Some(&snapshot),
+        );
+        let sources: Vec<&str> = available.iter().map(|a| a.source.as_str()).collect();
+        assert_eq!(sources, vec!["/dev/mapper/cryptroot2"], "{available:?}");
     }
 
     #[test]

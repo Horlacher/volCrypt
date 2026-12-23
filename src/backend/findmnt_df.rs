@@ -174,7 +174,7 @@ fn capacity_key(devno: &str) -> String {
 
 /// Resolve an open mapper name to its graph devno.
 pub fn mapper_devno(graph: &BlockGraph, fs: &dyn FsProbe, mapping: &str) -> Option<String> {
-    if let Some(d) = graph.devno_by_name(mapping) {
+    if let Some(d) = graph.mapper_devno_by_name(mapping) {
         return Some(d);
     }
     let mapper_path = format!("/dev/mapper/{mapping}");
