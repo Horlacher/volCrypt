@@ -9,6 +9,7 @@ pub mod crypttab;
 pub mod gather;
 pub mod inspect_view;
 pub mod model;
+pub mod naming;
 pub mod paths;
 pub mod picker;
 pub mod render;
