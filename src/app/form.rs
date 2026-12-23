@@ -51,7 +51,7 @@ pub struct FormField {
     pub browse_start: Option<PathBuf>,
     /// Hint shown in place of an empty value while the field is unfocused.
     pub placeholder: Option<String>,
-    /// Optional visual group (rendered as a caption + indentation).
+    /// Optional visual group (rendered as a gutter beside the fields).
     pub group: Option<&'static str>,
 }
 
@@ -1072,14 +1072,19 @@ pub fn sync_key_form_with_backup_dir(
                 }
             }
 
-            let slot = preserved_value(&old, "slot (empty = auto)")
-                .or_else(|| preserved_value(&old, "slot to replace (empty = enroll only)"))
-                .unwrap_or_default();
+            const OLD_SLOT_TO_WIPE_LABEL: &str = "old slot to wipe (empty = enroll only)";
+            const SLOT_LABEL: &str = "slot (empty = auto)";
+            let slot = [
+                OLD_SLOT_TO_WIPE_LABEL,
+                SLOT_LABEL,
+                "slot to replace (empty = enroll only)",
+            ]
+            .iter()
+            .find_map(|label| preserved_value(&old, label))
+            .unwrap_or_default();
             if new_is_hardware {
-                form.note = Some(
-                    "Enrolls a new hardware token. A non-empty slot is the old slot that can be wiped after the new token is verified."
-                        .into(),
-                );
+                form.note =
+                    Some("The old slot is wiped only after the new token is verified.".into());
                 let update =
                     preserved_value(&old, "update crypttab entry").unwrap_or_else(|| "yes".into());
                 fields.push(FormField::choice(
@@ -1090,7 +1095,14 @@ pub fn sync_key_form_with_backup_dir(
             } else {
                 form.note = None;
             }
-            fields.push(FormField::text("slot (empty = auto)", slot));
+            fields.push(FormField::text(
+                if new_is_hardware {
+                    OLD_SLOT_TO_WIPE_LABEL
+                } else {
+                    SLOT_LABEL
+                },
+                slot,
+            ));
         }
         FormPurpose::ChangePassphrase { .. } => {
             let old_pw = preserved_value(&old, "old password").unwrap_or_default();

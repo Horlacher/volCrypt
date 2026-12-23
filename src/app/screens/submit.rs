@@ -885,7 +885,18 @@ impl<'a> App<'a> {
     ) -> Result<Option<Screen>> {
         let current_source = form.value_by_label("current source").to_string();
         let new_source = form.value_by_label("new source").to_string();
-        let slot_raw = form.value_by_label("slot (empty = auto)").trim();
+        let slot_raw = [
+            "old slot to wipe (empty = enroll only)",
+            "slot (empty = auto)",
+        ]
+        .iter()
+        .find_map(|label| {
+            form.fields
+                .iter()
+                .find(|field| field.label == *label)
+                .map(|field| field.value.trim())
+        })
+        .unwrap_or("");
         let wipe_slot_after = if slot_raw.is_empty() {
             None
         } else {

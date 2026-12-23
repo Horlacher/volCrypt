@@ -2607,12 +2607,11 @@ fn change_passphrase_form_shows_cost_note_for_multiple_slots() {
     let note = form.note.unwrap_or_default();
     assert!(
         note.contains(
-            "Tests 2 key slots - each runs the full key derivation. This can take a while."
+            "Tests 2 key slots - each runs the full key derivation (tuned for a ~6s unlock per slot, ~12s total). This can take a while."
         ),
         "{note}"
     );
     assert!(!note.contains("Largest slot:"), "{note}");
-    assert!(note.contains("Unlock target is ~6s per slot."), "{note}");
     assert!(
         note.contains("Finds every key slot unlocked by the old password"),
         "{note}"
@@ -2632,14 +2631,15 @@ fn change_passphrase_form_shows_argon2_memory_cost_note() {
     };
     let note = form.note.unwrap_or_default();
     assert!(
-        note.contains("Tests 1 key slot - it runs the full key derivation."),
+        note.contains(
+            "Tests 1 key slot - it runs the full key derivation (tuned for a ~2s unlock)."
+        ),
         "{note}"
     );
     assert!(
         note.contains("Largest slot: Argon2 with 1024 MiB - one test can take seconds."),
         "{note}"
     );
-    assert!(note.contains("Unlock target is ~2s per slot."), "{note}");
 }
 
 #[test]
@@ -12031,7 +12031,7 @@ fn change_key_toggling_new_source_preserves_slot() {
     assert_eq!(
         form.fields
             .iter()
-            .find(|f| f.label == "slot (empty = auto)")
+            .find(|f| f.label == "old slot to wipe (empty = enroll only)")
             .unwrap()
             .value,
         "3"
@@ -12480,7 +12480,7 @@ fn change_key_wipe_rejects_non_numeric_slot() {
     if let Some(f) = form
         .fields
         .iter_mut()
-        .find(|f| f.label == "slot (empty = auto)")
+        .find(|f| f.label == "old slot to wipe (empty = enroll only)")
     {
         f.value = "abc".into();
     }
@@ -12559,7 +12559,7 @@ fn change_key_hardware_wipe_form(app: &App<'_>, slot: &str) -> Form {
     set_form_field(&mut form, "fido2 client pin", "no");
     set_form_field(&mut form, "fido2 user presence", "yes");
     set_form_field(&mut form, "fido2 user verification", "no");
-    set_form_field(&mut form, "slot (empty = auto)", slot);
+    set_form_field(&mut form, "old slot to wipe (empty = enroll only)", slot);
     form
 }
 

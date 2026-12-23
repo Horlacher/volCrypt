@@ -155,13 +155,15 @@ impl<'a> App<'a> {
             let heavy = max_memory_kib.is_some_and(|memory| memory >= 524_288);
             if count >= 2 || heavy {
                 note.push('\n');
+                let target = self.settings.target_unlock_secs;
                 if count == 1 {
-                    note.push_str(
-                        "Tests 1 key slot - it runs the full key derivation. This can take a while.",
-                    );
-                } else {
                     note.push_str(&format!(
-                        "Tests {count} key slots - each runs the full key derivation. This can take a while."
+                        "Tests 1 key slot - it runs the full key derivation (tuned for a ~{target}s unlock). This can take a while."
+                    ));
+                } else {
+                    let total = ((target * count as f64) * 10.0).round() / 10.0;
+                    note.push_str(&format!(
+                        "Tests {count} key slots - each runs the full key derivation (tuned for a ~{target}s unlock per slot, ~{total}s total). This can take a while."
                     ));
                 }
                 if let Some(memory_kib) = max_memory_kib.filter(|memory| *memory >= 524_288) {
@@ -170,10 +172,6 @@ impl<'a> App<'a> {
                         memory_kib / 1024
                     ));
                 }
-                note.push_str(&format!(
-                    "\nUnlock target is ~{}s per slot.",
-                    self.settings.target_unlock_secs
-                ));
             }
         }
         let mut form = Form::new(
