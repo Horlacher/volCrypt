@@ -639,7 +639,9 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
         }
         | Command::Inspect { target } => {
             warn_duplicate_crypttab_names(ctx, cli.json);
-            let report = gather::inspect_target(ctx, target)?;
+            let resolved = gather::resolve_inspect_target(ctx, target)?;
+            let mut report = gather::inspect_target(ctx, &resolved.target)?;
+            report.device.display = resolved.display;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -669,6 +671,7 @@ fn run_command(ctx: &Context<'_>, command: &Command, cli: &Cli) -> Result<()> {
             lazy_unmount,
         } => {
             require_root_for_mutation("close", cli.dry_run)?;
+            let name = &gather::resolve_target_alias(ctx, name)?.target;
             if let Ok((data, header)) = actions::resolve_header_target(ctx, name) {
                 actions::ensure_no_reencryption(ctx, &header.probe_target(&data), name)?;
             }

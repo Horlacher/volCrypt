@@ -70,6 +70,8 @@ pub fn plan_close(
     force: bool,
     lazy_unmount: bool,
 ) -> Result<(Vec<PlanStep>, Vec<String>)> {
+    let resolved = crate::gather::resolve_target_alias(ctx, target)?;
+    let target = resolved.target.as_str();
     let open = crate::backend::dmsetup::open_mappings(ctx.runner);
     let mapping = resolve_open_mapping(ctx, target, &open)?;
     let mounts = {
@@ -137,6 +139,8 @@ pub fn plan_close(
 
 /// Resolve a CLI target (mapping name, device path, UUID=/LABEL=) to a device.
 pub fn resolve_target_device(ctx: &Context<'_>, target: &str) -> Result<String> {
+    let resolved = crate::gather::resolve_target_alias(ctx, target)?;
+    let target = resolved.target.as_str();
     let entries = ctx.entries()?;
     if let Some(entry) = crypttab::find_by_name(&entries, target) {
         return Ok(crypttab::resolve_device_spec(

@@ -785,6 +785,41 @@ fn duplicate_luks_labels_get_distinct_display_names() {
 }
 
 #[test]
+fn resolve_target_alias_resolves_unique_display_name() {
+    let mut fx = Fixture::new();
+    fx.parts = vec!["sda1".into()];
+    fx.block = vec!["/dev/sda1".into()];
+    fx.dump = Some("Version: 2\nUUID: u-1\nLabel: cachy\n".into());
+    let (_dir, crypttab, runner, fs) = fx.build();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    let resolved = volcrypt::gather::resolve_target_alias(&ctx, "cachy").unwrap();
+    assert_eq!(resolved.target, "/dev/sda1");
+    assert_eq!(resolved.display.as_deref(), Some("cachy"));
+    let unknown = volcrypt::gather::resolve_target_alias(&ctx, "no-such-name").unwrap();
+    assert_eq!(unknown.target, "no-such-name");
+    assert!(unknown.display.is_none());
+}
+
+#[test]
+fn resolve_inspect_target_returns_display_for_identity_and_alias() {
+    let mut fx = Fixture::new();
+    fx.parts = vec!["sda1".into()];
+    fx.block = vec!["/dev/sda1".into()];
+    fx.dump = Some("Version: 2\nUUID: u-1\nLabel: cachy\n".into());
+    let (_dir, crypttab, runner, fs) = fx.build();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    let by_alias = volcrypt::gather::resolve_inspect_target(&ctx, "cachy").unwrap();
+    assert_eq!(by_alias.target, "/dev/sda1");
+    assert_eq!(by_alias.display.as_deref(), Some("cachy"));
+    let by_path = volcrypt::gather::resolve_inspect_target(&ctx, "/dev/sda1").unwrap();
+    assert_eq!(by_path.target, "/dev/sda1");
+    assert_eq!(by_path.display.as_deref(), Some("cachy"));
+    let unknown = volcrypt::gather::resolve_inspect_target(&ctx, "no-such-name").unwrap();
+    assert_eq!(unknown.target, "no-such-name");
+    assert!(unknown.display.is_none());
+}
+
+#[test]
 fn scenario_13_label_falls_back_to_cryptsetup_config() {
     let mut fx = Fixture::new();
     fx.parts = vec!["sda1".into()];

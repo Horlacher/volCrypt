@@ -302,3 +302,86 @@ where
         device_hint: hint.map(str::to_string),
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedAlias {
+    pub target: String,
+    pub display: Option<String>,
+}
+
+fn unchanged(target: &str) -> ResolvedAlias {
+    ResolvedAlias {
+        target: target.to_string(),
+        display: None,
+    }
+}
+
+fn is_spec(target: &str) -> bool {
+    ["UUID=", "LABEL=", "PARTUUID=", "PARTLABEL="]
+        .iter()
+        .any(|prefix| target.starts_with(prefix))
+}
+
+fn looks_like_uuid_prefix(target: &str) -> bool {
+    target.len() >= 4 && target.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+/// Lazy alias resolution for actions: no gather when the target is already
+/// a spec, crypttab name, mapper, path or UUID prefix.
+pub fn resolve_target_alias(ctx: &Context<'_>, target: &str) -> Result<ResolvedAlias> {
+    // Cheap identities first; never read crypttab for a path-like target.
+    if target.is_empty()
+        || is_spec(target)
+        || target.contains('/')
+        || looks_like_uuid_prefix(target)
+    {
+        return Ok(unchanged(target));
+    }
+    if ctx.fs.is_mapper_present(target) {
+        return Ok(unchanged(target));
+    }
+    if ctx.entries()?.iter().any(|entry| entry.name == target) {
+        return Ok(unchanged(target));
+    }
+    let devices = gather_devices(ctx)?;
+    match crate::naming::match_display_name(&devices, target) {
+        crate::naming::NameMatch::Unique(index) => Ok(ResolvedAlias {
+            target: devices[index].key.clone(),
+            display: Some(devices[index].display_name().to_string()),
+        }),
+        crate::naming::NameMatch::Ambiguous(names) => bail!(
+            "volume name '{target}' is ambiguous: {}; use a device path or UUID",
+            names.join(", ")
+        ),
+        crate::naming::NameMatch::NotFound => Ok(unchanged(target)),
+    }
+}
+
+/// Exhaustive resolution for CLI inspect: always gathers, so the title can
+/// show the exact list name (including any @container suffix).
+pub fn resolve_inspect_target(ctx: &Context<'_>, target: &str) -> Result<ResolvedAlias> {
+    let devices = gather_devices(ctx)?;
+    // Identity first: a display name must never shadow a key/mapper/path.
+    if let Some(device) = devices.iter().find(|device| {
+        device.key == target
+            || device.mapper.as_deref() == Some(target)
+            || device.container.as_deref() == Some(target)
+            || device.device_path.as_deref() == Some(target)
+    }) {
+        return Ok(ResolvedAlias {
+            target: device.key.clone(),
+            display: Some(device.display_name().to_string()),
+        });
+    }
+    match crate::naming::match_display_name(&devices, target) {
+        crate::naming::NameMatch::Unique(index) => Ok(ResolvedAlias {
+            target: devices[index].key.clone(),
+            display: Some(devices[index].display_name().to_string()),
+        }),
+        crate::naming::NameMatch::Ambiguous(names) => bail!(
+            "volume name '{target}' is ambiguous: {}; use a device path or UUID",
+            names.join(", ")
+        ),
+        crate::naming::NameMatch::NotFound => Ok(unchanged(target)),
+    }
+}
