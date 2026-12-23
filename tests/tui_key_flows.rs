@@ -3641,6 +3641,139 @@ fn crypttab_keyfile_with_hardware_authorize_creates_the_slot() {
     );
 }
 
+fn run_crypttab_keyfile(
+    runner: &MockRunner,
+    fs: &FakeFs,
+    dir: &TempDir,
+    name: &str,
+) -> (Screen, std::path::PathBuf) {
+    let ctx = crypttab_context(runner, fs, dir);
+    let mut app = App::new(&ctx);
+    app.settings.keyfile_dir = dir.path().join("keys");
+
+    let mut form = Form::new(
+        "Create crypttab entry",
+        FormPurpose::CrypttabEntry { original: None },
+        vec![
+            FormField::text("name", name),
+            FormField::text("device", "/dev/sda1"),
+            volcrypt::app::form::crypttab_create_keyfile_field(),
+            FormField::text("key file", "-"),
+            FormField::text("options", "luks"),
+        ],
+    );
+    app.sync_key_form(&mut form);
+    form = set_form_value(form, "create keyfile", "yes");
+    app.sync_key_form(&mut form);
+    form = set_form_value(form, "existing source", "fido2");
+    app.sync_key_form(&mut form);
+    app.screen = Screen::Form(form);
+    enter(&mut app);
+
+    let Screen::Confirm {
+        action: ConfirmAction::CreateCrypttabKeyfile { keyfile, .. },
+        ..
+    } = &app.screen
+    else {
+        panic!("expected keyfile confirmation, got {:?}", app.screen);
+    };
+    let keyfile = keyfile.clone();
+    type_text(&mut app, "create keyfile");
+    enter(&mut app);
+    (app.screen, keyfile)
+}
+
+#[test]
+fn crypttab_keyfile_stops_when_token_verification_fails() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        match args.first().map(String::as_str) {
+            Some("luksDump") => CommandOutput::ok(two_slot_luks_dump_with_token()),
+            Some("open") if args.iter().any(|arg| arg == "--token-only") => {
+                CommandOutput::fail(1, "token did not unlock")
+            }
+            Some("open") | Some("luksAddKey") => CommandOutput::ok(""),
+            _ => CommandOutput::fail(1, "unexpected"),
+        }
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            CommandOutput::ok("systemd 256 (256)\n")
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+    let fs = token_handler_fs();
+    let dir = private_tempdir();
+    let (screen, keyfile) = run_crypttab_keyfile(&runner, &fs, &dir, "cryptroot");
+
+    let Screen::Message { title, text } = screen else {
+        panic!("expected a failure message, got {screen:?}");
+    };
+    assert_eq!(title, "create keyfile failed");
+    assert!(text.contains("verify token"), "{text}");
+    assert!(text.contains("token did not unlock"), "{text}");
+    assert!(
+        !keyfile.exists(),
+        "{} survived the failed verification",
+        keyfile.display()
+    );
+    assert!(
+        !runner
+            .calls_for("cryptsetup")
+            .iter()
+            .any(|call| call.args.first().map(String::as_str) == Some("luksAddKey")),
+        "the slot was created despite the failed verification"
+    );
+}
+
+#[test]
+fn crypttab_keyfile_reports_the_slot_when_the_new_key_check_fails() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        match args.first().map(String::as_str) {
+            Some("luksDump") => CommandOutput::ok(two_slot_luks_dump_with_token()),
+            Some("open") if !args.iter().any(|arg| arg == "--token-only") => {
+                CommandOutput::fail(1, "new key did not unlock")
+            }
+            Some("open") | Some("luksAddKey") => CommandOutput::ok(""),
+            _ => CommandOutput::fail(1, "unexpected"),
+        }
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            CommandOutput::ok("systemd 256 (256)\n")
+        } else {
+            CommandOutput::ok("")
+        }
+    });
+    let fs = token_handler_fs();
+    let dir = private_tempdir();
+    let (screen, keyfile) = run_crypttab_keyfile(&runner, &fs, &dir, "cryptroot");
+
+    let Screen::Message { title, text } = screen else {
+        panic!("expected a failure message, got {screen:?}");
+    };
+    assert_eq!(title, "create keyfile failed");
+    assert!(text.contains("verify new key"), "{text}");
+    assert!(
+        text.contains("Check existing LUKS key slots before retrying"),
+        "{text}"
+    );
+    assert!(
+        !keyfile.exists(),
+        "{} was not removed after the failed verification",
+        keyfile.display()
+    );
+    assert!(
+        runner
+            .calls_for("cryptsetup")
+            .iter()
+            .any(|call| call.args.first().map(String::as_str) == Some("luksAddKey")),
+        "the add step should have run before the new-key check"
+    );
+}
+
 #[test]
 fn remove_slot_with_hardware_authorize_uses_wipe_slot() {
     let runner = MockRunner::new();

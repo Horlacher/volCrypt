@@ -1238,43 +1238,8 @@ impl<'a> App<'a> {
         match result {
             Ok(outcome) => {
                 self.discard_submitted_form();
-                let after = &outcome.verification;
-                let mut text = format!(
-                    "backup : {}\nafter  : LUKS{}, UUID {}\nslots  : {}\nkey    : {}",
-                    outcome.backup.display(),
-                    after.version.unwrap_or(0),
-                    after.uuid.as_deref().unwrap_or("-"),
-                    if after.keyslots_after.is_empty() {
-                        "-".to_string()
-                    } else {
-                        after
-                            .keyslots_after
-                            .iter()
-                            .map(u32::to_string)
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    },
-                    match after.key_test {
-                        Some(true) => "unlocks the converted volume",
-                        Some(false) => "FAILED to unlock the converted volume",
-                        None => "not tested",
-                    }
-                );
-                if let (Some(before), Some(after_offset)) =
-                    (after.payload_offset_before, after.payload_offset_after)
-                {
-                    text.push_str(&format!("\npayload: {before} -> {after_offset} sectors"));
-                }
-                if !outcome.problems.is_empty() {
-                    return Ok(self.message(
-                        "converted with problems",
-                        format!(
-                            "{text}\n\nproblems: {}\n\nRestore the backup with restore-header if the volume no longer opens.",
-                            outcome.problems.join("; ")
-                        ),
-                    ));
-                }
-                Ok(self.message("header converted to LUKS2", text))
+                let (title, text) = convert_outcome_message(&outcome);
+                Ok(self.message(title, text))
             }
             Err(err) => Ok(self.message(
                 "conversion failed",
@@ -1910,5 +1875,103 @@ impl<'a> App<'a> {
             ],
         );
         Ok(Screen::Form(form))
+    }
+}
+
+fn convert_outcome_message(outcome: &actions::ConvertOutcome) -> (String, String) {
+    let after = &outcome.verification;
+    let mut text = format!(
+        "backup : {}\nafter  : LUKS{}, UUID {}\nslots  : {}\nkey    : {}",
+        outcome.backup.display(),
+        after.version.unwrap_or(0),
+        after.uuid.as_deref().unwrap_or("-"),
+        if after.keyslots_after.is_empty() {
+            "-".to_string()
+        } else {
+            after
+                .keyslots_after
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        },
+        match after.key_test {
+            Some(true) => "unlocks the converted volume",
+            Some(false) => "FAILED to unlock the converted volume",
+            None => "not tested",
+        }
+    );
+    if let (Some(before), Some(after_offset)) =
+        (after.payload_offset_before, after.payload_offset_after)
+    {
+        text.push_str(&format!("\npayload: {before} -> {after_offset} sectors"));
+    }
+    if outcome.problems.is_empty() {
+        ("header converted to LUKS2".to_string(), text)
+    } else {
+        (
+            "converted with problems".to_string(),
+            format!(
+                "{text}\n\nproblems: {}\n\nRestore the backup with restore-header if the volume no longer opens.",
+                outcome.problems.join("; ")
+            ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::{ConvertOutcome, ConvertVerification};
+
+    fn outcome(key_test: Option<bool>, problems: &[&str]) -> ConvertOutcome {
+        ConvertOutcome {
+            backup: "/tmp/header.bak".into(),
+            verification: ConvertVerification {
+                version: Some(2),
+                uuid: Some("uuid-2".into()),
+                keyslots_after: vec![0, 1],
+                key_test,
+                ..Default::default()
+            },
+            problems: problems.iter().map(|p| p.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn convert_message_reports_a_successful_key_test() {
+        let (title, text) = convert_outcome_message(&outcome(Some(true), &[]));
+        assert_eq!(title, "header converted to LUKS2");
+        assert!(
+            text.contains("key    : unlocks the converted volume"),
+            "{text}"
+        );
+        assert!(!text.contains("problems:"), "{text}");
+    }
+
+    #[test]
+    fn convert_message_keeps_a_failed_key_test_visible() {
+        let (title, text) = convert_outcome_message(&outcome(
+            Some(false),
+            &["the supplied key no longer unlocks the volume: no key"],
+        ));
+        assert_eq!(title, "converted with problems");
+        assert!(
+            text.contains("key    : FAILED to unlock the converted volume"),
+            "{text}"
+        );
+        assert!(
+            text.contains("problems: the supplied key no longer unlocks"),
+            "{text}"
+        );
+        assert!(text.contains("restore-header"), "{text}");
+    }
+
+    #[test]
+    fn convert_message_marks_an_untested_key() {
+        let (title, text) = convert_outcome_message(&outcome(None, &[]));
+        assert_eq!(title, "header converted to LUKS2");
+        assert!(text.contains("key    : not tested"), "{text}");
     }
 }
