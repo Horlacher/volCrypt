@@ -613,6 +613,7 @@ pub fn gather_devices_workers(ctx: &Context<'_>, workers: usize) -> Result<Vec<D
         }
         devices.push(row);
     }
+    crate::naming::assign_display_names(&mut devices);
     Ok(devices)
 }
 

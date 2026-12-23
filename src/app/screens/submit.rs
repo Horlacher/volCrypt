@@ -2631,6 +2631,7 @@ impl<'a> App<'a> {
             "session only" => {
                 let device = self.session_device_for_file(&path, header);
                 self.devices.push(device);
+                crate::naming::assign_display_names(&mut self.devices);
                 let index = self.devices.len() - 1;
                 self.select_device_index(index);
                 self.back_stack.clear();
@@ -2790,6 +2791,7 @@ impl<'a> App<'a> {
                 self.select_device_index(index);
             }
         }
+        crate::naming::assign_display_names(&mut self.devices);
     }
 
     pub(in crate::app) fn session_device_for_file(

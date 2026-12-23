@@ -1432,6 +1432,7 @@ impl<'a> App<'a> {
         match result {
             Ok(mut devices) => {
                 self.merge_session_rows(&mut devices);
+                crate::naming::assign_display_names(&mut devices);
                 self.devices = devices;
                 self.clamp_selection();
             }

@@ -27,6 +27,7 @@ struct Fixture {
     links: HashMap<String, String>,
     lsblk_fields: HashMap<(String, String), String>,
     dump: Option<String>,
+    dumps: HashMap<String, String>,
     labels: HashMap<String, String>,
     subsystems: HashMap<String, String>,
     mounts: HashMap<String, Vec<String>>,
@@ -47,6 +48,7 @@ impl Fixture {
         let luks = self.luks.clone();
         let bitlk = self.bitlk.clone();
         let dump = self.dump.clone();
+        let dumps = self.dumps.clone();
         let status = self.status.clone();
         let loop_backing = self.loop_backing.clone();
         let labels = self.labels.clone();
@@ -55,10 +57,13 @@ impl Fixture {
         runner.on("cryptsetup", move |args, _| {
             match args.first().map(String::as_str) {
                 Some("luksDump") => {
+                    let dev = args.get(1).map(String::as_str).unwrap_or("");
+                    if let Some(dump) = dumps.get(dev) {
+                        return CommandOutput::ok(dump.clone());
+                    }
                     if let Some(dump) = &dump {
                         return CommandOutput::ok(dump.clone());
                     }
-                    let dev = args.get(1).map(String::as_str).unwrap_or("");
                     if let Some(uuid) = luks.get(dev) {
                         CommandOutput::ok(format!("Version: 2\nUUID: {uuid}\n"))
                     } else {
@@ -753,8 +758,30 @@ fn scenario_12_luks2_label_and_subsystem_are_exposed() {
     let device = &devices[0];
     assert_eq!(device.luks_label(), Some("backup"));
     assert_eq!(device.luks_subsystem(), Some("cryptsetup"));
-    assert_eq!(device.display_name(), "-");
+    assert_eq!(device.display_name(), "backup");
     assert_eq!(device.label_text(), "backup");
+}
+
+#[test]
+fn duplicate_luks_labels_get_distinct_display_names() {
+    let mut fx = Fixture::new();
+    fx.parts = vec!["sda1".into(), "sda2".into()];
+    fx.block = vec!["/dev/sda1".into(), "/dev/sda2".into()];
+    fx.dumps.insert(
+        "/dev/sda1".into(),
+        "Version: 2\nUUID: 11111111-1111-1111-1111-111111111111\nLabel: cachy\n".into(),
+    );
+    fx.dumps.insert(
+        "/dev/sda2".into(),
+        "Version: 2\nUUID: 22222222-2222-2222-2222-222222222222\nLabel: cachy\n".into(),
+    );
+    let devices = gather(&mut fx);
+    let mut names: Vec<String> = devices
+        .iter()
+        .map(|d| d.display_name().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["cachy@sda1", "cachy@sda2"]);
 }
 
 #[test]
