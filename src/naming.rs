@@ -6,7 +6,7 @@ use crate::model::{Device, DeviceSource, HeaderProbe, StackKind};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NameMatch {
     Unique(usize),
-    Ambiguous(Vec<String>),
+    Ambiguous(Vec<usize>),
     NotFound,
 }
 
@@ -96,7 +96,10 @@ pub fn assign_display_names(devices: &mut [Device]) {
     let reserved: BTreeSet<String> = devices
         .iter()
         .filter_map(|device| match &device.source {
-            DeviceSource::Crypttab(name) => Some(name.clone()),
+            DeviceSource::Crypttab(name) => {
+                let name = name.trim();
+                (!name.is_empty()).then(|| name.to_string())
+            }
             _ => None,
         })
         .collect();
@@ -129,7 +132,6 @@ pub fn assign_display_names(devices: &mut [Device]) {
         )
     });
     let suffix_lists: Vec<Vec<String>> = devices.iter().map(container_suffixes).collect();
-    let mut assigned = vec![false; devices.len()];
     for &i in &pending {
         let base = &bases[i];
         let others: Vec<&Vec<String>> = pending
@@ -142,7 +144,6 @@ pub fn assign_display_names(devices: &mut [Device]) {
             unique_suffixed_name_disambiguated(base, &devices[i], &suffix_lists[i], &others, &used);
         used.insert(name.clone());
         devices[i].display = Some(name);
-        assigned[i] = true;
     }
 }
 
@@ -280,12 +281,7 @@ pub fn match_display_name(devices: &[Device], target: &str) -> NameMatch {
     match matches.as_slice() {
         [] => NameMatch::NotFound,
         [index] => NameMatch::Unique(*index),
-        _ => NameMatch::Ambiguous(
-            matches
-                .iter()
-                .map(|i| devices[*i].display_name().to_string())
-                .collect(),
-        ),
+        _ => NameMatch::Ambiguous(matches),
     }
 }
 
@@ -375,6 +371,20 @@ mod tests {
     #[test]
     fn crypttab_row_never_gets_a_suffix() {
         let mut a = device("cachy", DeviceSource::Crypttab("cachy".into()));
+        a = with_container(a, "/dev/nvme0n1p8");
+        let mut b = device("/dev/sda1", DeviceSource::Standalone);
+        b = with_label(b, "cachy");
+        b = with_container(b, "/dev/sda1");
+        b.device_path = Some("/dev/sda1".into());
+        let mut devices = vec![a, b];
+        assign_display_names(&mut devices);
+        assert_eq!(devices[0].display.as_deref(), Some("cachy"));
+        assert_eq!(devices[1].display.as_deref(), Some("cachy@sda1"));
+    }
+
+    #[test]
+    fn trimmed_crypttab_reservation_still_reserves_the_name() {
+        let mut a = device("cachy", DeviceSource::Crypttab(" cachy ".into()));
         a = with_container(a, "/dev/nvme0n1p8");
         let mut b = device("/dev/sda1", DeviceSource::Standalone);
         b = with_label(b, "cachy");
@@ -617,7 +627,7 @@ mod tests {
         let devices = vec![a.clone(), b.clone()];
         assert_eq!(
             match_display_name(&devices, "cachy"),
-            NameMatch::Ambiguous(vec!["cachy".into(), "cachy".into()])
+            NameMatch::Ambiguous(vec![0, 1])
         );
         let devices = vec![a.clone()];
         assert_eq!(match_display_name(&devices, "cachy"), NameMatch::Unique(0));

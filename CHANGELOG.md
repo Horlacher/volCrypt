@@ -13,6 +13,9 @@ All notable changes to volCrypt are documented here. The format is based on
   flip to `luks-<uuid>` when a volume is opened. A unique display name is
   accepted as a CLI target alias; identity forms (crypttab name, mapper, path,
   specifier, UUID prefix) win over it and ambiguous names are rejected.
+  Ambiguous-name errors list the matching device identities, and the crypttab
+  form defaults from the display name instead of a transient `luks-<uuid>`
+  mapper name.
 
 ### Fixed
 

@@ -911,6 +911,84 @@ fn inspect_title_does_not_repeat_the_warning_count() {
 }
 
 #[test]
+fn inspect_title_uses_matching_same_key_row() {
+    use volcrypt::inspect_view::{RowKey, SectionId};
+
+    let dir = TempDir::new().unwrap();
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let ctx = empty_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let mut first = sample_device();
+    first.key = "/dev/shared".into();
+    first.name = "shared-a".into();
+    first.display = Some("first-name".into());
+    first.mapper = None;
+    first.header = HeaderProbe::Valid(LuksHeader {
+        version: 2,
+        uuid: "11111111-1111-1111-1111-111111111111".into(),
+        label: None,
+        subsystem: None,
+        cipher: None,
+        key_size: None,
+        pbkdf: None,
+        keyslots: Vec::new(),
+        tokens: Vec::new(),
+        requirements: Vec::new(),
+    });
+
+    let mut second = first.clone();
+    second.name = "shared-b".into();
+    second.display = Some("second-name".into());
+    second.header = HeaderProbe::Valid(LuksHeader {
+        version: 2,
+        uuid: "22222222-2222-2222-2222-222222222222".into(),
+        label: None,
+        subsystem: None,
+        cipher: None,
+        key_size: None,
+        pbkdf: None,
+        keyslots: Vec::new(),
+        tokens: Vec::new(),
+        requirements: Vec::new(),
+    });
+
+    app.devices = vec![first, second.clone()];
+    app.screen = Screen::Inspect {
+        report: Box::new(InspectReport {
+            device: second,
+            keyfile: None,
+            open_mode: None,
+            fstab: Vec::new(),
+            lvm: None,
+            available: Vec::new(),
+            header_backup: None,
+            container_file: None,
+        }),
+        device_key: "/dev/shared".into(),
+        selected: RowKey::Section(SectionId::Overview),
+        collapsed: Default::default(),
+        loading: false,
+    };
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    terminal
+        .draw(|frame| volcrypt::render::render(frame, &app))
+        .unwrap();
+    let text = render_to_text(&terminal);
+    let first_line = text.lines().next().unwrap();
+    assert!(
+        first_line.contains("second-name"),
+        "expected inspect title to use the matching row name: {first_line}"
+    );
+    assert!(
+        !first_line.contains("first-name"),
+        "inspect title must not pick a different same-key row: {first_line}"
+    );
+}
+
+#[test]
 fn info_only_device_shows_ok_in_the_warn_column() {
     let dir = TempDir::new().unwrap();
     let runner = MockRunner::new();

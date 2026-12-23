@@ -1126,13 +1126,20 @@ fn render_inspect(
     let area = frame.area();
     let loading_suffix = " · ⟳ refreshing";
     let budget = area.width.saturating_sub(4) as usize;
-    let display = app
+    let rows: Vec<&crate::model::Device> = app
         .devices
         .iter()
-        .find(|device| {
+        .filter(|device| {
             device.key == report.device.key
                 || device.mapper.as_deref() == Some(report.device.key.as_str())
         })
+        .collect();
+    let display = rows
+        .iter()
+        .copied()
+        .find(|device| crate::naming::header_id(device) == crate::naming::header_id(&report.device))
+        // Equal/absent header ids: fall back to the first key match (best effort).
+        .or_else(|| rows.first().copied())
         .map(|device| device.display_name().to_string());
     let summary = summary_strip_with_display(report, display.as_deref());
     let title = if loading {

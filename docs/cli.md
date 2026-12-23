@@ -135,14 +135,19 @@ useless token with no enabled keyslot links can be removed.
 
 ## Targets and names
 
-Most commands take a volume target. Accepted forms are the crypttab mapping
-name, the open mapper name, a device or container path, `UUID=` (a unique UUID
-prefix works too), `LABEL=`, `PARTUUID=`, `PARTLABEL=`, and a unique display
-name from [Volume naming](naming.md). Exact identity forms (crypttab name,
-mapper, path, specifier, UUID prefix) win over a display name; ambiguous UUID
-prefixes and ambiguous display names are rejected. See
-[Volume naming](naming.md) for how the list and inspect derive their display
-names and which names are safe in scripts.
+Most commands take a volume target. Identity forms - crypttab mapping name,
+open mapper name, device or container path, `UUID=` / `LABEL=` / `PARTUUID=` /
+`PARTLABEL=`, and a unique UUID prefix - are accepted wherever a target is
+accepted.
+
+A unique display name is a convenience alias only for commands that resolve
+through the shared target resolver. `open` and the `crypttab` subcommands take
+identity forms only: for a volume that is not in crypttab, pass its device path
+or a specifier, not its display name. A hex-only display name is treated as a
+UUID prefix (see [Volume naming](naming.md)).
+
+[Volume naming](naming.md) is the source of truth for how names are derived,
+which forms take precedence, and which names are safe in scripts.
 
 ## Man page
 

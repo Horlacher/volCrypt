@@ -349,9 +349,13 @@ pub fn resolve_target_alias(ctx: &Context<'_>, target: &str) -> Result<ResolvedA
             target: devices[index].key.clone(),
             display: Some(devices[index].display_name().to_string()),
         }),
-        crate::naming::NameMatch::Ambiguous(names) => bail!(
-            "volume name '{target}' is ambiguous: {}; use a device path or UUID",
-            names.join(", ")
+        crate::naming::NameMatch::Ambiguous(indices) => bail!(
+            "volume name '{target}' is ambiguous; use a device path or UUID. Candidates: {}",
+            indices
+                .iter()
+                .map(|i| format!("{} ({})", devices[*i].display_name(), devices[*i].key))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         crate::naming::NameMatch::NotFound => Ok(unchanged(target)),
     }
@@ -378,9 +382,13 @@ pub fn resolve_inspect_target(ctx: &Context<'_>, target: &str) -> Result<Resolve
             target: devices[index].key.clone(),
             display: Some(devices[index].display_name().to_string()),
         }),
-        crate::naming::NameMatch::Ambiguous(names) => bail!(
-            "volume name '{target}' is ambiguous: {}; use a device path or UUID",
-            names.join(", ")
+        crate::naming::NameMatch::Ambiguous(indices) => bail!(
+            "volume name '{target}' is ambiguous; use a device path or UUID. Candidates: {}",
+            indices
+                .iter()
+                .map(|i| format!("{} ({})", devices[*i].display_name(), devices[*i].key))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         crate::naming::NameMatch::NotFound => Ok(unchanged(target)),
     }

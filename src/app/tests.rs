@@ -3765,6 +3765,34 @@ fn crypttab_name_defaults_from_label_and_avoids_collisions() {
 }
 
 #[test]
+fn crypttab_name_defaults_from_display_name_not_mapper_uuid() {
+    let runner = MockRunner::new();
+    let fs = FakeFs::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crypttab");
+    std::fs::write(&path, "").unwrap();
+    let ctx = Context::new(&runner, &fs).with_crypttab(path);
+    let app = App::new(&ctx);
+
+    let mut device = test_device(None);
+    device.name = "luks-39a2a7bf-903b-4db9-bbdb-d9c9b5450f3e".into();
+    device.display = Some("cachy@sda1".into());
+    device.device_path = Some("/dev/sda1".into());
+    device.header = HeaderProbe::Valid(luks_header(2, None, None));
+    device.format = crate::model::VolumeFormat::Luks2;
+
+    let Screen::Form(form) = app.crypttab_form_for_device(&device).unwrap() else {
+        panic!("expected form");
+    };
+    let name = form.value_by_label("name");
+    assert_eq!(name, "cachy-sda1");
+    assert!(
+        !name.starts_with("luks-"),
+        "crypttab name must not be derived from a luks-<uuid> mapper: {name}"
+    );
+}
+
+#[test]
 fn edit_label_form_prefills_and_rejects_too_long_values() {
     let runner = MockRunner::new();
     let fs = FakeFs::new();

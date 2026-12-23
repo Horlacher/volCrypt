@@ -707,7 +707,8 @@ impl Device {
         )
     }
 
-    /// Text for the Name column: mapping name first, then the open mapper.
+    /// Text for the Name column: the assigned display name, else the legacy
+    /// mapping/mapper fallback.
     ///
     /// The stable, human-facing name is computed by the naming pass; see
     /// `docs/naming.md`.

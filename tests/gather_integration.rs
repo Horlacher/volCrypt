@@ -999,3 +999,28 @@ fn invalid_detached_header_option_never_probes_the_data_device() {
         device.warnings
     );
 }
+
+#[test]
+fn hex_looking_display_name_is_not_resolved_as_alias() {
+    let mut fx = Fixture::new();
+    fx.parts = vec!["sda1".into()];
+    fx.block = vec!["/dev/sda1".into()];
+    fx.dumps.insert(
+        "/dev/sda1".into(),
+        "Version: 2\nUUID: 11111111-2222-3333-4444-555555555555\nLabel: cafe\nCipher name: aes\nCipher mode: xts-plain64\nKeyslots:\n  0: luks2\nTokens:\nDigests:\n".into(),
+    );
+    fx.luks.insert(
+        "/dev/sda1".into(),
+        "11111111-2222-3333-4444-555555555555".into(),
+    );
+    fx.labels.insert("/dev/sda1".into(), "cafe".into());
+    let (_dir, crypttab, runner, fs) = fx.build();
+    let ctx = Context::new(&runner, &fs).with_crypttab(crypttab);
+    let devices = gather_devices(&ctx).unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].display_name(), "cafe");
+
+    let resolved = volcrypt::gather::resolve_target_alias(&ctx, "cafe").unwrap();
+    assert_eq!(resolved.target, "cafe");
+    assert_eq!(resolved.display, None);
+}

@@ -522,9 +522,7 @@ impl<'a> App<'a> {
         let label = device.luks_label().filter(|label| !label.is_empty());
         let base_name = label
             .and_then(crypttab_name_from_label)
-            .or_else(|| {
-                (!device.name.is_empty() && device.name != "-").then(|| device.name.clone())
-            })
+            .or_else(|| crypttab_name_from_label(device.display_name()))
             .or_else(|| {
                 device
                     .device_path

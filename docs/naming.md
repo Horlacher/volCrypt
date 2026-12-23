@@ -75,3 +75,9 @@ label can never shadow them, and an ambiguous display name is an error that
 lists the candidates instead of picking the first. Scripts should use stable
 identities, because a display name changes when a label is edited or a peer
 volume is attached.
+
+`open` and the `crypttab` subcommands do not resolve display-name aliases; for
+a volume that is not in crypttab, pass its device path or a specifier, not its
+display name. A display name made only of hex digits and dashes (at least 4
+characters) is treated as a UUID prefix and is not usable as an alias; use the
+device path.
