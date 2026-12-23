@@ -269,7 +269,7 @@ pub fn print_inspect(report: &InspectReport, color: bool) {
         } else {
             "Device"
         },
-        sanitize_controls(&report.device.name),
+        sanitize_controls(report.device.display_name()),
         if color { RESET } else { "" }
     );
     println!("{}", "-".repeat(60));

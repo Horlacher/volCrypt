@@ -15,9 +15,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::app::{App, Screen};
 use crate::inspect_view::{
     bar_filled, build_sections, capacity_groups, fill_capacity_pools, parse_df_percent,
-    percent_cell, subvol_detail, summary_strip, CapacityColumns, CapacityForm, Glyph, Group,
-    InspectRow, InspectSection, RowKey, SectionId, StackRole, StackSpan, StackTone, MARKER_W,
-    ROW_INDENT,
+    percent_cell, subvol_detail, summary_strip_with_display, CapacityColumns, CapacityForm, Glyph,
+    Group, InspectRow, InspectSection, RowKey, SectionId, StackRole, StackSpan, StackTone,
+    MARKER_W, ROW_INDENT,
 };
 use crate::render::table::{pad_left, pad_right, sanitize_controls, truncate_end, truncate_middle};
 use crate::render::{centered_area, colored, hint_line, scrollbar_state};
@@ -1126,7 +1126,15 @@ fn render_inspect(
     let area = frame.area();
     let loading_suffix = " · ⟳ refreshing";
     let budget = area.width.saturating_sub(4) as usize;
-    let summary = summary_strip(report);
+    let display = app
+        .devices
+        .iter()
+        .find(|device| {
+            device.key == report.device.key
+                || device.mapper.as_deref() == Some(report.device.key.as_str())
+        })
+        .map(|device| device.display_name().to_string());
+    let summary = summary_strip_with_display(report, display.as_deref());
     let title = if loading {
         let summary_budget = budget.saturating_sub(loading_suffix.chars().count());
         format!("{}{loading_suffix}", truncate_end(&summary, summary_budget))

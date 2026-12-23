@@ -904,16 +904,24 @@ fn mountpoint_text(report: &InspectReport) -> String {
 
 /// One-line identity and mount gist used as the inspect title.
 pub fn summary_strip(report: &InspectReport) -> String {
-    let device = &report.device;
-    let identity = device
-        .luks_label()
+    summary_strip_with_display(report, None)
+}
+
+pub fn summary_strip_with_display(report: &InspectReport, display: Option<&str>) -> String {
+    let identity = display
         .map(str::trim)
-        .filter(|label| !label.is_empty())
+        .filter(|display| !display.is_empty() && *display != "-")
         .map(str::to_string)
-        .or_else(|| device.mapper.clone())
-        .unwrap_or_else(|| device.key.clone());
+        .or_else(|| {
+            report
+                .device
+                .display
+                .clone()
+                .filter(|display| !display.is_empty() && display != "-")
+        })
+        .unwrap_or_else(|| crate::naming::base_name(&report.device));
     let mut parts = vec![identity];
-    let mut mount = match device.mounts.first() {
+    let mut mount = match report.device.mounts.first() {
         Some(_) => format!("mounted {}", mountpoint_text(report)),
         None => "not mounted".to_string(),
     };
@@ -4733,22 +4741,22 @@ mod tests {
     #[test]
     fn summary_strip_identity_fallback_and_mount_forms() {
         let mut report = report();
-        // LUKS2 label wins over mapper.
+        // Crypttab name wins over a LUKS label (shared naming ladder).
         if let HeaderProbe::Valid(header) = &mut report.device.header {
             header.label = Some("mylabel".into());
         }
         report.device.mapper = Some("mappername".into());
         report.device.mounts = vec![mount("/home", Some("fs:8:2"), None)];
         let strip = summary_strip(&report);
-        assert_eq!(strip, "mylabel · mounted /home");
+        assert_eq!(strip, "cryptroot · mounted /home");
 
-        // Whitespace-only label falls through to mapper.
+        // Whitespace-only label still uses the crypttab name.
         if let HeaderProbe::Valid(header) = &mut report.device.header {
             header.label = Some("   ".into());
         }
-        assert_eq!(summary_strip(&report), "mappername · mounted /home");
+        assert_eq!(summary_strip(&report), "cryptroot · mounted /home");
 
-        // Mapper absent falls through to device key.
+        // Mapper absent does not change the crypttab name.
         report.device.mapper = None;
         assert_eq!(summary_strip(&report), "cryptroot · mounted /home");
 
@@ -4768,6 +4776,25 @@ mod tests {
             message: "x".into(),
         }];
         assert_eq!(summary_strip(&report), "cryptroot · not mounted");
+
+        // Standalone: label is the display name, not the key.
+        let mut standalone = report.clone();
+        standalone.device.source = DeviceSource::Standalone;
+        standalone.device.key = "/dev/sda1".into();
+        standalone.device.name = "-".into();
+        standalone.device.mapper = None;
+        standalone.device.container = Some("/dev/sda1".into());
+        standalone.device.display = None;
+        if let HeaderProbe::Valid(header) = &mut standalone.device.header {
+            header.label = Some("mylabel".into());
+        }
+        assert_eq!(summary_strip(&standalone), "mylabel · not mounted");
+
+        // Explicit display overrides both.
+        assert_eq!(
+            summary_strip_with_display(&standalone, Some("picked")),
+            "picked · not mounted"
+        );
     }
 
     #[test]

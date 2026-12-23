@@ -846,9 +846,7 @@ fn inspect_title_truncates_instead_of_overwriting_the_border() {
     let ctx = empty_context(&runner, &fs, &dir);
     let mut app = App::new(&ctx);
     let mut device = sample_device();
-    if let HeaderProbe::Valid(header) = &mut device.header {
-        header.label = Some("a-very-long-volume-label-that-cannot-fit-in-a-narrow-terminal".into());
-    }
+    device.display = Some("a-very-long-volume-label-that-cannot-fit-in-a-narrow-terminal".into());
     app.screen = inspect_screen_for(device, false);
     let mut terminal = Terminal::new(TestBackend::new(40, 20)).unwrap();
     terminal
