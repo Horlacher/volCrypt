@@ -6,6 +6,14 @@ All notable changes to volCrypt are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- Volume list, inspect title and CLI targets share one stable display name
+  (crypttab name, then LUKS2 label, then container/device), so names no longer
+  flip to `luks-<uuid>` when a volume is opened. A unique display name is
+  accepted as a CLI target alias; identity forms (crypttab name, mapper, path,
+  specifier, UUID prefix) win over it and ambiguous names are rejected.
+
 ### Fixed
 
 - Inspect view: plain `u` now opens the unlock dialog when it is the only

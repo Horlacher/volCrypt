@@ -156,9 +156,9 @@ file container in the list.
 
 ## Inspect
 
-Inspect is an accordion under a fixed summary strip (volume label, or
-mapper/device key when unlabelled; full mount state; and the worst
-finding). Sections are grouped as Volume / Container / Encryption Volume / Storage contents. Overview,
+Inspect is an accordion under a fixed summary strip (the shared
+[display name](naming.md); full mount state; and the worst finding).
+Sections are grouped as Volume / Container / Encryption Volume / Storage contents. Overview,
 Stack and Filesystem start expanded; Findings starts expanded when there are
 findings and collapsed when empty. The other sections start collapsed
 with a one-line summary.

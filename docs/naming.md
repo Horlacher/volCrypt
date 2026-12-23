@@ -4,10 +4,6 @@ Every volume has one display name, shared by the volume list, the inspect
 title, crypttab and the CLI. The name is a human handle; the UUID stays in the
 UUID column and in the header details, and is never used as the name.
 
-> **Status:** the ladder is the target model. Today the volume list shows the
-> mapping name (`luks-<uuid>` for auto-opened volumes) and the inspect title
-> prefers the LUKS2 label. CLI display-name aliases are not implemented yet.
-
 ## The ladder
 
 First match wins:
@@ -16,9 +12,9 @@ First match wins:
    the argument the CLI already accepts.
 2. **LUKS2 header label** - intrinsic to the volume and readable without
    opening it.
-3. **nearest container name** - the LV (`vg/lv`), the container file path, the
-   block device path; a detached header's file name when the data device is
-   shared.
+3. **nearest container name** - the LV name (`vg0-lv1`, or `vg/lv` when
+   known), the container file path, the block device path; a detached
+   header's file name when the data device is shared.
 
 Only names that survive open/close are used. The filesystem label exists only
 while the volume is open, and the mapper name exists only while it is open (and
@@ -41,6 +37,9 @@ the whole list:
   discriminator;
 - a shared parent label such as `LVMCONTAINER` is context, never the base name
   (it may appear in the container suffix).
+
+Two headers on the same container get distinct displayed names (`#<short-uuid>`)
+but cannot be targeted individually by the CLI yet.
 
 ## Examples
 

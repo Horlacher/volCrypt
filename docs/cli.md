@@ -137,8 +137,10 @@ useless token with no enabled keyslot links can be removed.
 
 Most commands take a volume target. Accepted forms are the crypttab mapping
 name, the open mapper name, a device or container path, `UUID=` (a unique UUID
-prefix works too), `LABEL=`, `PARTUUID=` and `PARTLABEL=`. Exact identity
-matches win; ambiguous UUID prefixes are rejected. See
+prefix works too), `LABEL=`, `PARTUUID=`, `PARTLABEL=`, and a unique display
+name from [Volume naming](naming.md). Exact identity forms (crypttab name,
+mapper, path, specifier, UUID prefix) win over a display name; ambiguous UUID
+prefixes and ambiguous display names are rejected. See
 [Volume naming](naming.md) for how the list and inspect derive their display
 names and which names are safe in scripts.
 
