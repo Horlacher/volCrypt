@@ -3468,6 +3468,71 @@ fn add_key_with_hardware_authorize_adds_a_passphrase() {
 }
 
 #[test]
+fn add_key_with_hardware_authorize_stops_when_token_verification_fails() {
+    let runner = MockRunner::new();
+    runner.on("cryptsetup", |args, _| {
+        match args.first().map(String::as_str) {
+            Some("luksDump") => CommandOutput::ok(two_slot_luks_dump_with_token()),
+            Some("open") if args.iter().any(|arg| arg == "--token-only") => {
+                CommandOutput::fail(1, "token did not unlock")
+            }
+            Some("open") | Some("luksAddKey") => CommandOutput::ok(""),
+            _ => CommandOutput::fail(1, "unexpected"),
+        }
+    });
+    runner.on("/usr/bin/systemd-cryptenroll", |args, _| {
+        if args == ["--version"] {
+            CommandOutput::ok("systemd 256 (256)\n")
+        } else {
+            CommandOutput::fail(1, "unexpected")
+        }
+    });
+    let fs = token_handler_fs();
+    let dir = private_tempdir();
+    let ctx = crypttab_context(&runner, &fs, &dir);
+    let mut app = App::new(&ctx);
+
+    let mut form = Form::new(
+        "Create key on /dev/sda1",
+        FormPurpose::AddKey {
+            device: "/dev/sda1".into(),
+            crypttab_entry: None,
+        },
+        Vec::new(),
+    );
+    app.sync_key_form(&mut form);
+    form = set_form_value(form, "existing source", "fido2");
+    app.sync_key_form(&mut form);
+    form = set_form_value(form, "new source", "passphrase");
+    app.sync_key_form(&mut form);
+    form = set_form_value(form, "new passphrase", "new-pass");
+    form = set_form_value(form, "repeat new passphrase", "new-pass");
+    app.screen = Screen::Form(form);
+    enter(&mut app);
+
+    let Screen::Message { title, text } = &app.screen else {
+        panic!("expected failure message, got {:?}", app.screen);
+    };
+    assert_eq!(title, "action failed");
+    assert!(text.contains("verify token"), "{text}");
+    assert!(text.contains("token did not unlock"), "{text}");
+
+    let calls = runner.calls_for("cryptsetup");
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.args.first().map(String::as_str) == Some("luksAddKey")),
+        "the key was added despite the failed verification: {calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.args.iter().any(|arg| arg == "--key-file=-")),
+        "the new key was verified despite the failed token check: {calls:?}"
+    );
+}
+
+#[test]
 fn crypttab_keyfile_with_hardware_authorize_creates_the_slot() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
