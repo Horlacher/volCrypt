@@ -375,12 +375,8 @@ impl<'a> App<'a> {
             };
             let crypttab_token_additions = crate::actions::enroll::crypttab_token_options(&options);
 
-            let verify_line = match &unlock {
-                crate::actions::enroll::UnlockSource::KeyFile(existing) => {
-                    Some(crate::actions::verify_key_plan(&probe_target, existing).shell_line())
-                }
-                _ => None,
-            };
+            let existing_key_file =
+                matches!(&unlock, crate::actions::enroll::UnlockSource::KeyFile(_));
             let enroll_plan = crate::actions::enroll::systemd_cryptenroll_plan(
                 &program,
                 &probe_target,
@@ -396,8 +392,8 @@ impl<'a> App<'a> {
                 options.describe(),
                 unlock.describe(),
             );
-            if let Some(verify_line) = &verify_line {
-                text.push_str(&format!("\nVerify:\n  {verify_line}\n"));
+            if existing_key_file {
+                text.push_str("\nThe existing key is verified before the token is enrolled.\n");
             } else {
                 text.push_str(
                     "\nThe existing hardware token authorizes the enrollment (no separate key verification step).\n",
